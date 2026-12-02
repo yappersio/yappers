@@ -590,7 +590,9 @@ impl<'store> OutboxRepository<'store> {
                 to_account,
                 active_revision: 0,
                 created_at_ms: envelope.created_at_ms,
-                queued_at_ms: self.store.queue_clock().now(),
+                // The queue clock as the give-up sweep last moved it on (an advance writes its
+                // file, so no enqueue does): at most a sweep's rest behind.
+                queued_at_ms: self.store.queue_clock().total_ms(),
                 queue_seq: allocation.packet_seq,
                 attempt_count: 0,
                 next_retry_at_ms: first_retry_at_ms(envelope.created_at_ms),

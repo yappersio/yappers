@@ -22,11 +22,16 @@ pub const UNDELIVERED_AFTER_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// given up. Bound class: latest-state queue; time frees it.
 pub const UNDELIVERED_CONTROL_AFTER_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
 
-/// The queue times (by the store's queue clock, [`crate::QueueClock`], never the message's own
-/// stamp) at or before which deliveries are given up, by kind; `None` gives up none of that kind
-/// on this page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The queue times (by the store's queue clock, [`crate::Store::queue_clock`], never the
+/// message's own stamp) at or before which deliveries are given up, by kind; `None` gives up none
+/// of that kind on this page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GiveUpCutoffs {
+    /// The queue clock's reading the cutoffs were taken at. A delivery queued after it was
+    /// queued by a count that has since started over (its file was lost or damaged): it is
+    /// queued anew at this reading, so it gives up a window from now, never a whole old count
+    /// later.
+    pub queue_now_ms: u64,
     /// Generic packets (messages) queued at or before this.
     pub messages_before_ms: Option<u64>,
     /// Every other kind (friend controls) queued at or before this.
@@ -47,7 +52,8 @@ pub struct GiveUpPage {
 
 impl OutboxRepository<'_> {
     /// Gives up `local`'s pending deliveries queued at or before their kind's cutoff as
-    /// `DeadLetter`, looking at up to `limit` pending rows from `after` in one durable write.
+    /// `DeadLetter`, and queues anew those queued after the cutoffs' reading, looking at up to
+    /// `limit` pending rows from `after` in one durable write.
     pub fn give_up_undelivered(
         &self,
         local: AccountId,
@@ -67,6 +73,7 @@ impl OutboxRepository<'_> {
             limit,
             now_ms,
             OutboxState::DeadLetter,
+            Some(cutoffs.queue_now_ms),
             |meta, kind| {
                 let cutoff = if kind == PacketKind::GENERIC {
                     cutoffs.messages_before_ms
@@ -99,6 +106,7 @@ impl OutboxRepository<'_> {
             limit,
             now_ms,
             OutboxState::Cancelled,
+            None,
             |_, kind| kind == PacketKind::GENERIC,
         )
     }
@@ -112,12 +120,14 @@ impl OutboxRepository<'_> {
         limit: usize,
         now_ms: u64,
         target: OutboxState,
+        queue_now_ms: Option<u64>,
         give_up: impl Fn(&DeliveryMeta, PacketKind) -> bool,
     ) -> Result<GiveUpPage, OutboxStoreError> {
         use std::ops::Bound::{Excluded, Included};
         let write = crate::durable_write(&self.store.database())?;
         let mut page = GiveUpPage::default();
         let mut chosen = Vec::new();
+        let mut requeued = Vec::new();
         {
             // A cursor from another range cannot escape the requested one.
             let after_key = after
@@ -144,8 +154,15 @@ impl OutboxRepository<'_> {
                 let Some(value) = outbox.get(delivery_id.as_bytes().as_slice())? else {
                     continue;
                 };
-                let meta = decode_meta(value.value())?;
+                let mut meta = decode_meta(value.value())?;
                 if meta.state != OutboxState::Pending {
+                    continue;
+                }
+                if let Some(queue_now_ms) = queue_now_ms
+                    && meta.queued_at_ms > queue_now_ms
+                {
+                    meta.queued_at_ms = queue_now_ms;
+                    requeued.push((delivery_id, meta));
                     continue;
                 }
                 let revision = revisions
@@ -159,10 +176,19 @@ impl OutboxRepository<'_> {
                 }
             }
         }
-        if chosen.is_empty() {
-            // Nothing to give up on this page: no durable commit for a read-only look.
+        if chosen.is_empty() && requeued.is_empty() {
+            // Nothing to change on this page: no durable commit for a read-only look.
             write.abort()?;
             return Ok(page);
+        }
+        if !requeued.is_empty() {
+            let mut outbox = write.open_table(schema::OUTBOX)?;
+            for (delivery_id, meta) in requeued {
+                outbox.insert(
+                    delivery_id.as_bytes().as_slice(),
+                    encode_meta(&meta)?.as_slice(),
+                )?;
+            }
         }
         for (peer, delivery_id) in chosen {
             self.transition_terminal_in_write(&write, delivery_id, target, now_ms, false)?;

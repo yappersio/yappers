@@ -1702,6 +1702,25 @@ mod tests {
         crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     }
 
+    /// Sets the queue time `delivery_id`'s row holds.
+    fn set_queued_at(store: &Store, delivery_id: DeliveryId, queued_at_ms: u64) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::OUTBOX).unwrap();
+            let value = table.get(delivery_id.as_bytes().as_slice()).unwrap().unwrap();
+            let mut meta = decode_meta(value.value()).unwrap();
+            drop(value);
+            meta.queued_at_ms = queued_at_ms;
+            table
+                .insert(
+                    delivery_id.as_bytes().as_slice(),
+                    encode_meta(&meta).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+
     /// Never-brick R4: messages pending past 30 days, and friend controls past a year, leave the
     /// queue as `DeadLetter` and free the pending quota (a control younger than a year stays);
     /// a late receipt still turns a given-up message into delivered; an ended friendship
@@ -1722,12 +1741,9 @@ mod tests {
             device_id: local_device.device_id(),
             device_generation: 1,
         };
-        // Each delivery is queued at its own stamp by the queue clock.
+        // Each delivery is queued at its own stamp on the queue clock.
         let enqueue = |created_at_ms: u64, seed: u8, kind: PacketKind| {
-            store
-                .queue_clock()
-                .set_for_test(created_at_ms, hub_core::time::unix_now_ms_saturating());
-            store
+            let envelope = store
                 .outbox()
                 .enqueue_new(
                     sender,
@@ -1759,7 +1775,9 @@ mod tests {
                     },
                 )
                 .unwrap()
-                .envelope
+                .envelope;
+            set_queued_at(&store, envelope.delivery_id, created_at_ms);
+            envelope
         };
         let usage = || {
             let read = store.database().begin_read().unwrap();
@@ -1779,6 +1797,7 @@ mod tests {
         assert_eq!(usage(), 5);
         let now = 3_000 + UNDELIVERED_AFTER_MS;
         let month = GiveUpCutoffs {
+            queue_now_ms: now,
             messages_before_ms: Some(now - UNDELIVERED_AFTER_MS),
             controls_before_ms: None,
         };
@@ -1812,6 +1831,7 @@ mod tests {
             .give_up_undelivered(
                 local,
                 GiveUpCutoffs {
+                    queue_now_ms: year,
                     messages_before_ms: None,
                     controls_before_ms: Some(year - UNDELIVERED_CONTROL_AFTER_MS),
                 },
@@ -1928,13 +1948,15 @@ mod tests {
                 .delivery_id
         };
         const YEAR_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
-        let now = hub_core::time::unix_now_ms_saturating();
-        let back = enqueue(now - YEAR_MS, 100);
-        let ahead = enqueue(now + YEAR_MS, 120);
+        let wall = hub_core::time::unix_now_ms_saturating();
+        let back = enqueue(wall - YEAR_MS, 100);
+        let ahead = enqueue(wall + YEAR_MS, 120);
         let state = |id| store.outbox().status(id).unwrap().unwrap().state;
-        // Thirty days before now: nothing queued now is that old.
+        // The queue clock now: nothing queued now is thirty days old by it.
+        let now = store.queue_clock().total_ms();
         let early = GiveUpCutoffs {
-            messages_before_ms: Some(now - UNDELIVERED_AFTER_MS),
+            queue_now_ms: now,
+            messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
             controls_before_ms: None,
         };
         let page = store
@@ -1948,6 +1970,7 @@ mod tests {
         assert_eq!(state(back), OutboxState::Pending);
         // Thirty days on, both are that old by their queue time.
         let later = GiveUpCutoffs {
+            queue_now_ms: now + UNDELIVERED_AFTER_MS + 60_000,
             messages_before_ms: Some(now + 60_000),
             controls_before_ms: None,
         };
@@ -1970,20 +1993,20 @@ mod tests {
     }
 
     /// Re-review 5: a device clock set forty days back is not taken as the queue time, so the
-    /// next sweep gives up nothing it just queued.
+    /// next sweep gives up nothing it just queued; and a delivery queued ahead of a queue clock
+    /// that started over is queued anew at the sweep's reading.
     #[test]
     fn a_clock_set_back_at_enqueue_does_not_dead_letter_fresh_messages() {
         const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
         let temp = tempfile::tempdir().unwrap();
         let wall = hub_core::time::unix_now_ms_saturating();
-        // The queue clock was last kept forty days ahead of this wall: this wall is behind.
-        std::fs::write(
-            temp.path().join("queue-clock.json"),
-            format!(
-                r#"{{"clock_ms":{},"wall_ms":{}}}"#,
-                wall + 40 * DAY_MS,
-                wall + 40 * DAY_MS
-            ),
+        // The queue clock was last kept on a wall forty days ahead of this one: this wall is
+        // behind.
+        let kept = 40 * DAY_MS;
+        hub_core::time::persisted::write(
+            &temp.path().join("queue-clock"),
+            "hub.outbox-queue-clock.v1",
+            &[kept, wall + 40 * DAY_MS],
         )
         .unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
@@ -2031,13 +2054,21 @@ mod tests {
             .unwrap()
             .envelope
             .delivery_id;
-        let now = store.queue_clock().now();
-        assert!(now >= wall + 40 * DAY_MS, "the queue clock never goes back");
+        let now = store
+            .queue_clock()
+            .advance(hub_core::time::elapsed::Sample::now())
+            .total_ms;
+        assert!(now >= kept, "the queue clock never goes back");
+        assert!(
+            now < kept + DAY_MS,
+            "the wall clock set back credits no restart"
+        );
         let page = store
             .outbox()
             .give_up_undelivered(
                 local,
                 GiveUpCutoffs {
+                    queue_now_ms: now,
                     messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
                     controls_before_ms: now.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
                 },
@@ -2051,5 +2082,43 @@ mod tests {
             store.outbox().status(queued).unwrap().unwrap().state,
             OutboxState::Pending
         );
+
+        // A delivery queued ahead of the clock (its file was lost and it started over) is
+        // queued anew at the sweep's reading: it gives up a window from now, not years later.
+        set_queued_at(&store, queued, now + 400 * DAY_MS);
+        let cutoffs = GiveUpCutoffs {
+            queue_now_ms: now,
+            messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
+            controls_before_ms: now.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
+        };
+        let page = store
+            .outbox()
+            .give_up_undelivered(local, cutoffs, wall, None, MAX_GIVE_UP_PAGE)
+            .unwrap();
+        assert!(page.given_up.is_empty());
+        let queued_at = |id: DeliveryId| {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::OUTBOX).unwrap();
+            decode_meta(table.get(id.as_bytes().as_slice()).unwrap().unwrap().value())
+                .unwrap()
+                .queued_at_ms
+        };
+        assert_eq!(queued_at(queued), now);
+        let month_on = now + UNDELIVERED_AFTER_MS;
+        let page = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: month_on,
+                    messages_before_ms: Some(now),
+                    controls_before_ms: None,
+                },
+                wall,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(page.given_up, vec![(peer, queued)]);
     }
 }

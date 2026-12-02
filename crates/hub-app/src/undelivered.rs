@@ -9,15 +9,20 @@
 //!   runtime's idle sweep walks each account's pending rows one bounded page at a time
 //!   ([`UndeliveredSweep`]), so the cost is linear in pending work and spread over time.
 //! - The age is measured from the delivery's queue time by the store's queue clock
-//!   ([`hub_store::QueueClock`]), never from the message's own stamp or one wall-clock reading:
-//!   a clock jumped forward or set back neither gives up fresh work nor holds old work.
+//!   ([`hub_store::Store::queue_clock`], the shared elapsed counter), never from the message's
+//!   own stamp or one wall-clock reading: a clock jumped forward or set back neither gives up
+//!   fresh work nor holds old work. Each sweep step moves the clock on; a delivery queued after
+//!   its reading (the clock's file was lost and it started over) is queued anew at it.
 //! - When a friendship ends, its pending messages are cancelled at once
 //!   ([`cancel_pending_messages`]); its friend controls stay so the peer learns of the end.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hub_core::ids::{AccountId, DeliveryId};
+use hub_core::{
+    ids::{AccountId, DeliveryId},
+    time::elapsed::Sample,
+};
 use hub_store::{
     GiveUpCutoffs, MAX_GIVE_UP_PAGE, PendingRouteCursor, UNDELIVERED_AFTER_MS,
     UNDELIVERED_CONTROL_AFTER_MS,
@@ -29,10 +34,11 @@ use crate::{HubApp, StateInvalidationScope};
 /// The rest between two full passes over an account's pending deliveries.
 const PASS_REST: Duration = Duration::from_secs(60 * 60);
 
-/// The cutoffs at queue-clock reading `now_ms` ([`hub_store::QueueClock`]): the same clock the
-/// queue times were recorded with, jump-bounded and kept across restarts.
+/// The cutoffs at queue-clock reading `now_ms` ([`hub_store::Store::queue_clock`]): the same
+/// clock the queue times were recorded with, jump-bounded and kept across restarts.
 fn cutoffs_at(now_ms: u64) -> GiveUpCutoffs {
     GiveUpCutoffs {
+        queue_now_ms: now_ms,
         messages_before_ms: now_ms.checked_sub(UNDELIVERED_AFTER_MS),
         controls_before_ms: now_ms.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
     }
@@ -53,8 +59,10 @@ pub(crate) struct UndeliveredSweep {
 
 impl UndeliveredSweep {
     /// Gives up one page of `local`'s deliveries past their kind's window by the store's queue
-    /// clock, unless its last full pass ended less than [`PASS_REST`] ago (`now`); `raw_now_ms`
-    /// stamps the terminal rows. Answers how many it gave up.
+    /// clock, moved on first, unless its last full pass ended less than [`PASS_REST`] ago
+    /// (`now`); `raw_now_ms` stamps the terminal rows. Every pass walks, even before any window
+    /// can have passed: it queues anew what a clock that started over left ahead of it. Answers
+    /// how many it gave up.
     pub(crate) fn step(
         &mut self,
         app: &HubApp,
@@ -62,15 +70,15 @@ impl UndeliveredSweep {
         raw_now_ms: u64,
         now: Instant,
     ) -> usize {
-        let cutoffs = cutoffs_at(app.store().queue_clock().now());
         let place = self.places.entry(local).or_default();
         if place.rest_until.is_some_and(|until| now < until) {
             return 0;
         }
-        if cutoffs == GiveUpCutoffs::default() {
-            place.rest_until = Some(now + PASS_REST);
-            return 0;
+        let advance = app.store().queue_clock().advance(Sample::now());
+        if let Some(kind) = advance.kept {
+            tracing::debug!(?kind, "delivery: the outbox queue clock was not kept");
         }
+        let cutoffs = cutoffs_at(advance.total_ms);
         match app.store().outbox().give_up_undelivered(
             local,
             cutoffs,
@@ -171,6 +179,10 @@ mod tests {
             cutoffs.controls_before_ms,
             Some(now - UNDELIVERED_CONTROL_AFTER_MS)
         );
-        assert_eq!(cutoffs_at(1), GiveUpCutoffs::default());
+        let young = cutoffs_at(1);
+        assert_eq!(
+            (young.messages_before_ms, young.controls_before_ms),
+            (None, None)
+        );
     }
 }
