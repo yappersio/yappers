@@ -473,6 +473,10 @@ async fn replaced_and_cleared_avatars_are_released() {
         .clear_space_avatar(owner.device(), room_id, 1_300)
         .expect("owner clears the avatar");
     assert!(held_hash(&owner).is_none());
+    // A clear names no record of its own here, so its landing stands for its
+    // time: the upload waits out the loss window (2026-11-30 review).
+    assert!(is_held(&owner, hashes[1]), "kept while the clear settles");
+    super::space_covers::release_settled_image_uploads(&owner.app, u64::MAX);
     assert!(
         !is_held(&owner, hashes[1]),
         "the cleared avatar is released"

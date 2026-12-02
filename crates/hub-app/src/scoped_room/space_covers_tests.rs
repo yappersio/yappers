@@ -287,6 +287,8 @@ async fn moving_the_focal_point_keeps_the_image_and_a_clear_releases_it() {
     rooms
         .clear_cover(owner.device(), room_id, slot, 1_400)
         .unwrap();
+    // The clear's upload waits out the loss window (2026-11-30 review).
+    super::space_covers::release_settled_image_uploads(&owner.app, u64::MAX);
     assert!(
         rooms
             .current_cover_reference(room_id, slot)
@@ -750,4 +752,107 @@ fn cover_jpeg_sized(width: u32, height: u32, marker: u8) -> Vec<u8> {
         .write_image(&pixels, width, height, ExtendedColorType::Rgb8)
         .expect("encode jpeg");
     encoded
+}
+
+/// 2026-11-30 review: the uploader keeps its own original while the record
+/// that replaced it is inside the loss window. A member with `edit_info`
+/// replaces the owner's banner; the owner's later reduction of `edit_info`,
+/// signed before the replacement by more than the window, re-judges it
+/// (ADR 0066) and the original shows again -- still held, and readable.
+/// Fetched copies still go at once.
+#[tokio::test]
+async fn an_unsettled_replacement_keeps_the_uploaders_original() {
+    use hub_core::{limits::ALLOWED_CLOCK_SKEW_MS, room_permissions::RoomPermissions};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let start = now - 10 * ALLOWED_CLOCK_SKEW_MS;
+    let owner = TestAccount::create("covers-owner-7").await;
+    let member = TestAccount::create("covers-member-7").await;
+    let room_id = setup_membership(&owner, &member, start);
+    let everyone = |owner: &TestAccount| {
+        super::governance::state(&owner.app, room_id)
+            .unwrap()
+            .everyone_permissions()
+            .standing
+    };
+    let base = everyone(&owner);
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(
+            owner.device(),
+            room_id,
+            base.union(RoomPermissions::EDIT_INFO),
+            start + 100,
+        )
+        .unwrap();
+    let original = cover_jpeg(20);
+    owner
+        .set(
+            room_id,
+            CoverSlot::SpaceBanner,
+            Some(original.clone()),
+            (50, 50),
+            start + 200,
+        )
+        .await
+        .unwrap();
+    let held = owner
+        .app
+        .scoped_rooms()
+        .current_cover_reference(room_id, CoverSlot::SpaceBanner)
+        .unwrap()
+        .unwrap();
+    let key = PhysicalBlobKey::from_bytes(*held.ciphertext_blob_hash.as_bytes());
+    sync_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+
+    // The member replaces it a moment ago, inside the loss window.
+    member
+        .set(
+            room_id,
+            CoverSlot::SpaceBanner,
+            Some(cover_jpeg(200)),
+            (50, 50),
+            now - ALLOWED_CLOCK_SKEW_MS / 3,
+        )
+        .await
+        .unwrap();
+    sync_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    let replaced = owner
+        .app
+        .scoped_rooms()
+        .current_cover_reference(room_id, CoverSlot::SpaceBanner)
+        .unwrap()
+        .unwrap();
+    assert_ne!(replaced.ciphertext_blob_hash, held.ciphertext_blob_hash);
+    assert!(
+        owner.app.store().physical_blobs().is_held(key).unwrap(),
+        "the original stays while its replacement is unsettled"
+    );
+
+    // The owner takes edit_info back, signed long before the replacement.
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(owner.device(), room_id, base, start + 300)
+        .unwrap();
+    let shown = owner
+        .app
+        .scoped_rooms()
+        .current_cover_reference(room_id, CoverSlot::SpaceBanner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown.ciphertext_blob_hash, held.ciphertext_blob_hash);
+    super::space_covers::release_settled_image_uploads(&owner.app, u64::MAX);
+    assert!(owner.app.store().physical_blobs().is_held(key).unwrap());
+    let image = owner
+        .app
+        .scoped_rooms()
+        .cover_image(&owner.blobs, room_id, CoverSlot::SpaceBanner)
+        .await
+        .unwrap()
+        .expect("the original shows again");
+    assert_eq!(image.encoded, original);
 }

@@ -571,6 +571,7 @@ pub use session::{
 pub use space_avatar::ScopedSpaceAvatarImage;
 pub(crate) use space_covers::ScopedCoverReference;
 pub use space_covers::ScopedCoverSummary;
+pub(crate) use space_covers::release_settled_image_uploads;
 pub use space_sounds::{ScopedSpaceSoundAdded, ScopedSpaceSoundSummary};
 pub use targeted_invites::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use text_refs::{ScopedTextReference, ScopedTextReferenceTarget};

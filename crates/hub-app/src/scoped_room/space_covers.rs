@@ -22,6 +22,7 @@ use std::path::Path;
 
 use hub_core::{
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
     room_metadata::RoomAvatarContentRef,
     room_permissions::RoomPermissions,
     room_scoped_control::{
@@ -624,75 +625,223 @@ fn cover_owner_removal(
     }
 }
 
+/// A Space image slot: the avatar, the banner or a channel's cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageSlot {
+    Avatar,
+    Cover(CoverSlot),
+}
+
+/// The image `slot` shows in `state` and the record that set it.
+fn current_image(
+    state: &GovernanceState,
+    slot: ImageSlot,
+) -> Option<(RoomOperationId, &RoomScopedSpaceAvatar)> {
+    match slot {
+        ImageSlot::Avatar => state
+            .space_avatar()
+            .map(|current| (current.operation_id, &current.avatar)),
+        ImageSlot::Cover(slot) => {
+            current_cover(state, slot).map(|current| (current.operation_id, &current.cover.image))
+        }
+    }
+}
+
+/// This device's own upload of a replaced Space image, kept until the
+/// record that replaced it is settled -- older than the loss window
+/// ([`ALLOWED_CLOCK_SKEW_MS`]) -- so a loss that re-judges the replacement
+/// (ADR 0066) cannot leave the image showing again with its only copy gone.
+/// Kept in memory only: a restart inside the window keeps that one upload.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingUploadRelease {
+    room_id: RoomId,
+    slot: ImageSlot,
+    content_id: ContentId,
+    image: RoomScopedSpaceAvatar,
+    settle_at_ms: u64,
+}
+
+fn upload_removal(
+    content_id: ContentId,
+    image: &RoomScopedSpaceAvatar,
+    now_ms: u64,
+) -> PhysicalBlobOwnerRemoval {
+    PhysicalBlobOwnerRemoval {
+        key: PhysicalBlobKey::from_bytes(*image.ciphertext_blob_hash.as_bytes()),
+        exact_bytes: image.ciphertext_bytes,
+        owners: vec![PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+        }],
+        now_ms,
+    }
+}
+
+fn copy_removal(
+    content_id: ContentId,
+    image: &RoomScopedSpaceAvatar,
+    now_ms: u64,
+) -> PhysicalBlobOwnerRemoval {
+    PhysicalBlobOwnerRemoval {
+        key: PhysicalBlobKey::from_bytes(*image.ciphertext_blob_hash.as_bytes()),
+        exact_bytes: image.ciphertext_bytes,
+        owners: vec![PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
+        }],
+        now_ms,
+    }
+}
+
+fn wall_clock_ms() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// 2026-11-30 review: once governance lands -- this device's own record or
 /// one admitted from a peer -- every Space image `before` showed and `after`
 /// no longer shows loses this device's custody: the avatar, the banner and
-/// each channel's cover, the upload and a fetched copy alike (a mirrored
-/// Space's copy stays, as for an attachment). So a member that fetched a
-/// replaced cover keeps none of it, and a Space's images cost each device
-/// only the current ones. The blob then waits for the content collection.
-/// Linear in the channels `before` gives a cover, once per landing that
-/// changed governance; nothing per member. Best effort: an image kept by
-/// mistake costs only its own bytes.
+/// each channel's cover. A fetched copy goes at once; this device's own
+/// upload goes once the replacing record is settled
+/// ([`PendingUploadRelease`]), here or later ([`release_settled_image_uploads`],
+/// which the content reconciliation also runs). A mirrored Space's copy
+/// stays, as for an attachment. So a member that fetched a replaced cover
+/// keeps none of it, and a Space's images cost each device only the current
+/// ones. Linear in the channels `before` gives a cover, once per landing
+/// that changed governance; nothing per member. Best effort: an image kept
+/// by mistake costs only its own bytes.
 pub(super) fn release_replaced_images(
     app: &crate::HubApp,
     room_id: RoomId,
     before: Option<&GovernanceState>,
     after: &GovernanceState,
 ) {
-    let Some(before) = before else {
+    let Some(now_ms) = wall_clock_ms() else {
         return;
     };
-    let hash = |image: &RoomScopedSpaceAvatar| image.ciphertext_blob_hash;
-    let mut gone: Vec<(ContentId, &RoomScopedSpaceAvatar)> = Vec::new();
-    if let Some(old) = before.space_avatar()
-        && after.space_avatar().map(|now| hash(&now.avatar)) != Some(hash(&old.avatar))
-    {
-        gone.push((
-            hub_crypto::derive_space_avatar_content_id(room_id, old.avatar.image.branding_id),
-            &old.avatar,
-        ));
+    if let Some(before) = before {
+        release_replaced_images_at(app, room_id, before, after, now_ms);
     }
-    let mut slots = vec![CoverSlot::SpaceBanner];
+    release_settled_image_uploads(app, now_ms);
+}
+
+fn release_replaced_images_at(
+    app: &crate::HubApp,
+    room_id: RoomId,
+    before: &GovernanceState,
+    after: &GovernanceState,
+    now_ms: u64,
+) {
+    let mut slots = vec![ImageSlot::Avatar, ImageSlot::Cover(CoverSlot::SpaceBanner)];
     slots.extend(
         before
             .channels()
             .filter(|(_, channel)| channel.cover.is_some())
-            .map(|(channel_id, _)| CoverSlot::Channel(channel_id)),
+            .map(|(channel_id, _)| ImageSlot::Cover(CoverSlot::Channel(channel_id))),
     );
+    let mut removals = Vec::new();
+    let mut pending = Vec::new();
     for slot in slots {
-        if let Some(old) = current_cover(before, slot)
-            && current_cover(after, slot).map(|now| hash(&now.cover.image))
-                != Some(hash(&old.cover.image))
-        {
-            let image = &old.cover.image;
-            gone.push((
-                derive_space_cover_content_id(room_id, slot, image.image.branding_id),
-                image,
-            ));
+        let Some((_, old)) = current_image(before, slot) else {
+            continue;
+        };
+        let replacing = current_image(after, slot);
+        if replacing.is_some_and(|(_, now)| now.ciphertext_blob_hash == old.ciphertext_blob_hash) {
+            continue;
+        }
+        let content_id = match slot {
+            ImageSlot::Avatar => {
+                hub_crypto::derive_space_avatar_content_id(room_id, old.image.branding_id)
+            }
+            ImageSlot::Cover(cover) => {
+                derive_space_cover_content_id(room_id, cover, old.image.branding_id)
+            }
+        };
+        removals.push(copy_removal(content_id, old, now_ms));
+        // The replacing record's signed time; a clear names no image, so its
+        // landing stands for it.
+        let replaced_at = replacing
+            .and_then(|(operation_id, _)| after.created_at(operation_id))
+            .unwrap_or(now_ms);
+        pending.push(PendingUploadRelease {
+            room_id,
+            slot,
+            content_id,
+            image: old.clone(),
+            settle_at_ms: replaced_at.saturating_add(ALLOWED_CLOCK_SKEW_MS),
+        });
+    }
+    if !removals.is_empty()
+        && let Err(error) = app.store().physical_blobs().remove_owners(&removals)
+    {
+        tracing::debug!(
+            ?error,
+            "covers: a replaced Space image copy was not released"
+        );
+    }
+    if !pending.is_empty() {
+        app.scoped_room_runtime
+            .pending_upload_releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(pending);
+    }
+}
+
+/// Releases this device's own uploads of replaced Space images whose
+/// replacement has settled by `now_ms`, unless the image shows again in its
+/// slot (a loss re-judged the replacement), which keeps it.
+pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
+    let due: Vec<PendingUploadRelease> = {
+        let mut pending = app
+            .scoped_room_runtime
+            .pending_upload_releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.iter().all(|entry| entry.settle_at_ms > now_ms) {
+            return;
+        }
+        let (due, waiting) = std::mem::take(&mut *pending)
+            .into_iter()
+            .partition(|entry| entry.settle_at_ms <= now_ms);
+        *pending = waiting;
+        due
+    };
+    // An entry whose Space cannot be read now, or whose release fails,
+    // waits for the next pass instead of being forgotten with its upload.
+    let mut retry = Vec::new();
+    let mut released = Vec::new();
+    for entry in due {
+        match governance::state(app, entry.room_id) {
+            Ok(state) => {
+                let shown = current_image(&state, entry.slot).is_some_and(|(_, now)| {
+                    now.ciphertext_blob_hash == entry.image.ciphertext_blob_hash
+                });
+                if !shown {
+                    released.push(entry);
+                }
+            }
+            Err(_) => retry.push(entry),
         }
     }
-    if gone.is_empty() {
-        return;
-    }
-    let Ok(now_ms) = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-    else {
-        return;
-    };
-    let removals: Vec<_> = gone
-        .into_iter()
-        .map(|(content_id, image)| {
-            cover_owner_removal(
-                PhysicalBlobKey::from_bytes(*image.ciphertext_blob_hash.as_bytes()),
-                image.ciphertext_bytes,
-                content_id,
-                now_ms,
-            )
-        })
+    let removals: Vec<_> = released
+        .iter()
+        .map(|entry| upload_removal(entry.content_id, &entry.image, now_ms))
         .collect();
-    if let Err(error) = app.store().physical_blobs().remove_owners(&removals) {
-        tracing::debug!(?error, "covers: a replaced Space image was not released");
+    if !removals.is_empty()
+        && let Err(error) = app.store().physical_blobs().remove_owners(&removals)
+    {
+        tracing::debug!(
+            ?error,
+            "covers: a replaced Space image upload was not released"
+        );
+        retry.extend(released);
+    }
+    if !retry.is_empty() {
+        app.scoped_room_runtime
+            .pending_upload_releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(retry);
     }
 }

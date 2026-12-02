@@ -62,6 +62,9 @@ pub(super) async fn run_page(
         tracing::warn!(?error, "deleted attachment release deferred");
         page.report.unrepaired += 1;
     }
+    // 2026-11-30 review: own uploads of replaced Space images whose
+    // replacement has settled since leave this device's custody.
+    crate::run_store_work(|| crate::scoped_room::release_settled_image_uploads(app, now));
     let (pins, next) = blobs.dirty_content_pin_page(state.dirty_pin).await?;
     state.dirty_pin = next;
     for pin in pins {
