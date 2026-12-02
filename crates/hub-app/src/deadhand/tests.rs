@@ -845,6 +845,8 @@ fn a_pending_wipe_is_read_without_arming_it() {
         counted_ms: 3 * DAY_MS,
         wall_only_ms: 3 * DAY_MS,
         seen_ms: due,
+        // The read at `due` above opened the elapsed counter there.
+        counter_ms: Some(0),
         grace_ms: Some(0),
     };
     progress.store(directory.path()).unwrap();
@@ -1223,7 +1225,7 @@ fn armed(directory: &Path) -> bool {
         .is_some_and(|progress| progress.grace_ms.is_some())
 }
 
-/// Runs the rest of a test on a monotonic clock at `monotonic_ms` ([`monotonic_ms`]).
+/// Runs the rest of a test on a monotonic clock at `monotonic_ms` ([`monotonic_now`]).
 fn at_monotonic(monotonic_ms: u64) {
     TEST_MONOTONIC_MS.with(|cell| cell.set(Some(monotonic_ms)));
 }

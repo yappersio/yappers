@@ -30,16 +30,18 @@
 //!   any unlock disarms.
 //!
 //!   CLK-A7: the period is the inactive time this device counted, not the
-//!   distance between two wall readings ([`Progress`]). While the app runs,
-//!   each check counts the monotonic time since the last one; where the wall
+//!   distance between two wall readings ([`Progress`]), measured with the
+//!   shared elapsed counter ([`ElapsedCounter`]). While the app runs, each
+//!   check counts the monotonic time since the last one; where the wall
 //!   clock ran further (a suspend, where the monotonic clock stops, or a
 //!   jump), and between runs (the device off, the app closed), the wall
 //!   clock's lead counts too, kept apart as counted by the wall alone. A wall
 //!   clock seen moving back takes back at most that wall-only part, never
-//!   time the monotonic clock counted: a jump corrected before the grace
-//!   ends never wipes, a clock set back again and again never postpones the
-//!   wipe, and an activity signed on a clock since set back postpones it by
-//!   one period at most.
+//!   time the monotonic clock counted, and the counter starts anew at its
+//!   reading, so the wall clock counts on from there: a jump corrected
+//!   before the grace ends never wipes, a clock set back again and again
+//!   never postpones the wipe, and an activity signed on a clock since set
+//!   back postpones it by one period at most.
 //!
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
@@ -76,14 +78,16 @@
 //! self-revocation a device key can sign (only a root key revokes).
 
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::PoisonError,
-    time::Duration,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
+use hub_core::time::elapsed::{ElapsedCounter, Sample};
 use hub_crypto::{
     MAX_PASSWORD_VERIFIER_BYTES, OsEntropy, PasswordVerifier, UnlockThrottle, VaultError,
     VaultPassword, VaultRecordKind,
@@ -129,8 +133,11 @@ pub const WEBVIEW_PROFILE_PENDING_FILE: &str = "webview-profile.pending";
 /// The inactivity timer's counted progress ([`Progress`]).
 const PROGRESS_FILE: &str = "deadhand.progress";
 const PROGRESS_MAGIC: &[u8; 8] = b"HUBDHP1\0";
-/// How far a wall clock may drift from the monotonic clock between two checks of one run
-/// before the difference counts as the wall clock moving back.
+/// The elapsed time the inactivity timer counts with ([`RunCounter`]).
+const ELAPSED_FILE: &str = "deadhand.elapsed";
+const ELAPSED_CONTEXT: &str = "hub.deadhand-elapsed.v1";
+/// How far a wall clock may read behind the time counted since the last check before the
+/// difference counts as the wall clock moving back.
 const CLOCK_STEP_TOLERANCE_MS: u64 = 60_000;
 /// How long after the inactivity wipe is armed a check may wipe.
 pub const WIPE_GRACE_MS: u64 = DAY_MS;
@@ -652,7 +659,8 @@ impl HubApp {
     }
 }
 
-/// Whether a wipe is pending at `now_ms`, without arming or writing anything: a
+/// Whether a wipe is pending at `now_ms`, without arming or writing anything but the
+/// inactivity timer's elapsed count, which only moves on with the clocks: a
 /// begun wipe, a wipe cut short, or one the inactivity timer armed and whose grace
 /// passed. The desktop stages the WebView profile before its window opens when this
 /// answers true, so the wipe that takes the data directory takes the profile too.
@@ -725,8 +733,9 @@ pub async fn deadhand_start(
     keep: &[&str],
     webview_profile: Option<&Path>,
 ) -> Result<DeadhandStart, DeadhandError> {
-    // A process start begins a new run: what an earlier run noted no longer counts as one.
-    run_samples().remove(data_dir);
+    // A process start begins a new run: the counter an earlier run kept open no longer counts
+    // as this run's.
+    run_counters().remove(data_dir);
     if wipe_incomplete_present(data_dir)? {
         retry_incomplete_wipe(data_dir, keep, webview_profile).await?;
         return Ok(DeadhandStart::FinishedWipe);
@@ -1041,21 +1050,30 @@ fn inactivity_wipe_due(data_dir: &Path, stored: &StoredDeadhand, now_ms: u64) ->
     let Some(days) = stored.inactivity_days else {
         return false;
     };
-    let monotonic_ms = monotonic_ms();
-    let (progress, wipe) = Progress::load(data_dir, stored.last_unlocked_ms).advance(
-        days,
-        now_ms,
-        run_sample(data_dir, monotonic_ms),
-    );
+    let now = clock_sample(now_ms);
+    let mut counters = run_counters();
+    let run = counters
+        .entry(data_dir.to_path_buf())
+        .or_insert_with(|| RunCounter::open(data_dir, now));
+    let elapsed = run.advance(now);
+    let checked = Progress::load(data_dir, stored.last_unlocked_ms).advance(days, now_ms, elapsed);
+    let mut progress = checked.progress;
+    if checked.rebase {
+        *run = RunCounter::restart(data_dir, now);
+        progress.counter_ms = Some(run.counter.total_ms());
+    } else {
+        run.claim();
+    }
+    drop(counters);
     if let Err(error) = progress.store(data_dir) {
         tracing::warn!(%error, "the deadhand's inactivity progress could not be saved");
     }
-    note_run_sample(data_dir, now_ms, monotonic_ms);
-    wipe
+    checked.wipe
 }
 
 /// [`inactivity_wipe_due`] without counting: true exactly when a later check at the
-/// same `now_ms` would wipe. Read errors count as no pending wipe, as startup does.
+/// same `now_ms` would wipe. It moves the elapsed counter on, which every later check counts
+/// from, and keeps nothing else. Read errors count as no pending wipe, as startup does.
 fn inactivity_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
     let Ok(stored) = load_settings(data_dir) else {
         return false;
@@ -1063,17 +1081,23 @@ fn inactivity_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
     let Some(days) = stored.inactivity_days else {
         return false;
     };
+    let now = clock_sample(now_ms);
+    let elapsed = run_counters()
+        .entry(data_dir.to_path_buf())
+        .or_insert_with(|| RunCounter::open(data_dir, now))
+        .advance(now);
     Progress::load(data_dir, stored.last_unlocked_ms)
-        .advance(days, now_ms, run_sample(data_dir, monotonic_ms()))
-        .1
+        .advance(days, now_ms, elapsed)
+        .wipe
 }
 
 /// CLK-A7: how much inactive time the timer counted since the unlock at `anchor_ms`, and the
-/// wall time it last counted to. Between two checks of one run the monotonic clock counts, so
-/// a wall clock that jumps while the app runs counts nothing; across runs the wall clock is all
-/// there is. A wall clock seen moving back takes back what it counted forward, at most all of
-/// it. The wipe arms when the count first reaches the period, and wipes a grace of counted time
-/// later.
+/// wall time and elapsed count ([`RunCounter`]) it last counted to. The first check of an unlock
+/// counts the wall clock since it; every later one counts what the elapsed counter credited
+/// since: the monotonic clock within a run, and as wall-only time the wall clock's lead above it
+/// (a suspend, a jump) and the time between runs. A wall clock seen moving back takes back what
+/// it counted wall-only, at most all of it. The wipe arms when the count first reaches the
+/// period, and wipes a grace of counted time later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Progress {
     anchor_ms: u64,
@@ -1082,16 +1106,30 @@ struct Progress {
     /// ahead of the monotonic clock within one. A wall clock moving back takes back this alone.
     wall_only_ms: u64,
     seen_ms: u64,
+    /// The elapsed counter's total at the last check; `None` before the unlock's first check.
+    counter_ms: Option<u64>,
     /// While armed, how much grace has passed since: on the monotonic clock within a run, on the
     /// wall clock between runs, never by a wall clock's lead within one (CLK-A7 re-review).
     grace_ms: Option<u64>,
 }
 
-/// One earlier check of this run: its wall time and the monotonic time then.
+/// What a run's elapsed counter credited ([`RunCounter::advance`]): its total now, and the
+/// monotonic time and the wall clock's lead within this run it credited since the last kept
+/// check. The rest of what it credited since then fell between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RunSample {
-    wall_ms: u64,
+struct Elapsed {
+    total_ms: u64,
     monotonic_ms: u64,
+    lead_ms: u64,
+}
+
+/// One check of a [`Progress`]: the progress after it, whether it wipes, and whether the elapsed
+/// counter starts anew at the check's wall time (the unlock's first check, or a wall clock seen
+/// moving back), so a highest wall time it saw never withholds what the wall clock counts on.
+struct Checked {
+    progress: Progress,
+    wipe: bool,
+    rebase: bool,
 }
 
 impl Progress {
@@ -1102,6 +1140,7 @@ impl Progress {
             counted_ms: 0,
             wall_only_ms: 0,
             seen_ms: anchor_ms,
+            counter_ms: None,
             grace_ms: None,
         }
     }
@@ -1120,19 +1159,20 @@ impl Progress {
         write_synced(&data_dir.join(PROGRESS_FILE), &self.encode())
     }
 
-    fn encode(&self) -> [u8; 48] {
-        let mut bytes = [0; 48];
+    fn encode(&self) -> [u8; 56] {
+        let mut bytes = [0; 56];
         bytes[..8].copy_from_slice(PROGRESS_MAGIC);
         bytes[8..16].copy_from_slice(&self.anchor_ms.to_be_bytes());
         bytes[16..24].copy_from_slice(&self.counted_ms.to_be_bytes());
         bytes[24..32].copy_from_slice(&self.wall_only_ms.to_be_bytes());
         bytes[32..40].copy_from_slice(&self.seen_ms.to_be_bytes());
-        bytes[40..].copy_from_slice(&self.grace_ms.unwrap_or(u64::MAX).to_be_bytes());
+        bytes[40..48].copy_from_slice(&self.counter_ms.unwrap_or(u64::MAX).to_be_bytes());
+        bytes[48..].copy_from_slice(&self.grace_ms.unwrap_or(u64::MAX).to_be_bytes());
         bytes
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; 48] = bytes.try_into().ok()?;
+        let bytes: &[u8; 56] = bytes.try_into().ok()?;
         if &bytes[..8] != PROGRESS_MAGIC {
             return None;
         }
@@ -1142,7 +1182,8 @@ impl Progress {
             counted_ms: read(16),
             wall_only_ms: read(24),
             seen_ms: read(32),
-            grace_ms: Some(read(40)).filter(|grace| *grace != u64::MAX),
+            counter_ms: Some(read(40)).filter(|total| *total != u64::MAX),
+            grace_ms: Some(read(48)).filter(|grace| *grace != u64::MAX),
         };
         (progress.wall_only_ms <= progress.counted_ms).then_some(progress)
     }
@@ -1160,109 +1201,156 @@ impl Progress {
         self.wall_only_ms -= taken;
     }
 
-    /// The progress after a check at `now_ms` of a timer of `days`, and whether it wipes.
-    /// `run` is this run's previous check, when there was one and it counted to `seen_ms`.
-    fn advance(mut self, days: u16, now_ms: u64, run: Option<(RunSample, u64)>) -> (Self, bool) {
+    /// The check at `now_ms` of a timer of `days`, given what the elapsed counter credited.
+    fn advance(mut self, days: u16, now_ms: u64, elapsed: Elapsed) -> Checked {
         // The time a grace may count: the monotonic clock within a run, the wall clock between
         // runs; a wall clock's lead within a run (a jump, a suspend) counts toward the period
         // but never toward the grace, so jumps alone never wipe.
-        let mut graced = 0;
-        match run.filter(|(sample, _)| sample.wall_ms == self.seen_ms) {
-            Some((sample, monotonic_ms)) => {
-                // One run: the monotonic clock counts. Where the wall clock ran further (a
-                // suspend stops the monotonic clock), its lead counts as wall-only; where it
-                // fell behind, it moved back, and takes back as much of the wall-only count.
-                let elapsed = monotonic_ms.saturating_sub(sample.monotonic_ms);
-                graced = elapsed;
-                self.counted_ms = self.counted_ms.saturating_add(elapsed);
-                let expected = self.seen_ms.saturating_add(elapsed);
-                if now_ms > expected.saturating_add(CLOCK_STEP_TOLERANCE_MS) {
-                    self.count_wall_only(now_ms - expected);
-                } else if expected > now_ms.saturating_add(CLOCK_STEP_TOLERANCE_MS) {
+        let (graced, rebase) = match self.counter_ms {
+            None => {
+                // The unlock's first check: the wall clock since it, as between runs.
+                let since = now_ms.saturating_sub(self.seen_ms);
+                self.count_wall_only(since);
+                (since, true)
+            }
+            Some(counter_ms) => {
+                // A counter that lost its file counts on from zero: what it lost is not counted.
+                let credited = elapsed.total_ms.saturating_sub(counter_ms);
+                let monotonic = elapsed.monotonic_ms.min(credited);
+                let lead = elapsed.lead_ms.min(credited - monotonic);
+                self.counted_ms = self.counted_ms.saturating_add(monotonic);
+                self.count_wall_only(credited - monotonic);
+                // The counter credits a wall clock moving back no more than the monotonic time:
+                // a wall clock reading behind what was counted moved back, and takes back as
+                // much of the wall-only count.
+                let expected = self.seen_ms.saturating_add(credited);
+                let moved_back = expected > now_ms.saturating_add(CLOCK_STEP_TOLERANCE_MS);
+                if moved_back {
                     self.take_back(expected - now_ms);
                 }
+                (credited - lead, moved_back)
             }
-            None if now_ms >= self.seen_ms => {
-                graced = now_ms - self.seen_ms;
-                self.count_wall_only(graced);
-            }
-            None => self.take_back(self.seen_ms - now_ms),
-        }
+        };
         self.seen_ms = now_ms;
+        self.counter_ms = Some(elapsed.total_ms);
         let period = u64::from(days).saturating_mul(DAY_MS);
-        if self.counted_ms < period {
+        let wipe = if self.counted_ms < period {
             self.grace_ms = None;
-            return (self, false);
-        }
-        match self.grace_ms {
-            Some(grace) => {
-                let grace = grace.saturating_add(graced);
-                self.grace_ms = Some(grace);
-                (self, grace >= WIPE_GRACE_MS)
-            }
-            None => {
-                self.grace_ms = Some(0);
-                (self, false)
-            }
+            false
+        } else if let Some(grace) = self.grace_ms {
+            let grace = grace.saturating_add(graced);
+            self.grace_ms = Some(grace);
+            grace >= WIPE_GRACE_MS
+        } else {
+            self.grace_ms = Some(0);
+            false
+        };
+        Checked {
+            progress: self,
+            wipe,
+            rebase,
         }
     }
 }
 
-/// The monotonic time of this process, in ms; `None` in a unit test that did not set one, which
-/// then reads every check as a run of its own, as the wall-clock tests expect.
-fn monotonic_ms() -> Option<u64> {
+/// CLK-A7: the elapsed counter ([`ElapsedCounter`]) a data directory's inactivity timer counts
+/// with, open for this run, and what its advances credited since the last kept check on the
+/// monotonic clock and by the wall clock's lead within this run.
+struct RunCounter {
+    counter: ElapsedCounter,
+    monotonic_ms: u64,
+    lead_ms: u64,
+}
+
+impl RunCounter {
+    /// `data_dir`'s counter as kept, opened at `now`. It has no step bound: a device off for the
+    /// whole period counts all of it, and a jump ahead counts too; the grace and the take-back
+    /// keep a jump alone from wiping.
+    fn open(data_dir: &Path, now: Sample) -> Self {
+        Self {
+            counter: ElapsedCounter::open(
+                data_dir.join(ELAPSED_FILE),
+                ELAPSED_CONTEXT,
+                u64::MAX,
+                now,
+                None,
+            ),
+            monotonic_ms: 0,
+            lead_ms: 0,
+        }
+    }
+
+    /// A counter started anew at `now`: the kept one goes first.
+    fn restart(data_dir: &Path, now: Sample) -> Self {
+        let path = data_dir.join(ELAPSED_FILE);
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "the deadhand's elapsed counter could not be started anew");
+        }
+        Self::open(data_dir, now)
+    }
+
+    /// Credits the time up to `now` ([`Elapsed`]).
+    fn advance(&mut self, now: Sample) -> Elapsed {
+        let advance = self.counter.advance(now);
+        if let Some(kind) = advance.kept {
+            tracing::warn!(?kind, "the deadhand's elapsed count could not be saved");
+        }
+        self.monotonic_ms = self.monotonic_ms.saturating_add(advance.monotonic_ms);
+        // A sample with no monotonic instant (a unit test's wall-clock check) is a run of its
+        // own: what the wall clock credits then fell between runs.
+        if now.monotonic.is_some() {
+            self.lead_ms = self.lead_ms.saturating_add(advance.wall_only_ms);
+        }
+        Elapsed {
+            total_ms: advance.total_ms,
+            monotonic_ms: self.monotonic_ms,
+            lead_ms: self.lead_ms,
+        }
+    }
+
+    /// A check kept what this run credited so far.
+    const fn claim(&mut self) {
+        self.monotonic_ms = 0;
+        self.lead_ms = 0;
+    }
+}
+
+/// The clocks at `now_ms`: the caller's wall reading and this process's monotonic instant.
+fn clock_sample(now_ms: u64) -> Sample {
+    Sample {
+        wall_ms: now_ms,
+        monotonic: monotonic_now(),
+    }
+}
+
+/// This process's monotonic instant; in a unit test, the one it set (`TEST_MONOTONIC_MS`) or
+/// `None`, which reads every check as a run of its own, as the wall-clock tests expect.
+fn monotonic_now() -> Option<Instant> {
     #[cfg(test)]
     {
-        TEST_MONOTONIC_MS.with(std::cell::Cell::get)
+        TEST_MONOTONIC_MS
+            .with(std::cell::Cell::get)
+            .map(|ms| TEST_MONOTONIC_START.with(|start| *start) + Duration::from_millis(ms))
     }
     #[cfg(not(test))]
     {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        Some(
-            u64::try_from(
-                START
-                    .get_or_init(std::time::Instant::now)
-                    .elapsed()
-                    .as_millis(),
-            )
-            .unwrap_or(u64::MAX),
-        )
+        Some(Instant::now())
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The monotonic time a test runs at ([`monotonic_ms`]).
+    /// The monotonic time a test runs at, in ms after `TEST_MONOTONIC_START`.
     static TEST_MONOTONIC_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static TEST_MONOTONIC_START: Instant = Instant::now();
 }
 
-/// This run's checks and activity writes, per data directory.
-fn run_samples() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, RunSample>> {
-    static SAMPLES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, RunSample>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
-    SAMPLES.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// This run's previous sample of `data_dir`, with the monotonic time now.
-fn run_sample(data_dir: &Path, monotonic_ms: Option<u64>) -> Option<(RunSample, u64)> {
-    let monotonic_ms = monotonic_ms?;
-    run_samples()
-        .get(data_dir)
-        .copied()
-        .map(|sample| (sample, monotonic_ms))
-}
-
-/// Notes that this run counted `data_dir`'s progress to `wall_ms` at `monotonic_ms`.
-fn note_run_sample(data_dir: &Path, wall_ms: u64, monotonic_ms: Option<u64>) {
-    if let Some(monotonic_ms) = monotonic_ms {
-        run_samples().insert(
-            data_dir.to_path_buf(),
-            RunSample {
-                wall_ms,
-                monotonic_ms,
-            },
-        );
-    }
+/// This run's elapsed counters, per data directory.
+fn run_counters() -> MutexGuard<'static, BTreeMap<PathBuf, RunCounter>> {
+    static COUNTERS: Mutex<BTreeMap<PathBuf, RunCounter>> = Mutex::new(BTreeMap::new());
+    COUNTERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Disarms the inactivity wipe: the app was known unlocked, or the triggers changed.
@@ -1356,10 +1444,7 @@ fn load_activity(data_dir: &Path) -> Result<Option<u64>, DeadhandError> {
 }
 
 fn store_activity(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
-    retry_activity_write(|| store_activity_once(data_dir, activity))?;
-    // CLK-A7: the count of this unlock starts here; this run counts on from it monotonically.
-    note_run_sample(data_dir, activity, monotonic_ms());
-    Ok(())
+    retry_activity_write(|| store_activity_once(data_dir, activity))
 }
 
 fn store_activity_once(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
@@ -1487,9 +1572,13 @@ fn persist_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), Dead
 
 fn remove_settings_file(data_dir: &Path) -> std::io::Result<()> {
     disarm(data_dir)?;
-    match fs::remove_file(data_dir.join(SETTINGS_FILE)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
+    // With every trigger off no timer counts: its elapsed counter goes too.
+    run_counters().remove(data_dir);
+    for name in [ELAPSED_FILE, SETTINGS_FILE] {
+        match fs::remove_file(data_dir.join(name)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
     sync_directory(data_dir)?;
     remove_activity(data_dir)
