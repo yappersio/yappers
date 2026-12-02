@@ -558,6 +558,7 @@ export function CommandSurface() {
                     className="hub-has-scope hub-scope-command hub-has-part hub-part-item"
                   >
                     <span data-scope="command" data-part="item-icon" aria-hidden="true"
+                      data-space={result.intent.kind === "open-space" ? "" : undefined}
                       className="hub-has-scope hub-scope-command hub-has-part hub-part-item-icon"
                     >
                       {result.intent.kind === "open-space" ? (
