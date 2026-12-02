@@ -204,6 +204,18 @@ impl LoadedDocuments {
     }
 }
 
+/// Drops every loaded relationship document, so nothing of an account that left stays in this
+/// process (an account swap).
+pub fn forget_loaded_relationship_documents() {
+    *LOADED_DOCUMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = LoadedDocuments {
+        used: 0,
+        held: 0,
+        entries: BTreeMap::new(),
+    };
+}
+
 /// Test-only: drops `descriptor`'s loaded document, so its next load validates every change.
 #[cfg(test)]
 fn forget_loaded(descriptor: &RelationshipDocumentIdBody) {

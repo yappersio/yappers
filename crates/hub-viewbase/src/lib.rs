@@ -86,7 +86,8 @@ pub use relationship_document::{
     MAX_RELATIONSHIP_FREEZE_BYTES, RelationshipDocument, RelationshipDocumentBaseline,
     RelationshipDocumentError, RelationshipDocumentMetrics, RelationshipDocumentSnapshot,
     RelationshipRecordApply, RelationshipRecordChange, ValidatedRelationshipDocumentPublication,
-    prepare_relationship_document_publication, relationship_records_validated,
+    forget_loaded_relationship_documents, prepare_relationship_document_publication,
+    relationship_records_validated,
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,

@@ -3697,6 +3697,22 @@ async fn an_action_on_one_friend_reduces_only_that_pair() {
         authority,
         card,
     };
+    // M19 3.5: the reopened store keeps no pair view; the first fold reduces each pair once
+    // from its evidence, and the next reduces none.
+    let reopened_pairs = |reduced: Vec<(AccountId, AccountId)>| {
+        reduced
+            .into_iter()
+            .filter(|(local, _)| *local == alice.account_id)
+            .count()
+    };
+    let _ = take_pair_views_reduced_for_test();
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert!(
+        reopened_pairs(take_pair_views_reduced_for_test()) <= 2,
+        "each pair is reduced at most once after a restart"
+    );
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert_eq!(reopened_pairs(take_pair_views_reduced_for_test()), 0);
     equals_full_fold(&alice);
     assert_eq!(
         contact_state(&alice, carol.account_id),

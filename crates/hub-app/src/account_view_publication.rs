@@ -1621,6 +1621,15 @@ static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
     Mutex::new((0, BTreeMap::new()));
 const DECODED_DOCUMENTS_HELD: usize = 1_024;
 
+/// Drops every pair's decoded records, so nothing of an account that left stays in this
+/// process (an account swap).
+pub(crate) fn forget_decoded_relationship_records() {
+    let mut held = DECODED_DOCUMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    held.1.clear();
+}
+
 fn decoded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
     let mut key = [0_u8; 68];
     key[..32].copy_from_slice(descriptor.owner_account.as_bytes());
