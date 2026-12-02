@@ -134,6 +134,20 @@ fn deletion_grace_ms() -> u64 {
     DELETION_GRACE_LIMIT.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the job cursor rows this thread's deletion passes read.
+    pub(super) static JOB_CURSOR_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The cursor row of one deletion job, `None` before its first page.
+fn job_cursor(store: &Store, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+    #[cfg(test)]
+    JOB_CURSOR_READS.with(|reads| reads.set(reads.get() + 1));
+    Ok(store.room_scoped_index_get(RoomScopedIndexTable::IndexMeta, key)?)
+}
+
 fn deletion_grace_key(
     room_id: RoomId,
     record: RoomOperationId,
@@ -312,8 +326,15 @@ impl ScopedRoomUseCases {
         };
         let mut preview = ScopedPurgePreview::default();
         for channel_id in readable_message_channels(&state, account_id) {
-            let count =
-                index::count_covered(&self.app, room_id, channel_id, rows, &[], PREVIEW_SCAN)?;
+            let count = index::count_covered(
+                &self.app,
+                room_id,
+                channel_id,
+                rows,
+                &[],
+                &|_| false,
+                PREVIEW_SCAN,
+            )?;
             preview.messages += count.messages;
             preview.capped |= count.capped;
         }
@@ -448,6 +469,14 @@ impl ScopedRoomUseCases {
                 .collect(),
             None => readable_message_channels(&state, account_id),
         };
+        // Hostile audit GV-1: a prune by anyone but the owner leaves the owner's and the
+        // Admins' content, its author's own excepted (`hub_room::ModerationPrune::spared`).
+        let owner = state.owner_account_id();
+        let spared = |author: AccountId| {
+            owner != Some(account_id)
+                && author != account_id
+                && (owner == Some(author) || state.is_admin(author))
+        };
         let mut preview = ScopedPrunePreview::default();
         for channel_id in targets {
             let kept = if keep_pinned {
@@ -461,6 +490,7 @@ impl ScopedRoomUseCases {
                 channel_id,
                 index::CoveredRows::Before { before_ms },
                 &kept,
+                &spared,
                 PREVIEW_SCAN,
             )?;
             preview.messages += count.messages;
@@ -644,7 +674,8 @@ fn clear_moderation_deletion_if_open(
 /// of those covered, and moves each job's cursor on. Once every job is done
 /// a fingerprint of them is kept, so a Space whose deletions are complete,
 /// or that has no purge or prune, costs one read of its governance and at
-/// most one row.
+/// most one row: the grace rows are kept up only while a job is open, and
+/// all go when the last one finishes or is voided.
 fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
     let state = governance::state(app, room_id)?;
     let store = app.store();
@@ -684,24 +715,17 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             }
         }
     }
-    // Hostile audit GV-1: the grace rows of open jobs stay; a voided or finished job's go.
-    let mut live_graces = std::collections::BTreeSet::new();
-    for (record, channel_id, _) in &jobs {
-        let cursor = store.room_scoped_index_get(
-            RoomScopedIndexTable::IndexMeta,
-            &deletion_cursor_key(room_id, Some((*record, *channel_id))),
-        )?;
-        if !cursor.as_ref().is_some_and(Vec::is_empty) {
-            live_graces.insert(deletion_grace_key(room_id, *record, *channel_id));
-        }
-    }
-    let mut graces = RoomScopedIndexDelta::for_room(room_id);
-    forget_stale_graces(store, &mut graces, room_id, &live_graces)?;
-    if !graces.is_empty() {
-        store.commit_room_scoped_index(&graces)?;
-    }
     if jobs.is_empty() {
-        clear_moderation_deletion_if_open(store, room_id)?;
+        // Hostile audit GV-1: every job was voided, and with them their grace rows go. The
+        // room is in the deletion set while a job it learned of is open.
+        if store.room_scoped_deletion_open(room_id)? {
+            let mut graces = RoomScopedIndexDelta::for_room(room_id);
+            forget_stale_graces(store, &mut graces, room_id, &Default::default())?;
+            if !graces.is_empty() {
+                store.commit_room_scoped_index(&graces)?;
+            }
+            store.clear_room_scoped_deletion_open(room_id)?;
+        }
         return Ok(());
     }
     let mut fingerprint = blake3::Hasher::new();
@@ -719,6 +743,19 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         clear_moderation_deletion_if_open(store, room_id)?;
         return Ok(());
     }
+    // Hostile audit GV-1: the grace rows of open jobs stay; a voided or finished job's go.
+    let mut live_graces = std::collections::BTreeSet::new();
+    for (record, channel_id, _) in &jobs {
+        let key = deletion_cursor_key(room_id, Some((*record, *channel_id)));
+        if !job_cursor(store, &key)?.as_ref().is_some_and(Vec::is_empty) {
+            live_graces.insert(deletion_grace_key(room_id, *record, *channel_id));
+        }
+    }
+    let mut graces = RoomScopedIndexDelta::for_room(room_id);
+    forget_stale_graces(store, &mut graces, room_id, &live_graces)?;
+    if !graces.is_empty() {
+        store.commit_room_scoped_index(&graces)?;
+    }
     let mut budget = deletion_page();
     let now_ms = super::session_runtime::current_time_ms();
     let mut open = false;
@@ -728,7 +765,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     let mut reactions = index::IndexBatch::new(app, room_id);
     for (record, channel_id, rows) in jobs {
         let key = deletion_cursor_key(room_id, Some((record, channel_id)));
-        let cursor = store.room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &key)?;
+        let cursor = job_cursor(store, &key)?;
         if cursor.as_ref().is_some_and(Vec::is_empty) {
             continue;
         }
@@ -786,6 +823,8 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     }
     if !open {
         delta.put(RoomScopedIndexTable::IndexMeta, &done_key, &fingerprint);
+        // Every job is done: no grace row is needed any more.
+        forget_stale_graces(store, &mut delta, room_id, &Default::default())?;
     }
     for digest in objects {
         reactions.rows().put(

@@ -678,13 +678,15 @@ impl CoveredRows {
 }
 
 /// [`CoveredCount`] of `rows` of `channel_id`, leaving out the creates
-/// `kept` names, ascending, and scanning at most `cap` rows.
+/// `kept` names, ascending, and those whose author `spared` names (a prune's
+/// role order, hostile audit GV-1), scanning at most `cap` rows.
 pub(in crate::scoped_room) fn count_covered(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
     rows: CoveredRows,
     kept: &[RoomOperationId],
+    spared: &dyn Fn(AccountId) -> bool,
     cap: usize,
 ) -> Result<CoveredCount, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
@@ -705,6 +707,12 @@ pub(in crate::scoped_room) fn count_covered(
     for (key, _) in listed.iter().take(cap) {
         let (created_at_ms, operation_id) = timeline_position(key)?;
         if kept.binary_search(&operation_id).is_ok() || !batch.shows_undeleted(operation_id)? {
+            continue;
+        }
+        if batch
+            .content(operation_id)?
+            .is_some_and(|row| spared(row.chain.lane.account_id))
+        {
             continue;
         }
         count.messages += 1;
