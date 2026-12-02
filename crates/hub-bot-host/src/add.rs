@@ -308,11 +308,21 @@ impl AddService {
         if let Some(task) = lock(&self.task).take() {
             task.abort();
         }
+        self.bot.host().end_all_cut_off_watches();
+    }
+
+    /// Watches again every room a cut-off join left unresolved (kept across
+    /// restarts): each stays pending, and is left once the bot is a member.
+    pub fn resume_cut_offs(&self) {
+        for room in self.bot.host().cut_offs().rooms() {
+            self.watch_cut_off(room);
+        }
     }
 
     /// Answers every call on its own task, so one slow join never holds a
     /// preview or another room's add; the tasks end with this loop.
     async fn run(self: Arc<Self>) {
+        self.resume_cut_offs();
         let mut calls = self.account.subscribe_bot_add_calls();
         let mut tasks = tokio::task::JoinSet::new();
         loop {
@@ -428,6 +438,14 @@ impl AddService {
             outcome = outcome.as_str(),
             "bot add request"
         );
+        // The operator's log keeps every answer (the app only ever sees the
+        // closed outcome); a precheck refusal also says why.
+        self.bot.host().logs().append(&format!(
+            "[add] request from {} for room {}: {}",
+            hex(request.unsigned.requester.as_bytes()),
+            hex(request.unsigned.room_id.as_bytes()),
+            outcome.as_str()
+        ));
         response(request_id, outcome)
     }
 
@@ -443,7 +461,13 @@ impl AddService {
         if unsigned.issued_at_ms.abs_diff(now_ms()) > hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
             return Err(BotAddOutcome::Expired);
         }
-        hub_app::precheck_bot_add_request(request)?;
+        hub_app::precheck_bot_add_request_explained(request).map_err(|(outcome, why)| {
+            self.bot
+                .host()
+                .logs()
+                .append(&format!("[add] refused before any join: {why}"));
+            outcome
+        })?;
         if !lock(&self.replay).take(unsigned.request_id, Instant::now()) {
             return Err(BotAddOutcome::Expired);
         }
@@ -502,6 +526,15 @@ impl AddService {
             }
         };
         let room = hex(unsigned.room_id.as_bytes());
+        // A cut-off join of this room may still be landing: this add takes its
+        // room over, so the old watch can never leave a room this add verified,
+        // and a membership it finds counts as the cut-off join's, not its own.
+        let inherited = {
+            let _scope = self.bot.host().cut_offs().scope(&room);
+            let room_lock = self.bot.host().cut_offs().room_lock(&room);
+            let _guard = room_lock.lock().await;
+            self.bot.host().cut_offs().claim(&room).0
+        };
         let was_member = self
             .ask(
                 AccountCall::IsMember {
@@ -510,10 +543,10 @@ impl AddService {
                 "member",
             )
             .await;
-        // A room this call joins stays pending until the requester is verified:
-        // the script sees none of it and sends nothing into it, and a mirror
-        // starts only after.
-        let mut pending = (!was_member).then(|| {
+        // A room this call joins, or inherits from a cut-off join, stays
+        // pending until the requester is verified: the script sees none of it
+        // and sends nothing into it, and a mirror starts only after.
+        let mut pending = (!was_member || inherited).then(|| {
             self.bot.host().hold_room(&room);
             PendingRoom {
                 bot: &self.bot,
@@ -521,6 +554,38 @@ impl AddService {
                 handed_over: false,
             }
         });
+        let decided = self
+            .join_and_verify(request, &room, owner, was_member, inherited, requester)
+            .await;
+        match decided {
+            Ok(outcome) => Ok(outcome),
+            Err((outcome, watch)) => {
+                if watch {
+                    // The cut-off join (this one, or the one inherited) may
+                    // still land: the room stays pending under a new watch.
+                    if let Some(pending) = pending.as_mut() {
+                        pending.handed_over = true;
+                    }
+                    self.watch_cut_off(room);
+                }
+                Err(outcome)
+            }
+        }
+    }
+
+    /// Joins `room` unless the bot is in it, verifies the requester on its own
+    /// copy and starts a proven owner's mirror. A refusal says whether a
+    /// cut-off join may still land (`true`): the caller then watches the room.
+    async fn join_and_verify(
+        &self,
+        request: &BotAddRequest,
+        room: &str,
+        owner: bool,
+        was_member: bool,
+        inherited: bool,
+        requester: String,
+    ) -> Result<BotAddOutcome, (BotAddOutcome, bool)> {
+        let unsigned = &request.unsigned;
         if !was_member {
             let within = if owner {
                 self.owner_join_within
@@ -539,34 +604,31 @@ impl AddService {
             )
             .await;
             match joined {
-                Ok(Ok(value)) if value["space"].as_str() == Some(room.as_str()) => {}
+                Ok(Ok(value)) if value["space"].as_str() == Some(room) => {}
                 Ok(Ok(_)) => {
-                    self.leave(&room).await;
-                    return Err(BotAddOutcome::JoinFailed);
+                    self.leave(room).await;
+                    return Err((BotAddOutcome::JoinFailed, inherited));
                 }
                 Ok(Err(ControlError { code, .. })) => {
                     tracing::info!(bot = %self.bot.name(), %code, "bot add: the join failed");
-                    return Err(BotAddOutcome::JoinFailed);
+                    return Err((BotAddOutcome::JoinFailed, inherited));
                 }
                 Err(_) => {
                     // A join cut off half way may have landed, or may land later
-                    // (its acceptance is out): leave now, and keep the room
-                    // pending under a watch that leaves it when it shows up.
+                    // (its acceptance is out): leave now, and watch the room.
                     tracing::info!(bot = %self.bot.name(), "bot add: the join timed out");
-                    self.leave(&room).await;
-                    if let Some(pending) = pending.as_mut() {
-                        pending.handed_over = true;
-                    }
-                    self.watch_cut_off(room.clone());
-                    return Err(BotAddOutcome::JoinFailed);
+                    self.leave(room).await;
+                    return Err((BotAddOutcome::JoinFailed, true));
                 }
             }
         }
-        if let Err(refusal) = self.verify(&room, request).await {
-            if !was_member {
-                self.leave(&room).await;
+        if let Err(refusal) = self.verify(room, request).await {
+            // A membership this add made, or one inherited from a cut-off
+            // join, is never kept for a requester the room refused.
+            if !was_member || inherited {
+                self.leave(room).await;
             }
-            return Err(refusal);
+            return Err((refusal, inherited));
         }
         if unsigned.mode == BotAddMode::Mirror {
             // Only a proven owner reaches here asking for mirror.
@@ -574,7 +636,7 @@ impl AddService {
                 .bot
                 .execute(
                     ControlCommand::MirrorSet {
-                        space: room.clone(),
+                        space: room.to_owned(),
                         on: true,
                         files: None,
                         limit: None,
@@ -586,7 +648,7 @@ impl AddService {
                 tracing::info!(bot = %self.bot.name(), %code, "bot add: mirror did not start");
             }
         }
-        Ok(if was_member {
+        Ok(if was_member && !inherited {
             BotAddOutcome::AlreadyMember
         } else {
             BotAddOutcome::Joined
@@ -594,16 +656,23 @@ impl AddService {
     }
 
     /// Keeps a cut-off join's room pending (no script events, no messages,
-    /// no mirror) and leaves it as soon as this account's copy shows it a
-    /// member, for [`CUT_OFF_WATCH`]; then releases it.
+    /// no mirror), noted on disk, and leaves it as soon as this account's copy
+    /// shows it a member, or at [`CUT_OFF_WATCH`]'s end if it is one then;
+    /// then releases it. A claim of the room (`crate::cut_off`) ends the
+    /// watch; the room's lock keeps a leave from landing after one.
     fn watch_cut_off(&self, room: String) {
         let account = Arc::clone(&self.account);
         let bot = Arc::clone(&self.bot);
         let (watch, poll) = (self.cut_off_watch, self.cut_off_poll);
-        tokio::spawn(async move {
+        bot.host().hold_room(&room);
+        let id = bot.host().cut_offs().begin(&room);
+        let key = room.clone();
+        let task = tokio::spawn(async move {
             let deadline = Instant::now() + watch;
-            while Instant::now() < deadline {
-                tokio::time::sleep(poll).await;
+            loop {
+                tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now())))
+                    .await;
+                let at_deadline = Instant::now() >= deadline;
                 let member = account
                     .call(AccountCall::IsMember {
                         space: room.clone(),
@@ -612,6 +681,17 @@ impl AddService {
                     .ok()
                     .and_then(|value| value["member"].as_bool())
                     .unwrap_or(false);
+                if !member && !at_deadline {
+                    continue;
+                }
+                let cut_offs = bot.host().cut_offs();
+                let _scope = cut_offs.scope(&room);
+                let room_lock = cut_offs.room_lock(&room);
+                let _guard = room_lock.lock().await;
+                if !cut_offs.is_current(&room, id) {
+                    // Claimed meanwhile: the room is someone else's now.
+                    return;
+                }
                 if member {
                     tracing::info!(bot = %bot.name(), "bot add: a cut-off join landed; leaving");
                     let _ = bot
@@ -622,11 +702,17 @@ impl AddService {
                             &Origin::Local,
                         )
                         .await;
-                    break;
                 }
+                if cut_offs.resolve(&room, id) {
+                    bot.host().release_room(&room);
+                }
+                return;
             }
-            bot.host().release_room(&room);
         });
+        self.bot
+            .host()
+            .cut_offs()
+            .watching(&key, id, task.abort_handle());
     }
 
     async fn leave(&self, room: &str) {

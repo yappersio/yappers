@@ -26,6 +26,7 @@ import { IOSNotificationSettings } from "../../shared/platform/IOSNotificationSe
 import { MobileHapticSettings } from "../../mobile/MobileHapticSettings";
 import { MobileNotificationSettings } from "../../mobile/MobileNotificationSettings";
 import { SettingsPushGroup } from "./SettingsPushGroup";
+import { SettingsYappNotificationsGroup } from "./SettingsYappNotificationsGroup";
 
 /**
  * The notification settings of this device (plan slice T5): system notifications and whether they
@@ -167,6 +168,8 @@ export function SettingsNotificationsView({
           onCheckedChange={(doNotDisturb) => onUpdate({ doNotDisturb })}
         />
       </SettingsGroup>
+
+      <SettingsYappNotificationsGroup />
 
     </SettingsPage>
   );

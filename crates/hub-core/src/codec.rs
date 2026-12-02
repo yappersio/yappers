@@ -482,6 +482,14 @@ fn serialize_canonical<T: CanonicalBody>(
         });
     }
     // An empty region encodes as its zero length prefix, the body's last byte.
+    // A body whose encoding does not end with that byte declares a region that
+    // is not its tail (a signature or a hash follows it): trimming would cut
+    // that field instead, so it is refused rather than silently corrupted.
+    if region_absent && encoded.last() != Some(&0) {
+        return Err(CanonicalWireError::RegionNotTrailing {
+            body_name: T::BODY_NAME,
+        });
+    }
     encoded.truncate(canonical_len);
     Ok(encoded)
 }
@@ -738,6 +746,10 @@ pub enum CanonicalWireError {
     },
     #[error(transparent)]
     Frame(FrameError),
+    /// The body declares an extension region that does not end its encoding,
+    /// so an empty one cannot be left off: a coding error in the body's type.
+    #[error("{body_name} declares an extension region that does not end its encoding")]
+    RegionNotTrailing { body_name: &'static str },
 }
 
 /// What part of a body this build does not know.
@@ -1073,6 +1085,46 @@ mod tests {
         ext: ExtV1,
     }
     test_body!(TestWide, ExtV1, 128, [7]);
+
+    /// A signed shape gone wrong: it names its signed body's region as its own
+    /// although a signature follows it.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Misdeclared {
+        unsigned: TestV1,
+        signature: [u8; 4],
+    }
+
+    impl private::Sealed for Misdeclared {}
+
+    impl CanonicalBody for Misdeclared {
+        const BODY_NAME: &'static str = "misdeclared";
+        const MAX_BODY_BYTES: usize = 64;
+        const MAX_EXTENSION_BYTES: usize = 32;
+
+        fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+            Some(&self.unsigned.ext)
+        }
+    }
+
+    /// The encoder refuses a body whose declared region does not end it,
+    /// rather than leave off its last byte (the signature's): this class of
+    /// shape can no longer go out corrupted.
+    #[test]
+    fn a_region_that_is_not_the_tail_is_refused() {
+        let body = Misdeclared {
+            unsigned: TestV1 {
+                core: 7,
+                ext: ExtV1::default(),
+            },
+            signature: [1, 2, 3, 4],
+        };
+        assert!(matches!(
+            encode_canonical_body(&body),
+            Err(CanonicalWireError::RegionNotTrailing {
+                body_name: "misdeclared"
+            })
+        ));
+    }
 
     /// Stand-ins for an id and a signature over a body's bytes.
     fn id(bytes: &[u8]) -> [u8; 32] {

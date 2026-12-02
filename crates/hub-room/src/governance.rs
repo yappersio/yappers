@@ -725,6 +725,8 @@ pub(super) fn action_kind(
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
         Action::MemberTimedOut(_) => "MemberTimedOut",
+        Action::OnboardingSet(_) => "OnboardingSet",
+        Action::OnboardingAccepted(_) => "OnboardingAccepted",
         Action::SpaceJoinGuardSet(_) => "SpaceJoinGuardSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",
         Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
@@ -1501,6 +1503,18 @@ impl GovernanceEvaluator {
     #[must_use]
     pub fn has_future_dated(&self) -> bool {
         !self.future_dated.is_empty()
+    }
+
+    /// CLK-1: the newest record of `chain`, present or stubbed, signed at or
+    /// before `at_most_ms`, as `(sequence, id, signed time)`: where an author
+    /// whose own chain holds records dated far ahead goes on from.
+    #[must_use]
+    pub fn chain_newest_within(
+        &self,
+        chain: &hub_core::ids::ChainRef,
+        at_most_ms: u64,
+    ) -> Option<(u64, RoomOperationId, u64)> {
+        self.graph.chain_newest_within(chain, at_most_ms)
     }
 
     /// A stored record's verdict.

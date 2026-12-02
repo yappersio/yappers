@@ -114,6 +114,20 @@ describe("HubComposer trailing controls", () => {
   });
 });
 
+describe("HubComposer text drops", () => {
+  it("marks a writable composer as taking a dropped text, and passes the task to its owner", () => {
+    const html = renderToStaticMarkup(<HubComposer {...props({ onDropText: () => undefined })} />);
+    expect(html).toContain('data-drop-text=""');
+  });
+
+  it("leaves a read-only composer without a drop target", () => {
+    const html = renderToStaticMarkup(
+      <HubComposer {...props({ readOnly: true, onDropText: () => undefined })} />,
+    );
+    expect(html).not.toContain("data-drop-text");
+  });
+});
+
 describe("HubComposer input wiring", () => {
   it("hands the owner's list wiring to the input", () => {
     const html = renderToStaticMarkup(

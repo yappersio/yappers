@@ -4,11 +4,12 @@
 // arrives from outside the page: the text is checked again before it moves the window anywhere.
 // The desktop hears a click where the platform reports one (Windows); elsewhere the target is
 // dropped and a click only does what the system does.
+// A Yapp reminder's target (2026-11-29) also names the Yapp instance (`yapp`) the chat opens.
 
 /** The conversation a notification tells of. */
 export type NoticeTarget =
-  | { kind: "channel"; spaceId: string; channelId: string; thread?: string }
-  | { kind: "direct"; peerAccountId: string }
+  | { kind: "channel"; spaceId: string; channelId: string; thread?: string; yapp?: string }
+  | { kind: "direct"; peerAccountId: string; yapp?: string }
   /** A person who asked to be a friend, or who accepted: the People page shows them. */
   | { kind: "person"; accountId: string };
 
@@ -49,17 +50,24 @@ export function parseNoticeTarget(text: unknown): NoticeTarget | null {
   switch (fields.kind) {
     case "channel":
       if (fields.thread !== undefined && !isId(fields.thread)) return null;
+      if (fields.yapp !== undefined && !isId(fields.yapp)) return null;
       return isId(fields.spaceId) && isId(fields.channelId)
         ? {
             kind: "channel",
             spaceId: fields.spaceId,
             channelId: fields.channelId,
             ...(fields.thread === undefined ? {} : { thread: fields.thread }),
+            ...(fields.yapp === undefined ? {} : { yapp: fields.yapp }),
           }
         : null;
     case "direct":
+      if (fields.yapp !== undefined && !isId(fields.yapp)) return null;
       return isId(fields.peerAccountId)
-        ? { kind: "direct", peerAccountId: fields.peerAccountId }
+        ? {
+            kind: "direct",
+            peerAccountId: fields.peerAccountId,
+            ...(fields.yapp === undefined ? {} : { yapp: fields.yapp }),
+          }
         : null;
     case "person":
       return isId(fields.accountId) ? { kind: "person", accountId: fields.accountId } : null;

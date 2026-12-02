@@ -412,7 +412,10 @@ fn closure_and_encoded_transfer_budgets_are_distinct_and_bounded() {
         AccountGovernanceEvidenceSetBody::MAX_BODY_BYTES,
         MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
     );
-    assert_eq!(MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES, 64 * 1024 * 1024);
+    assert_eq!(
+        MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES,
+        hub_core::limits::GOVERNANCE_BYTES_CEILING
+    );
     let record_dense_pages =
         MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS.div_ceil(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
     let byte_dense_pages = (2 * MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES).div_ceil(

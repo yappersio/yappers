@@ -41,10 +41,13 @@ pub(crate) use persistence::{refresh_exists_in_read, refresh_exists_in_write};
 const REFRESH_KEY_BYTES: usize = 64;
 const STAGING_KEY_BYTES: usize = 128;
 const MAX_REFRESHES_PER_ACCOUNT: u32 = 512;
-const MAX_STAGED_RECORDS_PER_ACCOUNT: u64 = 100_000;
-const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = 512 * 1024 * 1024;
-const MAX_STAGED_RECORDS_PER_DIRECTORY: u64 = 200_000;
-const MAX_STAGED_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+/// Staging holds at most one peer's complete closure per account at the reachability ceiling
+/// ([`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`]), so a legitimate long-lived peer
+/// always stages; the directory holds two.
+const MAX_STAGED_RECORDS_PER_ACCOUNT: u64 = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING as u64;
+const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
+const MAX_STAGED_RECORDS_PER_DIRECTORY: u64 = 2 * MAX_STAGED_RECORDS_PER_ACCOUNT;
+const MAX_STAGED_BYTES_PER_DIRECTORY: u64 = 2 * MAX_STAGED_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RefreshRawGuard {

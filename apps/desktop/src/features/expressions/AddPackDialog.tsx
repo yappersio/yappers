@@ -1,4 +1,4 @@
-import { Link2, Plus, Store } from "lucide-react";
+import { FileArchive, Link2, Plus, Store } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -7,8 +7,9 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 /**
  * The sticker picker's "+ Add your pack" tile: one small step into the two
  * existing personal-pack flows. Add sticker creates a pack when needed and
- * saves the picture into it; Import pack from link keeps the linked pack as
- * it is. Nothing new is stored here.
+ * saves the picture into it; Import pack from file reads a pack zip (the
+ * sticker pack maker's file) and Import pack from link keeps the linked pack
+ * as it is. Nothing new is stored here.
  */
 export function AddPackDialog({
   open,
@@ -21,7 +22,7 @@ export function AddPackDialog({
   open: boolean;
   onClose(): void;
   onAddSticker(): void;
-  onImport(): void;
+  onImport(from: "link" | "file"): void;
   /** Opens the signed catalog, when this build has one to offer. */
   onBrowsePacks?: () => void;
   /** `false` renders it in place (tests). */
@@ -56,8 +57,16 @@ export function AddPackDialog({
         <HubButton
           type="button"
           variant="secondary"
+          icon={<FileArchive aria-hidden="true" size={16} />}
+          onClick={() => onImport("file")}
+        >
+          {text.importFile.open}
+        </HubButton>
+        <HubButton
+          type="button"
+          variant="secondary"
           icon={<Link2 aria-hidden="true" size={16} />}
-          onClick={onImport}
+          onClick={() => onImport("link")}
         >
           {text.importLink.open}
         </HubButton>

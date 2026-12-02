@@ -218,11 +218,6 @@ export function StatusPill({
         <span key={part.shown} data-scope="status-pill" data-part="detail" aria-hidden="true"
           className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-detail"
         >
-          <span data-scope="status-pill" data-part="separator"
-            className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-separator"
-          >
-            {"//"}
-          </span>
           {part.shown}
         </span>
       ))}

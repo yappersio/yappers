@@ -67,6 +67,11 @@ export function showKeysNeedUpdateBanner(space: (CapabilitySource & { isAdmin: b
     (["manage_channels", "manage_space", "manage_roles"] as const).some((p) => space.permissions.includes(p));
 }
 
+/** Whether the local account may set a Yapp in a Space's app room (`install_app`). */
+export function scopedMayInstallApps(space: CapabilitySource | null): boolean {
+  return space?.permissions.includes("install_app") ?? false;
+}
+
 /**
  * Whether the local account may mirror `space` on this device: its owner, or a holder of
  * `manage_space` or `mirror_space` (an Admin holds both). The mirror switch shows only then; the backend refuses

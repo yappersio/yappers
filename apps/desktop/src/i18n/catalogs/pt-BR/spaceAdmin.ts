@@ -59,7 +59,9 @@ export const spaceAdminMessages = {
       role_unassigned: "Remoção de cargo",
       admin_appointed: "Nomeação de administrador",
       admin_removed: "Remoção de administrador",
-      ownership_transferred: "Transferência de propriedade",
+      ownership_offered: "Oferta de propriedade",
+      ownership_accepted: "Propriedade aceita",
+      ownership_offer_closed: "Oferta de propriedade encerrada",
       word_filter_changed: "Mudança no filtro de palavras",
       member_purged: "Exclusão de mensagens de membro",
       content_pruned: "Exclusão de mensagens antigas",
@@ -73,7 +75,10 @@ export const spaceAdminMessages = {
       member_timed_out: "Silêncio de membro",
       member_timeout_lifted: "Silêncio removido",
       space_locked_down: "Mudança do bloqueio",
-      join_guard_set: "Mudança do limite de entradas"
+      join_guard_set: "Mudança do limite de entradas",
+      onboarding_set: "Mudança das boas-vindas",
+      onboarding_disabled: "Boas-vindas desativadas",
+      unknown: "Alteração"
     },
     timedOutUntil: (until: string) => `Silêncio até ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
@@ -140,7 +145,12 @@ export const spaceAdminMessages = {
   },
   showHereNow: "Mostrar quem está aqui",
   botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
-  botsCountHelp: "Os bots leem as mensagens deste Space como os membros.",
+  membersBreakdown: (total: number, people: number, bots: number) => {
+    const plural = new Intl.PluralRules("pt-BR");
+    const members = `${total} ${plural.select(total) === "one" ? "membro" : "membros"}`;
+    const persons = `${people} ${plural.select(people) === "one" ? "pessoa" : "pessoas"}`;
+    return `${members} (${persons} · ${bots === 1 ? "1 bot" : `${bots} bots`})`;
+  },
   spaceIdLabel: "ID do Space",
   linkedPeers: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");
@@ -174,6 +184,7 @@ export const spaceAdminMessages = {
     safety: "Segurança",
     members: "Membros",
     sounds: "Sons",
+    onboarding: "Boas-vindas",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Proprietário",

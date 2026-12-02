@@ -22,6 +22,7 @@ export const productSettingsSections = [
   "profile",
   "accounts",
   "privacy",
+  "activity",
   "appearance",
   "language",
   "chat",

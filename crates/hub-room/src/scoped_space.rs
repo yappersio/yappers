@@ -752,6 +752,22 @@ pub enum ScopedRejectReason {
     /// A forum's tag list needs `manage_channels`, and only a forum has one.
     #[error("issuer lacks manage_channels for the forum's tags, or the channel is no forum")]
     ForumTagsPermissionDenied,
+    /// Space onboarding: setting the Space's onboarding needs
+    /// `manage_space`.
+    #[error("issuer lacks manage_space permission for the Space's onboarding")]
+    OnboardingPermissionDenied,
+    /// Space onboarding: an acceptance names a membership incarnation that
+    /// is not its author's own.
+    #[error("the onboarding acceptance names a membership that is not its author's")]
+    OnboardingMembershipMismatch,
+    /// Space onboarding: the author had not finished the Space's onboarding
+    /// when it signed the record.
+    #[error("the record's author had not finished the Space's onboarding")]
+    OnboardingPending,
+    /// Space onboarding: an acceptance naming no higher version than one of
+    /// the same membership in its causal past.
+    #[error("the membership already accepted this onboarding version")]
+    OnboardingAlreadyAccepted,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.

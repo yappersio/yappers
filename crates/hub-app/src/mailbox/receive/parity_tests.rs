@@ -182,3 +182,64 @@ async fn ordinary_mailbox_text_delete_commits_without_waking_file_cleanup() {
     assert!(!app.dm_pin_cleanup_requested.load(Ordering::Acquire));
     assert!(!app.store().content_pins().dm_cleanup_pending().unwrap());
 }
+
+/// External findings 5, A3: a GIF DM's mailbox copy is a DM like a text one -- archived as a
+/// message row -- never refused as a content category mismatch and quarantined.
+#[tokio::test]
+async fn mailbox_gif_dm_is_archived_as_a_message() {
+    let f = Fixture::new();
+    install(&f);
+    let gif = hub_core::direct_message::DirectMessageGif {
+        version: WireVersion::new(),
+        id_salt: [7; 16],
+        reply_to: None,
+        gif: hub_core::giphy::GiphyGif {
+            id: hub_core::giphy::GiphyGifId::parse("abc123").unwrap(),
+            title: hub_core::giphy::GiphyTitle::sanitized("A waving crab"),
+            animated_url: hub_core::giphy::GiphyMediaUrl::parse(
+                "https://media.giphy.com/media/abc123/giphy.gif",
+            )
+            .unwrap(),
+            still_url: hub_core::giphy::GiphyMediaUrl::parse(
+                "https://media.giphy.com/media/abc123/giphy_s.gif",
+            )
+            .unwrap(),
+            width: 480,
+            height: 270,
+        },
+        ext: Default::default(),
+    };
+    let copies = message_copies(
+        &f,
+        1,
+        94,
+        hub_core::direct_message::DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+        &encode_canonical_body(&gif).unwrap(),
+    );
+    let account = f.local.account();
+    let peer = f.peer.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let mut receiver = RepositoryFetchReceiver::new(
+        Arc::clone(&app),
+        account,
+        Arc::new(f.local.device),
+        Vec::new(),
+        Arc::new(|| Some(2000)),
+    )
+    .unwrap();
+    let coordinator = FetchCoordinator::new(account);
+    let opportunity = coordinator.begin().unwrap();
+    receiver
+        .receive(Fixture::stores()[0], copies[0].clone(), opportunity.lease())
+        .await
+        .unwrap();
+    assert_eq!(
+        app.store()
+            .message_archive()
+            .page_at(account, peer, None, 64, 2000)
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+}

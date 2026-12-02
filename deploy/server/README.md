@@ -139,10 +139,14 @@ Bots and packages are described in `docs/bots.md`.
 
 ## Docker
 
-Build from the repository root (the build context has no `.git`, so pass the commit):
+No source code is needed. Pull the published image (`ghcr.io/OWNER/yappers-server:<release tag>`,
+`OWNER` is a placeholder until the images are published), or build it from the signed release
+binary: the Dockerfile downloads `yappers-server` from the public releases repository and
+verifies its signature with the update key, like the installer above.
 
 ```sh
-docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)   -f deploy/docker/server.Dockerfile -t yappers/server .
+cd deploy/docker
+docker build --build-arg VERSION=v0.0.2 -f server.Dockerfile -t yappers/server .
 ```
 
 The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
@@ -173,7 +177,8 @@ Or the `server` profile in `deploy/docker/docker-compose.yml` (put the key at
 
 ```sh
 cd deploy/docker
-SOURCE_COMMIT=$(git rev-parse HEAD) DOMAIN=unused docker compose --profile server build server
+export YAPPERS_VERSION=v0.0.2
+DOMAIN=unused docker compose --profile server pull server
 DOMAIN=unused docker compose --profile server run --rm server init
 DOMAIN=unused docker compose --profile server up -d server
 docker compose exec server yappers-server bot create mirror
@@ -254,7 +259,8 @@ operator.
 The update public key (`aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI=`) is compiled into `crates/hub-self-update` and set in `install.sh`. The release owner keeps the private key offline. Sign each binary with:
 
 ```sh
-python deploy/server/sign-release.py --key /path/to/update-signing.key \n  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
+python deploy/server/sign-release.py --key /path/to/update-signing.key \
+  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
 ```
 
 Publish the binary and its `.sig` together.

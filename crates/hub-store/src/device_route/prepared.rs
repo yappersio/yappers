@@ -12,8 +12,8 @@ use crate::{account_view, governance::AppliedGovernanceAuthority, peer_governanc
 
 use super::{
     DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError, decode_record,
-    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key, state,
-    transition, validate_authority_selector, validate_insert_usage, validate_replace_usage,
+    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key, transition,
+    validate_authority_selector, validate_insert_usage, validate_replace_usage,
     validate_route_candidate, validate_stored_selection,
 };
 
@@ -95,6 +95,8 @@ impl PreparedRouteAdmission {
 pub(crate) struct CheckedRouteAdmission<'prepared, 'write> {
     prepared: &'prepared PreparedRouteAdmission,
     write: &'write WriteTransaction,
+    /// The checked authority's device generations: a new row drops the account's others.
+    active: Vec<(hub_core::ids::DeviceId, u32)>,
 }
 
 /// Sealed proof that one accepted contact's authority was revalidated in the
@@ -128,7 +130,13 @@ fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let route_digest = derive_device_route_envelope_digest(route)?;
-    let usage = state::usage(table)?;
+    // Never-brick A6: the account's rows of devices this authority no longer lists go when the
+    // new row is written, so they never count against it.
+    let usage = super::usage_without_inactive(
+        table,
+        selector.account_id,
+        &super::active_selectors(authority),
+    )?;
     let key = selector_key(selector);
     let expected_record = table
         .get(key.as_slice())?
@@ -382,7 +390,11 @@ fn check_prepared_in_write<'prepared, 'write>(
     if actual != prepared.expected_record {
         return Err(DeviceRouteStoreError::RouteChanged);
     }
-    Ok(CheckedRouteAdmission { prepared, write })
+    Ok(CheckedRouteAdmission {
+        prepared,
+        write,
+        active: super::active_selectors(authority),
+    })
 }
 
 pub(crate) fn apply_checked_route_admission_in_write(
@@ -393,6 +405,9 @@ pub(crate) fn apply_checked_route_admission_in_write(
         return Ok(prepared.report);
     }
     let mut table = checked.write.open_table(crate::schema::DEVICE_ROUTES)?;
+    if prepared.expected_record.is_none() {
+        super::prune_inactive_rows(&mut table, prepared.selector.account_id, &checked.active)?;
+    }
     table.insert(
         selector_key(prepared.selector).as_slice(),
         prepared.proposed_record.as_slice(),

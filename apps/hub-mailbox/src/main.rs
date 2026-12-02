@@ -48,7 +48,22 @@ async fn main() -> ExitCode {
 async fn run(cli: cli::Cli) -> Result<(), RunError> {
     let shutdown = shutdown_signal()?;
     tokio::pin!(shutdown);
+    let clock_correction = cli.clock_correction();
     let (directory, store, options) = cli.resolve()?;
+    if clock_correction {
+        let health = tokio::task::spawn_blocking(move || {
+            let identity = Arc::new(HostIdentity::open(&directory, store)?);
+            Ok::<_, RunError>(hub_mailbox::hosting::acknowledge_clock_correction(
+                &identity,
+            )?)
+        })
+        .await??;
+        println!(
+            "mailbox_clock_floor_ms={} admission_frozen={}",
+            health.floor_ms, health.admission_frozen
+        );
+        return Ok(());
+    }
     if options.push_gateway.is_none() {
         tracing::warn!("Mailbox push is off: set HUB_MAILBOX_PUSH_GATEWAY or --push-gateway");
     }

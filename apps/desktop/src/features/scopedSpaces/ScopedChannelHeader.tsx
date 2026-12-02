@@ -124,21 +124,23 @@ export function ScopedChannelHeader({
               #
             </span>
           )}
-          <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title">
-            {channel.name}
-          </h1>
-          {channel.isPrivate && (
-            <span data-scope="channel-header" data-part="label" data-kind="private" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
-              {text.privateLabel}
-            </span>
-          )}
-          {readOnly && (
-            <span data-scope="channel-header" data-part="label" data-kind="read-only" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
-              {text.readOnlyLabel}
-            </span>
-          )}
+          <div data-scope="channel-header" data-part="title-line" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-line">
+            <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title">
+              {channel.name}
+            </h1>
+            {channel.isPrivate && (
+              <span data-scope="channel-header" data-part="label" data-kind="private" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
+                {text.privateLabel}
+              </span>
+            )}
+            {readOnly && (
+              <span data-scope="channel-header" data-part="label" data-kind="read-only" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
+                {text.readOnlyLabel}
+              </span>
+            )}
+          </div>
+          {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
         </div>
-        {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
       <MobileHeaderActions data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
         <ScopedChannelSearchField

@@ -1,0 +1,104 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Okul kulübü",
+  "description": "Toplantılar, projeler ve birlikte çalışmak için bir yer.",
+  "locale": "tr",
+  "categories": [
+    "Bilgi",
+    "Kulüp",
+    "Ses"
+  ],
+  "channels": [
+    {
+      "name": "hoş-geldin",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla, sonra bir sonraki toplantı için #duyurular.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "duyurular",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Toplantı değişiklikleri, teslim tarihleri ve kayıtlar.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "kaynaklar",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Her toplantının slaytları, formları ve bağlantıları.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "genel",
+      "kind": "text",
+      "category": "Kulüp",
+      "topic": "Toplantılar arasında sohbet."
+    },
+    {
+      "name": "tanışma",
+      "kind": "text",
+      "category": "Kulüp",
+      "topic": "Selam ver ve nelerle ilgilendiğini anlat."
+    },
+    {
+      "name": "projeler",
+      "kind": "forum",
+      "category": "Kulüp",
+      "topic": "Bir proje öner ya da takımının yaptığını göster.",
+      "forum_tags": [
+        "Fikirler",
+        "Devam eden",
+        "Vitrin",
+        "Yardım"
+      ]
+    },
+    {
+      "name": "yardım",
+      "kind": "text",
+      "category": "Kulüp",
+      "topic": "Bir yerde takıldın mı? Burada sor, biri yardım eder.",
+      "slow_mode": 60
+    },
+    {
+      "name": "konu-dışı",
+      "kind": "text",
+      "category": "Kulüp",
+      "topic": "Molalar, mizah ve geri kalan her şey."
+    },
+    {
+      "name": "Toplantı Odası",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Etüt Salonu",
+      "kind": "voice",
+      "category": "Ses"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Hoş geldin! Bir sonraki toplantı için #duyurular kanalına bak."
+}

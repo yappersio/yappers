@@ -56,6 +56,8 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     expect(hasPart(html, "attachment-tray", "root")).toBe(false);
     // The send shortcut is known; no visible line restates it.
     expect(html).not.toContain("Enter to send");
+    // A dropped text belongs to the draft.
+    expect(html).toContain('data-drop-text=""');
     // A text DM counts characters, as in Spaces: the counter shows only near 4,000.
     expect(html).not.toContain(" / 4,000");
   });

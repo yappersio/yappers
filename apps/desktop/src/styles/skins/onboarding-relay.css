@@ -1,18 +1,15 @@
 /*
  * Relay's onboarding (design-system 4.6.1; ONB2), on the shared anatomy of
  * styles/skins/onboarding.css. The mockup's language: poster black, the
- * lime that means you and now, condensed caps titles numbered "01 //",
- * Fira caps for every label and index, chamfered panels with corner
- * brackets, the composer's chamfered outline turning lime on focus, the
- * lime sweep.
+ * lime that means you and now, condensed caps titles, Fira caps for every
+ * label, chamfered panels, the composer's chamfered outline turning lime on
+ * focus, the lime sweep.
  *
  * - Composition: a terminal panel in the start column, the poster of the
  *   onboarding place in the end column with its vertical tag and barcode;
  *   below 900 px the poster steps back behind the panel.
- * - Progress: numbered tabs, "01 EXPERIENCE // 02 ACCOUNT", the current
- *   one lime.
- * - Fields: chamfered outlines (the pack's field dialect), Fira caps labels
- *   after a lime "//".
+ * - Progress: the stepper's markers and the current step's name, in lime.
+ * - Fields: chamfered outlines (the pack's field dialect), Fira caps labels.
  * - Motion: each step cuts in on Relay's emphasis curve while the lime
  *   sweep line crosses the panel once.
  */
@@ -36,7 +33,7 @@
     grid-template-columns: minmax(0, 1fr) var(--_poster-w);
   }
 
-  /* ---- the panel: black, chamfer 16, corner brackets (the pack's Frame) ---- */
+  /* ---- the panel: black, chamfer 16 ---- */
   .hub-scope-onboarding-card.hub-part-root {
     border-radius: 0;
     background: var(--hub-surface-overlay-solid);
@@ -70,7 +67,7 @@
     animation: onb-relay-sweep var(--hub-motion-utility) var(--hub-ease-in-out) both;
   }
 
-  /* The title: condensed caps, "02 //" before it. */
+  /* The title: condensed caps. */
   .hub-scope-onboarding-card.hub-part-title {
     font: var(--hub-type-page-title);
     font-stretch: var(--hub-type-page-title-stretch);
@@ -78,13 +75,7 @@
     text-transform: uppercase;
   }
 
-  .hub-scope-onboarding-card.hub-part-step-number {
-    display: inline;
-    margin-inline-end: .5ch;
-    color: var(--hub-accent);
-  }
-
-  /* ---- progress: the numbered tabs ---- */
+  /* ---- progress: the stepper's markers ---- */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     gap: var(--hub-space-2);
   }

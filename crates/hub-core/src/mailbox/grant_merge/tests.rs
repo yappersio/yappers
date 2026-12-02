@@ -77,7 +77,14 @@ pub(super) fn state(updates: Vec<CanonicalBytes<GrantUpdate, 219>>) -> StoreGran
     StoreGrantState {
         store_id: StoreId::from_bytes([1; 16]),
         updates: BoundedVec::new(updates).unwrap(),
-        ext: extension(true),
+        ext: crate::mailbox::grants::GrantLedgerExtensions {
+            unknown: {
+                let mut unknown = OpaqueExtensions::empty().unknown;
+                unknown.push(4, vec![7; 61]);
+                unknown
+            },
+            ..Default::default()
+        },
     }
 }
 
@@ -139,7 +146,7 @@ fn grant_families_are_separate_and_output_has_canonical_identity_order() {
         id,
         read_key: [4; 32],
         revision: 5,
-        state: GrantState::REVOKED,
+        state: GrantState::ACTIVE,
         ext: extension(true),
     };
     let read = CanonicalBytes::from_value(&GrantUpdate {
@@ -208,7 +215,7 @@ fn duplicate_input_and_unknown_critical_container_never_choose_a_permission() {
         merge_grant_updates(&current, current.store_id, &[entry.clone(), entry]),
         Err(GrantMergeError::DuplicateIdentity { .. })
     ));
-    current.ext = OpaqueExtensions::empty();
+    current.ext = Default::default();
     current.ext.unknown.push(3, vec![1]);
     assert!(matches!(
         merge_grant_updates(&current, current.store_id, &[]),
@@ -251,16 +258,42 @@ fn revocation_and_new_admission_use_final_counts_independent_of_input_order() {
             retired: 0
         })
     ));
-    let merged = merge_grant_updates(
+    // A revocation in delivery is held until its store applies it.
+    let merged = merge_pending_grant_updates(
         &current,
         current.store_id,
         &[addition.clone(), revocation.clone()],
     )
     .unwrap();
-    let reverse = merge_grant_updates(&current, current.store_id, &[revocation, addition]).unwrap();
+    let reverse =
+        merge_pending_grant_updates(&current, current.store_id, &[revocation, addition]).unwrap();
     assert_eq!(merged.updates.len(), 32_769);
     assert_eq!(
         encode_canonical_body(&merged).unwrap(),
         encode_canonical_body(&reverse).unwrap()
     );
+}
+
+/// Lifetime caps audit 2026-11-29 (L12): a settled ledger keeps no revoked contact decision;
+/// dropping one raises the revision floor to its revision, while a pending ledger holds it.
+#[test]
+fn a_revoked_contact_leaves_a_settled_ledger_and_raises_the_floor() {
+    let mut current = state(vec![update(1, 4, 0, false), update(2, 9, 0, false)]);
+    current.ext = Default::default();
+    let revoked = update(1, 5, 1, false);
+    let settled =
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&revoked)).unwrap();
+    assert_eq!(settled.updates.len(), 1);
+    assert_eq!(super::super::grants::revision_floor(&settled), 5);
+    let pending =
+        merge_pending_grant_updates(&current, current.store_id, std::slice::from_ref(&revoked))
+            .unwrap();
+    assert_eq!(pending.updates.len(), 2);
+    assert_eq!(super::super::grants::revision_floor(&pending), 0);
+    // A lower floor never replaces a higher one.
+    let lower =
+        merge_grant_updates(&settled, settled.store_id, &[update(2, 10, 1, false)]).unwrap();
+    assert_eq!(super::super::grants::revision_floor(&lower), 10);
+    let again = merge_grant_updates(&lower, lower.store_id, &[update(3, 2, 1, false)]).unwrap();
+    assert_eq!(super::super::grants::revision_floor(&again), 10);
 }

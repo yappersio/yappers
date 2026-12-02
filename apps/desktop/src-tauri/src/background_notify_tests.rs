@@ -22,6 +22,10 @@ fn copy() -> NoticeCopy {
         transfer_body: "{count} transfers in progress".into(),
         notice_one: "New message".into(),
         notice_many: "{count} new messages".into(),
+        yapp_title: "Yapp · {app} · {chat}".into(),
+        yapp_hidden_body: "Reminder".into(),
+        yapp_missed_title: "Missed Yapp reminders".into(),
+        yapp_missed_body: "{count} reminders from {apps}".into(),
     }
 }
 
@@ -528,4 +532,110 @@ fn a_thread_notice_follows_the_level_and_opens_its_thread() {
         serde_json::from_str(notice.target.as_deref().unwrap()).unwrap();
     assert_eq!(target["thread"], "t1");
     assert_eq!(target["channelId"], "c1");
+}
+
+fn reminder(
+    instance: &str,
+    target: crate::yapp_notify::ReminderTarget,
+) -> crate::yapp_notify::Reminder {
+    crate::yapp_notify::Reminder {
+        instance: instance.to_owned(),
+        identity: "hash:a".to_owned(),
+        id: "r".to_owned(),
+        at_ms: 1,
+        title: "Board games".to_owned(),
+        body: "Sat 17:00 at Moda".to_owned(),
+        app: "Events".to_owned(),
+        target,
+    }
+}
+
+fn dm_target() -> crate::yapp_notify::ReminderTarget {
+    crate::yapp_notify::ReminderTarget::Direct {
+        peer_account_id: "p1".to_owned(),
+        message: "m1".to_owned(),
+    }
+}
+
+fn channel_target() -> crate::yapp_notify::ReminderTarget {
+    crate::yapp_notify::ReminderTarget::Channel {
+        space_id: "s1".to_owned(),
+        channel_id: "c1".to_owned(),
+        message: "m2".to_owned(),
+    }
+}
+
+#[test]
+fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
+    let due = crate::yapp_notify::Due {
+        fire: vec![
+            reminder("i1", dm_target()),
+            reminder("i2", channel_target()),
+        ],
+        missed: vec![],
+    };
+    let notices = yapp_reminder_notices(&policy(), &due, false, false, |_| false);
+    assert_eq!(notices.len(), 2);
+    // A fixed host label the Yapp cannot write, naming the chat; its words go in the body.
+    assert_eq!(notices[0].title, "Yapp · Events · Ayşe");
+    assert_eq!(notices[0].body, "Board games — Sat 17:00 at Moda");
+    assert_eq!(notices[1].title, "Yapp · Events · Atlas › #general");
+    let target: serde_json::Value =
+        serde_json::from_str(notices[0].target.as_deref().unwrap()).unwrap();
+    assert_eq!(target["kind"], "direct");
+    assert_eq!(target["peerAccountId"], "p1");
+    assert_eq!(target["yapp"], "i1");
+    // Mutes: a muted DM, a muted channel and a muted Space each silence their reminder.
+    let mut muted = policy();
+    muted.muted_chats = vec!["dm:p1".into()];
+    muted.muted_channels = vec!["s1/c1".into()];
+    assert!(yapp_reminder_notices(&muted, &due, false, false, |_| false).is_empty());
+    let mut space_muted = policy();
+    space_muted.muted_spaces = vec!["s1".into()];
+    assert_eq!(
+        yapp_reminder_notices(&space_muted, &due, false, false, |_| false).len(),
+        1
+    );
+    // Do Not Disturb and notifications off silence all.
+    let mut quiet = policy();
+    quiet.do_not_disturb = true;
+    assert!(yapp_reminder_notices(&quiet, &due, false, false, |_| false).is_empty());
+    let mut off = policy();
+    off.enabled = false;
+    assert!(yapp_reminder_notices(&off, &due, false, false, |_| false).is_empty());
+    // Hidden text, the app lock and a chat lock keep the reminder's words off the screen.
+    let mut hidden = policy();
+    hidden.show_content = false;
+    // Hidden content: none of the Yapp's own words, in the title or the body.
+    let hidden_notice = &yapp_reminder_notices(&hidden, &due, false, false, |_| false)[0];
+    assert_eq!(hidden_notice.body, "Reminder");
+    assert!(!hidden_notice.title.contains("Board games"));
+    let locked = yapp_reminder_notices(&policy(), &due, true, false, |_| false);
+    assert!(
+        locked
+            .iter()
+            .all(|notice| notice.body == "You have new activity." && notice.target.is_none())
+    );
+    let chat_locked = yapp_reminder_notices(&policy(), &due, false, true, |target| {
+        matches!(target, crate::yapp_notify::ReminderTarget::Direct { .. })
+    });
+    assert_eq!(chat_locked[0].body, "New message");
+    assert!(chat_locked[0].target.is_none());
+    assert_eq!(chat_locked[1].title, "Yapp · Events · Atlas › #general");
+}
+
+#[test]
+fn late_yapp_reminders_are_one_summary_never_a_burst() {
+    let due = crate::yapp_notify::Due {
+        fire: vec![],
+        missed: (0..30)
+            .map(|index| reminder(&format!("i{}", index % 2), dm_target()))
+            .collect(),
+    };
+    let notices = yapp_reminder_notices(&policy(), &due, false, false, |_| false);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].title, "Missed Yapp reminders");
+    assert_eq!(notices[0].body, "30 reminders from Events");
+    // Two instances: no single Yapp to open.
+    assert!(notices[0].target.is_none());
 }

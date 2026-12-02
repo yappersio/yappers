@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "generated_at": 1795996800,
+  "expires_at": 1811548800,
+  "relays": [
+    {
+      "id": "yappers-eu-1",
+      "url": "https://eu-1.relay.yappers.io/",
+      "region": "Europe",
+      "country": "DE",
+      "operator": {
+        "name": "Yappers",
+        "contact": "https://yappers.io"
+      },
+      "notes": "A Yappers default relay."
+    },
+    {
+      "id": "yappers-us-1",
+      "url": "https://us-1.relay.yappers.io/",
+      "region": "United States",
+      "country": "US",
+      "operator": {
+        "name": "Yappers",
+        "contact": "https://yappers.io"
+      },
+      "notes": "A Yappers default relay."
+    }
+  ],
+  "mailboxes": [
+    {
+      "id": "yappers-eu-1",
+      "region": "Europe",
+      "country": "DE",
+      "operator": {
+        "name": "Yappers",
+        "contact": "https://yappers.io"
+      },
+      "notes": "A Yappers default mailbox.",
+      "access": "public",
+      "store_id": "5dd1839cbe71ada4eb2c8910e9aa50e9",
+      "service_key": "ad1fb22203486db89e4d24f2ff0be13c3c9dddcb41bf70a2315670076ac9aa61",
+      "catalog_entry": "ad1fb22203486db89e4d24f2ff0be13c3c9dddcb41bf70a2315670076ac9aa615dd1839cbe71ada4eb2c8910e9aa50e9014ca84583b8474bbcc7a1bd5046f441ecde20267d9cc42d61931403d201d818ef011e68747470733a2f2f65752d312e72656c61792e796170706572732e696f2f11c67bf317034a83fb400c53facadcbdcb14951bdc90910e04cf6dbb31589da3e59cb593f4cecad11a11e706923a7dda8d7ffa995395173a90fcdcc063dbac02"
+    },
+    {
+      "id": "yappers-us-1",
+      "region": "United States",
+      "country": "US",
+      "operator": {
+        "name": "Yappers",
+        "contact": "https://yappers.io"
+      },
+      "notes": "A Yappers default mailbox.",
+      "access": "public",
+      "store_id": "20f3b44a35ba1d29b38148442279ced0",
+      "service_key": "6716df33cb3c53f5e34a39f81449c1c888a5544191e61239cb393007a0fdd8d9",
+      "catalog_entry": "6716df33cb3c53f5e34a39f81449c1c888a5544191e61239cb393007a0fdd8d920f3b44a35ba1d29b38148442279ced0017fd5e9956cff037e1b62290e886aef3681e429c8c973f0057ec55ac313db4578011e68747470733a2f2f75732d312e72656c61792e796170706572732e696f2fdb77b71c4b75fbe2abd8152ad443890152864432b2551d5f85fda171af4c82955e5e02edc8e0856426b4ddfd9a5945da845b25d461657c75fb0caa47cb4a2409"
+    }
+  ]
+}

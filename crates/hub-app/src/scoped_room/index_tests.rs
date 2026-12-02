@@ -2647,9 +2647,9 @@ fn content_a_loss_takes_is_forwarded_without_a_hold() {
 /// transaction look later. The store adds its heads, chain tip, revision and
 /// admission-log rows. Local rows preserve the admission-time word-filter rule and
 /// text policy, so this stays a fixed budget independent of channel history.
-/// Space flood #1 adds the author's object byte budgets, channel and Space:
-/// two latest-state rows.
-const PLAIN_MESSAGE_ROWS: usize = 17;
+/// Space flood #1 adds the author's object byte budgets, channel and Space
+/// (two latest-state rows), and the create's live object reference.
+const PLAIN_MESSAGE_ROWS: usize = 18;
 
 /// PERF1, P2.1 and S5: admitting another account's plain text message into
 /// a device that opened the channel's key writes at most
@@ -4137,8 +4137,10 @@ fn pin_permission_is_independent_from_delete_others_and_preflight_authors_nothin
     );
 }
 
-/// Drives distinct owned transactions, preserving every old rebuild assertion.
+/// Drives distinct owned transactions, preserving every old rebuild assertion:
+/// no hold budget, so each call is one transaction.
 fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
+    index::UPGRADE_HOLD_OVERRIDE.with(|hold| hold.set(Some(std::time::Duration::ZERO)));
     let owner = app.scoped_rooms().room_owner(room).unwrap();
     for _ in 0..8192 {
         let metrics = app.scoped_room_runtime.index_knobs();
@@ -4163,8 +4165,8 @@ fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
 }
 
 #[test]
-fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_without_history_vector()
-{
+fn stale_index_rebuild_resumes_after_cold_open_and_carries_on_across_source_change_without_history_vector()
+ {
     let owner = TestAccount::create("7f-upgrade-cold-owner");
     let member = TestAccount::create("7f-upgrade-cold-member");
     let (room, channel) = room_with_member(&owner, &member, &[]);
@@ -4197,6 +4199,8 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
         .unwrap();
     index::force_stale_for_test(owner.app.store(), room).unwrap();
     let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
+    // No hold budget: each call is one transaction.
+    index::UPGRADE_HOLD_OVERRIDE.with(|hold| hold.set(Some(std::time::Duration::ZERO)));
     for _ in 0..10 {
         let metrics = owner.app.scoped_room_runtime.index_knobs();
         metrics.take_upgrade_work();
@@ -4209,12 +4213,24 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
     }
     let mut job = room.as_bytes().to_vec();
     job.push(0x73);
-    let old_source = owner
-        .app
-        .store()
-        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
-        .unwrap()
-        .unwrap();
+    let job_row = || {
+        owner
+            .app
+            .store()
+            .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
+            .unwrap()
+            .unwrap()
+    };
+    // The job's first byte is its phase: run it past the purge (phase 0).
+    for _ in 0..256 {
+        if job_row()[0] != 0 {
+            break;
+        }
+        let held = lock.lock().unwrap();
+        assert!(!index::reconcile_index_upgrade_chunk(&owner.app, room).unwrap());
+        drop(held);
+    }
+    assert_ne!(job_row()[0], 0);
     // Serving must not trust a half-rebuilt index. A metadata-only rename
     // can still change the source while the owned upgrade is in progress.
     assert!(matches!(
@@ -4226,23 +4242,14 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
         .scoped_rooms()
         .rename_space(owner.device(), room, "renamed during the upgrade", 2_000)
         .unwrap();
-    let new_revision = owner.app.store().room_scoped_revision(room).unwrap();
     {
         let held = lock.lock().unwrap();
         assert!(!index::reconcile_index_upgrade_chunk(&owner.app, room).unwrap());
         drop(held);
     }
-    let reset = owner
-        .app
-        .store()
-        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
-        .unwrap()
-        .unwrap();
-    assert_ne!(&old_source[..8], &reset[..8]);
-    assert_eq!(
-        u64::from_be_bytes(reset[..8].try_into().unwrap()),
-        new_revision
-    );
+    let carried = job_row();
+    // The rename moved the revision, not the job back to its purge.
+    assert_ne!(carried[0], 0);
     assert!(!index::index_ready(owner.app.store(), room));
     let dir = owner._dir;
     drop(owner.unlocked);
@@ -4256,7 +4263,7 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
             .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
             .unwrap()
             .unwrap(),
-        reset
+        carried
     );
     finish_index_upgrade(&app, room);
     assert!(index::index_ready(app.store(), room));

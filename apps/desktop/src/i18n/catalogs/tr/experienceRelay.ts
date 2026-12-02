@@ -43,7 +43,7 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     yourDevice: "senin cihazın",
   },
   portal: {
-    kicker: ["Sunucu atlaması", "Atlama 01"],
+    kicker: ["Sunucu atlaması"],
     /** The caption under the route line; the local variant for a route on this device. */
     caption: {
       peerToPeer: "Eşten eşe · şifreli",
@@ -51,7 +51,7 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     },
     resolving: "{name} çözülüyor",
     tape: (from: string, to: string) =>
-      `Sunucu atlaması ▸ ${from} → ${to} ▸ Atlama 01 ▸ `,
+      `Sunucu atlaması ▸ ${from} → ${to} ▸ `,
   },
   home: {
     node: "Düğüm",

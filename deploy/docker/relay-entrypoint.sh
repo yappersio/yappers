@@ -12,6 +12,23 @@ rx_bytes=${RELAY_RX_BYTES_PER_SECOND:-2097152}
 rx_burst=${RELAY_RX_BURST_BYTES:-8388608}
 config=${RELAY_CONFIG_PATH:-/etc/iroh-relay/config.toml}
 
+# Who may relay. Default: only the listed endpoint IDs (your devices and the mailbox, whose ID
+# the mailbox logs as mailbox_endpoint_id), so a stranger cannot spend this server's uplink.
+# RELAY_PUBLIC=1 lets any endpoint relay (friends reach you through it; the bandwidth is open).
+if [ "${RELAY_PUBLIC:-0}" = 1 ]; then
+    access_block='access = "everyone"'
+else
+    allow_list=
+    for id in $(printf '%s' "${RELAY_ALLOW_ENDPOINTS:-}" | tr ',;' '  '); do
+        case $id in
+            *[!0-9a-f]* | "") echo "RELAY_ALLOW_ENDPOINTS: '$id' is no endpoint ID (64 lowercase hex)" >&2; exit 1 ;;
+        esac
+        [ "${#id}" -eq 64 ] || { echo "RELAY_ALLOW_ENDPOINTS: '$id' is no endpoint ID (64 lowercase hex)" >&2; exit 1; }
+        allow_list="${allow_list:+$allow_list, }\"$id\""
+    done
+    access_block="access.allowlist = [$allow_list]"
+fi
+
 case $tls_mode in
     acme)
         : "${RELAY_EMAIL:?set RELAY_EMAIL when RELAY_TLS_MODE=acme}"
@@ -54,7 +71,7 @@ http_bind_addr = "$http_bind"
 enable_quic_addr_discovery = true
 enable_metrics = true
 metrics_bind_addr = "$metrics_bind"
-access = "everyone"
+$access_block
 
 [tls]
 https_bind_addr = "$https_bind"

@@ -77,6 +77,7 @@ mod tests {
     //! Digests converge by canonical policy bytes without weakening a revoked grant.
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::bounded::{BoundedBytes, BoundedVec};
     use crate::codec::CanonicalBytes;
     use crate::mailbox::grants::Grant;
     use crate::mailbox::grants::GrantKind;
@@ -84,10 +85,6 @@ mod tests {
     use crate::mailbox::grants::GrantUpdate;
     use crate::mailbox::ids::GrantId;
     use crate::mailbox::ids::StoreId;
-    use crate::{
-        bounded::{BoundedBytes, BoundedVec},
-        codec::OpaqueExtensions,
-    };
 
     fn update(id: u8, state: u16) -> CanonicalBytes<GrantUpdate, 219> {
         let grant = Grant {
@@ -115,7 +112,7 @@ mod tests {
         let mut state = StoreGrantState {
             store_id: StoreId::from_bytes([6; 16]),
             updates: BoundedVec::new(vec![update(2, 1), update(1, 0)]).unwrap(),
-            ext: OpaqueExtensions::empty(),
+            ext: Default::default(),
         };
         let original = grant_digest(&state, allocation).unwrap();
         state.updates = BoundedVec::new(vec![update(1, 0), update(2, 1)]).unwrap();

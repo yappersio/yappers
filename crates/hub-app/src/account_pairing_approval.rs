@@ -784,10 +784,7 @@ enum PairingAuthorizationStageError {
 }
 
 fn wall_time_ms() -> Result<u64, AccountPairingApprovalError> {
-    crate::pairing_approval::wall_time_ms_or(
-        AccountPairingApprovalError::ClockUnavailable,
-        AccountPairingApprovalError::ClockOverflow,
-    )
+    crate::pairing_approval::wall_time_ms_or(AccountPairingApprovalError::ClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]

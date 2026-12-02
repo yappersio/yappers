@@ -354,12 +354,16 @@
   align-items: center;
   gap: var(--hub-space-3);
   min-width: 0;
-  block-size: var(--hub-layout-header-h);
+  min-block-size: var(--hub-layout-header-h);
   padding: 0 var(--hub-space-3) 0 var(--hub-space-5);
 }
 
+/* The channel name and its topic share one text column: the topic starts at the
+   name's first letter and sits directly under its line, without a second header
+   row or extra vertical padding. */
 .hub-scope-channel-header.hub-part-heading {
   display: grid;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -369,13 +373,36 @@
 }
 
 .hub-scope-channel-header.hub-part-title-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: var(--hub-space-2);
+  row-gap: 0;
+  min-width: 0;
+}
+
+.hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
+  row-gap: var(--hub-space-0-5);
+}
+
+.hub-scope-channel-header.hub-part-title-line {
+  grid-area: 1 / 2;
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
+.hub-scope-channel-header.hub-part-icon,
+.hub-scope-channel-header.hub-part-glyph {
+  grid-area: 1 / 1;
+  align-self: center;
+}
+
+/* The icon centres on the name and its topic together, not on the name alone. */
 .hub-scope-channel-header.hub-part-icon {
+  grid-row: 1 / -1;
   flex: none;
   color: var(--hub-accent);
 }
@@ -409,6 +436,12 @@
   border-radius: var(--hub-radius-badge);
   background: var(--hub-surface-sunken);
   color: var(--hub-text-tertiary);
+}
+
+.hub-scope-channel-header.hub-part-topic {
+  grid-area: 2 / 2;
+  min-width: 0;
+  margin: 0;
 }
 
 .hub-scope-channel-header.hub-part-actions {
@@ -452,8 +485,9 @@
   inset-inline-end: 0;
   z-index: var(--hub-layer-local-overlay);
   inline-size: 260px;
+  overflow: hidden;
   translate: 0 -50%;
-  animation: space-search-open var(--hub-motion-control) var(--hub-ease-emphasis) both;
+  animation: space-search-open var(--hub-motion-fixed-200) var(--hub-ease-emphasis) both;
 }
 
 .hub-scope-space-search-field.hub-part-field > .hub-scope-search-field.hub-part-root {
@@ -474,10 +508,12 @@
 @keyframes space-search-open {
   from {
     opacity: 0;
+    inline-size: 40px;
     transform: translateX(var(--hub-space-2));
   }
   to {
     opacity: 1;
+    inline-size: 260px;
     transform: none;
   }
 }

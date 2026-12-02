@@ -9,6 +9,7 @@ import {
   subscribeWebxdcDrafts,
 } from "../webxdc/webxdcDraft";
 import { useMergeRefs } from "@floating-ui/react";
+import { appLockCovers } from "../lock/appLockStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../../shared/format/textLimits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -34,6 +35,7 @@ import {
   type ComposerFeedback,
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
+import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
@@ -44,6 +46,7 @@ import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
 import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
+  addDroppedBrowserFiles,
   addDroppedFiles,
   addPastedFiles,
   browserFileSource,
@@ -65,6 +68,7 @@ import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
+import { OnboardingPendingBar } from "./onboarding/OnboardingPendingBar";
 
 import {
   discardScopedAttachmentSelection,
@@ -615,8 +619,21 @@ export function ScopedComposer({
   }
   usePerfReportDelivery(replyKey, addFiles);
 
-  async function dropFiles(paths: string[]) {
-    if (readOnly) return;
+  async function dropBrowserFiles(files: File[]): Promise<AddOutcome> {
+    if (readOnly) return { kind: "busy" };
+    if (!attachAllowed) {
+      setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
+      return { kind: "busy" };
+    }
+    if (editing !== null) {
+      setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
+      return { kind: "busy" };
+    }
+    return report(await addDroppedBrowserFiles(files, adder));
+  }
+
+  async function dropFilePaths(paths: string[]) {
+    if (appLockCovers() || readOnly) return;
     if (!attachAllowed) {
       setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
       return;
@@ -626,6 +643,17 @@ export function ScopedComposer({
       return;
     }
     report(await addDroppedFiles(paths, adder));
+  }
+
+  // A text dropped on the composer goes into the draft at its caret (or at the end), never out.
+  function dropText(text: string, start: number, end: number) {
+    if (appLockCovers() || readOnly) return;
+    const inserted = insertDroppedText(latestValue.current, text, start, end, SCOPED_MESSAGE_MAX_LENGTH);
+    if (inserted === null) return;
+    logoComposerInput();
+    wordFilter.typed();
+    if (sendState === "failed" || sendState === "confirmed") setSendState("idle");
+    edit(inserted.value, inserted.caret);
   }
 
   const onPaste = useComposerPaste({
@@ -639,10 +667,16 @@ export function ScopedComposer({
     addFiles,
   });
 
-  // Files dropped on the channel, its timeline or its composer, land in the tray.
+  // Files dropped on the channel, its timeline or its composer, land in the tray. A text drop on
+  // the composer is the draft's; the app lock and a locked chat have no input to write into.
   const drop = useFileDrop({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
-    onDrop: (paths) => void dropFiles(paths),
+    enabled: !readOnly,
+    onDrop: (files) => {
+      if (appLockCovers()) return;
+      void dropBrowserFiles(files);
+    },
+    onDropPaths: (paths) => void dropFilePaths(paths),
   });
 
   function sendGif(gif: PickedGif) {
@@ -746,9 +780,10 @@ export function ScopedComposer({
       }
       return;
     }
-    if (!(await wordFilter.passes(trimmed, submitted))) return;
-    // #220: the channel and member spans the pickers wrote, in the trimmed text's units.
+    // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
+    // filter's check counts the people and roles they name (external findings 5, B10).
     const references = referencesForSend(submitted, trimmed, mention.references(submitted));
+    if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
@@ -891,6 +926,10 @@ export function ScopedComposer({
     ? { tone: "danger", text: messages.messages.draftTooLarge }
     : null;
 
+  if (paced !== null && paced.pace === "onboardingPending") {
+    return <OnboardingPendingBar spaceId={spaceId} channelId={channelId} />;
+  }
+
   if (readOnly) {
     return (
       <div data-scope="space-composer" data-part="root" data-read-only=""
@@ -995,6 +1034,7 @@ export function ScopedComposer({
             space={{ spaceId, canManageExpressions, canManageChannels }} />
         </>}
         onPaste={onPaste}
+        onDropText={dropText}
         onInputKeyDown={(event) => {
           if (!slash.onKeyDown(event)) mention.onKeyDown(event);
         }}

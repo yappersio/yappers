@@ -1,0 +1,103 @@
+/*
+ * The forward picker: a search, then the chats in sections (people, groups, each Space's text
+ * channels), one tick per chat, and the count line. The list is the invite picker's field-like
+ * well, so both pickers read alike in every look. Imported into hub.features by
+ * styles/imports/forward.css.
+ */
+.hub-scope-forward-picker.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-forward-picker.hub-part-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  max-block-size: min(22rem, 46vh);
+  margin: 0;
+  padding: var(--hub-space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: var(--hub-line-width, 1px) solid var(--hub-field-border);
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-field-bg);
+}
+
+.hub-scope-forward-picker.hub-part-section {
+  display: grid;
+  gap: var(--hub-space-0-5, 2px);
+  min-width: 0;
+}
+
+.hub-scope-forward-picker.hub-part-heading {
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-2) 0;
+  color: var(--hub-text-tertiary);
+  font: inherit;
+}
+
+.hub-scope-forward-picker.hub-part-rows {
+  display: grid;
+  gap: var(--hub-space-0-5, 2px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-forward-picker.hub-part-item {
+  min-width: 0;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-md);
+  transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-forward-picker.hub-part-item:hover {
+  background-color: var(--hub-surface-hover);
+}
+
+.hub-scope-forward-picker.hub-part-item > .hub-scope-checkbox.hub-part-root {
+  align-items: center;
+  min-width: 0;
+}
+
+.hub-scope-forward-picker.hub-part-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+
+.hub-scope-forward-picker.hub-part-glyph {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-surface-hover);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-forward-picker.hub-part-name {
+  min-width: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-forward-picker.hub-part-none {
+  margin: 0;
+  padding: var(--hub-space-3);
+  border: var(--hub-line-width, 1px) dashed var(--hub-line-subtle);
+  border-radius: var(--hub-radius-lg);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-forward-picker.hub-part-note {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-forward-picker.hub-part-note[data-tone="warning"] {
+  color: var(--hub-warning-ink);
+}

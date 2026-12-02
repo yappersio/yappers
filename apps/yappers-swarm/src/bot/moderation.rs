@@ -41,7 +41,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             async {
                 to_json(
                     &bot.state
-                        .scoped_check_outgoing_text(get("spaceId")?, get("text")?)
+                        .scoped_check_outgoing_text(get("spaceId")?, get("text")?, None)
                         .await?,
                 )
             }
@@ -284,7 +284,7 @@ async fn approve_held(bot: &Bot, args: &Value, reject: bool) -> CmdResult {
 async fn screen(bot: &Bot, space: &str, text: &str) -> Value {
     match bot
         .state
-        .scoped_check_outgoing_text(space.to_owned(), text.to_owned())
+        .scoped_check_outgoing_text(space.to_owned(), text.to_owned(), None)
         .await
     {
         Ok(check) => to_json(&check).unwrap_or(Value::Null),

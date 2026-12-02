@@ -63,7 +63,16 @@ fn budget_refusal_keeps_the_floor_unchanged_and_allocation_usable() {
         if per_allocation {
             f.store.config.control_bytes_per_allocation = 0;
         } else {
-            f.store.config.control_bytes = 0;
+            // Other allocations hold the whole store-wide control budget.
+            let budget = f.store.config.control_bytes;
+            f.store
+                .write(f.clock, false, |tx, _| {
+                    let mut global = counters::global(tx)?;
+                    global.control_bytes += budget;
+                    counters::put_global(tx, &global)
+                })
+                .unwrap()
+                .into_outcome();
         }
         let error = f
             .store

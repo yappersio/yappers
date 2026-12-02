@@ -6,14 +6,15 @@
 //! accepts no other path, and deletes the copy once read. A crash in between leaves nothing
 //! behind for long: every start clears both folders (`AndroidFileEngine.kt`).
 
-use std::path::PathBuf;
+use std::{io::Write as _, path::PathBuf};
 
 use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::{
-    ACCOUNT_BACKUP_FILE_NAME, RECOVERY_FILE_NAME, SaveFileCommandError, SaveFileError,
-    SavedAccountBackup, SavedFile, recovery_words_file, write_private_file,
+    ACCOUNT_BACKUP_FILE_NAME, MAX_STICKER_PACK_BYTES, RECOVERY_FILE_NAME, SaveFileCommandError,
+    SaveFileError, SavedAccountBackup, SavedFile, recovery_words_file, sticker_pack_file_name,
+    write_private_file, write_private_file_with,
 };
 use crate::received_file_safety::{
     mobile_backup_export_destination, mobile_export_destination, mobile_import_file,
@@ -77,6 +78,28 @@ pub async fn save_space_template(
     let path = staged(&app, "space-template.json")?;
     tokio::task::spawn_blocking(move || {
         write_private_file(&path, &content)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+    .map_err(Into::into)
+}
+
+/// Stages a sticker pack zip (the sticker pack maker's file) for the system save picker.
+#[tauri::command]
+pub async fn save_sticker_pack(
+    bytes: Vec<u8>,
+    pack_id: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    if bytes.is_empty() || bytes.len() > MAX_STICKER_PACK_BYTES {
+        return Err(SaveFileError::StickerPackTooLarge.into());
+    }
+    let path = staged(&app, &sticker_pack_file_name(&pack_id))?;
+    tokio::task::spawn_blocking(move || {
+        write_private_file_with(&path, |file| {
+            file.write_all(&bytes).and_then(|()| file.sync_all())
+        })?;
         Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
     })
     .await

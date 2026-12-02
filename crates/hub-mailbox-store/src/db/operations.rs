@@ -49,11 +49,26 @@ impl Store {
 
     /// Returns the frozen state without writing; the service logs state transitions.
     pub fn clock_health(&self, sample: ClockSample) -> Result<ClockHealth> {
-        Ok(self
-            .clock
-            .lock()
-            .map_err(|_| StoreError::Poisoned)?
-            .health(sample))
+        let mut clock = self.clock.lock().map_err(|_| StoreError::Poisoned)?;
+        clock.track(sample);
+        Ok(clock.health(sample))
+    }
+
+    /// SRV-05: once a frozen clock has ticked steadily for
+    /// [`crate::clock::CLOCK_SETTLE_MS`] at a plausible wall time, the store
+    /// takes it as the operator would: the floor and the anchor move to it,
+    /// exactly like [`Self::acknowledge_clock_correction`]. A bogus floor
+    /// persisted by a far-future boot, or a wall clock stepped by NTP while
+    /// running, then no longer freezes admission until an operator acts.
+    /// None while nothing is due.
+    pub fn settle_clock(&self, sample: ClockSample) -> Result<Option<ClockHealth>> {
+        let _writer = self.lock_writer()?;
+        let mut clock = self.clock.lock().map_err(|_| StoreError::Poisoned)?;
+        clock.track(sample);
+        if !clock.settled(sample) {
+            return Ok(None);
+        }
+        self.correct_clock_locked(&mut clock, sample).map(Some)
     }
 
     /// Acknowledges an independently verified operator clock correction.
@@ -69,6 +84,16 @@ impl Store {
     ) -> Result<StoreCommit<ClockHealth>> {
         let _writer = self.lock_writer()?;
         let mut clock = self.clock.lock().map_err(|_| StoreError::Poisoned)?;
+        self.correct_clock_locked(&mut clock, sample)
+            .map(|value| StoreCommit { value })
+    }
+
+    /// The caller holds the writer and the clock.
+    fn correct_clock_locked(
+        &self,
+        clock: &mut crate::clock::ClockState,
+        sample: ClockSample,
+    ) -> Result<ClockHealth> {
         let old_floor = clock.health(sample).floor_ms;
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeLedger)?;
@@ -81,9 +106,10 @@ impl Store {
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
         *clock = ClockState::new(sample, sample.wall_ms);
-        Ok(StoreCommit {
-            value: clock.health(sample),
-        })
+        // The operator vouches for this wall time: expiry may use it now.
+        *self.expiry_base.lock().map_err(|_| StoreError::Poisoned)? =
+            (sample.wall_ms, self.uptime(sample));
+        Ok(clock.health(sample))
     }
 }
 

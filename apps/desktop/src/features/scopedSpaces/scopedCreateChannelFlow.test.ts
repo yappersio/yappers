@@ -402,16 +402,16 @@ describe("attemptCreateChannel", () => {
 
   it("retries only the setting that failed", async () => {
     slow.mockResolvedValueOnce({ ok: false, errorCode: "scoped_rejected" }).mockResolvedValueOnce({ ok: true });
-    const progress = { topic: false, slowMode: false };
+    const progress = { topic: false, slowMode: false, app: false };
     const state = filled({ createdChannelId: CHANNEL_ID, topic: "Trip photos", slowModeSeconds: 30 });
     const first = await attemptCreateChannel(state, SPACE_ID, enCatalog, false, progress);
     expect(first.kind).toBe("created");
-    expect(progress).toEqual({ topic: true, slowMode: false });
+    expect(progress).toEqual({ topic: true, slowMode: false, app: false });
     update.mockClear(); slow.mockClear();
     await attemptCreateChannel(state, SPACE_ID, enCatalog, false, progress);
     expect(update).not.toHaveBeenCalled();
     expect(slow).toHaveBeenCalledTimes(1);
-    expect(progress).toEqual({ topic: true, slowMode: true });
+    expect(progress).toEqual({ topic: true, slowMode: true, app: false });
   });
 
   it("sends nothing for a topic too long, and makes no channel", async () => {

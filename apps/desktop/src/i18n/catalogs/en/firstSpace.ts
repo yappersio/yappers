@@ -5,12 +5,17 @@ export const firstSpaceMessages = {
   makeMyOwn: "Make my own",
   makeMyOwnDescription: "Start empty and choose everything yourself.",
   templatesHeading: "Start from a template",
+  templateLanguageLabel: "Template language",
+  templateLanguageHint: "Channels, topics and the welcome are created in this language.",
   templates: {
     gaming: "Gaming",
     friends: "Friends",
     study: "Study group",
     community: "Community",
     creators: "Creators",
+    school: "School club",
+    local: "Local community",
+    "fantasy-rpg": "Fantasy RPG",
   },
   templateDescriptions: {
     gaming: "Clips, squads and a lobby for game night.",
@@ -18,6 +23,9 @@ export const firstSpaceMessages = {
     study: "Resources, homework help and a quiet study room.",
     community: "Announcements, welcome and off-topic chatter.",
     creators: "A showcase, feedback and a stage for your audience.",
+    school: "Meetings, projects and a place to study together.",
+    local: "Neighbours, recommendations and local meetups.",
+    "fantasy-rpg": "A roleplay world with regions, races and classes.",
   },
   channels: {
     general: "general",

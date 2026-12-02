@@ -184,3 +184,18 @@ async fn a_pack_imports_from_a_fake_server_and_unsafe_or_large_images_are_refuse
         PackLinkError::NotFound
     );
 }
+
+/// A pack's cover names one of its own stickers; anything else reads as no cover.
+#[test]
+fn a_cover_outside_the_pack_reads_as_none() {
+    let with_cover = |cover: &str| {
+        let mut body: serde_json::Value = serde_json::from_slice(&pack_json(2, Some(1))).unwrap();
+        body["cover"] = cover.into();
+        parse_manifest(&serde_json::to_vec(&body).unwrap())
+            .unwrap()
+            .cover
+    };
+    assert_eq!(with_cover("s1.webp"), Some("s1.webp".to_owned()));
+    assert_eq!(with_cover("../../etc/passwd"), None);
+    assert_eq!(with_cover("other.webp"), None);
+}

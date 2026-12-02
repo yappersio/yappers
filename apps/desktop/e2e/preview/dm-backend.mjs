@@ -66,6 +66,8 @@ export function createDirectMessageBackend(world, host, mock) {
           // A GIF or sticker the DM carries (test round 1, GIFs): `{ gif }` or `{ sticker }`.
           gif: expression?.gif ?? null,
           sticker: expression?.sticker ?? null,
+          // Forwarding: a DM the world marks forwarded wears the label.
+          forwarded: expression?.forwarded === true,
         })),
       },
     ]),
@@ -172,6 +174,7 @@ export function createDirectMessageBackend(world, host, mock) {
       ...(message.sticker === null || message.sticker === undefined
         ? {}
         : { sticker: structuredClone(message.sticker) }),
+      ...(message.forwarded === true ? { forwarded: true } : {}),
     };
   }
 
@@ -260,6 +263,19 @@ export function createDirectMessageBackend(world, host, mock) {
     /** A DM sticker's bytes: the preview's own placeholder image, never a real file. */
     dm_sticker_bytes() {
       return Array.from(previewPng("sticker.png", 96, 96));
+    },
+    // #142: the conversation's shared pinned list; the preview pins what `world.dmPinned` names.
+    pinned_direct_messages(args) {
+      const pinned = world.dmPinned?.[args.peerAccountId] ?? [];
+      const { messages } = conversation(args.peerAccountId);
+      return {
+        messages: pinned
+          .map((index) => messages[index])
+          .filter((message) => message !== undefined)
+          .reverse()
+          .map((message) => ({ ...messageView(args.peerAccountId, message), pinned: true })),
+        nextCursor: null,
+      };
     },
     get_conversation_page(args) {
       const { messages, readThroughSeq } = conversation(args.peerAccountId);

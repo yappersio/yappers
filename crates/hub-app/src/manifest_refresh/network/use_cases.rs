@@ -148,6 +148,10 @@ impl ManifestRefreshUseCases {
                 .validated_manifest(baseline.manifest_id)
                 .ok_or(ManifestRefreshNetworkError::Unavailable)?;
             app.store().manifests().put_trusted(&validated)?;
+            // A closure evicted since the snapshot leaves nothing holding the peer.
+            app.store()
+                .release_peer_manifests_if_unheld(baseline.id_body.account_id)
+                .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
             Ok::<_, ManifestRefreshNetworkError>(baseline)
         })
         .await
@@ -260,6 +264,10 @@ impl ManifestRefreshUseCases {
                 .validated_manifest(baseline.manifest_id)
                 .ok_or(ManifestRefreshNetworkError::Unavailable)?;
             app.store().manifests().put_trusted(&validated)?;
+            // A closure evicted since the snapshot leaves nothing holding the peer.
+            app.store()
+                .release_peer_manifests_if_unheld(baseline.id_body.account_id)
+                .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
             Ok::<_, ManifestRefreshNetworkError>(baseline)
         })
         .await

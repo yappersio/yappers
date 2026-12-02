@@ -83,7 +83,7 @@ export const recoveryMessages = {
   restoreBackupUseOlder: "Usar el archivo antiguo",
   restoreBackupKeepNewest: "Mantener la copia más reciente",
   restoreBackupDateUnknown: "fecha no disponible",
-  restoreBackupFileDetail: (name: string, date: string) => `${name} — archivo modificado el ${date}`,
+  restoreBackupFileDetail: (name: string, date: string) => `${name} (archivo modificado el ${date})`,
   restoreBackupWarning: "No es una garantía. Para estar a salvo, exporta una copia o empareja otro dispositivo.",
   restoreTitle: "Recuperando tu cuenta",
   restorePhasePending: "Buscando tus dispositivos",
@@ -102,7 +102,7 @@ export const recoveryMessages = {
   startOverDetail:
     "Este dispositivo olvida las palabras de recuperación que introdujiste. Nada cambia en tu cuenta.",
   startOverFailed: (code: string): string => commandErrorMessage("en", code, "recovery.startOverFailed"),
-  mailboxRecoveryRetrying: "Algunos datos aún están en camino — reintentando",
+  mailboxRecoveryRetrying: "Algunos datos aún están en camino. Reintentando.",
   mailboxRecoveryIncomplete: "Algunos datos aún están en camino",
   restoreReason: (reason: string | null): string => commandErrorMessage("en", reason === null ? "account_restore_pending" : "account_restore_" + reason, "recovery.restoreReason"),
   // The recovery words' Copy and Save (test round 1, J).

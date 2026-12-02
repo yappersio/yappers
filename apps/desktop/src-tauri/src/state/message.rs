@@ -182,6 +182,9 @@ struct ConversationMessageSnapshot {
     /// #182: whether this message is a friend's shared copy, for the message info line.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     friend_copy: bool,
+    /// The author forwarded this DM from another chat; sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    forwarded: bool,
 }
 
 /// #142: one page of a conversation's shared pinned list, newest change
@@ -596,6 +599,20 @@ impl DesktopState {
         reply_to: Option<String>,
         request_id: Option<String>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        self.send_direct_message_labelled(peer_account_id, text, reply_to, request_id, false)
+            .await
+    }
+
+    /// [`Self::send_direct_message_for_request`], labelled forwarded from another chat when
+    /// `forwarded` (the DM's even field 32, display only).
+    pub async fn send_direct_message_labelled(
+        &self,
+        peer_account_id: String,
+        text: String,
+        reply_to: Option<String>,
+        request_id: Option<String>,
+        forwarded: bool,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
         let request_id = request_id
@@ -617,6 +634,13 @@ impl DesktopState {
                     MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
                     _ => DesktopStateError::MessageHistory,
                 })?
+        };
+        let draft = if forwarded {
+            draft
+                .into_forwarded()
+                .map_err(|_| DesktopStateError::MessageHistory)?
+        } else {
+            draft
         };
         self.send_packet_for_request(peer_account, draft, request_id)
             .await
@@ -958,7 +982,7 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let peer = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
-        let authored_at_ms = now_ms()?;
+        let authored_at_ms = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
             .await?;
@@ -1370,6 +1394,7 @@ impl ConversationMessageSnapshot {
                 gif: None,
                 gif_invalid: false,
                 sticker: None,
+                forwarded: false,
             };
         }
         Self {
@@ -1408,6 +1433,7 @@ impl ConversationMessageSnapshot {
             gif: message.gif.map(ConversationGifSnapshot::from),
             gif_invalid: message.gif_invalid,
             sticker: message.sticker.map(ConversationStickerSnapshot::from),
+            forwarded: message.forwarded,
         }
     }
 }
@@ -1502,6 +1528,7 @@ mod tests {
             pinned_at_ms: 0,
             pinned_by_me: false,
             friend_copy: false,
+            forwarded: false,
         }
     }
 

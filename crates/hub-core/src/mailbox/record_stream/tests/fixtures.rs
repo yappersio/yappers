@@ -110,7 +110,6 @@ pub(super) fn recovery(summary: GovernanceSummary) -> RecoveryStart {
         manifest: BoundedBytes::new(vec![]).unwrap(),
         governance_heads: BoundedVec::new(vec![]).unwrap(),
         contacts: BoundedVec::new(vec![]).unwrap(),
-        retired: BoundedVec::new(vec![]).unwrap(),
         ext: Default::default(),
     };
     RecoveryStart {

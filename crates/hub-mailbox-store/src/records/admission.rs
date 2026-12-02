@@ -295,28 +295,24 @@ impl Store {
             {
                 return Err(StoreError::Quota);
             }
-            policy::global_budget(
-                &self.config,
-                plan,
-                kind,
-                charge,
-                if kind == RecordKind::ACCOUNT_AUTHORITY {
-                    0
-                } else {
-                    replaced
-                },
-                // Resident request pools occupy the same record budget, so
-                // records and pools together never pass it from either side.
-                &{
-                    let mut global = counters::global(tx)?;
-                    global.record_bytes = global
-                        .record_bytes
-                        .checked_add(crate::pools::total(tx)?)
-                        .ok_or(StoreError::Full)?;
-                    global
-                },
-                &usage,
-            )
+            let global = counters::global(tx)?;
+            let credit = if kind == RecordKind::ACCOUNT_AUTHORITY {
+                0
+            } else {
+                replaced
+            };
+            // Resident request pools occupy the same record budget, so
+            // records and pools together never pass it from either side; a
+            // replacement's temporary overlap is credited (MB-1).
+            if global
+                .record_bytes
+                .checked_add(crate::pools::total(tx)?)
+                .and_then(|used| used.checked_add(charge))
+                .is_none_or(|used| used.saturating_sub(credit) > self.config.record_bytes)
+            {
+                return Err(StoreError::Full);
+            }
+            policy::global_budget(tx, allocation, charge, credit, &global, &usage)
         };
         if ready(constraints())? {
             return Ok(true);

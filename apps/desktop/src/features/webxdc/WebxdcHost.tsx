@@ -21,6 +21,7 @@ import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { clearWebxdcDrafts, receiveWebxdcDraft } from "./webxdcDraft";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
+import { startYappThemeSync } from "./webxdcTheme";
 
 /** Whether the running app's own chat is locked away now. */
 function runnerChatLocked(): boolean {
@@ -32,6 +33,9 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
   const { messages } = useI18n();
   const selfName = profileName !== null && profileName.trim().length > 0 ? profileName : messages.messages.authorYou;
   const runner = useWebxdcStore((state) => state.runner);
+
+  // The look themed Yapps use (`webxdcTheme.ts`), kept current while the account's shell runs.
+  useEffect(() => startYappThemeSync(), []);
 
   useEffect(() => {
     clearWebxdcDrafts();

@@ -109,6 +109,62 @@ export function spaceHandlers(context) {
     };
   }
 
+  /** A Space with the local account as owner, no roles, categories or channels yet. */
+  function newSpace(name) {
+    const local = context.localAccountId();
+    return {
+      spaceId: context.nextId("space"),
+      name,
+      ownerAccountId: local,
+      avatar: null,
+      avatarImage: null,
+      archived: false,
+      joinPolicy: "invite_only",
+      historyPolicy: "all_retained",
+      relays: [],
+      defaultPermissions: [...DEFAULT_PERMISSIONS],
+      roles: [],
+      members: [
+        {
+          accountId: local,
+          membershipOperationId: context.nextId("membership"),
+          isAdmin: false,
+          roleIds: [],
+        },
+      ],
+      categories: [],
+      channels: [],
+      bans: [],
+      joinLinks: [],
+      joinRequests: [],
+      invites: [],
+      ownershipOffers: [],
+      presence: null,
+    };
+  }
+
+  /**
+   * The channel grants a v1 template channel asks for: everyone reads and
+   * writes unless it is read-only for everyone; a private channel opens to
+   * the roles it names and gives any other named roles read-only access.
+   */
+  function templateGrants(channel, roleIds) {
+    const grant = (grantee, mode) => ({ grantId: context.nextId("grant"), grantee, mode });
+    const roleRef = (name) => ({ kind: "role", roleId: roleIds.get(name) });
+    const readOnly = channel.readOnlyFor ?? [];
+    const privateTo = channel.privateTo ?? [];
+    if (privateTo.length > 0) {
+      return [
+        ...privateTo.map((name) => grant(roleRef(name), "read_write")),
+        ...readOnly.filter((name) => name !== "@everyone").map((name) => grant(roleRef(name), "read_only")),
+      ];
+    }
+    return [
+      grant({ kind: "everyone" }, readOnly.includes("@everyone") ? "read_only" : "read_write"),
+      ...readOnly.filter((name) => name !== "@everyone").map((name) => grant(roleRef(name), "read_only")),
+    ];
+  }
+
   const handlers = {
     scoped_choose_join_history(args) {
       if (!['last_7_days','last_30_days','last_90_days','all'].includes(args.history)) refuse('scoped_invalid_input');
@@ -194,37 +250,13 @@ export function spaceHandlers(context) {
     },
     scoped_create_space(args) {
       assertName(args.name);
-      const local = context.localAccountId();
-      const space = {
-        spaceId: context.nextId("space"),
-        name: args.name,
-        ownerAccountId: local,
-        avatar: null,
-        avatarImage: null,
-        archived: false,
-        joinPolicy: "invite_only",
-        historyPolicy: "all_retained",
-        defaultPermissions: [...DEFAULT_PERMISSIONS],
-        roles: [],
-        members: [
-          {
-            accountId: local,
-            membershipOperationId: context.nextId("membership"),
-            isAdmin: false,
-            roleIds: [],
-          },
-        ],
-        categories: [],
-        // Plan slice T15: the two channels the backend makes right after a
-        // new Space, in that order, whatever the language.
-        channels: [
-          newChannel("general-chat", "text", { kind: "open" }),
-          newChannel("general-voice", "voice", { kind: "open" }),
-        ],
-        bans: [],
-        joinRequests: [],
-        invites: [],
-      };
+      const space = newSpace(args.name);
+      // Plan slice T15: the two channels the backend makes right after a
+      // new Space, in that order, whatever the language.
+      space.channels.push(
+        newChannel("general-chat", "text", { kind: "open" }),
+        newChannel("general-voice", "voice", { kind: "open" }),
+      );
       state.spaces.push(space);
       context.invalidate(scope.spaceList());
       return {
@@ -233,6 +265,45 @@ export function spaceHandlers(context) {
         defaultChannelsError: null,
       };
     },
+    // `space_template_commands.rs`: build the ordinary Space, roles, categories
+    // and channels from a v1 plan. The applier then sets slow modes, forum
+    // tags, AutoMod, join guard, icon and welcome through their own commands.
+    scoped_create_space_from_template_plan(args) {
+      const plan = args?.plan;
+      if (typeof plan?.name !== "string" || plan.name.trim().length === 0) refuse("scoped_invalid_input");
+      const space = newSpace(plan.name.trim());
+      const roleIds = new Map();
+      for (const role of plan.roles ?? []) {
+        const defined = {
+          roleId: context.nextId("role"),
+          name: role.name,
+          permissions: [...role.permissions],
+          color: role.color ?? null,
+          badge: null,
+          hoist: role.hoist === true,
+        };
+        space.roles.push(defined);
+        roleIds.set(defined.name, defined.roleId);
+      }
+      const categoryIds = new Map();
+      for (const name of plan.categories ?? []) {
+        const created = { categoryId: context.nextId("category"), name };
+        space.categories.push(created);
+        categoryIds.set(name, created.categoryId);
+      }
+      for (const channel of plan.channels ?? []) {
+        const created = newChannel(channel.name, channel.kind, { kind: "open" });
+        created.categoryId = channel.category === null || channel.category === undefined
+          ? null
+          : categoryIds.get(channel.category) ?? null;
+        created.topic = channel.topic ?? null;
+        created.grants = templateGrants(channel, roleIds);
+        space.channels.push(created);
+      }
+      state.spaces.push(space);
+      context.invalidate(scope.spaceList());
+      return { spaceId: space.spaceId, missing: [] };
+    },
     scoped_space_channels(args) {
       return channelsView(context.memberSpace(args.spaceId));
     },
@@ -240,7 +311,8 @@ export function spaceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_channels");
       assertName(args.name);
-      if (args.channelType !== "text" && args.channelType !== "voice" && args.channelType !== "forum") {
+      if (args.channelType !== "text" && args.channelType !== "voice"
+        && args.channelType !== "forum" && args.channelType !== "app") {
         refuse("scoped_invalid_input");
       }
       const channel = newChannel(args.name, args.channelType, args.access ?? { kind: "open" });

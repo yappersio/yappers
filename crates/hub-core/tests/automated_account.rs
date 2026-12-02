@@ -85,13 +85,13 @@ fn the_profile_operation_carries_the_flag_as_even_field_4() {
 
 #[test]
 fn an_older_reader_keeps_the_profile_operation_and_skips_the_flag() {
-    // The same bytes with the entry under a field this build does not know either (even 10)
+    // The same bytes with the entry under a field this build does not know either (even 12)
     // decode as a reader without field 4 decodes them: the profile, the flag kept opaque.
-    let bytes = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 10, 1, 1];
+    let bytes = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 12, 1, 1];
     let decoded = decode_canonical_body::<ProfileSet>(&bytes).unwrap();
     assert_eq!(decoded.display_name, profile().display_name);
     assert_eq!(decoded.ext.automated, None);
-    assert_eq!(decoded.ext.unknown, unknown_only(10).unknown);
+    assert_eq!(decoded.ext.unknown, unknown_only(12).unknown);
     assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
 }
 
@@ -191,8 +191,8 @@ fn the_member_card_carries_the_flag_as_even_field_8() {
     );
 
     // An older reader keeps the card: the entry under a field it does not know is skipped.
-    // Field 12: the card's fields run to 10 (the command list reference).
-    let older = [vector("card.unsigned").as_slice(), &[3, 12, 1, 1]].concat();
+    // Field 14: the card's fields run to 12 (the AI-operated flag).
+    let older = [vector("card.unsigned").as_slice(), &[3, 14, 1, 1]].concat();
     let decoded = decode_canonical_body::<RoomMemberProfileCardUnsigned>(&older).unwrap();
     assert_eq!(decoded.ext.automated, None);
     assert_eq!(decoded.display_name.as_str(), "Ada");

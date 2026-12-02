@@ -9,7 +9,7 @@ use crate::{
     wire::WireVersion,
 };
 
-pub const MAX_PEER_GOVERNANCE_RECORDS: usize = 100_000;
+pub const MAX_PEER_GOVERNANCE_RECORDS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub type PeerGovernanceEvidenceEntries =
     BoundedVec<PeerGovernanceEvidenceEntry, MAX_PEER_GOVERNANCE_RECORDS>;
 

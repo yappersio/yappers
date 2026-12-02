@@ -66,10 +66,20 @@ pub enum ProfileBannerUpdate {
     Remove,
 }
 
+/// The profile flags a write sets beside [`ProfileUpdate`]; `None` keeps the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PokeAcceptanceUpdate {
-    Keep,
-    Set(bool),
+struct FlagUpdates {
+    /// Whether friends may send pokes.
+    pokes: Option<bool>,
+    /// Whether an AI model operates the bot (docs/design/bot-mcp.md 5.8).
+    ai_operated: Option<bool>,
+}
+
+impl FlagUpdates {
+    const KEEP: Self = Self {
+        pokes: None,
+        ai_operated: None,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +120,7 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             None,
-            PokeAcceptanceUpdate::Keep,
+            FlagUpdates::KEEP,
             None,
             created_at_ms,
         )
@@ -149,7 +159,10 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             None,
-            PokeAcceptanceUpdate::Set(accepts),
+            FlagUpdates {
+                pokes: Some(accepts),
+                ..FlagUpdates::KEEP
+            },
             None,
             created_at_ms,
         )?;
@@ -188,7 +201,55 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             None,
-            PokeAcceptanceUpdate::Keep,
+            FlagUpdates::KEEP,
+            None,
+            created_at_ms,
+        )
+    }
+
+    /// Declares the local bot account AI-operated (docs/design/bot-mcp.md 5.8): the host sets
+    /// it while an MCP grant is active and clears it when none is. The next profile revision,
+    /// signed by `device`, keeps everything else; nothing is written when the profile already
+    /// says so. Only an automated account is AI-operated ([`ProfileAuthoringError::NotAutomated`]
+    /// for a person setting it).
+    pub fn set_ai_operated(
+        &self,
+        device: &DeviceKeyBundle,
+        ai_operated: bool,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?
+            .account_id();
+        let view = self.app.current_view(account_id)?;
+        let profile = view.profile().ok_or(ProfileAuthoringError::NoProfile)?;
+        if ai_operated
+            && !self
+                .app
+                .profile_automated(account_id, profile.operation_id)?
+                .unwrap_or(false)
+        {
+            return Err(ProfileAuthoringError::NotAutomated);
+        }
+        let update = ProfileUpdate {
+            display_name: profile.display_name.clone(),
+            about: profile.about.clone(),
+            status: profile.status.clone(),
+            avatar: ProfileAvatarUpdate::Keep,
+            banner: ProfileBannerUpdate::Keep,
+            automated: None,
+        };
+        self.write(
+            device,
+            &update,
+            None,
+            FlagUpdates {
+                ai_operated: Some(ai_operated),
+                ..FlagUpdates::KEEP
+            },
             None,
             created_at_ms,
         )
@@ -234,7 +295,7 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             None,
-            PokeAcceptanceUpdate::Keep,
+            FlagUpdates::KEEP,
             Some(reference),
             created_at_ms,
         )
@@ -269,7 +330,10 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             reference,
-            PokeAcceptanceUpdate::Set(lost.ext.accepts_pokes.unwrap_or(false)),
+            FlagUpdates {
+                pokes: Some(lost.ext.accepts_pokes.unwrap_or(false)),
+                ai_operated: Some(lost.ext.ai_operated == Some(true)),
+            },
             Some(lost.ext.commands),
             created_at_ms,
         )
@@ -282,7 +346,7 @@ impl<'app> ProfileAuthoring<'app> {
         device: &DeviceKeyBundle,
         update: &ProfileUpdate,
         reference: Option<Option<ProfileAvatarBlobRef>>,
-        pokes: PokeAcceptanceUpdate,
+        pokes: FlagUpdates,
         commands: Option<Option<BotCommandsRef>>,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
@@ -336,6 +400,7 @@ impl<'app> ProfileAuthoring<'app> {
                     profile,
                     reduction.profile().banner.as_ref(),
                     reduction.profile().accepts_pokes,
+                    reduction.profile().ai_operated,
                     reduction.profile().small_avatar_ref,
                     small_avatar_ref,
                     reduction.profile().automated,
@@ -493,21 +558,24 @@ fn profile_matches(
     profile: &ProfileView,
     banner: Option<&ProfileBannerKey>,
     current_accepts_pokes: bool,
+    current_ai_operated: bool,
     current_avatar_ref: Option<ProfileAvatarBlobRef>,
     next_avatar_ref: Option<ProfileAvatarBlobRef>,
     automated: bool,
     update: &ProfileUpdate,
-    pokes: PokeAcceptanceUpdate,
+    flags: FlagUpdates,
 ) -> bool {
     update.automated.is_none_or(|next| next == automated)
         && profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
         && current_avatar_ref == next_avatar_ref
-        && match pokes {
-            PokeAcceptanceUpdate::Keep => true,
-            PokeAcceptanceUpdate::Set(accepts) => current_accepts_pokes == accepts,
-        }
+        && flags
+            .pokes
+            .is_none_or(|accepts| current_accepts_pokes == accepts)
+        && flags
+            .ai_operated
+            .is_none_or(|operated| current_ai_operated == (operated && automated))
         && match &update.banner {
             ProfileBannerUpdate::Keep => true,
             ProfileBannerUpdate::Set(key) => banner == Some(key),
@@ -547,7 +615,7 @@ fn build_operation(
     expected_head: Option<SourceHead>,
     reduction: &hub_viewbase::ProfileReduction,
     update: &ProfileUpdate,
-    pokes: PokeAcceptanceUpdate,
+    flags: FlagUpdates,
     small_avatar_ref: Option<ProfileAvatarBlobRef>,
     commands: Option<BotCommandsRef>,
     created_at_ms: u64,
@@ -568,6 +636,7 @@ fn build_operation(
         ProfileBannerUpdate::Set(key) => Some(key.clone()),
         ProfileBannerUpdate::Remove => None,
     };
+    let automated = update.automated.unwrap_or(reduction.automated);
     let profile = ProfileSet {
         version: WireVersion::new(),
         revision,
@@ -578,16 +647,15 @@ fn build_operation(
         banner,
         ext: ProfileSetExt {
             small_avatar_ref,
-            automated: update
-                .automated
-                .unwrap_or(reduction.automated)
-                .then_some(true),
+            automated: automated.then_some(true),
             commands,
-            accepts_pokes: match pokes {
-                PokeAcceptanceUpdate::Keep => reduction.accepts_pokes,
-                PokeAcceptanceUpdate::Set(accepts) => accepts,
-            }
-            .then_some(true),
+            accepts_pokes: flags
+                .pokes
+                .unwrap_or(reduction.accepts_pokes)
+                .then_some(true),
+            // Only an automated account is AI-operated: a person's profile drops the flag.
+            ai_operated: (automated && flags.ai_operated.unwrap_or(reduction.ai_operated))
+                .then_some(true),
             ..ProfileSetExt::default()
         },
     };
@@ -633,6 +701,9 @@ pub enum ProfileAuthoringError {
     ProfileUnavailable,
     #[error("the local account has no profile yet")]
     NoProfile,
+    /// Only an automated account (a bot) is AI-operated.
+    #[error("only an automated account is AI-operated")]
+    NotAutomated,
     #[error("the command list could not be kept on this device")]
     CommandFile(#[source] std::io::Error),
     /// Test round 1, T9: the photo to set is no small avatar.

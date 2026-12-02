@@ -31,8 +31,16 @@ pub async fn scoped_send_attachments(
     mentions: Option<Vec<String>>,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     attachment_selection: ScopedAttachmentSelectionRef,
+    forwarded: Option<bool>,
     state: Active,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
+    // Forwarding (the message menu's Forward) sends the caption and files alone, labelled.
+    if forwarded == Some(true) {
+        return state
+            .scoped_forward_attachments(space_id, channel_id, text, attachment_selection)
+            .await
+            .map_err(Into::into);
+    }
     state
         .scoped_send_attachments(
             space_id,

@@ -339,6 +339,29 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
     }
 
+    /// Grant follows friendship (lifetime caps audit 2026-11-29, L12): revokes every ACTIVE
+    /// contact grant `peer` holds in this account's stores once the account view no longer
+    /// lists it as an accepted or pending contact. The device that removed or blocked the
+    /// peer revoked at once; a sibling whose view learns of the end later converges here, and
+    /// so does a device that re-granted the peer from a stale view. Best effort and cheap: a
+    /// store without an ACTIVE grant takes a point read only.
+    pub(crate) fn revoke_grants_of_ended_peer(&self, device: &DeviceKeyBundle, peer: AccountId) {
+        let Ok(Some(identity)) = self.app.store().local_identity() else {
+            return;
+        };
+        let account = identity.account_id();
+        let Ok(providers) = self.app.mailbox_providers() else {
+            return;
+        };
+        let held = providers.iter().any(|store| {
+            crate::mailbox::tickets::holds_active_grant(self.app.store(), account, peer, *store)
+                .unwrap_or(false)
+        });
+        if held {
+            self.revoke_peer_grants(device, peer);
+        }
+    }
+
     fn retire_peer_ticket(
         &self,
         device: &DeviceKeyBundle,

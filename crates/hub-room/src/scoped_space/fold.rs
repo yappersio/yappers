@@ -3717,6 +3717,20 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::JoinGuardPermissionDenied,
         ),
+        // Space onboarding: the oracle checks authority only; the gate and
+        // self-assigned roles are the governance rules' (not modelled here).
+        DecodedRoomScopedControlAction::OnboardingSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::OnboardingPermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::OnboardingAccepted(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::NONE,
+            ScopedRejectReason::OnboardingMembershipMismatch,
+        ),
         DecodedRoomScopedControlAction::SpaceSoundAdded(_) => require_permission(
             state,
             operation,
@@ -9578,6 +9592,8 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ForumTagsSet(_)
         | DecodedRoomScopedControlAction::MemberTimedOut(_)
         | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
+        | DecodedRoomScopedControlAction::OnboardingSet(_)
+        | DecodedRoomScopedControlAction::OnboardingAccepted(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

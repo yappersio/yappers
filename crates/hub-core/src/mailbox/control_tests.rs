@@ -140,7 +140,7 @@ fn grant_update_cannot_change_the_inner_identity_or_replay_two_decisions() {
     let duplicate = StoreGrantState {
         store_id: StoreId::from_bytes([1; 16]),
         updates: BoundedVec::new(vec![update.clone(), update]).unwrap(),
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     };
     assert!(matches!(
         encode_canonical_body(&duplicate),

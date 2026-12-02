@@ -21,7 +21,7 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let now = now_ms()?;
+        let now = now_ms();
         let built = hub_app::run_store_work(|| {
             self.app.scoped_rooms().create_space_from_blueprint(
                 device.signing_device(),
