@@ -145,6 +145,7 @@ export const settingsMessages = {
   sectionLanguage: "Idioma",
   sectionChat: "Conversa",
   sectionPrivacy: "Privacidade",
+  sectionActivity: "Atividade",
   sectionContribution: "Compartilhamento",
   sectionStorage: "Armazenamento",
   sectionNetwork: "Relays",

@@ -22,6 +22,10 @@
 //! - **Refusals.** A received file is refused while its sender is not an accepted contact,
 //!   checked before the transfer and again before the copy is kept; the serving device must
 //!   still be active then.
+//! - **Sticker dedupe.** A sticker's shared plaintext answers a read before its message
+//!   attachment, so a serving peer can infer that the receiver already had the sticker from the
+//!   missing fetch. Nothing on the wire announces it; the owner accepted this local-render
+//!   trade-off.
 
 use std::{
     collections::BTreeMap,
@@ -67,6 +71,7 @@ use crate::{
     content_contact::require_accepted_contact,
     message_history::{conversation_attachment, open_archived},
     scoped_attachment_fetch::ScopedAttachmentFetchGuards,
+    sticker_reuse::ReusableDmSticker,
 };
 
 /// How long a fetch waits to reach one device that may hold the file before
@@ -81,6 +86,32 @@ const MAX_FETCH_SOURCES: usize = 6;
 
 /// The most files whose next fetch [`FetchRotations`] remembers.
 const MAX_FETCH_ROTATIONS: usize = 1_024;
+
+#[cfg(test)]
+static REUSE_INDEX_PAGE_READS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static REUSE_INDEX_PAGE_COUNTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn begin_reuse_index_page_count() {
+    REUSE_INDEX_PAGE_READS.store(0, std::sync::atomic::Ordering::Release);
+    REUSE_INDEX_PAGE_COUNTING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn take_reuse_index_page_reads() -> usize {
+    REUSE_INDEX_PAGE_COUNTING.store(false, std::sync::atomic::Ordering::Release);
+    REUSE_INDEX_PAGE_READS.swap(0, std::sync::atomic::Ordering::AcqRel)
+}
+
+#[cfg(test)]
+fn note_reuse_index_page_read() {
+    if REUSE_INDEX_PAGE_COUNTING.load(std::sync::atomic::Ordering::Acquire) {
+        REUSE_INDEX_PAGE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Pass-3 D2-02: where each file's next fetch resumes among the devices after
 /// the provider, so the ones a failed fetch's [`MAX_FETCH_SOURCES`] budget
@@ -136,10 +167,6 @@ pub struct StagedDirectMessageSticker {
     pub attachment: DirectMessageAttachment,
     pub reused: bool,
 }
-
-/// How many pages of the conversation's newest DMs, of the archive's page
-/// size, a sticker send looks through for its own earlier copy.
-const STICKER_REUSE_PAGES: usize = 3;
 
 /// One file a DM is about to carry: the picked file, its name, and the media
 /// type it claims.
@@ -495,6 +522,7 @@ pub async fn stage_direct_message_sticker(
     now_ms: u64,
 ) -> Result<StagedDirectMessageSticker, DirectMessageAttachmentError> {
     require_contact(app, local_account, peer_account_id)?;
+    let sticker_id = *blake3::hash(&bytes).as_bytes();
     if let Some(attachment) =
         reusable_dm_sticker(app, blobs, device, local_account, peer_account_id, &bytes).await?
     {
@@ -516,14 +544,35 @@ pub async fn stage_direct_message_sticker(
         None,
     )
     .await?;
+    app.dm_sticker_reuse.remember(
+        local_account,
+        peer_account_id,
+        sticker_id,
+        ReusableDmSticker {
+            delivery_id: None,
+            attachment: attachment.clone(),
+        },
+    );
     Ok(StagedDirectMessageSticker {
         attachment,
         reused: false,
     })
 }
 
-/// The one file of this account's own newest sticker DM to `peer_account_id`
-/// that names `bytes`' id, is held here and decrypts to exactly `bytes`.
+/// Forgets a conversation's reusable DM stickers. A failed sticker send calls
+/// this so its staged attachment is not reused from memory.
+pub fn invalidate_dm_sticker_reuse(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+) {
+    app.dm_sticker_reuse
+        .forget_conversation(local_account, peer_account_id);
+}
+
+/// The one file of this account's own sticker DM to `peer_account_id` that
+/// names `bytes`' id, is held here and decrypts to exactly `bytes`, from the
+/// conversation's sticker index.
 async fn reusable_dm_sticker(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
@@ -532,8 +581,58 @@ async fn reusable_dm_sticker(
     peer_account_id: AccountId,
     bytes: &[u8],
 ) -> Result<Option<DirectMessageAttachment>, DirectMessageAttachmentError> {
+    let sticker_id = *blake3::hash(bytes).as_bytes();
+    if app
+        .dm_sticker_reuse
+        .needs_load(local_account, peer_account_id)
+    {
+        let entries = load_reusable_dm_stickers(app, device, local_account, peer_account_id)?;
+        app.dm_sticker_reuse
+            .install(local_account, peer_account_id, entries);
+    }
+    let Some(candidate) = app
+        .dm_sticker_reuse
+        .get(local_account, peer_account_id, &sticker_id)
+    else {
+        return Ok(None);
+    };
+    if !direct_message_attachment_is_local(app, &candidate.attachment) {
+        app.dm_sticker_reuse
+            .remove(local_account, peer_account_id, &sticker_id);
+        return Ok(None);
+    }
+    if let Some(delivery_id) = candidate.delivery_id {
+        let held = preview_direct_message_attachment(
+            app,
+            device,
+            blobs,
+            local_account,
+            peer_account_id,
+            delivery_id,
+            candidate.attachment.content_id,
+            hub_core::sticker::STICKER_MAX_BYTES,
+        )
+        .await;
+        if !held.is_ok_and(|held| held == bytes) {
+            app.dm_sticker_reuse
+                .remove(local_account, peer_account_id, &sticker_id);
+            return Ok(None);
+        }
+    }
+    Ok(Some(candidate.attachment))
+}
+
+/// Reads every archived DM of the conversation once and maps each of this
+/// account's own sticker messages by its marker's id.
+fn load_reusable_dm_stickers(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+) -> Result<BTreeMap<[u8; 32], ReusableDmSticker>, DirectMessageAttachmentError> {
+    let mut entries = BTreeMap::new();
     let mut before = None;
-    for _ in 0..STICKER_REUSE_PAGES {
+    loop {
         let page = app
             .store()
             .message_archive()
@@ -544,69 +643,35 @@ async fn reusable_dm_sticker(
                 hub_store::MAX_MESSAGE_ARCHIVE_PAGE,
             )
             .map_err(MessageHistoryError::from)?;
-        if let Some(attachment) = reusable_on_page(
-            app,
-            blobs,
-            device,
-            local_account,
-            peer_account_id,
-            bytes,
-            &page,
-        )
-        .await
-        {
-            return Ok(Some(attachment));
+        #[cfg(test)]
+        note_reuse_index_page_read();
+        for message in &page.messages {
+            if message.direction() != LocalMessageDirection::Outgoing
+                || message.body() != hub_store::ArchivedMessageBody::Attachments
+            {
+                continue;
+            }
+            let Ok(opened) = open_archived(device, message) else {
+                continue;
+            };
+            let (Some(marker), [attachment]) = (&opened.sticker, opened.attachments.as_slice())
+            else {
+                continue;
+            };
+            entries.insert(
+                marker.sticker_id,
+                ReusableDmSticker {
+                    delivery_id: Some(message.delivery_id()),
+                    attachment: attachment.clone(),
+                },
+            );
         }
         let Some(next) = page.next_before else {
-            return Ok(None);
+            break;
         };
         before = Some(next);
     }
-    Ok(None)
-}
-
-/// [`reusable_dm_sticker`] over one archive page.
-async fn reusable_on_page(
-    app: &HubApp,
-    blobs: &FilesystemBlobStore,
-    device: &DeviceKeyBundle,
-    local_account: AccountId,
-    peer_account_id: AccountId,
-    bytes: &[u8],
-    page: &hub_store::MessageArchivePage,
-) -> Option<DirectMessageAttachment> {
-    let sticker_id = *blake3::hash(bytes).as_bytes();
-    for message in &page.messages {
-        if message.direction() != LocalMessageDirection::Outgoing
-            || message.body() != hub_store::ArchivedMessageBody::Attachments
-        {
-            continue;
-        }
-        let Ok(opened) = open_archived(device, message) else {
-            continue;
-        };
-        let (Some(marker), [attachment]) = (&opened.sticker, opened.attachments.as_slice()) else {
-            continue;
-        };
-        if marker.sticker_id != sticker_id || !direct_message_attachment_is_local(app, attachment) {
-            continue;
-        }
-        let held = preview_direct_message_attachment(
-            app,
-            device,
-            blobs,
-            local_account,
-            peer_account_id,
-            message.delivery_id(),
-            attachment.content_id,
-            hub_core::sticker::STICKER_MAX_BYTES,
-        )
-        .await;
-        if held.is_ok_and(|held| held == bytes) {
-            return Some(attachment.clone());
-        }
-    }
-    None
+    Ok(entries)
 }
 
 /// A received sticker DM's one file, for a fetch before its bytes are read
@@ -633,7 +698,7 @@ pub fn direct_message_sticker_attachment(
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
 ) -> Result<DirectMessageStickerAttachment, DirectMessageAttachmentError> {
-    let (_, attachment) =
+    let (_, attachment, _) =
         sticker_message_parts(app, device, local_account, peer_account_id, delivery_id)?;
     Ok(DirectMessageStickerAttachment {
         content_id: attachment.content_id,
@@ -654,8 +719,14 @@ fn sticker_message_parts(
     local_account: AccountId,
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
-) -> Result<(hub_core::sticker::StickerMarker, DirectMessageAttachment), DirectMessageAttachmentError>
-{
+) -> Result<
+    (
+        hub_core::sticker::StickerMarker,
+        DirectMessageAttachment,
+        LocalMessageDirection,
+    ),
+    DirectMessageAttachmentError,
+> {
     let message = app
         .store()
         .message_archive()
@@ -663,6 +734,7 @@ fn sticker_message_parts(
         .map_err(MessageHistoryError::from)?
         .filter(|message| message.peer_account_id() == peer_account_id)
         .ok_or(DirectMessageAttachmentError::MessageNotFound)?;
+    let direction = message.direction();
     let opened = open_archived(device, &message)?;
     let (Some(marker), [attachment]) = (opened.sticker, opened.attachments.as_slice()) else {
         return Err(DirectMessageAttachmentError::ContentMismatch);
@@ -671,15 +743,18 @@ fn sticker_message_parts(
     if attachment.plaintext_bytes > max_bytes {
         return Err(DirectMessageAttachmentError::PreviewTooLarge { max_bytes });
     }
-    Ok((marker, attachment.clone()))
+    Ok((marker, attachment.clone(), direction))
 }
 
 /// The canonical WebP of the sticker DM delivered as `delivery_id` in the
-/// conversation with `peer_account_id` (review M4), only once this device
-/// holds it ([`DirectMessageAttachmentError::NotDownloaded`] before), its
-/// bytes hash to the marker's id and decode to the marker's dimensions;
-/// anything else is [`DirectMessageAttachmentError::ContentMismatch`] and the
-/// conversation shows the ordinary file card.
+/// conversation with `peer_account_id` (review M4). The account's shared
+/// sticker store answers first, so an installed pack, a personal sticker or
+/// an earlier chat's copy renders without this message's attachment. Otherwise
+/// the attachment must be held ([`DirectMessageAttachmentError::NotDownloaded`]
+/// before), its bytes hash to the marker's id and decode to the marker's
+/// dimensions; anything else is [`DirectMessageAttachmentError::ContentMismatch`]
+/// and the conversation shows the ordinary file card. A checked received copy
+/// joins the shared store and its per-message ciphertext reference is released.
 pub async fn direct_message_sticker_bytes(
     app: &HubApp,
     device: &DeviceKeyBundle,
@@ -688,8 +763,13 @@ pub async fn direct_message_sticker_bytes(
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
 ) -> Result<Vec<u8>, DirectMessageAttachmentError> {
-    let (marker, attachment) =
+    let (marker, attachment, direction) =
         sticker_message_parts(app, device, local_account, peer_account_id, delivery_id)?;
+    if let Some(bytes) = crate::local_sticker_bytes(app, &marker.sticker_id)
+        && sticker_bytes_match_marker(&bytes, &marker)
+    {
+        return Ok(bytes);
+    }
     let bytes = preview_direct_message_attachment(
         app,
         device,
@@ -701,12 +781,67 @@ pub async fn direct_message_sticker_bytes(
         hub_core::sticker::STICKER_MAX_BYTES,
     )
     .await?;
-    if *blake3::hash(&bytes).as_bytes() != marker.sticker_id
-        || crate::validate_sticker_bytes(&bytes).ok() != Some((marker.width, marker.height))
-    {
+    if !sticker_bytes_match_marker(&bytes, &marker) {
         return Err(DirectMessageAttachmentError::ContentMismatch);
     }
+    match crate::store_local_sticker(app, &bytes) {
+        Ok(_) => {
+            if direction == LocalMessageDirection::Incoming {
+                release_dm_sticker_ciphertext(app, attachment.content_id, system_now_ms());
+            }
+        }
+        Err(error) => {
+            tracing::warn!(?error, "a checked DM sticker was not kept locally");
+        }
+    }
     Ok(bytes)
+}
+
+fn sticker_bytes_match_marker(bytes: &[u8], marker: &hub_core::sticker::StickerMarker) -> bool {
+    *blake3::hash(bytes).as_bytes() == marker.sticker_id
+        && crate::validate_sticker_bytes(bytes).ok() == Some((marker.width, marker.height))
+}
+
+/// The shared store's checked plaintext of the sticker DM delivered as
+/// `delivery_id`, when that message is a sticker and this device already has
+/// its canonical bytes. `Ok(None)` for an ordinary file message.
+pub fn direct_message_sticker_local_bytes(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<Option<Vec<u8>>, DirectMessageAttachmentError> {
+    match sticker_message_parts(app, device, local_account, peer_account_id, delivery_id) {
+        Ok((marker, _, _)) => Ok(crate::local_sticker_bytes(app, &marker.sticker_id)
+            .filter(|bytes| sticker_bytes_match_marker(bytes, &marker))),
+        Err(
+            DirectMessageAttachmentError::ContentMismatch
+            | DirectMessageAttachmentError::PreviewTooLarge { .. },
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Drops a received sticker's per-message ciphertext reference once its
+/// plaintext is in the shared store; the message itself no longer needs its
+/// own copy. Best effort: a pin left behind is only kept longer.
+fn release_dm_sticker_ciphertext(app: &HubApp, content_id: ContentId, now_ms: u64) {
+    let Ok(Some(record)) = app.store().content_pins().get(content_id) else {
+        return;
+    };
+    let owner_id = pin_owner(LocalMessageDirection::Incoming, content_id);
+    if let Some(reference) = record
+        .references
+        .iter()
+        .find(|reference| reference.owner_id == owner_id)
+    {
+        let _ = app.store().content_pins().remove_reference(
+            content_id,
+            reference,
+            now_ms.max(record.last_used_at_ms),
+        );
+    }
 }
 
 /// Drops the outgoing pins [`stage_direct_message_attachments`] took for
@@ -1559,6 +1694,26 @@ pub async fn export_direct_message_attachment_with_protection(
         .parent()
         .ok_or(DirectMessageAttachmentError::ExportDestinationInvalid)?
         .to_path_buf();
+    // A received sticker's per-message ciphertext may have been released
+    // after its plaintext joined the shared store; export the checked sticker
+    // bytes instead of asking for the missing container.
+    if let Ok((marker, attachment, _)) =
+        sticker_message_parts(app, device, local_account, peer_account_id, delivery_id)
+        && attachment.content_id == content_id
+        && let Some(bytes) = crate::local_sticker_bytes(app, &marker.sticker_id)
+            .filter(|bytes| sticker_bytes_match_marker(bytes, &marker))
+    {
+        let task_destination = destination.to_path_buf();
+        let task: BlockingContentTask<u64, DirectMessageAttachmentError> =
+            BlockingContentTask::spawn(move |cancelled| {
+                publish_plaintext_bytes(bytes, &parent, &task_destination, &cancelled, protect)
+            });
+        let file_bytes = task.wait().await??;
+        return Ok(DirectMessageAttachmentExportOutcome {
+            destination: destination.to_path_buf(),
+            file_bytes,
+        });
+    }
     let opened = open_local_attachment(
         app,
         device,
@@ -1768,6 +1923,23 @@ fn decrypt_to_memory(
     }
     require_named_content(&attachment, &verified?)?;
     Ok(buffer.bytes)
+}
+
+/// Runs on a blocking thread: writes already-checked plaintext into a
+/// [`tempfile::NamedTempFile`] beside `destination` and publishes it with the
+/// same no-replace protection as a decrypted export.
+fn publish_plaintext_bytes(
+    bytes: Vec<u8>,
+    parent: &Path,
+    destination: &Path,
+    cancelled: &AtomicBool,
+    protect: crate::AttachmentExportProtection,
+) -> Result<u64, DirectMessageAttachmentError> {
+    let file_bytes = bytes.len() as u64;
+    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
+    staging.write_all(&bytes)?;
+    crate::attachment_safety::publish_attachment(staging, destination, protect, cancelled)?;
+    Ok(file_bytes)
 }
 
 /// Runs on a blocking thread: decrypts into a [`tempfile::NamedTempFile`]

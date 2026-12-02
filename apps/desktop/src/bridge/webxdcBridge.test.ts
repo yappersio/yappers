@@ -8,6 +8,7 @@ import {
   parseWebxdcDraft,
   parseWebxdcInstance,
   parseWebxdcManifest,
+  parseYappPermissions,
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
@@ -58,22 +59,25 @@ describe("mini app bridge", () => {
       categories: ["games"],
       l10n: { tr: { name: "Satranç", description: null } },
       storageQuotaBytes: 1_048_576,
+      permissions: ["notifications", "net", 3, "notifications"],
     });
+    // Known permissions once each; an unknown one is dropped, never a refusal.
+    expect(manifest.permissions).toEqual(["notifications"]);
     expect(manifest.categories).toEqual(["games"]);
     expect(manifest.homepage).toBe("https://yappers.io/yapps/chess");
     expect(manifest.storageQuotaBytes).toBe(1_048_576);
     expect(parseWebxdcManifest({
       description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {},
-      storageQuotaBytes: null,
+      storageQuotaBytes: null, permissions: [],
     }).homepage).toBeNull();
     expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
     expect(() => parseWebxdcManifest({
       description: null, author: null, homepage: null, categories: ["other"], l10n: {},
-      storageQuotaBytes: null,
+      storageQuotaBytes: null, permissions: [],
     })).toThrow();
     expect(() => parseWebxdcManifest({
       description: null, author: null, homepage: null, categories: [], l10n: {},
-      icon: "assets/icon.svg", storageQuotaBytes: null,
+      icon: "assets/icon.svg", storageQuotaBytes: null, permissions: [],
     })).toThrow();
   });
 
@@ -85,6 +89,13 @@ describe("mini app bridge", () => {
       bytes: 1_048_576,
     });
     await expect(answerYappStorageQuota("short", 1)).rejects.toThrow();
+  });
+
+  it("reads a Yapp's permission state and refuses an unknown one", () => {
+    expect(parseYappPermissions({ notifications: "off" })).toEqual({ notifications: "off" });
+    expect(parseYappPermissions({ notifications: "prompt" }).notifications).toBe("prompt");
+    expect(() => parseYappPermissions({ notifications: "maybe" })).toThrow();
+    expect(() => parseYappPermissions({ notifications: "granted", camera: "granted" })).toThrow();
   });
 
   it("reads a sendToChat draft for a DM or a Space channel", () => {

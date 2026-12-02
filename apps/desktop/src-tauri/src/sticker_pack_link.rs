@@ -118,7 +118,7 @@ pub(crate) fn resolve_manifest_url(input: &str) -> Result<Url, PackLinkError> {
 
 /// One path segment that stays where it is: no `.`/`..`, no separators or
 /// percent-encoded tricks, no drive letters.
-fn safe_segment(segment: &str) -> bool {
+pub(crate) fn safe_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."

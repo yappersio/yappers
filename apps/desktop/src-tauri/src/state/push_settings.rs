@@ -258,7 +258,7 @@ impl DesktopState {
                 .map(BoundedBytes::new)
                 .transpose()
                 .map_err(|_| DesktopStateError::InvalidPushToken)?,
-            created_at_ms: now_ms()?,
+            created_at_ms: now_ms(),
             ext: PushRegistrationPlainExt {
                 route_key: route.map(hub_core::push::push_route_key),
                 ..Default::default()

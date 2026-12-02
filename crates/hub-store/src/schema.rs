@@ -161,6 +161,8 @@ pub(crate) const ROOM_SCOPED_AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]>
 // retained object bytes per channel.
 pub(crate) const ROOM_SCOPED_OBJECT_RECLAIMS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::OBJECT_RECLAIMS;
+pub(crate) const ROOM_SCOPED_OBJECT_REFERENCES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::OBJECT_REFERENCES;
 pub(crate) const ROOM_SCOPED_OBJECT_BUDGETS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::OBJECT_BUDGETS;
 // Schema 131 (store consolidation): the consolidated index tables. Content and
@@ -376,7 +378,8 @@ pub(crate) const ACCOUNT_VIEW_PEERS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ACCOUNT_VIEW_DIRTY_PEERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_dirty_peers");
 // Rule G (AP-5): per account, the highest account-core generation this device applied or was
-// seeded with, a 4-byte big-endian value. It only rises; a publication never removes it.
+// seeded with, a 4-byte big-endian value, then the 8-byte instant it last rose (L17 catch-up).
+// It only rises; a publication never removes it.
 pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_core_anchors");
 // P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
@@ -496,6 +499,23 @@ pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_dm_pins");
 pub(crate) const MESSAGE_ARCHIVE_DM_PINNED_BY_TIME: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_dm_pinned_by_time");
+// R9 (never-brick): a pin record for a message this device does not hold yet, one per
+// (account, peer, target), and the same records by (account, peer, author, record time) for
+// each author's bounded window.
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_PENDING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_pending");
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_PENDING_ORDER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_pending_order");
+// R9: every live pin by (account, peer, author, record time), for each author's share.
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_live_by_author");
+// R9: each author's live pin count per conversation, (account, peer, author) -> u64.
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_author_live");
+// R9: per (account, peer, target), the order of the newest waiting record the pending window
+// dropped; a record at or below it is superseded on every device.
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_DROPPED: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_dropped");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =

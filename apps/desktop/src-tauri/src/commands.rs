@@ -1514,11 +1514,18 @@ pub async fn send_direct_message(
     text: String,
     reply_to: Option<String>,
     request_id: Option<String>,
+    forwarded: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
+        .send_direct_message_labelled(
+            peer_account_id,
+            text,
+            reply_to,
+            request_id,
+            forwarded.unwrap_or(false),
+        )
         .await;
     emit_dm_result(&app, &state, result)
 }
@@ -1622,17 +1629,26 @@ pub async fn dm_send_gif(
 /// delivered as `reply_to` when given; emits the new revision as
 /// `send_direct_message` does.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn dm_send_sticker(
     peer_account_id: String,
     sticker_id: String,
     title: String,
     reply_to: Option<String>,
     pack_id: Option<String>,
+    forwarded: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to, pack_id)
+        .dm_send_sticker_labelled(
+            peer_account_id,
+            sticker_id,
+            title,
+            reply_to,
+            pack_id,
+            forwarded.unwrap_or(false),
+        )
         .await;
     emit_dm_result(&app, &state, result)
 }
@@ -2389,6 +2405,11 @@ mod tests {
                         },
                         {
                             "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+                        },
+                        // The clock warning's "Open date & time settings".
+                        { "url": "ms-settings:dateandtime" },
+                        {
+                            "url": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension"
                         }
                     ]
                 }
@@ -2416,7 +2437,7 @@ mod tests {
     }
 
     #[test]
-    fn the_opener_allow_list_holds_only_web_links_and_the_fixed_privacy_pages() {
+    fn the_opener_allow_list_holds_only_web_links_and_the_fixed_settings_pages() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
         let opener = capability["permissions"]
@@ -2433,7 +2454,9 @@ mod tests {
                 { "url": "ms-settings:privacy-microphone" },
                 { "url": "ms-settings:privacy-webcam" },
                 { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" },
-                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" }
+                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" },
+                { "url": "ms-settings:dateandtime" },
+                { "url": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension" }
             ])
         );
     }
@@ -3003,10 +3026,11 @@ pub async fn swarm_poke_stats(
     }
 }
 
-/// #37: how far off this device's clock is against our servers, in ms (positive: behind),
-/// when that is worth telling the user; `null` otherwise. The `messageClock` invalidation
-/// scope says when it changed.
+/// #37: how far off this device's clock is against our servers or, without them, signed peer
+/// times, in ms (positive: behind), and whether message stamps are corrected meanwhile, when
+/// that is worth telling the user; `null` otherwise. The `messageClock` invalidation scope says
+/// when it changed.
 #[tauri::command]
-pub fn message_clock_notice(state: Active) -> Option<i64> {
+pub fn message_clock_notice(state: Active) -> Option<crate::state::MessageClockNotice> {
     state.message_clock_notice()
 }

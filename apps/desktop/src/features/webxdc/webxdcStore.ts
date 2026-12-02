@@ -11,18 +11,27 @@ import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import type { ChatKey } from "../groups/chatModel";
 import {
+  answerWebxdcPermission,
   answerYappStorageQuota,
   webxdcAppRoom,
   webxdcChannelInstance,
   webxdcInstances,
+  webxdcManifest,
+  webxdcPermissions,
   webxdcPlatformStatus,
+  type YappPermission,
   type WebxdcAnyInstance,
   type WebxdcAppRoom,
   type WebxdcChannelInstance,
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 import { catalogSourceOf } from "./catalogSources";
-import { decideWebxdcGate, decideWebxdcQuota, WEBXDC_STORAGE_HOST_MAX_BYTES } from "./webxdcGate";
+import {
+  decideWebxdcGate,
+  decideWebxdcQuota,
+  permissionsToAsk,
+  WEBXDC_STORAGE_HOST_MAX_BYTES,
+} from "./webxdcGate";
 import { webxdcTrust } from "./webxdcTrust";
 
 /**
@@ -72,10 +81,16 @@ export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=c
 /** The request that opens one app, before the pane exists. */
 export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "attempt">;
 
-/** An open the safety gate stopped: the introduction, then the trust card for one bundle. */
+/**
+ * An open the safety gate stopped: the introduction, then the trust card for one bundle, then a raise
+ * of the storage quota the Yapp declares, then the permissions it declares and was never asked about
+ * on this device.
+ */
 export interface WebxdcGate {
   request: WebxdcOpenRequest;
-  step: "intro" | "trust" | "storage";
+  step: "intro" | "trust" | "storage" | "permission";
+  /** The permissions the permission step asks about. */
+  permissions?: readonly YappPermission[];
   /** The bundle's hash differs from the one trusted under the same app name. */
   changed: boolean;
   /** The app's instance is one this device added from the signed catalog. */
@@ -110,6 +125,11 @@ export interface WebxdcState {
   addPin: WebxdcPinOptions;
   /** An add link (`yappers://yapps/add?src=`) waiting for the person's confirmation. */
   linkAdd: string | null;
+  /**
+   * A Yapp a tapped reminder asked to open (`yappReminders.ts`): the card, the pinned strip or the
+   * app room showing this instance opens it once, while it is fresh.
+   */
+  pendingOpen: { instance: string; atMs: number } | null;
 }
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
@@ -124,6 +144,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   addTo: null,
   addPin: { resetState: false },
   linkAdd: null,
+  pendingOpen: null,
 };
 
 /** S6: the key of one app room in `appRooms`. */
@@ -331,6 +352,75 @@ function startWebxdcRunner(request: WebxdcOpenRequest): void {
   webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 } });
 }
 
+/** Every open that reached the permission check; a newer one makes an older answer stale. */
+let permissionCheck = 0;
+
+/**
+ * The permissions `request`'s Yapp declares and was never asked about. A bundle that cannot be read
+ * yet (not on this device) or a failed read asks nothing: the Yapp opens without the permission,
+ * its calls are refused, and the next open asks.
+ */
+async function permissionsAsked(request: WebxdcOpenRequest): Promise<YappPermission[]> {
+  try {
+    const manifest = await webxdcManifest(request.instance.instance, request.instance.bundleHash);
+    if (manifest.permissions.length === 0) return [];
+    return permissionsToAsk(manifest.permissions, await webxdcPermissions(request.instance.bundleHash));
+  } catch {
+    return [];
+  }
+}
+
+/** The last step before the pane: ask about undecided permissions, else open. */
+async function openAfterPermissions(request: WebxdcOpenRequest): Promise<void> {
+  const check = ++permissionCheck;
+  const ask = await permissionsAsked(request);
+  if (check !== permissionCheck || webxdcStore.getState().gate !== null) return;
+  if (ask.length === 0) {
+    startWebxdcRunner(request);
+    return;
+  }
+  webxdcStore.setState({
+    gate: { request, step: "permission", changed: false, official: false, permissions: ask },
+  });
+}
+
+/**
+ * The permission step's answer: remember it for this Yapp on this device, then open. A failed
+ * write still opens; the Yapp's calls are then refused and the next open asks again.
+ */
+export async function answerWebxdcPermissions(allow: boolean): Promise<void> {
+  const gate = webxdcStore.getState().gate;
+  if (gate === null || gate.step !== "permission") return;
+  webxdcStore.setState({ gate: null });
+  for (const permission of gate.permissions ?? []) {
+    try {
+      await answerWebxdcPermission(gate.request.instance.bundleHash, permission, allow);
+    } catch {
+      // Asked again on the next open.
+    }
+  }
+  if (webxdcStore.getState().gate === null) startWebxdcRunner(gate.request);
+}
+
+/** A tapped reminder's Yapp: whatever shows this instance opens it (see `pendingOpen`). */
+export function requestWebxdcOpenFromReminder(instance: string, now = Date.now()): void {
+  webxdcStore.setState({ pendingOpen: { instance, atMs: now } });
+}
+
+/** How long a tapped reminder's open waits for its card or strip to show. */
+export const PENDING_OPEN_MS = 60_000;
+
+/**
+ * Whether `instance` is the one a tapped reminder asked for, still fresh; the first caller takes it,
+ * so the card, the strip and the app room never open it twice.
+ */
+export function takePendingOpen(instance: string, now = Date.now()): boolean {
+  const pending = webxdcStore.getState().pendingOpen;
+  if (pending === null || pending.instance !== instance) return false;
+  webxdcStore.setState({ pendingOpen: null });
+  return now - pending.atMs <= PENDING_OPEN_MS;
+}
+
 /**
  * A fresh row for the running app: the same hash keeps the pane and takes the fresh names/summary;
  * a changed hash closes the old pane and runs the gate again from the new bytes.
@@ -368,7 +458,7 @@ export function requestWebxdcOpen(request: WebxdcOpenRequest): void {
     official: catalogSourceOf(request.instance.instance) !== null,
   });
   if (decision.kind === "open") {
-    startWebxdcRunner(request);
+    void openAfterPermissions(request);
     return;
   }
   webxdcStore.setState({
@@ -389,7 +479,7 @@ export function confirmWebxdcIntro(): void {
   const name = gateAppName(gate.request);
   if (webxdcTrust.isTrusted(gate.request.instance.bundleHash)) {
     webxdcStore.setState({ gate: null });
-    startWebxdcRunner(gate.request);
+    void openAfterPermissions(gate.request);
     return;
   }
   webxdcStore.setState({
@@ -403,7 +493,7 @@ export function confirmWebxdcIntro(): void {
 }
 
 /** The trust card's "I trust this app": remember this bundle's hash, then ask a
- * storage raise or open it. */
+ * storage raise, the permissions or open it. */
 export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "trust") return;
@@ -423,10 +513,10 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   }
   webxdcTrust.trust(hash, gateAppName(gate.request));
   webxdcStore.setState({ gate: null });
-  startWebxdcRunner(gate.request);
+  void openAfterPermissions(gate.request);
 }
 
-/** The storage card's OK: remember the quota, then open the app. */
+/** The storage card's OK: remember the quota, then ask about permissions or open the app. */
 export async function acceptWebxdcQuota(): Promise<void> {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
@@ -439,11 +529,12 @@ export async function acceptWebxdcQuota(): Promise<void> {
     // The UI remembers it too; a failed host write asks again next open.
   }
   webxdcStore.setState({ gate: null });
-  startWebxdcRunner(gate.request);
+  void openAfterPermissions(gate.request);
 }
 
-/** Cancel on either gate: nothing loads and no trust is remembered. */
+/** Cancel on any gate: nothing loads, and no trust or permission answer is remembered. */
 export function cancelWebxdcGate(): void {
+  permissionCheck += 1;
   webxdcStore.setState({ gate: null });
 }
 

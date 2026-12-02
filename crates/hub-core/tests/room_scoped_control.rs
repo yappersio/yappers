@@ -4123,7 +4123,7 @@ fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
     assert!(RoomScopedControlKind::from_code(39).is_err());
-    assert!(RoomScopedControlKind::from_code(73).is_err());
+    assert!(RoomScopedControlKind::from_code(77).is_err());
     for (code, known) in [(1, true), (2, true), (3, false)] {
         assert_eq!(RoomWordFilterMatch::from_code(code).is_ok(), known);
         assert_eq!(RoomWordFilterPresetList::from_code(code).is_ok(), known);

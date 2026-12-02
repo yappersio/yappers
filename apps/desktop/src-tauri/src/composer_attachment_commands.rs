@@ -87,3 +87,23 @@ pub async fn add_dropped_dm_attachments(
         .add_dropped_dm_attachments(peer_account_id, base, drop_id, paths)
         .map_err(Into::into)
 }
+
+/// Forwarding: adds the plaintext of `source`, a file of a message this device holds, to the
+/// selection `base` names for `target`, or starts one (see
+/// `DesktopState::stage_forwarded_attachment`). The chat-lock guard checks the source's chat by
+/// `source`; the target's chat is checked here, so a file never enters a locked chat's tray.
+#[tauri::command]
+pub async fn stage_forwarded_attachment(
+    source: crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget,
+    target: crate::state::PastedTarget,
+    base: Option<AttachmentSelectionBase>,
+    state: Active,
+) -> Result<PickSpaceAttachmentsResponse, CommandError> {
+    if state.chat_lock_blocks(target.chat_lock_target()?) {
+        return Err(CommandError::from_code("chat_locked"));
+    }
+    state
+        .stage_forwarded_attachment(source, target, base)
+        .await
+        .map_err(Into::into)
+}

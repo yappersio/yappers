@@ -227,7 +227,7 @@ impl DesktopState {
                 .await?;
             // F4: paced batches, so a week of messages never floods the device or the network.
             for batch in spaces.chunks(CLEANUP_BATCH) {
-                let now = now_ms()?;
+                let now = now_ms();
                 deleted += hub_app::run_store_work(|| {
                     self.app.scoped_rooms().delete_device_messages(
                         device.signing_device(),
@@ -290,7 +290,7 @@ fn window_start(window_ms: u64) -> Result<u64, DesktopStateError> {
     if !CLEANUP_WINDOWS_MS.contains(&window_ms) {
         return Err(DesktopStateError::InvalidSendRequest);
     }
-    Ok(now_ms()?.saturating_sub(window_ms))
+    Ok(now_ms().saturating_sub(window_ms))
 }
 
 #[cfg(all(test, windows))]

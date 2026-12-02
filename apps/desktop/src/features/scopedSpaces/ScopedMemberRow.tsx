@@ -2,6 +2,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
 import { personPresenceLabel, shortLastSeen } from "../../shared/presence/personPresence";
+import { activityText, type PresenceActivity } from "../../shared/presence/presenceActivity";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
@@ -103,10 +104,19 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const pills = memberRolePills(view, text);
   const nowMs = useMinuteNow();
-  const { status, detail: statusDetail } = memberStatus(view, context, presenceOf, localeTag, admin, nowMs);
+  const { status, detail: statusDetail, activity } = memberStatus(
+    view,
+    context,
+    presenceOf,
+    localeTag,
+    admin,
+    nowMs,
+  );
+  const activityLabel = activity === null ? null : activityText(activity, messages.presence.activity);
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
   // What presence proved, with this device's path and round trip: the avatar's tooltip.
   const statusLine = [
+    activityLabel,
     statusDetail ?? status,
     path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
     path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
@@ -208,7 +218,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             >
               {view.name}
             </span>
-            {view.member.automated && <BotBadge />}
+            {view.member.automated && <BotBadge ai={view.member.aiOperated === true} />}
             {notFriend}
             {timedOutUntil !== undefined && <ScopedTimeoutBadge untilMs={timedOutUntil} />}
             {view.look.badge !== null && view.look.badgeRoleName !== null && (
@@ -219,15 +229,20 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               />
             )}
           </span>
-          {pills.length > 0 ? (
-            <RolePills pills={pills} moreLabel={text.moreRoles} tabIndex={tabIndex} />
-          ) : (
-            <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
-              <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
-                {status}
+          <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
+            {activityLabel !== null ? (
+              <span data-scope="space-members" data-part="sub-activity" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-activity" title={activityLabel}>
+                {activityLabel}
               </span>
-            </span>
-          )}
+            ) : (
+              pills.length === 0 && (
+                <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
+                  {status}
+                </span>
+              )
+            )}
+            {pills.length > 0 && <RolePills pills={pills} moreLabel={text.moreRoles} tabIndex={tabIndex} />}
+          </span>
         </span>
         <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />
       </div>
@@ -267,23 +282,34 @@ export function memberStatus(
   localeTag: string,
   admin: MessageCatalog["spaceAdmin"],
   nowMs: number = Date.now(),
-): { status: string; detail: string | null } {
+): { status: string; detail: string | null; activity: PresenceActivity | null } {
   if (view.isLocal) {
     const status = context.hidingSelf ? admin.ownStatusHidden : view.presence === "online" ? admin.online : "";
-    return { status, detail: null };
+    return {
+      status,
+      detail: null,
+      activity: view.presence === "online" ? view.activity : null,
+    };
   }
   const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
-  const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
+  const scoped = view.presence === "unknown" ? null : {
+    state: view.presence,
+    hidden: false,
+    lastSeenMs: view.lastSeenMs,
+    activity: view.activity,
+  };
   const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
-  if (evidence === null) return { status: "", detail: null };
+  if (evidence === null) return { status: "", detail: null, activity: null };
   const shown = personPresenceLabel(evidence, friend?.chosenStatus ?? null, nowMs, localeTag, admin);
-  if (shown.dot !== "offline") return { status: shown.label, detail: null };
+  const activity = evidence.state === "online" && !evidence.hidden ? (evidence.activity ?? null) : null;
+  if (shown.dot !== "offline") return { status: shown.label, detail: null, activity };
   const seenMs = evidence.hidden ? null : evidence.lastSeenMs;
   const short = shortLastSeen(nowMs, seenMs, localeTag, admin.lastSeenNowShort);
   return {
     status: short ?? "",
     detail: short !== null && seenMs !== null ? admin.lastSeen(
       new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(seenMs)) : null,
+    activity: null,
   };
 }
 

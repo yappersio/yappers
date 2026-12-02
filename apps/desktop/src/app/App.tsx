@@ -37,6 +37,7 @@ import { ToastHost } from "../shared/ui/overlay/ToastHost";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { UpdateOwner } from "../features/updates/UpdateOwner";
 import { ReportOwner } from "../features/reporting/ReportOwner";
+import { ForwardOwner } from "../features/forward/ForwardOwner";
 import { SalvageOwner } from "../features/recovery/SalvageFlow";
 
 /**
@@ -177,6 +178,7 @@ export function App() {
         <StartupStoreNoticeOwner />
         <AccountBackupOwner />
         <ReportOwner />
+        <ForwardOwner />
         <SalvageOwner />
         <ShellGate state={state} onSnapshot={acceptSnapshot} />
         <ToastHost />

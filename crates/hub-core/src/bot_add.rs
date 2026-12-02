@@ -421,10 +421,11 @@ impl private::Sealed for BotAddRequest {}
 impl CanonicalBody for BotAddRequest {
     const BODY_NAME: &'static str = "bot-add-request-v1";
     const MAX_BODY_BYTES: usize = BOT_ADD_REQUEST_BYTES;
-    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.unsigned.ext)
+    // The signed body's region is nested: it does not end this encoding (the
+    // signature does), so it is never the region an empty one is left off.
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        crate::codec::validate_nested_body(&self.unsigned)
     }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -529,6 +530,36 @@ mod tests {
             ..ticket
         };
         assert!(encode_canonical_body(&empty).is_err());
+    }
+
+    /// The signed request's encoding ends with its signature, not with the
+    /// signed body's region: it reads back exactly as written.
+    #[test]
+    fn a_signed_request_reads_back_exactly() {
+        let request = BotAddRequest {
+            version: WireVersion::new(),
+            unsigned: BotAddRequestUnsigned {
+                version: WireVersion::new(),
+                request_id: [1; 16],
+                bot: account(1),
+                requester: account(2),
+                requester_device_id: DeviceId::from_bytes([3; 32]),
+                requester_device_generation: 1,
+                requester_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+                room_id: RoomId::from_bytes([5; 32]),
+                invite: BoundedString::new("yapinvite1:x".to_owned()).unwrap(),
+                mode: BotAddMode::Standard,
+                code: BoundedString::new("ABCDE-FGHJK".to_owned()).unwrap(),
+                issued_at_ms: 1,
+                ext: OpaqueExtensions::default(),
+            },
+            device_signature: Ed25519Signature::from_bytes([0xab; 64]),
+        };
+        let bytes = encode_canonical_body(&request).unwrap();
+        assert_eq!(
+            decode_canonical_body::<BotAddRequest>(&bytes).unwrap(),
+            request
+        );
     }
 
     #[test]

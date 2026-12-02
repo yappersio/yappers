@@ -29,6 +29,28 @@ pub fn relationship_lane_evidence(
     hub_app::swarm_hooks::relationship_lane_evidence(&state.app, owner, peer)
 }
 
+/// Signed relationship events authored by this process, a work counter for
+/// the lifetime probe.
+pub fn relationship_event_count(_state: &DesktopState) -> u64 {
+    hub_app::swarm_hooks::relationship_event_count()
+}
+
+/// The per-store copies this process prepared for one delivery id.
+pub fn delivery_copies(delivery: &str) -> Result<serde_json::Value, String> {
+    hub_app::swarm_hooks::delivery_copies(delivery)
+}
+
+/// Read-only: the pending inbound friend-request slots this account holds.
+pub fn pending_friend_requests(state: &DesktopState) -> Result<u64, String> {
+    hub_app::swarm_hooks::pending_friend_requests(&state.app)
+}
+
+/// Sets the message-clock server estimate a clock-skew probe reads; `None`
+/// clears it. Product builds derive the same value from the mailbox and relay.
+pub fn set_message_clock_offset(state: &DesktopState, offset_ms: Option<i64>) {
+    hub_app::swarm_hooks::set_message_clock_offset(&state.app, offset_ms);
+}
+
 /// Read-only: the active devices in this device's current peer-governance manifest for
 /// `peer`, so a probe can wait for a restored device before asking through it.
 pub fn peer_devices(state: &DesktopState, peer: String) -> Result<serde_json::Value, String> {

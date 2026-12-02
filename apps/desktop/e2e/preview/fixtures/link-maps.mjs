@@ -32,6 +32,29 @@ export const MIXED_PRESENCE = {
 /** Tokyo Crew: nobody but the reader is reachable. */
 export const ALONE_PRESENCE = { rest: { online: false, seenMinutes: 45 }, people: {} };
 
+/** Tokyo Crew with one of each shared activity, for the activity-status world. */
+export const ACTIVITY_PRESENCE = {
+  rest: { online: false, seenMinutes: 45 },
+  people: {
+    aiko: {
+      online: true,
+      link: { path: "direct", rttMs: 37 },
+      activity: { kind: "playing", name: "Counter-Strike 2" },
+    },
+    kenji: {
+      online: true,
+      link: { path: "direct", rttMs: 15 },
+      activity: { kind: "using", name: "Visual Studio Code" },
+    },
+    elif: {
+      online: true,
+      link: { path: "relayed", rttMs: 78 },
+      activity: { kind: "listening", name: "Midnight City" },
+    },
+    mert: { online: true, link: null },
+  },
+};
+
 /** First names that do not fit a label, in scripts that take different widths. */
 const STRESS_NAMES = [
   "Maximilian-Alexander Featherstonehaugh",
@@ -105,6 +128,8 @@ export function linkMapSpaces(scenario, base) {
       return scripted(ALONE_PRESENCE);
     case "link-map-crowd":
       return [...base, FIFTY_SPACE];
+    case "activity-status":
+      return scripted(ACTIVITY_PRESENCE);
     case "link-map-voice":
       return base;
     default:

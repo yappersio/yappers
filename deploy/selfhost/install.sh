@@ -14,10 +14,10 @@ umask 022
 
 # -- Release ----------------------------------------------------------------------------------
 
-# Where the binaries come from: the latest release of this repository, or --version. Each
-# release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
+# Where the binaries come from: the latest release of the public releases repository (the source
+# repository stays private until the beta ends), or --version. Each release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
 # by its release workflow (which pins the relay's version), and SHA256SUMS over its files.
-RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers}"
+RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers-releases}"
 
 # -- Layout -----------------------------------------------------------------------------------
 
@@ -64,6 +64,9 @@ OPT_EMAIL=""
 OPT_PKARR=""
 OPT_VERSION=""
 OPT_ALLOW_ACCOUNTS=()
+OPT_MODE=""
+OPT_RELAY_PUBLIC=""
+OPT_RELAY_ENDPOINTS=()
 ASSUME_YES=0
 
 # The options of the last run, read from $STATE_FILE.
@@ -75,6 +78,12 @@ EMAIL=""
 WITH_PKARR=0
 TLS_MODE=""
 ALLOW_ACCOUNTS=()
+# public or private; the saved choice, so a lost allowlist can never turn a private mailbox public.
+MAILBOX_MODE=""
+# 1: the relay accepts any endpoint (explicit --public-relay); 0: only the endpoints below.
+RELAY_PUBLIC=0
+RELAY_ENDPOINTS=()
+MAILBOX_ENDPOINT=""
 
 ARCH=""
 WORK_DIR=""
@@ -89,16 +98,27 @@ Usage: install.sh [options]
 Installs or upgrades a Yappers relay and mailbox on this server.
 
   --domain NAME          The server's DNS name; its A/AAAA records must point here.
-                         Without it the name is derived from the public IPv4 address,
-                         such as 203-0-113-7.sslip.io.
+                         Without it (and without --dns-suffix) the installer stops: a name
+                         made from the IP address would publish that address to every contact.
   --ip ADDRESS           This server's public IPv4 address, when it sits behind NAT.
-  --dns-suffix SUFFIX    sslip.io (default) or nip.io, for a name without --domain.
+  --dns-suffix SUFFIX    sslip.io or nip.io: name the server after its IPv4 address. Needed
+                         when there is no --domain, and then EVERY contact who gets your link
+                         or asks your mailbox learns this server's IP address. A --domain hides it.
   --email ADDRESS        Contact address for Let's Encrypt (optional).
   --with-pkarr           Also run a pkarr server for address lookup on TCP 8443.
   --no-pkarr             Stop running the pkarr server.
   --version TAG          Install from this Yappers release instead of the latest.
   --allow-account ID     Only this account may own a mailbox allocation (repeatable).
                          Friends can still deliver. Omit on upgrades to keep the list.
+  --mode public|private  public: anyone may sign up for a mailbox allocation (no list).
+                         private: only the --allow-account list may; needs at least one ID
+                         (new or saved). Without --mode, a list means private, none public.
+  --relay-allow-endpoint ID
+                         Let this device's endpoint ID (64 hex) use the relay (repeatable). The
+                         mailbox's own endpoint is added automatically. Without --public-relay
+                         only these endpoints may relay, so strangers cannot use your uplink.
+  --public-relay         Let any endpoint use the relay (friends reach you through it, but the
+                         uplink and its bandwidth are open to everyone). --private-relay undoes it.
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
 
@@ -162,8 +182,21 @@ valid_account() {
     [[ $1 =~ ^[0-9a-f]{64}$ && $1 != 0000000000000000000000000000000000000000000000000000000000000000 ]]
 }
 
+valid_endpoint_id() {
+    [[ $1 =~ ^[0-9a-f]{64}$ && $1 != 0000000000000000000000000000000000000000000000000000000000000000 ]]
+}
+
+# The mailbox's mode and allowlist as flags. The mailbox refuses a mode that does not match its
+# list, and a private mailbox must never start without its list, so both are checked here.
 mailbox_account_flags() {
     local account
+    case $MAILBOX_MODE in
+        private) ((${#ALLOW_ACCOUNTS[@]})) ||
+            die "the mailbox is private but has no --allow-account; refusing to start it public" ;;
+        public) ((${#ALLOW_ACCOUNTS[@]} == 0)) || die "a public mailbox takes no --allow-account" ;;
+        *) die "the mailbox mode is not set" ;;
+    esac
+    printf ' --mode %s' "$MAILBOX_MODE"
     for account in "${ALLOW_ACCOUNTS[@]}"; do
         valid_account "$account" || die "invalid mailbox account ID"
         printf ' --allow-account %s' "$account"
@@ -224,6 +257,22 @@ server_link() {
 
 # Prints the relay's config: its own ACME certificate (TLS-ALPN-01 on 443) for TLS_MODE acme,
 # else the certificate certbot keeps in its cert directory.
+# The relay's access line. Default: only the owner's endpoints and the mailbox's own, so a
+# stranger cannot spend this server's uplink. --public-relay opens it to everyone.
+relay_access() {
+    local id list="" q='"'
+    if [[ $RELAY_PUBLIC == 1 ]]; then
+        echo '# --public-relay: ANY endpoint may relay through this server, on its bandwidth.'
+        echo 'access = "everyone"'
+        return
+    fi
+    for id in "${RELAY_ENDPOINTS[@]}" ${MAILBOX_ENDPOINT:+"$MAILBOX_ENDPOINT"}; do
+        list+="${list:+, }$q$id$q"
+    done
+    echo '# Only these endpoints may relay (your devices and the mailbox); --public-relay opens it.'
+    echo "access.allowlist = [$list]"
+}
+
 relay_config() {
     local domain=$1 tls_mode=$2 email=$3
     cat <<EOF
@@ -235,8 +284,7 @@ http_bind_addr = "[::]:80"
 enable_quic_addr_discovery = true
 enable_metrics = true
 metrics_bind_addr = "$RELAY_METRICS"
-# Anyone may relay: other people reach your devices through it.
-access = "everyone"
+$(relay_access)
 
 [tls]
 EOF
@@ -309,26 +357,27 @@ firewall_rules() {
     fi
     cat <<EOF
 #!/usr/sbin/nft -f
-# Written by deploy/selfhost/install.sh; loaded by $FIREWALL_UNIT.
+# Written by deploy/selfhost/install.sh; loaded by $FIREWALL_UNIT. IPv6 sources are grouped by
+# /64 so one allocation cannot dodge a limit by rotating addresses. Reference: deploy/firewall/nftables.conf.tmpl.
 table inet yappers {}
 delete table inet yappers
 
 table inet yappers {
-    set web_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set web_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set quic_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set quic_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set mailbox_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set mailbox_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
+    set web_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set web_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set mailbox_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set mailbox_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
 
     chain input {
         type filter hook input priority filter - 10; policy accept;
         tcp dport { $web_ports } ct state new update @web_v4 { ip saddr limit rate over 30/second burst 60 packets } drop
-        tcp dport { $web_ports } ct state new update @web_v6 { ip6 saddr limit rate over 30/second burst 60 packets } drop
+        tcp dport { $web_ports } ct state new update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second burst 60 packets } drop
         udp dport $QUIC_PORT ct state new update @quic_v4 { ip saddr limit rate over 50/second burst 100 packets } drop
-        udp dport $QUIC_PORT ct state new update @quic_v6 { ip6 saddr limit rate over 50/second burst 100 packets } drop
+        udp dport $QUIC_PORT ct state new update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } drop
         udp dport $MAILBOX_PORT ct state new update @mailbox_v4 { ip saddr limit rate over 20/second burst 40 packets } drop
-        udp dport $MAILBOX_PORT ct state new update @mailbox_v6 { ip6 saddr limit rate over 20/second burst 40 packets } drop
+        udp dport $MAILBOX_PORT ct state new update @mailbox_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 20/second burst 40 packets } drop
         tcp dport { $web_ports } accept
         udp dport { $QUIC_PORT, $MAILBOX_PORT } accept
     }
@@ -427,6 +476,12 @@ parse_args() {
             --version=*) OPT_VERSION=${1#*=} ;;
             --allow-account) OPT_ALLOW_ACCOUNTS+=("${2:?--allow-account needs an account ID}"); shift ;;
             --allow-account=*) OPT_ALLOW_ACCOUNTS+=("${1#*=}") ;;
+            --relay-allow-endpoint) OPT_RELAY_ENDPOINTS+=("${2:?--relay-allow-endpoint needs an endpoint ID}"); shift ;;
+            --relay-allow-endpoint=*) OPT_RELAY_ENDPOINTS+=("${1#*=}") ;;
+            --public-relay) OPT_RELAY_PUBLIC=1 ;;
+            --private-relay) OPT_RELAY_PUBLIC=0 ;;
+            --mode) OPT_MODE=${2:?--mode needs public or private}; shift ;;
+            --mode=*) OPT_MODE=${1#*=} ;;
             --yes | -y) ASSUME_YES=1 ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "unknown option: $1" ;;
@@ -439,6 +494,7 @@ parse_args() {
 load_state() {
     local key value
     ALLOW_ACCOUNTS=()
+    RELAY_ENDPOINTS=()
     if [[ -r $STATE_FILE ]]; then
         while IFS='=' read -r key value; do
             case $key in
@@ -450,6 +506,10 @@ load_state() {
                 TLS_MODE) TLS_MODE=$value ;;
                 RELEASES_REPO) RELEASES_REPO=$value ;;
                 ALLOW_ACCOUNT) valid_account "$value" || die "invalid saved mailbox account ID"; ALLOW_ACCOUNTS+=("$value") ;;
+                MAILBOX_MODE) MAILBOX_MODE=$value ;;
+                RELAY_PUBLIC) RELAY_PUBLIC=$value ;;
+                RELAY_ENDPOINT) valid_endpoint_id "$value" || die "invalid saved relay endpoint ID"; RELAY_ENDPOINTS+=("$value") ;;
+                MAILBOX_ENDPOINT) valid_endpoint_id "$value" || die "invalid saved mailbox endpoint ID"; MAILBOX_ENDPOINT=$value ;;
             esac
         done <"$STATE_FILE"
     fi
@@ -457,9 +517,45 @@ load_state() {
 
 # Reads the options of the last run, then lets this run's options override them.
 merge_options() {
+    local endpoint
     load_state
     if ((${#OPT_ALLOW_ACCOUNTS[@]})); then
         ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
+    fi
+    # The mode: this run's --mode, else private when this run names accounts, else the saved
+    # mode (a state file from before saved none: a saved list means private), else public.
+    # A saved private mailbox with no accounts left is an error, never a silent public one.
+    case $OPT_MODE in
+        "")
+            if ((${#OPT_ALLOW_ACCOUNTS[@]})); then
+                MAILBOX_MODE=private
+            elif [[ -z $MAILBOX_MODE ]]; then
+                if ((${#ALLOW_ACCOUNTS[@]})); then MAILBOX_MODE=private; else MAILBOX_MODE=public; fi
+            fi
+            ;;
+        public)
+            ((${#OPT_ALLOW_ACCOUNTS[@]} == 0)) || die "--mode public takes no --allow-account"
+            MAILBOX_MODE=public
+            ALLOW_ACCOUNTS=()
+            ;;
+        private) MAILBOX_MODE=private ;;
+        *) die "--mode takes public or private, not '$OPT_MODE'" ;;
+    esac
+    [[ $MAILBOX_MODE == public || $MAILBOX_MODE == private ]] || die "invalid saved mailbox mode"
+    if [[ $MAILBOX_MODE == private ]] && ((${#ALLOW_ACCOUNTS[@]} == 0)); then
+        die "the mailbox is private but no account is allowed (the saved list is empty or lost).
+       Pass --allow-account <account ID>, or --mode public to open it deliberately."
+    fi
+    if [[ $MAILBOX_MODE == public ]] && ((${#ALLOW_ACCOUNTS[@]})); then
+        die "the mailbox is public but accounts are listed; pass --mode private or --mode public"
+    fi
+    [[ $RELAY_PUBLIC == 0 || $RELAY_PUBLIC == 1 ]] || die "invalid saved relay setting"
+    [[ -n $OPT_RELAY_PUBLIC ]] && RELAY_PUBLIC=$OPT_RELAY_PUBLIC
+    if ((${#OPT_RELAY_ENDPOINTS[@]})); then
+        for endpoint in "${OPT_RELAY_ENDPOINTS[@]}"; do
+            valid_endpoint_id "$endpoint" || die "--relay-allow-endpoint needs a 64-character endpoint ID"
+        done
+        RELAY_ENDPOINTS=("${OPT_RELAY_ENDPOINTS[@]}")
     fi
     mailbox_account_flags >/dev/null
     PREVIOUS_DOMAIN=$DOMAIN
@@ -543,7 +639,12 @@ derive_domain() {
        --ip <its public IPv4 address> or --domain <a name pointing at it>"
             fi
         fi
-        DNS_SUFFIX=${DNS_SUFFIX:-sslip.io}
+        [[ -n $DNS_SUFFIX ]] || die "no --domain: a name made from this server's IP address would
+       publish that address to every contact (it is in the server link and the mailbox's signed
+       descriptor). Give --domain <a name pointing here>, or accept the exposure explicitly
+       with --dns-suffix sslip.io (or nip.io)."
+        warn "the server is named after its IP address ($address): everyone who gets your server link"
+        warn "or asks your mailbox can read it. A --domain hides it."
         DOMAIN=$(ip_name "$address" "$DNS_SUFFIX")
     fi
     if [[ -n $PREVIOUS_DOMAIN && $PREVIOUS_DOMAIN != "$DOMAIN" ]]; then
@@ -1109,6 +1210,26 @@ start_relay() {
         warn "the relay's plain-HTTP check on port 80 does not answer"
 }
 
+# The mailbox connects to this relay as a client, so a private relay must list its endpoint ID
+# (read from this run's startup lines). Changed once; the ID is saved and stable afterwards.
+allow_mailbox_on_relay() {
+    [[ $RELAY_PUBLIC == 1 ]] && return 0
+    local invocation id
+    invocation=$(systemctl show "$MAILBOX_UNIT" --property=InvocationID --value)
+    id=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat --grep='^mailbox_endpoint_id=' |
+        sed -n 's/^mailbox_endpoint_id=//p' | tail -n 1)
+    if ! valid_endpoint_id "$id"; then
+        warn "could not read the mailbox's endpoint ID; add it to the relay with --relay-allow-endpoint"
+        return 0
+    fi
+    [[ $id == "$MAILBOX_ENDPOINT" ]] && return 0
+    MAILBOX_ENDPOINT=$id
+    save_state
+    write_relay
+    start_unit "$RELAY_UNIT" restart
+    wait_for 60 relay_healthy || warn "the relay does not answer after adding the mailbox's endpoint"
+}
+
 start_pkarr() {
     start_unit "$PKARR_UNIT"
     if ! wait_for 60 pkarr_healthy; then
@@ -1154,9 +1275,15 @@ EMAIL=$EMAIL
 WITH_PKARR=$WITH_PKARR
 TLS_MODE=$TLS_MODE
 RELEASES_REPO=$RELEASES_REPO
+MAILBOX_MODE=$MAILBOX_MODE
+RELAY_PUBLIC=$RELAY_PUBLIC
+MAILBOX_ENDPOINT=$MAILBOX_ENDPOINT
 EOF
     for account in "${ALLOW_ACCOUNTS[@]}"; do
         printf 'ALLOW_ACCOUNT=%s\n' "$account"
+    done
+    for account in "${RELAY_ENDPOINTS[@]}"; do
+        echo "RELAY_ENDPOINT=$account"
     done
     } | write_file "$STATE_FILE" 0644 root root || true
 }
@@ -1240,6 +1367,7 @@ main() {
     start_relay
     [[ $WITH_PKARR == 1 ]] && start_pkarr
     start_mailbox
+    allow_mailbox_on_relay
     prune_releases
     print_result
 }

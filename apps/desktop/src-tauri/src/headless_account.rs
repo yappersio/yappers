@@ -245,6 +245,31 @@ impl HeadlessAccount {
         });
         let mut events = headless_runtime::start_services(&self.state);
         tokio::spawn(async move { while events.recv().await.is_some() {} });
+        // Space onboarding: a bot is never held; its host accepts for it in
+        // every Space whose governance changed (docs/design/space-onboarding.md).
+        let mut changes = self.state.subscribe_state_invalidations();
+        let state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            loop {
+                let invalidation = match changes.recv().await {
+                    Ok(invalidation) => invalidation,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                let rooms: std::collections::BTreeSet<_> = invalidation
+                    .scopes
+                    .as_slice()
+                    .iter()
+                    .filter_map(|scope| match scope {
+                        hub_app::StateInvalidationScope::Space { room_id } => Some(*room_id),
+                        _ => None,
+                    })
+                    .collect();
+                for room_id in rooms {
+                    state.accept_space_onboarding_as_bot(room_id).await;
+                }
+            }
+        });
         headless_runtime::network_start(&self.state).await;
     }
 
@@ -1372,6 +1397,18 @@ impl BotAccount for HeadlessAccount {
                     .set_profile(name, about, avatar_png)
                     .await
                     .map(|()| done),
+                AccountCall::SetCommands { commands } => self
+                    .state
+                    .set_bot_commands(commands)
+                    .await
+                    .map(|()| done)
+                    .map_err(AccountError::from),
+                AccountCall::SetAiOperated { enabled } => self
+                    .state
+                    .set_ai_operated(enabled)
+                    .await
+                    .map(|()| done)
+                    .map_err(AccountError::from),
                 AccountCall::SendDirect { account, text } => {
                     self.send_direct(account, text).await.map(|()| done)
                 }
@@ -1543,6 +1580,28 @@ mod tests {
             )
             .unwrap_err();
         assert!(!refused.code.is_empty());
+        account.shutdown().await;
+    }
+
+    /// Space onboarding: the bot host's acceptance path runs on every Space
+    /// change; where the bot is not held (here, a Space it does not hold) it
+    /// authors nothing and never fails the account.
+    #[tokio::test]
+    async fn a_bot_account_accepts_onboarding_only_where_it_is_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_path_buf();
+        let account = HeadlessAccount::open(path, Protector::Password("server secret"), true)
+            .await
+            .unwrap();
+        account
+            .state
+            .accept_space_onboarding_as_bot(hub_core::ids::RoomId::from_bytes([9; 32]))
+            .await;
+        // The status read answers or refuses; it never panics or hangs.
+        let _ = account
+            .state
+            .scoped_space_onboarding(crate::state::encode_id(&[9; 32]))
+            .await;
         account.shutdown().await;
     }
 }

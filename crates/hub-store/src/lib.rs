@@ -176,10 +176,10 @@ pub use room_scoped_index::{
     gov_positions_key, gov_records_key, gov_stubs_key, index_meta_key, key_grants_key,
     lane_chain_key, lanes_key, late_unread_key, late_unread_range, mentions_key, message_ids_key,
     message_payload_refs_key, messages_key, object_budgets_key, object_reclaims_key,
-    objectless_key, poll_definitions_key, poll_ends_key, poll_tallies_key, poll_voters_key,
-    poll_votes_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
-    seal_holders_key, seal_recipients_key, thread_counts_key, thread_messages_key, thread_of_key,
-    timeline_key, touches_key, unread_counters_key,
+    object_references_key, objectless_key, poll_definitions_key, poll_ends_key, poll_tallies_key,
+    poll_voters_key, poll_votes_key, reaction_chips_key, reaction_reactors_key,
+    reaction_states_key, refusals_key, seal_holders_key, seal_recipients_key, thread_counts_key,
+    thread_messages_key, thread_of_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
@@ -307,11 +307,11 @@ pub use documents::{
     CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry, DocumentCatalogPage,
     DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerAppend, DocumentPeerCommit,
     DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
-    MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
-    MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
-    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateSnapshot,
-    PeerSyncStateUpdate, RelationshipDocumentDescriptor, RelationshipDocumentPeerCommit,
-    RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
+    MAX_ACCOUNT_DOCUMENTS_TOTAL, MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
+    MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
+    RelationshipDocumentPeerCommit, RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
 };
 pub use error::{StoreError, StoreFailureKind, StoreResult};
 pub use governance::{
@@ -367,9 +367,10 @@ pub use mirror_bookkeeping::{
     MirrorProgressCursor, MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
-    AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery,
-    OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
-    OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
+    AppliedOutboxDelivery, OWNED_FRIEND_DECISION_LIFETIME_MS, OutboxAllocation, OutboxAttempt,
+    OutboxDelivery, OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository,
+    OutboxState, OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage,
+    SenderSelector,
 };
 pub use own_account_backup_versions::{
     OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,

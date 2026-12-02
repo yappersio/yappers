@@ -43,6 +43,9 @@ export interface ShellOptIns {
    * measures its own fit (`useHorizontalNavFit`).
    */
   labelsFrom: number | null;
+  /** The experience keeps its system navigation icon-only at every width with label tooltips
+   * (`--hub-sysnav-icons-only: 1`, owner 2026-12-01). */
+  iconsOnly: boolean;
   /**
    * The switcher's axis: horizontal, unless the experience stacks it
    * (`--hub-switcher-orientation: vertical`, as Relay's doors do). Arrow
@@ -59,6 +62,7 @@ export interface ShellOptIns {
 
 export const DEFAULT_OPT_INS: ShellOptIns = {
   labelsFrom: null,
+  iconsOnly: false,
   switcherOrientation: "horizontal",
   statusDetail: false,
 };
@@ -67,9 +71,9 @@ export const DEFAULT_OPT_INS: ShellOptIns = {
  * names a width of its own (`--hub-sysnav-labels-from`). */
 export const SYSNAV_LABELS_FROM = 1600;
 
-/** Whether a vertical system navigation is icons with label tooltips at `width` px (pure). */
+/** Whether a system navigation is icons with label tooltips at `width` px (pure). */
 export function isCompactNav(width: number, optIns: ShellOptIns): boolean {
-  return width < (optIns.labelsFrom ?? SYSNAV_LABELS_FROM);
+  return optIns.iconsOnly || width < (optIns.labelsFrom ?? SYSNAV_LABELS_FROM);
 }
 
 /** The opt-ins from the shell root's computed style (`read` returns a property's trimmed value). */
@@ -77,6 +81,7 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
   const from = Number.parseInt(read("--hub-sysnav-labels-from"), 10);
   return {
     labelsFrom: Number.isFinite(from) && from > 0 ? from : null,
+    iconsOnly: read("--hub-sysnav-icons-only") === "1",
     switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
     statusDetail: read("--hub-status-detail") === "full",
   };
@@ -86,6 +91,7 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
 export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
   return (
     a.labelsFrom === b.labelsFrom &&
+    a.iconsOnly === b.iconsOnly &&
     a.switcherOrientation === b.switcherOrientation &&
     a.statusDetail === b.statusDetail
   );

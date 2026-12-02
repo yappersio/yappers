@@ -1,10 +1,8 @@
-//! Exact recovered contacts/retirements/tickets are retained independently; no publisher LWW.
+//! Exact recovered contacts and tickets are retained independently; no publisher LWW.
 use super::*;
 use hub_core::mailbox::{
-    records::{RecoveryContactSummary, RetiredContact},
-    storage_types::client_restore::{
-        ClientRecoveredTicketRow, ClientRecoveryContactRow, ClientRecoveryRetiredRow,
-    },
+    records::RecoveryContactSummary,
+    storage_types::client_restore::{ClientRecoveredTicketRow, ClientRecoveryContactRow},
     sync_types::ReceivedTicket,
 };
 
@@ -12,8 +10,6 @@ use hub_core::mailbox::{
 pub enum RecoveredEvidence {
     /// Contact summary is not current peer membership or a local acceptance decision.
     Contact(ClientRecoveryContactRow),
-    /// Retired evidence dominates incompatible active contact claims.
-    Retired(ClientRecoveryRetiredRow),
     /// Signed capability requires latest complete peer governance before use.
     Ticket(ClientRecoveredTicketRow),
 }
@@ -54,10 +50,6 @@ fn put(
                 let row = decode_canonical_body::<ClientRecoveryContactRow>(&old)?;
                 key(row.account, kind, row.peer, row.summary.as_bytes())
             }
-            1 => {
-                let row = decode_canonical_body::<ClientRecoveryRetiredRow>(&old)?;
-                key(row.account, kind, row.peer, row.decision.as_bytes())
-            }
             2 => {
                 let row = decode_canonical_body::<ClientRecoveredTicketRow>(&old)?;
                 key(row.account, kind, row.peer, row.received.as_bytes())
@@ -95,7 +87,6 @@ pub(super) fn retain_metadata(
     tx: &redb::WriteTransaction,
     account: AccountId,
     contacts: &[CanonicalBytes<RecoveryContactSummary, 688>],
-    retired: &[CanonicalBytes<RetiredContact, 104>],
 ) -> MailboxResult<()> {
     for exact in contacts {
         let (summary, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
@@ -111,23 +102,6 @@ pub(super) fn retain_metadata(
             tx,
             account,
             &key(account, 0, summary.peer, exact.as_bytes()),
-            &encode_canonical_body(&row)?,
-        )?;
-    }
-    for exact in retired {
-        let (decision, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
-            hub_core::mailbox::records::RetiredContact,
-        >(exact.as_bytes())?;
-        let row = ClientRecoveryRetiredRow {
-            account,
-            peer: decision.account,
-            decision: exact.clone(),
-            ext: Default::default(),
-        };
-        put(
-            tx,
-            account,
-            &key(account, 1, decision.account, exact.as_bytes()),
             &encode_canonical_body(&row)?,
         )?;
     }
@@ -170,7 +144,7 @@ impl MailboxRepository<'_> {
         Ok(Some(row.received.decode()?))
     }
 
-    /// Reads retained evidence only; callers must not turn an opaque/retired row into contact permission.
+    /// Reads retained evidence only; callers must not turn an opaque row into contact permission.
     pub fn recovered_evidence(
         &self,
         account: AccountId,
@@ -214,11 +188,6 @@ impl MailboxRepository<'_> {
                     let row = decode_canonical_body::<ClientRecoveryContactRow>(value.value())?;
                     let k = key(row.account, kind, row.peer, row.summary.as_bytes());
                     (RecoveredEvidence::Contact(row), k)
-                }
-                1 => {
-                    let row = decode_canonical_body::<ClientRecoveryRetiredRow>(value.value())?;
-                    let k = key(row.account, kind, row.peer, row.decision.as_bytes());
-                    (RecoveredEvidence::Retired(row), k)
                 }
                 2 => {
                     let row = decode_canonical_body::<ClientRecoveredTicketRow>(value.value())?;

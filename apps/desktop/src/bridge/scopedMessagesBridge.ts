@@ -307,6 +307,7 @@ export async function scopedSendMessage(
   references: readonly import("../state/sendIntents").SpaceReference[] = [],
   requestId: string | null = null,
   thread: string | null = null,
+  forwarded = false,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -326,6 +327,8 @@ export async function scopedSendMessage(
     ...(references.length === 0 ? {} : { references: [...references] }),
     // FE-02: the kept send request this message commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
+    // Forwarding: the text goes alone, labelled forwarded from another chat.
+    ...(forwarded ? { forwarded: true } : {}),
   }).then(parseScopedMessageSentResponse);
 }
 

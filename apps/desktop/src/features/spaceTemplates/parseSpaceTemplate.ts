@@ -15,12 +15,23 @@ import {
 } from "../../bridge/scopedAutoModBridge";
 import type { ScopedAutoModAction, ScopedAutoModLinkMode } from "../../bridge/scopedAutoModBridge";
 import { SCOPED_JOIN_GUARD_MAX_MINUTES } from "../../bridge/scopedModerationBridge";
+import {
+  SCOPED_ONBOARDING_LABEL_MAX_BYTES,
+  SCOPED_ONBOARDING_MAX_OPTIONS,
+  SCOPED_ONBOARDING_MAX_QUESTIONS,
+  SCOPED_ONBOARDING_MAX_ROLES,
+  SCOPED_ONBOARDING_MAX_RULES,
+  SCOPED_ONBOARDING_RULE_MAX_BYTES,
+  SCOPED_ONBOARDING_TITLE_MAX_BYTES,
+  SCOPED_ONBOARDING_WELCOME_MAX_BYTES,
+} from "../../bridge/scopedOnboardingBridge";
 import { SCOPED_PERMISSIONS, type ScopedPermission } from "../../bridge/scopedRolesBridge";
 import {
   CHANNEL_TOPIC_MAX_BYTES,
   normalizeChannelTopic,
 } from "../scopedSpaces/scopedChannelEditModel";
 import { normalizeDomainInput } from "../scopedSpaces/autoModModel";
+import { roleOfferable } from "../scopedSpaces/onboarding/onboardingModel";
 
 import {
   SPACE_TEMPLATE_FORMAT,
@@ -40,6 +51,8 @@ import {
   type SpaceTemplateErrorCode,
   type SpaceTemplateIcon,
   type SpaceTemplateJoinGuard,
+  type SpaceTemplateOnboarding,
+  type SpaceTemplateOnboardingQuestion,
   type SpaceTemplateParseResult,
   type SpaceTemplatePlan,
   type SpaceTemplateRole,
@@ -281,6 +294,16 @@ function parseChannel(
   if (privateTo.value.includes(EVERYONE)) return bad("invalid");
   if (readOnly.value.includes(EVERYONE) && privateTo.value.length > 0) return bad("invalid");
   if (readOnly.value.some((role) => privateTo.value.includes(role))) return bad("invalid");
+  const writers = stringArray(value.writers, SPACE_TEMPLATE_MAX_ROLES);
+  if (!writers.ok) return bad(writers.code);
+  // A writer is a role that posts where everyone else only reads.
+  if (writers.value.length > 0 && !readOnly.value.includes(EVERYONE)) return bad("invalid");
+  if (writers.value.some((role) => readOnly.value.includes(role) || privateTo.value.includes(role))) {
+    return bad("invalid");
+  }
+  for (const role of writers.value) {
+    if (!roleNames.includes(role)) return bad("reference");
+  }
   for (const role of readOnly.value) {
     if (role !== EVERYONE && !roleNames.includes(role)) return bad("reference");
   }
@@ -295,6 +318,7 @@ function parseChannel(
     slowMode,
     forumTags,
     readOnlyFor: readOnly.value,
+    writers: writers.value,
     privateTo: privateTo.value,
   });
 }
@@ -406,6 +430,80 @@ function parseJoinGuard(value: unknown): SpaceTemplateJoinGuard | null | false {
   return { lockdown, maxJoins, perMinutes };
 }
 
+function parseOnboardingQuestion(
+  value: unknown,
+  roles: readonly SpaceTemplateRole[],
+  used: Set<string>,
+): Parsed<SpaceTemplateOnboardingQuestion> {
+  if (!isRecord(value)) return bad("invalid");
+  // `readString` refuses control characters, so a title or an answer is one line.
+  const title = readString(value.title, SCOPED_ONBOARDING_TITLE_MAX_BYTES, false);
+  if (title === null) return bad("name");
+  const multiple = value.multiple ?? false;
+  const required = value.required ?? false;
+  if (typeof multiple !== "boolean" || typeof required !== "boolean") return bad("invalid");
+  if (!Array.isArray(value.options)) return bad("invalid");
+  if (value.options.length > SCOPED_ONBOARDING_MAX_OPTIONS) return bad("bound");
+  if (value.options.length === 0) return bad("invalid");
+  const options: SpaceTemplateOnboardingQuestion["options"] = [];
+  for (const item of value.options) {
+    if (!isRecord(item)) return bad("invalid");
+    const label = readString(item.label, SCOPED_ONBOARDING_LABEL_MAX_BYTES, false);
+    if (label === null) return bad("name");
+    const names = stringArray(item.roles, SCOPED_ONBOARDING_MAX_ROLES);
+    if (!names.ok) return bad(names.code);
+    for (const name of names.value) {
+      const role = roles.find((candidate) => candidate.name === name);
+      if (role === undefined) return bad("reference");
+      // Every role an answer gives becomes self-assignable, so it may hold member permissions only.
+      if (!roleOfferable(role.permissions)) return bad("permission");
+      used.add(name);
+    }
+    options.push({ label, roles: names.value });
+  }
+  return ok({ title, multiple, required, options });
+}
+
+function parseOnboarding(
+  value: unknown,
+  roles: readonly SpaceTemplateRole[],
+): Parsed<SpaceTemplateOnboarding | null> {
+  if (value === undefined || value === null) return ok(null);
+  if (!isRecord(value)) return bad("invalid");
+  let welcome = "";
+  if (value.welcome !== undefined && value.welcome !== null) {
+    if (typeof value.welcome !== "string") return bad("invalid");
+    welcome = trimmed(value.welcome);
+    if (bytesLength(welcome) > SCOPED_ONBOARDING_WELCOME_MAX_BYTES) return bad("bound");
+  }
+  const rules: string[] = [];
+  if (value.rules !== undefined) {
+    if (!Array.isArray(value.rules)) return bad("invalid");
+    for (const rule of value.rules) {
+      if (typeof rule !== "string") return bad("invalid");
+      const text = trimmed(rule);
+      if (text.length === 0) continue;
+      if (bytesLength(text) > SCOPED_ONBOARDING_RULE_MAX_BYTES) return bad("bound");
+      rules.push(text);
+    }
+    if (rules.length > SCOPED_ONBOARDING_MAX_RULES) return bad("bound");
+  }
+  const questions: SpaceTemplateOnboardingQuestion[] = [];
+  const used = new Set<string>();
+  if (value.questions !== undefined) {
+    if (!Array.isArray(value.questions)) return bad("invalid");
+    if (value.questions.length > SCOPED_ONBOARDING_MAX_QUESTIONS) return bad("bound");
+    for (const item of value.questions) {
+      const question = parseOnboardingQuestion(item, roles, used);
+      if (!question.ok) return question;
+      questions.push(question.value);
+    }
+  }
+  if (used.size > SCOPED_ONBOARDING_MAX_ROLES) return bad("bound");
+  if (welcome.length === 0 && rules.length === 0 && questions.length === 0) return ok(null);
+  return ok({ welcome, rules, questions });
+}
+
 function isBotSource(source: string): boolean {
   if (source.startsWith("github:")) {
     const segments = source.slice("github:".length).split("/").filter((segment) => segment.length > 0);
@@ -513,6 +611,8 @@ export function parseSpaceTemplate(text: string): SpaceTemplateParseResult {
       welcome = normalized;
     }
   }
+  const onboarding = parseOnboarding(parsed.onboarding, roles.value);
+  if (!onboarding.ok) return onboarding;
   const suggestedBots = parseBots(parsed.suggested_bots);
   if (!suggestedBots.ok) return suggestedBots;
   const stickerPacks = parseStickerPacks(parsed.sticker_packs);
@@ -532,6 +632,7 @@ export function parseSpaceTemplate(text: string): SpaceTemplateParseResult {
       automod,
       joinGuard,
       welcome,
+      onboarding: onboarding.value,
       suggestedBots: suggestedBots.value,
       stickerPacks: stickerPacks.value,
     },

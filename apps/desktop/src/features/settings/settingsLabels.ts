@@ -30,6 +30,7 @@ export function sectionLabel(
     sectionLanguage: string;
     sectionChat: string;
     sectionPrivacy: string;
+    sectionActivity: string;
     sectionContribution: string;
     sectionStorage: string;
     sectionNetwork: string;
@@ -52,6 +53,8 @@ export function sectionLabel(
       return messages.sectionAccounts;
     case "privacy":
       return messages.sectionPrivacy;
+    case "activity":
+      return messages.sectionActivity;
     case "appearance":
       return messages.sectionAppearance;
     case "language":

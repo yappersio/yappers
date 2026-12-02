@@ -6,7 +6,6 @@ use hub_app::{
     prune_candidates,
 };
 use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
-use hub_core::time::unix_now_ms_saturating;
 use hub_store::StorageUnshareTarget;
 use serde::{Deserialize, Serialize};
 
@@ -138,7 +137,7 @@ impl DesktopState {
                 DesktopStateError::StateUnavailable
             })
             .await?;
-        let now_ms = system_now_ms()?;
+        let now_ms = super::now_ms();
         let identity = self
             .app
             .store()
@@ -230,7 +229,7 @@ impl DesktopState {
             .storage_snapshot()
             .await
             .map_err(|_| "storage_unavailable")?;
-        let now = system_now_ms().map_err(|_| "storage_unavailable")?;
+        let now = super::now_ms();
         let filter = StoragePrune {
             older_than_ms: input.older_than_age_ms.map(|age| now.saturating_sub(age)),
             target_bytes: input.target_bytes,
@@ -625,12 +624,4 @@ fn decode_32(text: &str) -> Result<[u8; 32], &'static str> {
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or("storage_changed")
-}
-
-fn system_now_ms() -> Result<u64, DesktopStateError> {
-    let now = unix_now_ms_saturating();
-    if now == 0 {
-        return Err(DesktopStateError::ClockUnavailable);
-    }
-    Ok(now)
 }

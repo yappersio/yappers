@@ -17,6 +17,7 @@ mod account_host;
 pub mod account_slots;
 #[cfg(feature = "gui")]
 mod account_slots_commands;
+mod activity_commands;
 #[cfg(target_os = "android")]
 mod android_app_icon;
 #[cfg(target_os = "android")]
@@ -58,6 +59,8 @@ mod chat_lock_guard;
 mod command_error;
 #[cfg(feature = "gui")]
 mod commands;
+#[cfg(feature = "gui")]
+mod community_catalog;
 #[cfg(feature = "gui")]
 mod composer_attachment_commands;
 #[cfg(feature = "gui")]
@@ -173,6 +176,7 @@ mod scoped_commands;
 mod scoped_expressions_commands;
 #[cfg(feature = "gui")]
 mod scoped_moderation_commands;
+mod scoped_onboarding_commands;
 #[cfg(feature = "gui")]
 mod scoped_role_commands;
 #[cfg(feature = "gui")]
@@ -216,6 +220,7 @@ mod startup_recovery;
 mod state;
 #[cfg(feature = "gui")]
 mod sticker_catalog;
+mod sticker_pack_file;
 mod sticker_pack_link;
 #[cfg(feature = "gui")]
 mod storage_compaction_commands;
@@ -262,6 +267,7 @@ mod windows_startup;
 #[cfg(windows)]
 #[cfg(feature = "gui")]
 mod windows_update;
+mod yapp_notify;
 
 #[cfg(feature = "gui")]
 use tauri::{AppHandle, Manager};
@@ -761,12 +767,21 @@ pub fn run() {
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
+            webxdc::reminders::webxdc_permissions,
+            webxdc::reminders::webxdc_permission_answer,
+            webxdc::reminders::yapp_notifications_setting,
+            webxdc::reminders::yapp_notifications_set_enabled,
+            webxdc::reminders::yapp_reminders_ack,
+            webxdc::theme::webxdc_set_theme,
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
+            community_catalog::community_catalog,
+            community_catalog::community_check_relay,
+            community_catalog::community_check_mailbox,
             sticker_catalog::sticker_catalog_fetch,
             sticker_catalog::sticker_catalog_cover,
             sticker_catalog::sticker_catalog_install,
@@ -941,6 +956,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_space_template,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::save_sticker_pack,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::export_account_backup,
@@ -951,6 +968,8 @@ pub fn run() {
             // Android picks through the system document picker (`save_file_commands_android.rs`).
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_space_template,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            save_file_commands::android::save_sticker_pack,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_recovery_words,
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1013,6 +1032,9 @@ pub fn run() {
             scoped_expressions_commands::sticker_pack_copy_cancel,
             scoped_expressions_commands::sticker_pack_copy_progress,
             scoped_expressions_commands::sticker_pack_forget,
+            scoped_expressions_commands::sticker_pack_file_open,
+            scoped_expressions_commands::sticker_pack_file_sticker,
+            scoped_expressions_commands::sticker_pack_file_close,
             scoped_expressions_commands::sticker_pack_link_preview,
             scoped_expressions_commands::sticker_pack_link_sticker,
             scoped_expressions_commands::sticker_pack_preview,
@@ -1067,6 +1089,12 @@ pub fn run() {
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,
             scoped_commands::set_presence_settings,
+            activity_commands::get_activity_settings,
+            activity_commands::set_activity_settings,
+            activity_commands::activity_status,
+            activity_commands::activity_status_tick,
+            activity_commands::activity_status_stop,
+            activity_commands::activity_catalog,
             scoped_commands::get_receipt_settings,
             scoped_commands::set_receipt_settings,
             scoped_settings_commands::scoped_create_category,
@@ -1129,6 +1157,9 @@ pub fn run() {
             scoped_moderation_commands::scoped_set_new_member_wait,
             scoped_moderation_commands::scoped_time_out_member,
             scoped_moderation_commands::scoped_set_join_guard,
+            scoped_onboarding_commands::scoped_space_onboarding,
+            scoped_onboarding_commands::scoped_set_space_onboarding,
+            scoped_onboarding_commands::scoped_accept_space_onboarding,
             scoped_moderation_commands::scoped_mass_deny,
             scoped_moderation_commands::scoped_recent_joins,
             scoped_moderation_commands::scoped_send_pacing,
@@ -1317,6 +1348,7 @@ pub fn run() {
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_store_fingerprint,
             composer_attachment_commands::add_dropped_dm_attachments,
+            composer_attachment_commands::stage_forwarded_attachment,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
             mailbox_commands::confirm_mailbox_change,
@@ -1546,7 +1578,9 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
     reads_elsewhere::spawn(app.clone(), runtime);
+    webxdc::reminders::spawn(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
+    community_catalog::spawn_background(runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     relay_commands::spawn_private_lan_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);

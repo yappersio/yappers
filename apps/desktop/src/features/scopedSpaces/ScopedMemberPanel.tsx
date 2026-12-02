@@ -270,7 +270,7 @@ export function ScopedMemberPanel({
   // F5: a presence answer that changes nothing visible re-sorts and re-renders nothing.
   const presenceKey = useMemo(
     () => presence === null ? "" : `${presence.sharing}:` + presence.members
-      .map((member) => `${member.accountId}:${member.online ? 1 : 0}:${member.lastSeenMs ?? ""}:${member.mirror ? 1 : 0}`)
+      .map((member) => `${member.accountId}:${member.online ? 1 : 0}:${member.lastSeenMs ?? ""}:${member.mirror ? 1 : 0}:${member.activity === undefined ? "" : `${member.activity.kind}:${member.activity.name}:${member.activity.startedAtMs ?? ""}`}`)
       .sort().join("|"),
     [presence],
   );

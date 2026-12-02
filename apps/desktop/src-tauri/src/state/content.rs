@@ -290,7 +290,7 @@ impl DesktopState {
             let _operation = self.operations.write().await;
             self.require_content_binding(context, &input.binding)?;
         }
-        let captured_at_ms = super::now_ms()?;
+        let captured_at_ms = super::now_ms();
         self.enter_content_custody_gate().await;
         let preview = preview_content_custody(&self.app, input.expected_revision, input.policy())
             .await
@@ -348,9 +348,7 @@ impl DesktopState {
     /// re-read; the earlier preview was an estimate.
     async fn enforce_content_resource_policy(&self) {
         self.enter_content_custody_gate().await;
-        if let Ok(now_ms) = super::now_ms() {
-            let _ = enforce_content_custody(&self.app, now_ms).await;
-        }
+        let _ = enforce_content_custody(&self.app, super::now_ms()).await;
     }
 
     /// Parks a test on its custody gate, where the custody pass begins.

@@ -1,11 +1,18 @@
-// The mini app safety gate's two dialogs (2026-11-23): the one-time introduction a new account reads
-// on this device, and the trust card each new bundle hash gets before its app loads. Both sit on the
-// one open path (`requestWebxdcOpen`); Cancel closes without opening anything.
+// The mini app safety gate's dialogs (2026-11-23): the one-time introduction a new account reads
+// on this device, the trust card each new bundle hash gets before its app loads, the storage card
+// for a raised declared quota, and (2026-11-29) the question about each permission the Yapp
+// declares and was never asked about here. All sit on
+// the one open path (`requestWebxdcOpen`); Cancel closes without opening anything.
 
-import { TriangleAlert } from "lucide-react";
+import { BellRing, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { webxdcManifest, type WebxdcManifest } from "../../bridge/webxdcBridge";
+import {
+  webxdcManifest,
+  webxdcPermissions,
+  type WebxdcManifest,
+  type YappPermissions,
+} from "../../bridge/webxdcBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
@@ -15,10 +22,12 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { WebxdcAppIcon } from "./WebxdcCard";
+import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
+import { shownYappName } from "./yappName";
 import { webxdcPhraseMatches } from "./webxdcGate";
 import {
   acceptWebxdcQuota,
+  answerWebxdcPermissions,
   cancelWebxdcGate,
   confirmWebxdcIntro,
   trustWebxdcApp,
@@ -52,6 +61,7 @@ export function WebxdcGateHost() {
   const gate = useWebxdcStore((state) => state.gate);
   const [typed, setTyped] = useState("");
   const [manifest, setManifest] = useState<WebxdcManifest | null>(null);
+  const [permissions, setPermissions] = useState<YappPermissions | null>(null);
 
   // A new question starts with an empty field; an answered one takes its word away.
   useEffect(() => {
@@ -64,6 +74,7 @@ export function WebxdcGateHost() {
   const gateBundleHash = gate?.request.instance.bundleHash;
   useEffect(() => {
     setManifest(null);
+    setPermissions(null);
     if (gate?.step !== "trust" || gateInstance === undefined || gateBundleHash === undefined) {
       return undefined;
     }
@@ -71,6 +82,11 @@ export function WebxdcGateHost() {
     void webxdcManifest(gateInstance, gateBundleHash)
       .then((next) => {
         if (live) setManifest(next);
+      })
+      .catch(() => undefined);
+    void webxdcPermissions(gateBundleHash)
+      .then((next) => {
+        if (live) setPermissions(next);
       })
       .catch(() => undefined);
     return () => {
@@ -117,6 +133,31 @@ export function WebxdcGateHost() {
     );
   }
 
+  if (gate.step === "permission") {
+    const name = webxdcDisplayName(gate.request.instance);
+    return (
+      <HubDialog open onClose={cancelWebxdcGate} size="sm" title={text.permissionTitle} titleWrap
+        closeLabel={messages.common.close}
+        footer={
+          <Actions>
+            <HubButton variant="secondary" onClick={() => void answerWebxdcPermissions(false)}>{text.permissionDeny}</HubButton>
+            <HubButton variant="primary" onClick={() => void answerWebxdcPermissions(true)}>{text.permissionAllow}</HubButton>
+          </Actions>
+        }
+      >
+        <div {...scope("permission")}>
+          <div {...scope("app-head")}>
+            <WebxdcAppIcon />
+            <span data-type="label" dir="auto" {...scope("app-name")}>{name}</span>
+          </div>
+          <HubCallout tone="info" icon={<BellRing aria-hidden="true" size={16} />}>
+            {text.permissionText(name)}
+          </HubCallout>
+        </div>
+      </HubDialog>
+    );
+  }
+
   const request = gate.request;
   if (gate.step === "storage") {
     const quota = gate.quota;
@@ -145,8 +186,9 @@ export function WebxdcGateHost() {
   }
   const baseLanguage = locale.split("-")[0]!;
   const localized = manifest?.l10n[locale] ?? manifest?.l10n[baseLanguage] ?? null;
-  const name = localized?.name
-    ?? (request.instance.manifestName.trim() || request.instance.bundleFileName);
+  // A name posing as the product shows as the neutral one (`yappName.ts`).
+  const name = shownYappName(localized?.name
+    ?? (request.instance.manifestName.trim() || request.instance.bundleFileName));
   const description = localized?.description ?? manifest?.description ?? null;
   const place = request.chat.kind === "dm" ? text.trustDirect : request.chat.name;
   const size = formatBytes(request.instance.bundleBytes, localeTag, messages.common.units);
@@ -200,6 +242,13 @@ export function WebxdcGateHost() {
           <Fact label={text.trustFromLabel}>{`${request.senderName} · ${place}`}</Fact>
           <Fact label={text.trustSizeLabel}>{size}</Fact>
           <Fact label={text.trustCanLabel}>{text.trustCan}</Fact>
+          {manifest !== null && manifest.permissions.includes("notifications") && (
+            <Fact label={text.trustAsksLabel}>
+              {permissions?.notifications === "off"
+                ? `${text.permissionNotifications} · ${text.permissionBlocked}`
+                : text.permissionNotifications}
+            </Fact>
+          )}
         </dl>
         {gate.changed && <HubCallout tone="warning">{text.trustChanged}</HubCallout>}
       </div>

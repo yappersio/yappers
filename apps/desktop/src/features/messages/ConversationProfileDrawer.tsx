@@ -19,6 +19,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
+import { sharedActivityLabel } from "../../shared/presence/presenceActivity";
 import { PersonProfileBadges } from "../people/PersonProfileBadges";
 import { FriendSafetyEntry } from "../friendSafety/FriendSafetyWords";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
@@ -107,6 +108,7 @@ export function ConversationProfileDrawer({
   const profile = projectConversationProfile(current);
   const name = friendName(current, messages);
   const shown = presenceOf(current.accountId, profile.status);
+  const activity = sharedActivityLabel(shown.presence, messages.presence.activity);
 
   async function block() {
     const answer = await confirm(
@@ -177,10 +179,12 @@ export function ConversationProfileDrawer({
         name={name}
         presence={shown.dot}
         status={shown.label}
+        activity={activity}
         about={profile.about}
         aboutLabel={text.profileAbout}
         banner={current.profile?.banner}
         bot={current.profile?.automated === true}
+        ai={current.profile?.aiOperated === true}
         fields={
           <div data-scope="messages-profile" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field">

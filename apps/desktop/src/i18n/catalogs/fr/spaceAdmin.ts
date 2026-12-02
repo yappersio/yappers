@@ -59,7 +59,9 @@ export const spaceAdminMessages = {
       role_unassigned: "Retrait de rôle",
       admin_appointed: "Nomination d'admin",
       admin_removed: "Retrait d'admin",
-      ownership_transferred: "Transfert de propriété",
+      ownership_offered: "Offre de propriété",
+      ownership_accepted: "Propriété acceptée",
+      ownership_offer_closed: "Offre de propriété fermée",
       word_filter_changed: "Changement du filtre de mots",
       member_purged: "Suppression des messages d'un membre",
       content_pruned: "Suppression d'anciens messages",
@@ -73,7 +75,10 @@ export const spaceAdminMessages = {
       member_timed_out: "Exclusion temporaire d'un membre",
       member_timeout_lifted: "Exclusion temporaire levée",
       space_locked_down: "Changement du verrouillage",
-      join_guard_set: "Changement de la limite d'arrivées"
+      join_guard_set: "Changement de la limite d'arrivées",
+      onboarding_set: "Changement de l'accueil",
+      onboarding_disabled: "Accueil désactivé",
+      unknown: "Modification"
     },
     timedOutUntil: (until: string) => `Exclusion jusqu'à ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
@@ -177,6 +182,7 @@ export const spaceAdminMessages = {
     safety: "Sécurité",
     members: "Membres",
     sounds: "Sons",
+    onboarding: "Accueil",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Propriétaire",

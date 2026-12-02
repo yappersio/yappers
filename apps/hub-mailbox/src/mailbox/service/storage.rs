@@ -4,11 +4,60 @@ use hub_mailbox_store::{Store, StoreError};
 use std::{sync::Arc, time::Duration};
 
 impl Shared {
+    /// SRV-11: a panic while a lock was held leaves it poisoned, and every
+    /// later request would refuse with `Poisoned` while the process stays up.
+    /// Stop instead, so the host supervisor (systemd `Restart=on-failure`)
+    /// starts a fresh process; no durable state depends on the poisoned lock.
+    /// Checked on the error path only (a `Poisoned` result): the hot path
+    /// reads the poison state from the one store lock it takes anyway.
+    pub(in crate::mailbox) fn stop_if_poisoned(&self) -> bool {
+        let poisoned = self.store.is_poisoned()
+            || self.maintenance.is_poisoned()
+            || self.description.is_poisoned()
+            || self.signals.poisoned()
+            || self.work.poisoned()
+            || self
+                .store
+                .lock()
+                .ok()
+                .and_then(|store| store.as_ref().map(|store| store.poisoned()))
+                .unwrap_or(false);
+        if poisoned {
+            self.stop_poisoned();
+        }
+        poisoned
+    }
+
+    /// Whether `allocation` is established on this store (MB-2).
+    pub(in crate::mailbox) fn established(
+        &self,
+        allocation: hub_core::mailbox::ids::AllocationId,
+    ) -> Result<bool, StoreError> {
+        let sample = (self.config.clock)().ok_or(StoreError::Clock)?;
+        self.store()?.is_established(allocation, sample)
+    }
+
+    pub(in crate::mailbox) fn stop_poisoned(&self) {
+        if !self.failed.send_replace(true) {
+            tracing::warn!(target: "hub_mailbox::mailbox",
+                "mailbox lock poisoned by a panic; stopping service for a supervised restart");
+            self.pools.close();
+        }
+    }
+
     pub(in crate::mailbox) fn store(&self) -> Result<Arc<Store>, StoreError> {
         if *self.failed.borrow() {
             return Err(StoreError::Poisoned);
         }
-        let mut current = self.store.lock().map_err(|_| StoreError::Poisoned)?;
+        let Ok(mut current) = self.store.lock() else {
+            self.stop_poisoned();
+            return Err(StoreError::Poisoned);
+        };
+        if current.as_ref().is_some_and(|store| store.poisoned()) {
+            drop(current);
+            self.stop_poisoned();
+            return Err(StoreError::Poisoned);
+        }
         if current.as_ref().is_some_and(|store| store.needs_reopen()) {
             let sample = (self.config.clock)().ok_or(StoreError::Clock)?;
             let mut old = current.take().ok_or(StoreError::Poisoned)?;

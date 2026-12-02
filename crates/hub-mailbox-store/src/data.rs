@@ -135,6 +135,17 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
             .checked_sub(row.charged_bytes)
             .ok_or(StoreError::Integrity)?
     };
+    if row.pool == PoolKind::ORDINARY {
+        // SRV-04: under pressure only established allocations' inboxes grow.
+        crate::fair::admit(
+            tx,
+            crate::fair::Budget::Bodies,
+            global.resident_body_bytes,
+            row.allocation,
+            allocation.resident_bytes,
+            value.bytes,
+        )?;
+    }
     counters::put_global(tx, &global)?;
     if row.pool == PoolKind::ORDINARY {
         allocation.resident_items = value.items;
@@ -221,7 +232,10 @@ pub(crate) fn release_copy_tx(
 ) -> Result<bool> {
     let held = row.holder_evidence || matches!(release, Release::LastBit { stored: true, .. });
     let Release::LastBit { bit, .. } = release else {
-        if !held {
+        // MB-15: a copy one device holds is still owed to every sibling
+        // device with a pending bit; quota eviction waits for them. (A full
+        // stranger pool may still displace a delivered request.)
+        if !held || (matches!(release, Release::Evict) && row.pending_bitmap != 0) {
             return Ok(false);
         }
         terminalize_copy_tx(tx, row, false)?;
@@ -294,7 +308,7 @@ pub(crate) fn terminalize_copy_tx(
         tables::remove(tx, schema::EVICTABLE, &evict_key(scope, row)?)?;
     }
     if expired {
-        release_terminal(tx)?;
+        release_terminal(tx, row.allocation)?;
     } else {
         tables::raw_put(
             tx,
@@ -312,7 +326,9 @@ pub(crate) fn terminalize_copy_tx(
     Ok(())
 }
 
-pub(crate) fn release_terminal(tx: &WriteTransaction) -> Result<()> {
+/// Releases one replay fence of `allocation`. A fence that outlived its
+/// reclaimed allocation releases only the store-wide count.
+pub(crate) fn release_terminal(tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
     let mut global = counters::global(tx)?;
     global.terminal_entries = global
         .terminal_entries
@@ -322,5 +338,16 @@ pub(crate) fn release_terminal(tx: &WriteTransaction) -> Result<()> {
         .terminal_bytes
         .checked_sub(quota::TERMINAL_BYTES)
         .ok_or(StoreError::Integrity)?;
+    if let Some(mut own) = tables::get::<hub_core::mailbox::storage_types::counters::AllocationUsage>(
+        tx,
+        schema::ALLOCATION_USAGE,
+        allocation.as_bytes(),
+    )? {
+        own.terminal_entries = own
+            .terminal_entries
+            .checked_sub(1)
+            .ok_or(StoreError::Integrity)?;
+        counters::put_allocation_usage(tx, allocation, &own)?;
+    }
     counters::put_global(tx, &global)
 }

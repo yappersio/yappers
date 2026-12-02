@@ -1,4 +1,4 @@
-// The first-Space window's first step: Make my own, the seven starter
+// The first-Space window's first step: Make my own, the eight starter
 // templates, and the existing Discord import as one more row.
 
 import {
@@ -12,6 +12,7 @@ import {
   PenLine,
   School,
   Sparkles,
+  Swords,
   UsersRound,
 } from "lucide-react";
 import type { RefObject } from "react";
@@ -28,6 +29,7 @@ const TEMPLATE_ICON = {
   creators: Sparkles,
   school: School,
   local: MapPin,
+  "fantasy-rpg": Swords,
 } as const;
 
 export function FirstSpaceChooser({

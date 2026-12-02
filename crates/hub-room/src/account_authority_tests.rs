@@ -6,7 +6,9 @@ use hub_core::{
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
-use hub_viewbase::{MAX_TRUSTED_MANIFESTS, reduce_governance, validate_complete_governance};
+use hub_viewbase::{
+    MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS, reduce_governance, validate_complete_governance,
+};
 
 use crate::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 
@@ -117,8 +119,9 @@ fn rejects_zero_room_or_account_scope() {
 #[test]
 fn rejects_historical_manifests_over_catalog_capacity_before_crypto() {
     let account_id = AccountId::from_bytes([1; 32]);
-    let max_historical_manifests = MAX_TRUSTED_MANIFESTS - 1;
-    let historical_manifests = vec![unvalidated_manifest(account_id); MAX_TRUSTED_MANIFESTS];
+    let max_historical_manifests = MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS;
+    let historical_manifests =
+        vec![unvalidated_manifest(account_id); MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS + 1];
 
     assert!(matches!(
         AcceptedRoomAccountAuthority::new(
@@ -131,7 +134,8 @@ fn rejects_historical_manifests_over_catalog_capacity_before_crypto() {
         Err(RoomAccountAuthorityError::HistoricalManifestLimitExceeded {
             actual,
             limit,
-        }) if actual == MAX_TRUSTED_MANIFESTS && limit == max_historical_manifests
+        }) if actual == MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS + 1
+            && limit == max_historical_manifests
     ));
 }
 

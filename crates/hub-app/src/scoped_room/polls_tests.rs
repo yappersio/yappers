@@ -1160,3 +1160,86 @@ fn a_failed_poll_create_leaves_no_fallback_message() {
         "a fallback without its poll: {messages:?}"
     );
 }
+
+/// External findings 5, B9: a poll's question and options are message text to the word filter
+/// and AutoMod: the card masks what the rule masks in them, and a holding word in an option
+/// holds the poll's message for review as one in its text would.
+#[test]
+fn a_poll_question_and_options_pass_the_word_filter() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("owner-poll-filter");
+    let member = TestAccount::create("member-poll-filter");
+    let base = hub_core::time::unix_now_ms().expect("a clock") - 3_600_000;
+    let (room, channel) = room_with_member(&owner, &member, base);
+    let entry = |text: &str, match_mode, action| RoomWordFilterEntry {
+        text: BoundedString::new(text.to_owned()).expect("an entry"),
+        match_mode,
+        action,
+    };
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![
+            entry(
+                "salak",
+                RoomWordFilterMatch::PREFIX,
+                RoomWordFilterAction::MASK,
+            ),
+            entry(
+                "pills",
+                RoomWordFilterMatch::WORD,
+                RoomWordFilterAction::HOLD,
+            ),
+        ],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .rooms()
+        .set_word_filter(owner.device(), room, &rule, base + 60_000)
+        .expect("set the word filter");
+    catch_up(&owner, &member, room, channel);
+    member
+        .rooms()
+        .ensure_writer_lane(member.device(), room, channel, base + 120_000)
+        .expect("open the writer lane");
+    let sent = member
+        .rooms()
+        .create_poll(
+            member.device(),
+            room,
+            channel,
+            "salak or not?",
+            &["salak".into(), "cheap pills".into(), "fine".into()],
+            false,
+            false,
+            None,
+            base + 120_000,
+        )
+        .expect("create a poll");
+    catch_up(&member, &owner, room, channel);
+    // Before its definition is held, the poll's wake waits: its options are not judged yet.
+    let early = owner
+        .rooms()
+        .space_wake_message_facts(owner.device(), room, channel, sent.operation_id)
+        .expect("read the wake facts")
+        .expect("the message is known");
+    assert!(early.poll_pending && !early.held_for_review);
+    move_poll(&member, &owner, room, channel, sent.operation_id);
+    for account in [&owner, &member] {
+        let view = view_of(account, room, channel, sent.message_id);
+        let poll = view.poll.as_ref().expect("the card");
+        assert_eq!(poll.question, "*** or not?");
+        let options: Vec<&str> = poll.options.iter().map(|o| o.text.as_str()).collect();
+        assert_eq!(options, ["***", "cheap pills", "fine"]);
+        assert_eq!(view.review.as_ref().expect("held").entries, ["pills"]);
+    }
+    // A poll held for its options wakes nobody.
+    let facts = owner
+        .rooms()
+        .space_wake_message_facts(owner.device(), room, channel, sent.operation_id)
+        .expect("read the wake facts")
+        .expect("the message is known");
+    assert!(facts.held_for_review && !facts.poll_pending);
+}

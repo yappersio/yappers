@@ -65,7 +65,10 @@ static PROCESS_START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(In
 /// this process's monotonic clock. The time since the miss is the smaller of the wall clock's
 /// and the monotonic one, so moving the system date forward neither ends a pause nor takes
 /// misses off. Each full quiet period takes one miss off; only a right code clears them.
-/// Returns the attempts to keep and whether a code may be tried now.
+/// A miss stored at a time still ahead of `now_ms` (the clock was far ahead then and set right
+/// since, D07) counts as made now, so the pause runs once more from now instead of until the
+/// wall clock reaches that date. Returns the attempts to keep and whether a code may be tried
+/// now.
 pub(crate) fn throttle(
     mut attempts: hub_store::ChatLockAttempts,
     now_ms: u64,
@@ -73,6 +76,10 @@ pub(crate) fn throttle(
 ) -> (hub_store::ChatLockAttempts, bool) {
     if attempts.wrong == 0 {
         return (attempts, true);
+    }
+    if attempts.last_wrong_ms > now_ms {
+        attempts.last_wrong_ms = now_ms;
+        attempts.blocked_until_ms = now_ms.saturating_add(wrong_code_pause_ms(attempts.wrong));
     }
     let elapsed = now_ms
         .saturating_sub(attempts.last_wrong_ms)
@@ -918,12 +925,7 @@ impl DesktopState {
     ) -> Result<ChatLockSession, CommandError> {
         let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_session(
-                &self.app,
-                gate,
-                now_ms().map_err(CommandError::from)?,
-                epoch,
-            )
+            .open_session(&self.app, gate, now_ms(), epoch)
             .await?;
         self.chat_lock_session()
             .await?
@@ -937,12 +939,7 @@ impl DesktopState {
     ) -> Result<ChatLockSession, CommandError> {
         let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_with_code(
-                &self.app,
-                code,
-                now_ms().map_err(CommandError::from)?,
-                epoch,
-            )
+            .open_with_code(&self.app, code, now_ms(), epoch)
             .await?;
         self.chat_lock_session()
             .await?
@@ -977,13 +974,7 @@ impl DesktopState {
         let target =
             parse_chat_key(chat).ok_or_else(|| CommandError::from_code("invalid_account_id"))?;
         self.chat_lock
-            .set(
-                &self.app,
-                target,
-                locked,
-                gate,
-                now_ms().map_err(CommandError::from)?,
-            )
+            .set(&self.app, target, locked, gate, now_ms())
             .await?;
         self.chat_lock_event_status().await
     }
@@ -1015,9 +1006,7 @@ impl DesktopState {
         &self,
         gate: ChatLockGate,
     ) -> Result<ChatLockStatus, CommandError> {
-        self.chat_lock
-            .reset_code(&self.app, gate, now_ms().map_err(CommandError::from)?)
-            .await?;
+        self.chat_lock.reset_code(&self.app, gate, now_ms()).await?;
         self.chat_lock_event_status().await
     }
 
@@ -1446,7 +1435,7 @@ mod tests {
             .expect("a wrong entry names its retry wait");
         // The miss's backoff runs from before its password check; a fast machine finishes that
         // check inside it, so wait it out before the right entry.
-        let wait_ms = retry_at_ms.saturating_sub(now_ms().unwrap());
+        let wait_ms = retry_at_ms.saturating_sub(now_ms());
         tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
         let session = state.chat_lock_open(gate("gate-pass")).await.unwrap();
         assert!(session.status.session_open);
@@ -1495,6 +1484,25 @@ mod tests {
             wrong_code_pause_ms(after.wrong + 1) > 0,
             "the next miss still pauses"
         );
+    }
+
+    /// D07: misses stored while the clock was far ahead pause the code for one pause from now
+    /// once the clock is set right, not until the wall clock reaches the stored date.
+    #[test]
+    fn a_miss_stored_ahead_of_the_clock_pauses_from_now() {
+        const NOW_MS: u64 = 1_760_000_000_000;
+        let far = NOW_MS + 4 * 365 * 86_400_000;
+        let ahead = hub_store::ChatLockAttempts {
+            wrong: 10,
+            last_wrong_ms: far,
+            blocked_until_ms: far + WRONG_CODE_MAX_PAUSE_MS,
+        };
+        let (kept, may_try) = throttle(ahead, NOW_MS, 0);
+        assert!(!may_try, "the pause still runs once");
+        assert_eq!(kept.last_wrong_ms, NOW_MS);
+        assert_eq!(kept.blocked_until_ms, NOW_MS + wrong_code_pause_ms(10));
+        let later = NOW_MS + wrong_code_pause_ms(10);
+        assert!(throttle(kept, later, wrong_code_pause_ms(10)).1);
     }
 
     /// The delay grows after the free misses and has a ceiling.

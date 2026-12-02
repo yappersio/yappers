@@ -166,7 +166,7 @@ impl DesktopState {
             local_device_id: encode_id(context.identity.device_id().as_bytes()),
             local_device_generation: context.identity.device_generation(),
             space_id: space_id.clone(),
-            captured_at_ms: now_ms()?.min(MAX_JS_SAFE_INTEGER),
+            captured_at_ms: now_ms().min(MAX_JS_SAFE_INTEGER),
             rows: page.rows.into_iter().map(row).collect(),
             partial: page.partial,
             next_cursor: page
@@ -267,7 +267,7 @@ mod tests {
         let space = state
             .app
             .scoped_rooms()
-            .create_space(device.signing_device(), "Audit", now_ms().unwrap())
+            .create_space(device.signing_device(), "Audit", now_ms())
             .unwrap();
         device.lock();
         let revision = state.revision.load(std::sync::atomic::Ordering::Acquire);

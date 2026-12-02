@@ -17,6 +17,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     creators: "İçerik üreticileri",
     school: "Okul kulübü",
     local: "Mahalle topluluğu",
+    "fantasy-rpg": "Fantezi RPG",
   },
   templateDescriptions: {
     gaming: "Klipler, ekipler ve oyun gecesi için bir lobi.",
@@ -26,6 +27,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     creators: "Vitrin, geri bildirim ve izleyicin için bir sahne.",
     school: "Toplantılar, projeler ve birlikte çalışmak için bir yer.",
     local: "Komşular, öneriler ve mahalle buluşmaları.",
+    "fantasy-rpg": "Bölgeleri, ırkları ve sınıfları olan bir rol yapma dünyası.",
   },
   channels: {
     general: "genel",

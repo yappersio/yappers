@@ -520,6 +520,14 @@ impl ScopedRoomUseCases {
                 entry.target_operation_id = Some(value.sound_id);
                 "sound_removed"
             }
+            // Space onboarding: a save, or turning it off.
+            Action::OnboardingSet(value) => {
+                if value.enabled {
+                    "onboarding_set"
+                } else {
+                    "onboarding_disabled"
+                }
+            }
             _ => return Ok(None),
         };
         if let Some(channel) = entry.channel_id
