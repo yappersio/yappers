@@ -684,11 +684,12 @@ fn two_devices_keep_the_same_share_whatever_order_the_updates_arrive_in() {
     );
 }
 
-/// YI-2 moderation remedy: purging one author removes every row it holds in the instance
-/// (all its devices), leaves the other authors' rows, and the author's next update in
-/// sequence is admitted again on a fresh share.
+/// YI-2 moderation: purging one author removes its rows signed within the purge window (all
+/// its devices) and leaves the rest; the window is kept as a latest-state marker, so an update
+/// of that author signed within it is refused, one signed after it admitted; lifting the marker
+/// judges the author's updates again.
 #[test]
-fn purging_an_author_removes_only_its_updates() {
+fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
     let (store, _temp) = open_with(&[SALT]);
     let instance = instance(&SALT);
     let arrived = CREATED_AT_MS + 10_000;
@@ -700,27 +701,43 @@ fn purging_an_author_removes_only_its_updates() {
         own_update(&store, instance, OWN_DEVICE, sequence, 100);
     }
     let state = store.webxdc_state();
+    let (since, cutoff) = (CREATED_AT_MS, CREATED_AT_MS + 2_000);
     assert_eq!(
         state
-            .purge_author_updates(ACCOUNT, &instance, PEER)
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, since, cutoff)
             .unwrap(),
-        3
+        2
     );
     assert_eq!(
         held(&store, &instance),
-        vec![(ACCOUNT, OWN_DEVICE, 1), (ACCOUNT, OWN_DEVICE, 2)]
+        vec![
+            (ACCOUNT, OWN_DEVICE, 1),
+            (ACCOUNT, OWN_DEVICE, 2),
+            (PEER, PEER_DEVICE, 3)
+        ]
+    );
+    assert_eq!(
+        state.author_purges(ACCOUNT, &instance).unwrap(),
+        vec![(PEER, since, cutoff)]
     );
     assert_eq!(
         state
-            .purge_author_updates(ACCOUNT, &instance, PEER)
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, since, cutoff)
             .unwrap(),
         0
     );
+    // Backdated into the window: refused, whatever the share says.
+    assert_eq!(
+        friend_update(&store, instance, 4, CREATED_AT_MS + 1_500, arrived),
+        WebxdcUpdateOutcome::Purged
+    );
     assert!(matches!(
-        friend_update(&store, instance, 4, CREATED_AT_MS + 4_000, arrived),
+        friend_update(&store, instance, 5, CREATED_AT_MS + 5_000, arrived),
         WebxdcUpdateOutcome::Inserted { .. }
     ));
-    assert_eq!(held(&store, &instance).len(), 3);
+    assert!(state.lift_author_purge(ACCOUNT, &instance, PEER).unwrap());
+    assert!(state.author_purges(ACCOUNT, &instance).unwrap().is_empty());
+    assert_eq!(held(&store, &instance).len(), 4);
 }
 
 /// F2: an old update delivered again (a retry, a mailbox copy, a history share) is a duplicate,

@@ -29,10 +29,11 @@
 //! blocked author's too: the app's state is one for every member, and a block only
 //! hides the card's summary line (`super::blocks`). One past its author device's
 //! share of the instance (YI-2, `WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`; other authors
-//! are judged on their own shares) stays queued (`full`); one a newer build wrote stays queued
-//! (`needs_newer_app`); every other judged one leaves the queue. An update past its
-//! author's pace (contract 4.5) is
-//! never queued. A carried state is delivered before anything else (`app_carry`).
+//! are judged on their own shares) leaves the queue counted as `full` (the share only
+//! shrinks); one signed within its author's latest Space member purge leaves it refused
+//! (`Purged`); one a newer build wrote stays queued (`needs_newer_app`); every other judged
+//! one leaves the queue. An update past its author's pace (contract 4.5) is never queued.
+//! A carried state is delivered before anything else (`app_carry`).
 //! A deleted instance message ends the instance. The author and device are the lane's signed ones, the sequence
 //! the author's; the store's per-author ledger bounds each remote author and
 //! exempts the local account, as in a DM. No work happens per member.
@@ -81,8 +82,8 @@ pub struct ChannelAppSync {
     pub applied: usize,
     /// Updates judged and refused by the store (bound, conflict, not JSON).
     pub refused: usize,
-    /// An author device holds its whole share of the instance (YI-2): its updates past it stay
-    /// queued until a compaction makes room. Other authors' updates still apply.
+    /// An author device holds its whole share of the instance (YI-2): its updates past it left
+    /// the queue, final for this instance. Other authors' updates still apply.
     pub full: bool,
     /// The instance starts from a carried state that is not here yet; nothing is delivered.
     pub waiting_for_state: bool,
@@ -202,6 +203,7 @@ impl ScopedRoomUseCases {
             sync.waiting_for_state = true;
             return Ok(sync);
         }
+        self.apply_app_purges(&key, room_id, create_operation_id, record)?;
         let mut unknown = false;
         let mut after = None;
         loop {
@@ -265,9 +267,13 @@ impl ScopedRoomUseCases {
                         done.push(queued);
                     }
                     WebxdcUpdateOutcome::Duplicate => done.push(queued),
-                    // Its author device's share is a stop, never a loss: the update stays
-                    // queued and applies after a compaction makes room. It is not refused.
-                    WebxdcUpdateOutcome::Full => sync.full = true,
+                    // Past its author device's share: final for this instance (the share
+                    // only shrinks), so the update leaves the queue, counted as full rather
+                    // than refused. A compaction starts a new instance with its own shares.
+                    WebxdcUpdateOutcome::Full => {
+                        sync.full = true;
+                        done.push(queued);
+                    }
                     _ => {
                         sync.refused += 1;
                         done.push(queued);
@@ -289,6 +295,65 @@ impl ScopedRoomUseCases {
         }
         sync.needs_newer_app |= unknown;
         Ok(sync)
+    }
+
+    /// YI-2 moderation: brings `record`'s author purge markers to the Space's effective member
+    /// purges. For each purged author, the window runs from its purges' earliest `since_ms` to
+    /// its latest purge's signed time; a changed or new window removes the author's updates
+    /// signed within it, once (`WebxdcState::purge_author_updates`), and refuses them from then
+    /// on. A marker whose author has no effective purge left (the owner voided it) is lifted,
+    /// and one whose window shrank (the owner voided one of several purges) is narrowed; either
+    /// way the instance's log is queued again, so what the purge no longer covers applies anew.
+    /// One point read per purged author per pass; nothing per member.
+    fn apply_app_purges(
+        &self,
+        key: &WebxdcStorageKey,
+        room_id: RoomId,
+        create_operation_id: RoomOperationId,
+        record: &WebxdcInstance,
+    ) -> Result<(), ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let moderation = state.moderation();
+        let webxdc = self.app.store().webxdc_state();
+        let mut wanted: BTreeMap<AccountId, (u64, u64)> = BTreeMap::new();
+        for (author, purges) in moderation.purges() {
+            let since = purges.iter().map(|purge| purge.since_ms).min();
+            let cutoff = purges.iter().map(|purge| purge.created_at_ms).max();
+            if let (Some(since), Some(cutoff)) = (since, cutoff) {
+                wanted.insert(author, (since, cutoff));
+            }
+        }
+        // A window that moved can no longer cover what the old one removed, so the log is
+        // queued again: the rows outside the new window come back, the ones inside stay out.
+        let mut requeue = false;
+        for (author, since, cutoff) in webxdc.author_purges(record.account, &record.instance)? {
+            match wanted.get(&author) {
+                Some(window) if *window == (since, cutoff) => {
+                    wanted.remove(&author);
+                }
+                Some(_) => requeue = true,
+                None => {
+                    requeue |=
+                        webxdc.lift_author_purge(record.account, &record.instance, author)?;
+                }
+            }
+        }
+        for (author, (since, cutoff)) in wanted {
+            webxdc.purge_author_updates(
+                key,
+                record.account,
+                &record.instance,
+                author,
+                since,
+                cutoff,
+            )?;
+            self.app
+                .publish_webxdc_update(record.account, &record.instance);
+        }
+        if requeue {
+            index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
+        }
+        Ok(())
     }
 
     /// Yapps rescan (review 5.8): queues every update this device stores for `record` again

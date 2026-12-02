@@ -309,6 +309,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
     write.open_table(schema::WEBXDC_DM_PACE)?;
     write.open_table(schema::WEBXDC_RECENT_AUTHORS)?;
+    write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
     write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
     write.open_table(schema::WEBXDC_REMOVED_INSTANCES)?;
     write.open_table(schema::WEBXDC_OPENED_APP_ROOMS)?;
