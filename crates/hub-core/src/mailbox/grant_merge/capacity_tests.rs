@@ -1,4 +1,4 @@
-//! The complete 32,768-active/65,536-retired ledger fits its fixed forward ceiling.
+//! The complete 32,768-active/65,536-pending-revoked ledger fits its fixed forward ceiling.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -36,7 +36,7 @@ fn full_retirement_and_active_boundary_retains_each_exact_full_extension_policy(
     assert_eq!(encoded.len(), 21_332_051);
     assert_eq!(StoreGrantState::MAX_BODY_BYTES - encoded.len(), 4 * 98_304);
     drop(encoded);
-    let merged = merge_grant_updates(&full, full.store_id, &[]).unwrap();
+    let merged = merge_pending_grant_updates(&full, full.store_id, &[]).unwrap();
     assert_eq!(merged.updates.len(), 98_304);
     assert_eq!(
         merged.updates.as_slice()[98_303].as_bytes(),
@@ -47,19 +47,19 @@ fn full_retirement_and_active_boundary_retains_each_exact_full_extension_policy(
     let retired = state(full.updates.as_slice()[32_768..].to_vec());
     assert_eq!(retired.updates.len(), 65_536);
     assert!(retired.updates.len() > 4_096);
-    let merged = merge_grant_updates(&retired, retired.store_id, &[]).unwrap();
+    let merged = merge_pending_grant_updates(&retired, retired.store_id, &[]).unwrap();
     assert_eq!(merged.updates.len(), 65_536);
     drop(merged);
     let extra = update(200_000, u32::MAX, 1, true);
     assert!(matches!(
-        merge_grant_updates(&retired, retired.store_id, std::slice::from_ref(&extra)),
+        merge_pending_grant_updates(&retired, retired.store_id, std::slice::from_ref(&extra)),
         Err(GrantMergeError::Capacity {
             active: 0,
             retired: 65_537
         })
     ));
     assert!(matches!(
-        merge_grant_updates(&full, full.store_id, std::slice::from_ref(&extra)),
+        merge_pending_grant_updates(&full, full.store_id, std::slice::from_ref(&extra)),
         Err(GrantMergeError::DecisionLimit)
     ));
 

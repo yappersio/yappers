@@ -13,8 +13,16 @@ crate::codec::extensions! {
         60 => roster_revision: u64,
     }
 }
+crate::codec::extensions! {
+    /// The allocation's grant accounting fields.
+    pub struct ControlUsageExtensions {
+        /// The allocation's grant revision floor (`grants::GrantLedgerExtensions`): the highest
+        /// revision of a revoked contact decision this store applied and dropped.
+        2 => grant_floor: u32,
+    }
+}
 mailbox_body! {
-    /// One latest grant decision, retained after revocation and scoped to its owner.
+    /// One latest live grant decision, scoped to its owner.
     StoredGrant, max=322, ext=64, ext_type=GrantAdmissionExtensions, {
         /// Allocation owning this grant namespace entry.
         allocation: AllocationId,
@@ -27,10 +35,10 @@ mailbox_body! {
 
 mailbox_body! {
     /// Actual current control counts and encoded byte charges, separate from inbox usage.
-    ControlUsage, max=132, ext=64, {
+    ControlUsage, max=132, ext=64, ext_type=ControlUsageExtensions, {
         /// Number of active ordinary and authority-read entries.
         active: u32,
-        /// Number of retained revoked decisions.
+        /// Number of retained opaque decisions; no understood revoked decision stays.
         retired: u32,
         /// Charged encoded rows and bounded index keys, in bytes.
         bytes: u64,

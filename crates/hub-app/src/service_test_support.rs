@@ -210,6 +210,97 @@ pub(crate) fn serve_requests(app: &Arc<HubApp>, node: &LocalDeviceNode) -> hub_n
         .unwrap()
 }
 
+/// Makes `friend` an accepted contact of `local` under the same current owner service: the
+/// friend imports `local`'s invite and sends a real signed request, `local` stages and admits it
+/// through its live-control path, accepts, and delivers the decision to the friend directly.
+/// Keep the returned router (the friend's request ingress) alive for the test.
+pub(crate) async fn befriend(
+    local: &Arc<HubApp>,
+    local_node: &LocalDeviceNode,
+    friend: &Arc<HubApp>,
+    friend_node: &LocalDeviceNode,
+) -> hub_net::HubRouter {
+    use hub_core::friend::FriendDisplayName;
+    let router = serve_requests(friend, friend_node);
+    let account = local_node.identity().account_id();
+    let peer = friend_node.identity().account_id();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let invite = local
+        .current_friend_invite(local_node.signing_device(), "Local")
+        .unwrap();
+    crate::import_friend_invite_on_endpoint(friend, friend_node.endpoint(), peer, &invite)
+        .await
+        .unwrap();
+    let requested = friend
+        .friend_authoring()
+        .request(
+            friend_node.signing_device(),
+            friend.current_manifest_authority(peer).unwrap(),
+            friend.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            local.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            FriendDisplayName::new("Friend".into()).unwrap(),
+            now,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    let card = friend_node.prepare_local_hub_card(friend, now).unwrap();
+    friend_node
+        .publish_local_hub_card(friend, &card, now)
+        .await
+        .unwrap();
+    let plain = requested.request.request.decode().unwrap();
+    let staged = local
+        .store()
+        .mailbox()
+        .prepare_live_request(account, local_node.signing_device(), &plain, now)
+        .unwrap();
+    local
+        .store()
+        .mailbox()
+        .stage_live_request(staged, true)
+        .unwrap();
+    assert_eq!(
+        local
+            .complete_incoming_controls(
+                local_node.endpoint(),
+                account,
+                local_node.shared_signing_device(),
+            )
+            .await
+            .unwrap()
+            .published,
+        1
+    );
+    let accepted = local
+        .friend_authoring()
+        .accept(
+            local_node.signing_device(),
+            local.current_manifest_authority(account).unwrap(),
+            local.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            peer,
+            requested.request_id,
+            now + 1,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    // Deliver the decision directly and settle its receipt, so no first-contact send is left
+    // waiting on the friend.
+    let receipt = hub_net::FriendRequestClient::new()
+        .send(
+            local_node.endpoint(),
+            friend_node.endpoint().addr(),
+            &hub_net::FriendControlBody::decision(accepted.decision),
+            &accepted.authority_plan,
+        )
+        .await
+        .unwrap();
+    local
+        .deliveries()
+        .apply_receipt_exchange(&receipt, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
+    router
+}
+
 /// Creates the same real account/device vault for normal and adversarial service fixtures.
 pub(crate) async fn fresh_account() -> (
     tempfile::TempDir,

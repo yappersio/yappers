@@ -58,8 +58,20 @@ pub const MAX_STAGING_BYTES_PER_DIRECTORY: u64 = 64 * 1024 * 1024;
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT: u64 = 2 * 1024 * 1024;
-pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 = 8 * 1024 * 1024 * 1024;
-pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 = 16 * 1024 * 1024 * 1024;
+/// Saved relationship document bytes of one account: every relationship document it may
+/// retain (live peers plus retired evidence) at the largest document a store saves. Lifetime
+/// caps audit 2026-11-29 (L9): the old fixed 8 GiB total was a lifetime wall, reached by a
+/// circle's accumulated history while every document stayed inside its own bound; derived
+/// from those bounds, the total never refuses a document they admit.
+pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 =
+    super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS as u64
+        * crate::documents::MAX_DOCUMENT_BYTES as u64;
+/// The same derivation for a directory: four accounts' live peers plus the directory's retired
+/// evidence, each at the largest saved document.
+pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 =
+    (super::repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
+        + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)
+        * crate::documents::MAX_DOCUMENT_BYTES as u64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PersistedDocumentMetrics {
@@ -2784,5 +2796,53 @@ pub(crate) fn receipt_pin_for_publication_row(
             ));
         }
         Ok(packet)
+    }
+}
+
+#[cfg(test)]
+mod saved_bytes_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Lifetime caps audit 2026-11-29 (L9): a history past the old fixed 8 GiB total still
+    /// saves; only the derived structural sum, which every per-document bound stays under,
+    /// refuses.
+    #[test]
+    fn saved_relationship_bytes_past_the_old_eight_gib_still_save() {
+        let old_wall = 8 * 1024 * 1024 * 1024_u64;
+        let mut account =
+            crate::repository_usage::RelationshipUsage::zero(AccountId::from_bytes([3; 32]));
+        let mut directory = crate::repository_usage::RelationshipDirectoryUsage::default();
+        account.saved_document_bytes = old_wall;
+        directory.saved_document_bytes = 2 * old_wall;
+        let document = crate::documents::MAX_DOCUMENT_BYTES;
+        apply_authored_document_usage(
+            &mut account,
+            &mut directory,
+            PersistedDocumentMetrics::default(),
+            PersistedDocumentMetrics::default(),
+            0,
+            document,
+            false,
+        )
+        .unwrap();
+        assert_eq!(account.saved_document_bytes, old_wall + document as u64);
+        assert_eq!(
+            MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
+            81_920 * document as u64
+        );
+        account.saved_document_bytes = MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT;
+        assert!(matches!(
+            apply_authored_document_usage(
+                &mut account,
+                &mut directory,
+                PersistedDocumentMetrics::default(),
+                PersistedDocumentMetrics::default(),
+                0,
+                1,
+                false,
+            ),
+            Err(RelationshipStoreError::DocumentQuotaExceeded)
+        ));
     }
 }
