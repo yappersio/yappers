@@ -1,7 +1,7 @@
 //! The grant GC rule (`hub_core::mailbox::grants::retained_in_ledger`): a revoked
 //! provider-check grant leaves the store's grant table and digest exactly as it leaves the
-//! client's ledger, a write under it is refused, and a revoked contact grant stays as its own
-//! revision floor.
+//! client's ledger, a write under it is refused, and a revoked contact grant leaves too and
+//! raises the allocation's revision floor.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -184,7 +184,8 @@ fn a_revoked_probe_leaves_both_digests_and_its_writes_are_refused() {
         &[contact_revoked.clone(), probe(&f, 2, GrantState::REVOKED)],
     )
     .unwrap();
-    assert!(client.updates.as_slice() == [contact_revoked]);
+    assert!(client.updates.is_empty());
+    assert_eq!(hub_core::mailbox::grants::revision_floor(&client), 2);
     assert_eq!(reply.digest, grant_digest(&client, f.allocation).unwrap());
     let usage: ControlUsage = f
         .store
@@ -192,9 +193,10 @@ fn a_revoked_probe_leaves_both_digests_and_its_writes_are_refused() {
         .unwrap();
     assert_eq!(
         (usage.active, usage.retired),
-        (0, 1),
-        "only the contact floor stays"
+        (0, 0),
+        "no revoked decision stays; the floor stands for the contact"
     );
+    assert_eq!(usage.ext.grant_floor, Some(2));
 
     // A ticket's write under the collected probe grant is refused.
     assert!(
@@ -288,9 +290,10 @@ fn a_reactivated_contact_grant_stays_above_its_revoked_floor() {
         3,
         vec![super::tests::known(&f, 77, 1, GrantState::ACTIVE)],
     );
+    let old = old.results.as_slice()[0].decode().unwrap();
     assert_eq!(
-        old.results.as_slice()[0].decode().unwrap().state,
-        GrantResultState::STALE,
+        (old.state, old.revision),
+        (GrantResultState::RETIRED, 2),
         "an old ACTIVE decision never reopens a revoked grant"
     );
     let reactivated = apply(

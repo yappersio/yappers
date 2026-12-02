@@ -421,14 +421,13 @@ impl EventSource {
         }
     }
 
-    /// Waits for the next batch of changes and answers its events for `watched` (`None` is
-    /// every Space). A lagged subscription loses nothing a later read still shows.
-    pub async fn next(
-        &mut self,
-        account: &dyn BotAccount,
+    /// Waits for the next batch of changes; `None` once they end. Cancellation-safe (it only
+    /// waits on the subscription, then takes what is queued without waiting), so it may race
+    /// other wake-ups in a `select!`; the batch is then read with [`Self::read_batch`] outside it,
+    /// never cut short. A lagged subscription loses nothing a later read still shows.
+    pub async fn next_batch(
         changes: &mut tokio::sync::broadcast::Receiver<StateInvalidation>,
-        watched: Option<&BTreeSet<String>>,
-    ) -> Option<Vec<Routed>> {
+    ) -> Option<Vec<StateInvalidation>> {
         let first = loop {
             match changes.recv().await {
                 Ok(change) => break change,
@@ -440,10 +439,20 @@ impl EventSource {
         while let Ok(change) = changes.try_recv() {
             batch.push(change);
         }
+        Some(batch)
+    }
+
+    /// Answers the events of `batch` for `watched` (`None` is every Space).
+    pub async fn read_batch(
+        &mut self,
+        account: &dyn BotAccount,
+        batch: &[StateInvalidation],
+        watched: Option<&BTreeSet<String>>,
+    ) -> Vec<Routed> {
         let watches = |space: &str| watched.is_none_or(|spaces| spaces.contains(space));
         let mut channels = BTreeSet::new();
         let mut members = BTreeSet::new();
-        for change in &batch {
+        for change in batch {
             for scope in change.scopes.as_slice() {
                 match scope {
                     StateInvalidationScope::SpaceChannel {
@@ -476,7 +485,7 @@ impl EventSource {
                 routed.push(event);
             }
         }
-        Some(routed)
+        routed
     }
 
     /// A4: records the open polls of one read and bounds the map to its read window.

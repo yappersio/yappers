@@ -8,6 +8,7 @@ import {
   scopedMassDeny,
   scopedRecentJoins,
   scopedSetJoinGuard,
+  scopedSendPacing,
   scopedSpaceBans,
   scopedSpaceModeration,
   scopedTimeOutMember,
@@ -282,5 +283,34 @@ describe("scopedSpaceBans", () => {
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceBans(SPACE_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedSendPacing", () => {
+  const PACING = {
+    slowModeSeconds: 0,
+    newMemberWaitMinutes: 0,
+    exempt: false,
+    wait: null,
+    newcomerUntilMs: null,
+  };
+  const CHANNEL_ID = "5".repeat(64);
+
+  it("reads an unfinished onboarding's wait, which the backend ends at u64::MAX", async () => {
+    // JSON carries u64::MAX as 18446744073709551615, which a JS number holds as 2^64.
+    vi.mocked(invoke).mockResolvedValue({
+      ...PACING,
+      wait: { pace: "onboardingPending", untilMs: 18_446_744_073_709_551_615 },
+    });
+    const pacing = await scopedSendPacing(SPACE_ID, CHANNEL_ID);
+    expect(pacing.wait).toEqual({ pace: "onboardingPending", untilMs: Number.MAX_SAFE_INTEGER });
+  });
+
+  it("still refuses an unsafe end for every other wait", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      ...PACING,
+      wait: { pace: "timedOut", untilMs: 18_446_744_073_709_551_615 },
+    });
+    await expect(scopedSendPacing(SPACE_ID, CHANNEL_ID)).rejects.toThrow();
   });
 });

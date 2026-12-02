@@ -220,7 +220,15 @@ impl Shared {
                 let work = self
                     .store()?
                     .prepare_signup_work(context, request, options, sample)?
-                    .map(|work| self.work.verify(WorkPurpose::SIGNUP, sample.wall_ms, work))
+                    .map(|work| {
+                        self.verify_counted(
+                            WorkPurpose::SIGNUP,
+                            context,
+                            source,
+                            sample.wall_ms,
+                            work,
+                        )
+                    })
                     .transpose();
                 if matches!(&work, Ok(Some(_))) {
                     self.work
@@ -271,8 +279,32 @@ impl Shared {
         if offered < floor {
             return Err(StoreError::WorkRequired);
         }
-        self.work
-            .verify(WorkPurpose::REQUEST, now, pending)
+        self.verify_counted(WorkPurpose::REQUEST, context, source, now, pending)
             .map(Some)
+    }
+
+    /// MB-13: every cheap check (signature, binding, nonce, expiry) ran in
+    /// the store's preflight; the Argon2 evaluation runs only while the
+    /// sender's wrong-solution budget lasts, and a wrong one is counted.
+    fn verify_counted(
+        &self,
+        purpose: WorkPurpose,
+        context: &RequestContext,
+        source: Option<SourceKey>,
+        now: u64,
+        work: hub_mailbox_store::WorkToVerify,
+    ) -> Result<VerifiedWork, StoreError> {
+        if !self
+            .signals
+            .solution_allowed(&context.remote_endpoint, source, now)?
+        {
+            return Err(StoreError::RetryLater);
+        }
+        self.work.verify(purpose, now, work).inspect_err(|error| {
+            if matches!(error, StoreError::Denied) {
+                self.signals
+                    .record_failed_solution(&context.remote_endpoint, source, now);
+            }
+        })
     }
 }

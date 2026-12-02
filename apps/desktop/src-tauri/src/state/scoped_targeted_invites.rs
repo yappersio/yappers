@@ -93,7 +93,7 @@ impl DesktopState {
             .as_deref()
             .map(|text| Cursor::decode(text, &binding))
             .transpose()?;
-        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
+        let captured_at_ms = now_ms().min(MAX_JS_SAFE_INTEGER);
         let page = self
             .app
             .scoped_rooms()
@@ -132,7 +132,7 @@ mod tests {
         state.create_account().await.unwrap();
         let device = state.app.unlock_local_device_windows().unwrap();
         let rooms = state.app.scoped_rooms();
-        let now = now_ms().unwrap();
+        let now = now_ms();
         let space = rooms
             .create_space(device.signing_device(), "Sent", now)
             .unwrap();

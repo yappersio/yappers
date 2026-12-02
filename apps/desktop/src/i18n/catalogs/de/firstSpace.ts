@@ -17,6 +17,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     creators: "Creator",
     school: "Schul-AG",
     local: "Nachbarschaft",
+    "fantasy-rpg": "Fantasy-Rollenspiel",
   },
   templateDescriptions: {
     gaming: "Clips, Trupps und eine Lobby für den Spieleabend.",
@@ -26,6 +27,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     creators: "Eine Galerie, Feedback und eine Bühne für dein Publikum.",
     school: "Treffen, Projekte und ein Ort zum gemeinsamen Lernen.",
     local: "Nachbarn, Empfehlungen und lokale Treffen.",
+    "fantasy-rpg": "Eine Rollenspielwelt mit Regionen, Völkern und Klassen.",
   },
   channels: {
     general: "allgemein",

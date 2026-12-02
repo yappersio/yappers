@@ -121,6 +121,82 @@ fn operator_correction_recovers_a_persisted_future_floor_and_survives_restart() 
     }
 }
 
+/// SRV-05 review: a far-future boot persisted a bogus floor a year ahead.
+/// Settling that far back could accept again copies whose fences are gone,
+/// so it stays frozen however steady the clock runs; only the operator
+/// command corrects it.
+#[test]
+fn a_floor_far_ahead_never_settles_without_the_operator() {
+    let f = persisted_future_floor(Fixture::new(1));
+    let base = f.clock;
+    let at = |offset: u64| ClockSample {
+        wall_ms: base.wall_ms + offset,
+        monotonic_ms: base.monotonic_ms + offset,
+    };
+    for offset in [
+        0,
+        crate::clock::CLOCK_SETTLE_MS,
+        10 * crate::clock::CLOCK_SETTLE_MS,
+    ] {
+        assert!(f.store.settle_clock(at(offset)).unwrap().is_none());
+    }
+    assert!(f.store.clock_health(at(0)).unwrap().admission_frozen);
+    let health = f
+        .store
+        .acknowledge_clock_correction(at(0))
+        .unwrap()
+        .into_outcome();
+    assert!(!health.admission_frozen);
+}
+
+/// SRV-05: a wall clock stepped forward while running froze admission until a
+/// restart (the wall no longer matched its monotonic prediction). Once it has
+/// run steadily for the settle period the store re-anchors to it.
+#[test]
+fn a_wall_clock_stepped_forward_settles_after_running_steadily() {
+    let f = Fixture::new(1);
+    let base = f.clock;
+    let step = 2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let at = |offset: u64| ClockSample {
+        wall_ms: base.wall_ms + step + offset,
+        monotonic_ms: base.monotonic_ms + offset,
+    };
+    assert!(f.store.clock_health(at(0)).unwrap().admission_frozen);
+    assert!(f.store.settle_clock(at(0)).unwrap().is_none());
+    let early = crate::clock::CLOCK_SETTLE_MS - 1;
+    assert!(f.store.settle_clock(at(early)).unwrap().is_none());
+    let due = crate::clock::CLOCK_SETTLE_MS;
+    let health = f.store.settle_clock(at(due)).unwrap().unwrap();
+    assert!(!health.admission_frozen);
+    assert_eq!(f.store.time(at(due), true).unwrap(), at(due).wall_ms);
+}
+
+/// A clock that keeps jumping never settles, and an implausibly early wall
+/// clock (an unset RTC) is never trusted on its own.
+#[test]
+fn an_unsteady_or_implausible_clock_never_settles() {
+    let f = persisted_future_floor(Fixture::new(1));
+    let jumpy = |step: u64| ClockSample {
+        wall_ms: f.clock.wall_ms + step * 60_000 + (step % 2) * 600_000,
+        monotonic_ms: f.clock.monotonic_ms + step * 60_000,
+    };
+    for step in 0..40 {
+        assert!(f.store.settle_clock(jumpy(step)).unwrap().is_none());
+    }
+    let unset = |offset: u64| ClockSample {
+        wall_ms: 86_400_000 + offset,
+        monotonic_ms: f.clock.monotonic_ms + 40 * 60_000 + offset,
+    };
+    assert!(f.store.settle_clock(unset(0)).unwrap().is_none());
+    assert!(
+        f.store
+            .settle_clock(unset(2 * crate::clock::CLOCK_SETTLE_MS))
+            .unwrap()
+            .is_none()
+    );
+    assert!(f.store.clock_health(f.clock).unwrap().admission_frozen);
+}
+
 #[test]
 fn interrupted_clock_correction_remains_frozen_until_explicit_retry() {
     let mut f = persisted_future_floor(Fixture::new(1));
@@ -196,4 +272,80 @@ fn operator_marker_updates_preserve_existing_ignorable_extensions() {
     assert!(bytes.ends_with(&[3, 2, 1, 9]));
     let marker: RestoreMarker = decode_canonical_body(&bytes).unwrap();
     assert_eq!(marker.new_incarnation, [39; 16]);
+}
+
+/// Reopens `f` with its process starting at `boot`.
+fn boot_at(mut f: Fixture, boot: ClockSample) -> Fixture {
+    let config = f.store.config.clone();
+    let (message, ledger) = (f.message_path(), f.ledger_path());
+    drop(f.store);
+    f.store = Store::open(&message, &ledger, config, boot, [19; 16]).unwrap();
+    f
+}
+
+/// MB-20 / review round 3: a boot with the wall clock five years ahead of
+/// the stored floor is never trusted on its own, however steadily it runs;
+/// nothing expires until an operator acknowledges it.
+#[test]
+fn a_far_future_boot_expires_nothing_without_the_acknowledgement() {
+    let f = Fixture::new(1);
+    crate::put::tests::submit(
+        &f,
+        &crate::put::tests::copy_request(&f, 81, hub_core::mailbox::copy::Wake::NONE),
+    );
+    let boot = ClockSample {
+        wall_ms: f.clock.wall_ms + 5 * 365 * 86_400_000,
+        monotonic_ms: 5_000,
+    };
+    let f = boot_at(f, boot);
+    let held = ClockSample {
+        wall_ms: boot.wall_ms + 2 * 3_600_000,
+        monotonic_ms: boot.monotonic_ms + 2 * 3_600_000,
+    };
+    for sample in [boot, held] {
+        assert!(f.store.clock_health(sample).unwrap().admission_frozen);
+        assert!(f.store.settle_clock(sample).unwrap().is_none());
+        assert!(matches!(
+            f.store.sweep_expired(sample),
+            Err(StoreError::Clock)
+        ));
+    }
+    let copy = hub_core::mailbox::ids::CopyId::from_bytes([81; 32]);
+    assert!(
+        f.store
+            .read(|tx| crate::data::metadata(tx, copy))
+            .unwrap()
+            .is_some(),
+        "the body is still there"
+    );
+    let health = f
+        .store
+        .acknowledge_clock_correction(held)
+        .unwrap()
+        .into_outcome();
+    assert!(!health.admission_frozen);
+}
+
+/// A boot more than 7 days (but under 30) past the floor refuses admission
+/// for an hour, and even then destructive expiry catches up only a bounded
+/// step of wall time per hour of runtime.
+#[test]
+fn a_short_boot_jump_is_trusted_after_an_hour_and_expiry_catches_up_slowly() {
+    let f = Fixture::new(1);
+    let floor = f.clock.wall_ms;
+    let boot = ClockSample {
+        wall_ms: floor + 10 * 86_400_000,
+        monotonic_ms: 5_000,
+    };
+    let f = boot_at(f, boot);
+    assert!(f.store.clock_health(boot).unwrap().admission_frozen);
+    let trusted = ClockSample {
+        wall_ms: boot.wall_ms + crate::clock::BOOT_TRUST_MS,
+        monotonic_ms: boot.monotonic_ms + crate::clock::BOOT_TRUST_MS,
+    };
+    assert!(!f.store.clock_health(trusted).unwrap().admission_frozen);
+    let now = trusted.wall_ms;
+    let horizon = f.store.expiry_now(now, trusted).unwrap();
+    assert!(horizon < now, "expiry does not jump ten days at once");
+    assert!(horizon <= floor + 2 * crate::db::EXPIRY_CATCH_UP_MS);
 }

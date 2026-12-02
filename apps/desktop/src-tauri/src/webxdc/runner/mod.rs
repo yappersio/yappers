@@ -270,7 +270,7 @@ impl RunnerSlot {
         // asks for the tail after the serial its app passes to `setUpdateListener` (its own
         // snapshot, kept in its storage, makes that the newest it has applied; 0 replays
         // everything), and the host delivers that tail in pages (`start_replay`).
-        let archive = XdcArchive::load(&prepared.bundle, initial).map_err(|error| {
+        let mut archive = XdcArchive::load(&prepared.bundle, initial).map_err(|error| {
             tracing::warn!(%error, "the mini app bundle was refused");
             if matches!(error, crate::webxdc::archive::XdcError::NeedsNewerApp) {
                 CommandError::from_code("webxdc_needs_newer_app")
@@ -279,6 +279,25 @@ impl RunnerSlot {
             }
         })?;
         let manifest_name = archive.manifest_name();
+        let state = crate::account_host::current(app)
+            .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
+        // Permissions (`notify.rs`): the page learns of `webxdc.notifications` only when its
+        // manifest asks, with the permission it has now; the bridge checks every call again.
+        let yapp = Arc::new(crate::webxdc::reminders::yapp_facts(
+            &state,
+            &prepared.record,
+            manifest_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(&prepared.record.manifest_name),
+            archive.permissions(),
+        ));
+        archive.set_notifications(crate::webxdc::reminders::initial_notifications(
+            &state, &yapp,
+        ));
+        if archive.wants_theme() {
+            archive.set_theme(crate::webxdc::theme::current());
+        }
         let host = Arc::clone(&self.host);
         // A new run starts with the persisted map and fresh counters; the
         // previous run's status stays readable only until this point.
@@ -288,8 +307,6 @@ impl RunnerSlot {
             bridge_state.storage = prepared.local.clone();
         }
         let key = Arc::new(prepared.key);
-        let state = crate::account_host::current(app)
-            .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
         let drain_state = Arc::clone(&state);
         let realtime = Arc::new(RealtimeLink::default());
         let scope = BridgeScope {
@@ -304,6 +321,7 @@ impl RunnerSlot {
             save: Arc::new(bridge::SaveSchedule::default()),
             sends: Arc::new(bridge::SendQueue::default()),
             realtime: Arc::clone(&realtime),
+            yapp,
         };
         let instance = prepared.record.instance_hex();
         let meta = BuildMeta {

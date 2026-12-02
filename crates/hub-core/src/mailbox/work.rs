@@ -31,7 +31,7 @@ mailbox_body! {
         writer_endpoint: [u8; 32],
         /// Expiry in Unix milliseconds, at most two minutes after issue.
         expires_at: u64,
-        /// Leading zero bits, zero through the published ceiling 20.
+        /// Leading zero bits, zero through the published ceiling [`MAX_WORK_BITS`].
         bits: u8,
         /// Fresh server challenge nonce.
         nonce: [u8; 16],
@@ -39,12 +39,18 @@ mailbox_body! {
         signature: Ed25519Signature,
     }; signature = signature; validate = validate_offer
 }
+/// The published ceiling of a work offer's difficulty, in leading zero bits:
+/// the solver's own ceiling (past it a phone works for hours).
+pub const MAX_WORK_BITS: u8 = crate::request_work::MAX_REQUEST_WORK_BITS;
+
 fn validate_offer(value: &WorkOffer) -> Result<(), CanonicalShapeError> {
     if !value.purpose.is_known() {
         return Err(CanonicalShapeError::unknown(value.purpose.code()));
     }
-    if value.bits > 20 {
-        return Err(CanonicalShapeError::new("work difficulty exceeds 20 bits"));
+    if value.bits > MAX_WORK_BITS {
+        return Err(CanonicalShapeError::new(
+            "work difficulty exceeds the published ceiling",
+        ));
     }
     if value.purpose == WorkPurpose::SIGNUP && value.entry_id != [0; 16] {
         return Err(CanonicalShapeError::new("signup work requires zero entry"));

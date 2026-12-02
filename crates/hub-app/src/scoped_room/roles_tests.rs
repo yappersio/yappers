@@ -3949,7 +3949,7 @@ fn an_access_loss_by_a_non_reader_blocks_the_subject_in_a_private_channel() {
 
 /// What a manager's clock can and cannot do to honest history (ADR 0066):
 /// a kick is never dated more than the future-dated slack before the
-/// governance it names (ADR 0062 R4, `chain_stamp`; the evaluator refuses a
+/// governance it names (ADR 0062 R4, `governance_step`; the evaluator refuses a
 /// forged one as `ClockBeforeParent`), so everything the subject wrote
 /// before that governance stays shown; what a loss refuses is never deleted
 /// -- it stays stored, signed and judgeable.

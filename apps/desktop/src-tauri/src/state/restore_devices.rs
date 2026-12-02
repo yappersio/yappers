@@ -338,7 +338,7 @@ impl DesktopState {
         let outcome = match (code, account_id) {
             (Some(code), _) => {
                 match client
-                    .ask_restore_backup_by_code(code.trim(), super::now_ms()?)
+                    .ask_restore_backup_by_code(code.trim(), super::now_ms())
                     .await
                 {
                     Ok(outcome) => Some(outcome),

@@ -9,6 +9,8 @@ pub mod account;
 #[cfg(feature = "host")]
 pub mod add;
 #[cfg(feature = "host")]
+pub mod ai_consent;
+#[cfg(feature = "host")]
 pub mod bot;
 pub mod control;
 #[cfg(feature = "host")]
@@ -22,7 +24,11 @@ pub mod host;
 #[cfg(feature = "host")]
 pub mod kv;
 #[cfg(feature = "host")]
+pub mod lifecycle;
+#[cfg(feature = "host")]
 pub mod logs;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 #[cfg(feature = "host")]
 pub mod mirrors;
 #[cfg(feature = "host")]
@@ -33,6 +39,8 @@ pub mod package;
 pub mod protocol;
 #[cfg(feature = "host")]
 pub mod rate;
+#[cfg(feature = "host")]
+pub mod schedule;
 #[cfg(feature = "host")]
 pub mod script;
 #[cfg(feature = "host")]

@@ -267,11 +267,8 @@ impl DesktopState {
     /// from.
     pub fn app_lock(&self) -> Result<AppLockStatusResponse, DesktopStateError> {
         let status = self.require_app_password()?;
-        if !status.keys_sealed()
-            && !self.app_lock.locked()
-            && let Ok(now) = now_ms()
-        {
-            self.record_deadhand_presence(now);
+        if !status.keys_sealed() && !self.app_lock.locked() {
+            self.record_deadhand_presence(now_ms());
         }
         let account = *self
             .account
@@ -311,7 +308,7 @@ impl DesktopState {
         let keys_sealed = self.require_app_password()?.keys_sealed();
         let entry = self
             .app
-            .unlock_app_password(password, now_ms()?)
+            .unlock_app_password(password, now_ms())
             .await
             .map_err(map_app_password_error)?;
         if entry == AppPasswordEntry::Duress {
@@ -360,7 +357,7 @@ impl DesktopState {
         let locks = self.app_lock.locks();
         self.require_app_unlocked()?;
         self.app
-            .set_app_password(current_password, new_password, now_ms()?)
+            .set_app_password(current_password, new_password, now_ms())
             .await
             .map_err(map_app_password_error)?;
         committed.await;
@@ -379,7 +376,7 @@ impl DesktopState {
         let current_password = app_password_input(current_password)?;
         self.require_app_unlocked()?;
         self.app
-            .remove_app_password(current_password, now_ms()?)
+            .remove_app_password(current_password, now_ms())
             .await
             .map_err(map_app_password_error)?;
         // #173 rule 5: a device that loses its only gate must not strand its locked chats. With
@@ -491,7 +488,7 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let password = app_password_input(password)?;
         self.app
-            .set_lock_calls_require_unlock(enabled, password, now_ms()?)
+            .set_lock_calls_require_unlock(enabled, password, now_ms())
             .await
             .map_err(map_app_password_error)
     }
@@ -503,7 +500,7 @@ impl DesktopState {
     ) -> Result<(Zeroizing<[u8; 32]>, [u8; 32]), DesktopStateError> {
         let password = app_password_input(password)?;
         self.app
-            .begin_biometric_unlock(password, now_ms()?)
+            .begin_biometric_unlock(password, now_ms())
             .await
             .map_err(map_app_password_error)
     }
@@ -523,7 +520,7 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let password = app_password_input(password)?;
         self.app
-            .disable_biometric_unlock_with_password(password, now_ms()?)
+            .disable_biometric_unlock_with_password(password, now_ms())
             .await
             .map_err(map_app_password_error)
     }
@@ -554,7 +551,7 @@ impl DesktopState {
     ) -> Result<AppUnlock, DesktopStateError> {
         let keys_sealed = self.require_app_password()?.keys_sealed();
         self.app
-            .unlock_app_with_biometric(dek, now_ms()?)
+            .unlock_app_with_biometric(dek, now_ms())
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);

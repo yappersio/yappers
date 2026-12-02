@@ -3499,7 +3499,15 @@ async fn handle_inbound_frame(
         // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
         // sealer or a custodian; a part not held is not sent.
         RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {
-            serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts.as_slice())?;
+            serve_key_bundle_parts(
+                app,
+                room_id,
+                peer_account_id,
+                queue,
+                hash,
+                parts.into_inner(),
+            )
+            .await?;
             Ok(LoopControl::Continue)
         }
         // P-KEY-BUNDLE: this device asks for no part until a rotation seals
@@ -3902,7 +3910,7 @@ fn serve_member_invite_request(
 /// already holds ([`super::ScopedRoomUseCases::resolve_authority`]) -- as
 /// paged `AuthorityResponsePage` frames, but *only* when this session's own
 /// peer is a current member of this room's Space and the requested account
-/// ever joined it (`hub_room::GovernanceState::joined_accounts`): the relay must
+/// ever joined it (`hub_room::GovernanceState::founded_here`): the relay must
 /// never disclose an unrelated account's authority to a peer with no
 /// standing to ask about it, yet an account a kick, ban or leave removed
 /// (ADR 0055 plan slice S31b) still authored the prefix its cutoff keeps,
@@ -3913,7 +3921,9 @@ fn serve_member_invite_request(
 /// tell "you may not ask" apart from "I cannot answer" (either way it falls
 /// back to a bounded retry, another connected session, or gives up -- see
 /// the module doc). `pub(super)` so `sync_tests` can exercise the
-/// membership/availability decision directly.
+/// membership/availability decision directly. External findings 5, C16: the
+/// authority is resolved and paged in the read lane ([`ServeLanes`]), off the
+/// async workers.
 pub(super) async fn serve_authority_request(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -3922,8 +3932,22 @@ pub(super) async fn serve_authority_request(
     account_id: AccountId,
     nonce: RoomScopedAuthorityRequestNonce,
 ) -> Result<(), ScopedSyncError> {
+    serve_in_read_lane(app, queue, move |app, queue| {
+        serve_authority_request_now(app, room_id, peer_account_id, queue, account_id, nonce)
+    })
+    .await
+}
+
+/// [`serve_authority_request`]'s work, on the blocking pool.
+fn serve_authority_request_now(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+) -> Result<(), ScopedSyncError> {
     let space_state = governance::state(app, room_id)?;
-    let joined = space_state.joined_accounts();
     let note = |answer: &'static str| {
         tracing::debug!(
             target: super::diag::JOIN,
@@ -3938,8 +3962,8 @@ pub(super) async fn serve_authority_request(
         note("unavailable_peer_not_member");
         return send_authority_unavailable(queue, account_id, nonce);
     }
-    if !joined.contains(&account_id) {
-        note("unavailable_account_not_joined");
+    if !space_state.founded_here(account_id) {
+        note("unavailable_account_not_founded_here");
         return send_authority_unavailable(queue, account_id, nonce);
     }
 
@@ -5049,6 +5073,15 @@ pub(super) async fn send_heads_for_scopes(
     scopes: &[RoomScopeIdBody],
     queue: &WriterQueue,
 ) -> Result<(), ScopedSyncError> {
+    queue_heads_for_scopes(store, scopes, queue)
+}
+
+/// [`send_heads_for_scopes`] for a serve on the blocking pool.
+fn queue_heads_for_scopes(
+    store: &Store,
+    scopes: &[RoomScopeIdBody],
+    queue: &WriterQueue,
+) -> Result<(), ScopedSyncError> {
     // A heads page the writer refused waits for the next round, which sends
     // it again.
     for scope in scopes {
@@ -6103,8 +6136,24 @@ fn want_objects(
 /// TH-37: the parts go only to a current member of `room_id`, judged as an
 /// `AuthorityRequest` is ([`serve_authority_request`]), and only for a
 /// bundle of `room_id` itself, as its header names it; anyone else is sent
-/// nothing, exactly as for a bundle not held.
-fn serve_key_bundle_parts(
+/// nothing, exactly as for a bundle not held. External findings 5, C17: the
+/// parts are read in the read lane ([`ServeLanes`]), off the async workers.
+async fn serve_key_bundle_parts(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    hash: [u8; 32],
+    parts: Vec<u16>,
+) -> Result<(), ScopedSyncError> {
+    serve_in_read_lane(app, queue, move |app, queue| {
+        serve_key_bundle_parts_now(app, room_id, peer_account_id, queue, hash, &parts)
+    })
+    .await
+}
+
+/// [`serve_key_bundle_parts`]'s work, on the blocking pool.
+fn serve_key_bundle_parts_now(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
@@ -6281,14 +6330,71 @@ fn serve_topic_pull(
 /// blocking pool.
 const PULL_SERVE_LANE: usize = 4;
 
-/// The lane [`PULL_SERVE_LANE`] bounds.
-static PULL_SERVE_PERMITS: tokio::sync::Semaphore =
-    tokio::sync::Semaphore::const_new(PULL_SERVE_LANE);
+/// How long a pull waits for the pull lane before it is answered empty and not complete
+/// (external findings 5, C15): a full lane answers at once instead of holding the session.
+const PULL_SERVE_WAIT: Duration = Duration::from_millis(500);
+
+/// How many authority answers, `WantOps` answers and key bundle reads the device serves at
+/// once across all its sessions, each on tokio's blocking pool (external findings 5, C16,
+/// C17): what each reads is bounded, so a serve waits its turn here rather than answering
+/// busy, and never on an async worker.
+const READ_SERVE_LANE: usize = 4;
+
+/// The device's blocking-pool lanes for what sessions serve ([`PULL_SERVE_LANE`],
+/// [`READ_SERVE_LANE`]). A serve takes its lane's permit before it starts and its blocking
+/// task holds it to the end, so a session that ends meanwhile frees nothing a serve still
+/// uses (external findings 5, C15).
+pub(super) struct ServeLanes {
+    pulls: Arc<tokio::sync::Semaphore>,
+    reads: Arc<tokio::sync::Semaphore>,
+    /// Test-only: a gate the next pull's blocking work waits on before it starts.
+    #[cfg(test)]
+    pull_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Default for ServeLanes {
+    fn default() -> Self {
+        Self {
+            pulls: Arc::new(tokio::sync::Semaphore::new(PULL_SERVE_LANE)),
+            reads: Arc::new(tokio::sync::Semaphore::new(READ_SERVE_LANE)),
+            #[cfg(test)]
+            pull_gate: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+/// Runs `work` on the blocking pool once the read lane has room, its permit held until
+/// `work` returns. `work` gets the session's queue while the session holds it; a session
+/// gone meanwhile serves nothing. A serve that panicked ends the session as a panicked task
+/// would.
+async fn serve_in_read_lane(
+    app: &Arc<HubApp>,
+    queue: &WriterQueue,
+    work: impl FnOnce(&Arc<HubApp>, &WriterQueue) -> Result<(), ScopedSyncError> + Send + 'static,
+) -> Result<(), ScopedSyncError> {
+    let permit = Arc::clone(&app.scoped_room_runtime.serve_lanes.reads)
+        .acquire_owned()
+        .await
+        .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    let app = Arc::clone(app);
+    let queue = queue.downgrade();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        match queue.upgrade() {
+            Some(queue) => work(&app, &queue),
+            None => Ok(()),
+        }
+    })
+    .await
+    .map_err(|_| ScopedSyncError::TaskPanicked)?
+}
 
 /// [`serve_topic_pull`] off the async workers, in the bounded pull lane. The session awaits
 /// it before it reads its next frame, so one session has at most one pull served at a time;
-/// the pulls it serves travel to the blocking task and back. A serve that panicked ends the
-/// session as a panicked task would.
+/// the pulls it serves travel to the blocking task and back. A pull that finds the lane
+/// still full after [`PULL_SERVE_WAIT`] is answered at once, empty and not complete, as a
+/// pull this side does not serve: its requester gives it up and heads take over. A serve
+/// that panicked ends the session as a panicked task would.
 async fn serve_topic_pull_off_worker(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -6297,14 +6403,31 @@ async fn serve_topic_pull_off_worker(
     peer: &mut PeerKnowledge,
     pull: RoomScopedTopicPull,
 ) -> Result<(), ScopedSyncError> {
-    let _permit = PULL_SERVE_PERMITS
-        .acquire()
-        .await
-        .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    let lane = Arc::clone(&app.scoped_room_runtime.serve_lanes.pulls);
+    let permit = match tokio::time::timeout(PULL_SERVE_WAIT, lane.acquire_owned()).await {
+        Ok(permit) => permit.map_err(|_| ScopedSyncError::TaskPanicked)?,
+        Err(_) => {
+            peer.served.remove(&pull.topic);
+            return send_pull_end(queue, pull.topic, 0, false);
+        }
+    };
     let mut pulls = std::mem::take(&mut peer.served);
     let app = Arc::clone(app);
     let queue = queue.downgrade();
     let (pulls, result) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        #[cfg(test)]
+        let gate = app
+            .scoped_room_runtime
+            .serve_lanes
+            .pull_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
         // The session holds its queue until this returns; a gone one serves nothing.
         let result = match queue.upgrade() {
             Some(queue) => {
@@ -7005,7 +7128,47 @@ fn objects_window(
 /// remains, the scopes' heads follow it and the peer asks again. A channel
 /// object goes only to a peer that reads its publication
 /// ([`objects::ObjectEntitlement`], O3).
+/// External findings 5, C17: answered in the read lane ([`ServeLanes`]), off the async
+/// workers; the session's knowledge of its peer travels to the blocking task and back.
 async fn serve_want_ops(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    operation_ids: &[RoomOperationId],
+) -> Result<(), ScopedSyncError> {
+    let permit = Arc::clone(&app.scoped_room_runtime.serve_lanes.reads)
+        .acquire_owned()
+        .await
+        .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    let mut knowledge = std::mem::take(peer);
+    let app = Arc::clone(app);
+    let queue = queue.downgrade();
+    let operation_ids = operation_ids.to_vec();
+    let (knowledge, result) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let result = match queue.upgrade() {
+            Some(queue) => serve_want_ops_now(
+                &app,
+                room_id,
+                peer_account_id,
+                &queue,
+                &mut knowledge,
+                &operation_ids,
+            ),
+            None => Ok(()),
+        };
+        (knowledge, result)
+    })
+    .await
+    .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    *peer = knowledge;
+    result
+}
+
+/// [`serve_want_ops`]'s work, on the blocking pool.
+fn serve_want_ops_now(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
@@ -7245,7 +7408,7 @@ async fn serve_want_ops(
         }
         #[cfg(feature = "scale-lab")]
         lab_record(&lab_sent, lab_not_held);
-        return send_heads_for_scopes(store, &unfinished, queue).await;
+        return queue_heads_for_scopes(store, &unfinished, queue);
     }
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
     let mut frames = ops_push_frames_for(store, answer, |operation| {
@@ -7286,7 +7449,7 @@ async fn serve_want_ops(
     #[cfg(feature = "scale-lab")]
     lab_record(&lab_sent, lab_not_held);
     // More of these scopes remains: their heads have the peer ask again.
-    send_heads_for_scopes(store, &unfinished, queue).await
+    queue_heads_for_scopes(store, &unfinished, queue)
 }
 
 /// A first reply from a different live peer can overtake the initial anchor's
@@ -11983,7 +12146,7 @@ pub(super) fn serve_bundle_parts_for_test(
     hash: [u8; 32],
     parts: &[u16],
 ) -> Result<(), ScopedSyncError> {
-    serve_key_bundle_parts(app, room_id, peer_account_id, queue, hash, parts)
+    serve_key_bundle_parts_now(app, room_id, peer_account_id, queue, hash, parts)
 }
 
 struct HistorySession {
@@ -12749,4 +12912,110 @@ fn drive_holder_fetch(
     dial_bundle_holder(app, &state, local, device, &fetch.epoch, hash);
     peer.bundle_refill_due = Some(now);
     Ok(())
+}
+
+#[cfg(test)]
+mod serve_lane_tests {
+    use super::*;
+
+    fn topic_pull(topic: RoomScopeId) -> RoomScopedTopicPull {
+        RoomScopedTopicPull {
+            topic,
+            part: RoomScopedTopicPullPart::ALL,
+            tips: RoomScopedTopicPullTips::new(Vec::new()).expect("no tips"),
+            tips_page: 0,
+            last_tips_page: true,
+            window: 1,
+            continuation: false,
+            objects_from: None,
+            objects_until: None,
+        }
+    }
+
+    /// External findings 5, C15: a pull that finds the pull lane full is answered at once,
+    /// empty and not complete, instead of waiting behind slow pulls of other sessions.
+    #[tokio::test]
+    async fn a_full_pull_lane_answers_at_once() {
+        let dir = tempfile::tempdir().expect("a data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let lane = Arc::clone(&app.scoped_room_runtime.serve_lanes.pulls);
+        let held = Arc::clone(&lane)
+            .acquire_many_owned(u32::try_from(PULL_SERVE_LANE).expect("a small lane"))
+            .await
+            .expect("every permit");
+        let (queue, mut frames) = WriterQueue::new_for_test();
+        let mut peer = PeerKnowledge::default();
+        let topic = RoomScopeId::from_bytes([0x41; 32]);
+        let served = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_topic_pull_off_worker(
+                &app,
+                RoomId::from_bytes([0x42; 32]),
+                AccountId::from_bytes([0x43; 32]),
+                &queue,
+                &mut peer,
+                topic_pull(topic),
+            ),
+        )
+        .await;
+        assert!(served.is_ok(), "a full lane answers at once");
+        match frames.try_recv().expect("an answer").frame.kind {
+            RoomScopedFrameKind::TopicPullEnd {
+                topic: ended,
+                sent: 0,
+                complete: false,
+            } => assert_eq!(ended, topic),
+            other => panic!("expected an empty, incomplete end, got {other:?}"),
+        }
+        drop(held);
+    }
+
+    /// External findings 5, C15: a pull's blocking work holds its lane permit to its end, even
+    /// when the session that asked for it ends first.
+    #[tokio::test]
+    async fn a_pull_holds_its_lane_permit_until_its_blocking_work_ends() {
+        let dir = tempfile::tempdir().expect("a data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let lane = Arc::clone(&app.scoped_room_runtime.serve_lanes.pulls);
+        let (release, gate) = std::sync::mpsc::channel();
+        *app.scoped_room_runtime
+            .serve_lanes
+            .pull_gate
+            .lock()
+            .expect("the gate") = Some(gate);
+        let session = tokio::spawn({
+            let app = Arc::clone(&app);
+            async move {
+                let (queue, _frames) = WriterQueue::new_for_test();
+                let mut peer = PeerKnowledge::default();
+                let _ = serve_topic_pull_off_worker(
+                    &app,
+                    RoomId::from_bytes([0x52; 32]),
+                    AccountId::from_bytes([0x53; 32]),
+                    &queue,
+                    &mut peer,
+                    topic_pull(RoomScopeId::from_bytes([0x51; 32])),
+                )
+                .await;
+            }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while lane.available_permits() == PULL_SERVE_LANE {
+            assert!(tokio::time::Instant::now() < deadline, "the pull starts");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        session.abort();
+        let _ = session.await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            lane.available_permits(),
+            PULL_SERVE_LANE - 1,
+            "the blocking work still holds its permit after the session ended"
+        );
+        release.send(()).expect("release the work");
+        while lane.available_permits() < PULL_SERVE_LANE {
+            assert!(tokio::time::Instant::now() < deadline, "the work ends");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }

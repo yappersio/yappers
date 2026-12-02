@@ -200,6 +200,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::mailbox_state(&bot.state, a.opt_str("peer").as_deref())
                 .map_err(|e| CmdError::new("mailbox_fixture", e))
         }
+        "coverage_pending_friend_requests" => Ok(json!({
+            "pending": swarm_hooks::pending_friend_requests(&bot.state)
+                .map_err(|e| CmdError::new("pending_friend_requests", e))?,
+        })),
+        "coverage_relationship_events" => Ok(json!({
+            "events": swarm_hooks::relationship_event_count(&bot.state),
+        })),
+        "coverage_delivery_copies" => swarm_hooks::delivery_copies(&a.str("deliveryId")?)
+            .map_err(|e| CmdError::new("delivery_copies", e)),
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
         "mailbox_check" => {
             let setting =
@@ -1038,6 +1047,23 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0),
             );
             Ok(json!({"offsetMs": a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0)}))
+        }
+        // Rank 72: the server estimate behind the clock-wrong notice. A
+        // numeric offset sets it; null clears it; omitting it only reads.
+        "clock_notice" => {
+            if let Some(offset) = args.get("offsetMs") {
+                let offset = if offset.is_null() {
+                    None
+                } else {
+                    Some(
+                        offset
+                            .as_i64()
+                            .ok_or_else(|| CmdError::bad_args("offsetMs must be an integer"))?,
+                    )
+                };
+                swarm_hooks::set_message_clock_offset(&bot.state, offset);
+            }
+            Ok(json!({"noticeMs": bot.state.message_clock_notice()}))
         }
         // ADR 0066 coverage (rank 57): the stale device's backdated records.
         "sign_at" => {

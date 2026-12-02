@@ -1,16 +1,23 @@
 import type { PersonPresence } from "../../shared/presence/personPresence";
 import { stableList, type MemberView } from "./memberSections";
 
+function sameActivity(a: PersonPresence["activity"], b: PersonPresence["activity"]): boolean {
+  return a === b || (a != null && b != null && a.kind === b.kind && a.name === b.name &&
+    a.startedAtMs === b.startedAtMs);
+}
 function samePresence(a: PersonPresence | undefined, b: PersonPresence | undefined): boolean {
-  return a === b || (a?.state === b?.state && a?.hidden === b?.hidden && a?.lastSeenMs === b?.lastSeenMs);
+  return a === b || (a?.state === b?.state && a?.hidden === b?.hidden &&
+    a?.lastSeenMs === b?.lastSeenMs && sameActivity(a?.activity, b?.activity));
 }
 function project(view: MemberView, presence: PersonPresence | undefined): MemberView {
   if (view.isLocal || presence === undefined || presence.state === "unknown") return view;
   const state = presence.hidden ? "offline" : presence.state;
   const lastSeenMs = state === "offline" && !presence.hidden ? presence.lastSeenMs : null;
   const path = state === "online" ? view.path : null, rttMs = state === "online" ? view.rttMs : null;
-  if (view.presence === state && view.lastSeenMs === lastSeenMs && view.path === path && view.rttMs === rttMs) return view;
-  return { ...view, presence: state, lastSeenMs, path, rttMs };
+  const activity = state === "online" ? (presence.activity ?? null) : null;
+  if (view.presence === state && view.lastSeenMs === lastSeenMs && view.path === path &&
+      view.rttMs === rttMs && view.activity === activity) return view;
+  return { ...view, presence: state, lastSeenMs, path, rttMs, activity };
 }
 /** A contact heartbeat touches only changed accounts, without formatting 5,000 offscreen labels. */
 export function createMemberPersonPresenceProjection() {

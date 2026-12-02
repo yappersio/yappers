@@ -104,7 +104,7 @@ impl DesktopState {
                 target,
                 generation,
                 attachment_index,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         let reading = selected.clone();
@@ -137,7 +137,7 @@ impl DesktopState {
                 target,
                 generation,
                 attachment_index,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         if current.source_path != selected.source_path
@@ -349,7 +349,7 @@ mod tests {
                     state.session_id,
                     target,
                     vec![path.clone()],
-                    now_ms().unwrap(),
+                    now_ms(),
                 )
                 .unwrap();
             assert_eq!(
@@ -398,7 +398,7 @@ mod tests {
                     target,
                     0,
                     0,
-                    now_ms().unwrap(),
+                    now_ms(),
                 )
                 .unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), GIF);
@@ -425,7 +425,7 @@ mod tests {
                 state.session_id,
                 targets[0],
                 vec![path.clone()],
-                now_ms().unwrap(),
+                now_ms(),
             )
             .unwrap();
         assert!(matches!(
@@ -443,7 +443,7 @@ mod tests {
                 state.session_id,
                 targets[0],
                 vec![path.clone()],
-                now_ms().unwrap(),
+                now_ms(),
             )
             .unwrap();
         state.session_id = state.session_id.wrapping_add(1);
@@ -482,7 +482,7 @@ mod tests {
                     state.session_id,
                     target,
                     vec![path.clone()],
-                    now_ms().unwrap(),
+                    now_ms(),
                 )
                 .unwrap();
             assert!(
@@ -508,7 +508,7 @@ mod tests {
                 state.session_id,
                 target,
                 vec![path.clone()],
-                now_ms().unwrap(),
+                now_ms(),
             )
             .unwrap();
         assert!(
@@ -542,7 +542,7 @@ mod tests {
                 state.session_id,
                 target,
                 vec![path.clone()],
-                now_ms().unwrap(),
+                now_ms(),
             )
             .unwrap();
         let permits = THUMBNAIL_WORKERS.acquire_many(2).await.unwrap();

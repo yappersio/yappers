@@ -19,6 +19,11 @@ export const mailboxMessages = {
     degraded: "Delivery may take longer",
     unavailable: "Unavailable right now",
   },
+  signup: {
+    label: "Setting up your mailbox",
+    progress: "Setting up your mailbox… The first connection can take a little longer while your device does a small security check.",
+    busy: "The mailbox is busy, this may take a minute.",
+  },
   section: "Mailbox",
   title: "Mailbox",
   description:

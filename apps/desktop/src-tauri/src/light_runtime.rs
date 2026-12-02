@@ -1143,6 +1143,7 @@ mod tests {
             pinned_at_ms: 0,
             pinned_by_me: false,
             friend_copy: false,
+            forwarded: false,
         }
     }
 

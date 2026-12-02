@@ -288,6 +288,7 @@ export const messagesMessages = {
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} s` : unit === "minute" ? `${value} Min.` : `${value} Std.`,
   clockHowToFix: "So behebst du es",
+  clockOpenSettings: "Datum- und Uhrzeiteinstellungen öffnen",
   clockFixTitle: "Die Uhr dieses Geräts korrigieren",
   clockFixLead: "Aktiviere automatisches Datum und Uhrzeit:",
   clockFixSteps: {

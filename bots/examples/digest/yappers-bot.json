@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "name": "digest",
+  "description": "Logs member counts every 5 minutes and posts a daily digest at 09:00.",
+  "author": "Yappers",
+  "license": "AGPL-3.0-only",
+  "runtime": "node",
+  "entry": "digest.mjs",
+  "commands": [
+    {
+      "name": "digest",
+      "description": "Post the daily digest in this channel: /digest here"
+    }
+  ],
+  "permissions": [
+    "view_channel",
+    "send_message"
+  ],
+  "homepage": "https://yappers.io"
+}

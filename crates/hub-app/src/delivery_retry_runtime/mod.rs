@@ -18,7 +18,9 @@ mod scheduler;
 
 /// One route per relationship peer: friends and pending requests (removal-only peers past it are
 /// left out by the network runtime, never fail its start).
-pub const MAX_DELIVERY_RETRY_ROUTES: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
+/// Every live relationship row may hold a route -- the friend slots and the strangers'
+/// pending-request window beside them -- so pending strangers never push a friend out.
+pub const MAX_DELIVERY_RETRY_ROUTES: usize = hub_core::limits::MAX_RELATIONSHIP_ROWS;
 const COMMAND_CAPACITY: usize = 64;
 type WakeKey = (AccountId, AccountId);
 

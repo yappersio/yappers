@@ -153,6 +153,36 @@ pub struct PastedPiece {
     upload: Option<String>,
 }
 
+impl PastedTarget {
+    /// The selection this target's tray holds.
+    pub(crate) fn selection_target(&self) -> Result<SelectionTarget, DesktopStateError> {
+        Ok(match self {
+            Self::Space {
+                space_id,
+                channel_id,
+            } => SelectionTarget::SpaceChannel {
+                room_id: parse_room_id(space_id)?,
+                channel_id: parse_channel_id(channel_id)?,
+            },
+            Self::Dm { peer_account_id } => SelectionTarget::DirectMessage {
+                peer_account_id: parse_account_id(peer_account_id)?,
+            },
+        })
+    }
+
+    /// The chat this target names, for the chat-lock check.
+    pub(crate) fn chat_lock_target(&self) -> Result<hub_store::ChatLockTarget, DesktopStateError> {
+        Ok(match self.selection_target()? {
+            SelectionTarget::SpaceChannel { room_id, .. } => {
+                hub_store::ChatLockTarget::room(room_id)
+            }
+            SelectionTarget::DirectMessage { peer_account_id } => {
+                hub_store::ChatLockTarget::dm(peer_account_id)
+            }
+        })
+    }
+}
+
 impl PastedPiece {
     /// A piece the webxdc bridge stages for `target`: the app's `sendToChat`
     /// file, already bounded by the bridge's own chat-file limit.
@@ -242,18 +272,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let target = match &piece.target {
-            PastedTarget::Space {
-                space_id,
-                channel_id,
-            } => SelectionTarget::SpaceChannel {
-                room_id: parse_room_id(space_id)?,
-                channel_id: parse_channel_id(channel_id)?,
-            },
-            PastedTarget::Dm { peer_account_id } => SelectionTarget::DirectMessage {
-                peer_account_id: parse_account_id(peer_account_id)?,
-            },
-        };
+        let target = piece.target.selection_target()?;
         let mut pending = self.take_pending_paste(&piece)?;
         let written = append_piece(&mut pending, bytes);
         if let Err(error) = written {
@@ -286,7 +305,7 @@ impl DesktopState {
             staged: true,
         };
         let selection =
-            self.join_selection(target, piece.base, account_id, vec![staged], now_ms()?)?;
+            self.join_selection(target, piece.base, account_id, vec![staged], now_ms())?;
         Ok(PasteProgress::Done { selection })
     }
 
@@ -329,6 +348,88 @@ impl DesktopState {
             return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
         }
         Ok(pending)
+    }
+
+    /// Forwarding (the message menu's Forward): copies the plaintext of `source`, a file of a
+    /// message this device holds, into a staged file of its own beside the pasted ones and adds
+    /// it to the selection `base` names for `target`, or starts one. The send that consumes the
+    /// selection encrypts the copy afresh under the target's keys, as for any picked file, and
+    /// the registry deletes the copy when the selection lets go of it. The copy is read through
+    /// the export path, so a file this device has not downloaded, or a newcomer's file still
+    /// held back, is refused exactly as its Save is.
+    pub async fn stage_forwarded_attachment(
+        &self,
+        source: super::attachment_thumbnails::StoredAttachmentThumbnailTarget,
+        target: PastedTarget,
+        base: Option<AttachmentSelectionBase>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        use super::attachment_thumbnails::StoredAttachmentThumbnailTarget as Source;
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let selection_target = target.selection_target()?;
+        let root = self
+            .app
+            .store()
+            .data_dir()
+            .join(PASTED_ATTACHMENT_DIRECTORY);
+        let folder = new_staging_folder(&root)
+            .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+        let exported = match source {
+            Source::SpaceChannel {
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            } => self
+                .scoped_export_attachment_with_context(
+                    space_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id,
+                    folder.clone(),
+                    None,
+                )
+                .await
+                .map(|done| (done.destination, done.file_bytes)),
+            Source::DirectMessage {
+                peer_account_id,
+                delivery_id,
+                content_id,
+            } => self
+                .dm_export_attachment_with_context(
+                    peer_account_id,
+                    delivery_id,
+                    content_id,
+                    folder.clone(),
+                    None,
+                )
+                .await
+                .map(|done| (done.destination, done.file_bytes)),
+        };
+        let staged = exported.and_then(|(destination, size_bytes)| {
+            let source_path = PathBuf::from(destination);
+            let name = source_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .ok_or(DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+            Ok(SelectedAttachment {
+                source_path,
+                file_name: ContentFileName::new(name)
+                    .map_err(|_| DesktopStateError::SpaceAttachmentSourceUnavailable)?,
+                size_bytes,
+                staged: true,
+            })
+        });
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                return Err(error);
+            }
+        };
+        self.join_selection(selection_target, base, account_id, vec![staged], now_ms())
     }
 
     /// Adds the files dropped on the channel of a Space to the selection `base` names, or starts
@@ -428,7 +529,7 @@ impl DesktopState {
             .into_iter()
             .map(|path| dropped_attachment(path, data_dir))
             .collect::<Result<Vec<_>, _>>()?;
-        self.join_selection(target, base, account_id, files, now_ms()?)
+        self.join_selection(target, base, account_id, files, now_ms())
     }
 
     /// Puts `files` into the selection `base` names, or a new one. A refused addition releases the
@@ -595,12 +696,19 @@ fn append_piece(pending: &mut PendingPaste, bytes: &[u8]) -> Result<(), DesktopS
     pending.written += length;
     Ok(())
 }
-/// Writes `bytes` to `file_name` in a new folder under `root` (made on first use), named at
-/// random so two pastes of the same name never meet. A write that fails leaves nothing behind.
-fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// A new empty folder under `root` (made on first use), named at random so two staged files
+/// of the same name never meet.
+fn new_staging_folder(root: &Path) -> std::io::Result<PathBuf> {
     let secret = random_nonzero_secret().map_err(|_| std::io::Error::other("no entropy"))?;
     let folder = root.join(HEXLOWER.encode(&secret[..16]));
     std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// Writes `bytes` to `file_name` in a new folder under `root` (see [`new_staging_folder`]). A
+/// write that fails leaves nothing behind.
+fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let folder = new_staging_folder(root)?;
     let path = folder.join(file_name);
     if let Err(error) = std::fs::write(&path, bytes) {
         let _ = std::fs::remove_file(&path);

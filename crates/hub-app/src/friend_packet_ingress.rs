@@ -447,7 +447,7 @@ impl FriendPacketIngress {
         // US-03 (`live_dm_rate.rs`): an accepted contact's live DM items are paced; the excess is
         // refused without a receipt and waits in its sender's outbox for a retry.
         if authenticated_sender.is_some()
-            && peer_authored_dm_item(content)
+            && content.is_peer_authored_dm_item()
             && !self.app.live_dm_rate.admit(
                 envelope.to_account,
                 envelope.from_account,
@@ -485,7 +485,7 @@ impl FriendPacketIngress {
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
-        let dropped = peer_authored_dm_item(content)
+        let dropped = content.is_peer_authored_dm_item()
             && self
                 .app
                 .store()
@@ -860,21 +860,11 @@ impl FriendPacketIngress {
                         received_at_ms: now_ms,
                     });
             }
-            let shows_row = match content {
-                SupportedFriendPacketContent::DirectMessage
-                | SupportedFriendPacketContent::DirectMessageAttachments
-                | SupportedFriendPacketContent::DirectMessageEdit
-                | SupportedFriendPacketContent::DirectMessageDelete
-                | SupportedFriendPacketContent::DirectMessageReaction => true,
-                SupportedFriendPacketContent::DirectMessagePin
-                | SupportedFriendPacketContent::DirectMessageAppUpdate => false,
-                SupportedFriendPacketContent::Unknown => {
-                    crate::supported_friend_content::shows_placeholder(
+            let shows_row = content.shows_row()
+                || (content == SupportedFriendPacketContent::Unknown
+                    && crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),
-                    )
-                }
-                _ => false,
-            };
+                    ));
             let conversation = (shows_row
                 || matches!(
                     content,
@@ -1283,28 +1273,6 @@ impl FriendPacketService for FriendPacketIngress {
             Ok(receipt)
         })
     }
-}
-
-/// Whether `content` is something its sender wrote on the DM side -- a DM, a reply, files, an
-/// edit, a reaction, a delete for everyone or a mini app update -- which a block keeps from ever
-/// taking effect (PM-16: a delete too, so a DM written before the block is not taken away by one
-/// written during it; review H1: an update too, so a blocked friend cannot keep writing into an
-/// app shared before the block). The live DM pace applies to all of them. A call, a stream or a
-/// profile card written during a block has expired or been replaced since.
-fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
-    matches!(
-        content,
-        SupportedFriendPacketContent::DirectMessage
-            | SupportedFriendPacketContent::DirectMessageAttachments
-            | SupportedFriendPacketContent::DirectMessageEdit
-            | SupportedFriendPacketContent::DirectMessageReaction
-            | SupportedFriendPacketContent::DirectMessagePin
-            | SupportedFriendPacketContent::DirectMessageDelete
-            | SupportedFriendPacketContent::DirectMessageAppUpdate
-            | SupportedFriendPacketContent::DirectMessagePoll
-            | SupportedFriendPacketContent::DirectMessagePollVote
-            | SupportedFriendPacketContent::DirectMessagePollEnd
-    )
 }
 
 fn unix_time_ms() -> u64 {

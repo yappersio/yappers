@@ -116,6 +116,32 @@ pub enum ServeError {
     StatsGeoIp(String),
 }
 
+/// SRV-05 operator path: with the service stopped, trust the host's current
+/// clock again even though it is behind the persisted floor (a far-future boot
+/// left it there). Item deadlines and replay fences stay as they are. A steady
+/// clock also settles on its own after a while; this is the immediate path.
+pub fn acknowledge_clock_correction(
+    identity: &Arc<HostIdentity>,
+) -> Result<hub_mailbox_store::ClockHealth, ServeError> {
+    let clock = crate::system_clock();
+    let sample = clock().ok_or(ServeError::Clock)?;
+    let config = identity.service_config(clock)?;
+    let store_config = config.store_config(identity.store_id());
+    let mut incarnation = [0; 16];
+    getrandom::fill(&mut incarnation).map_err(|_| ServeError::Entropy)?;
+    if incarnation == [0; 16] {
+        return Err(ServeError::Entropy);
+    }
+    let store = Store::open(
+        identity.directory().join(MESSAGE_FILE),
+        identity.directory().join(LEDGER_FILE),
+        store_config,
+        sample,
+        incarnation,
+    )?;
+    Ok(store.acknowledge_clock_correction(sample)?.into_outcome())
+}
+
 /// Owns the sole mailbox listener and one optional content-free R5 dispatch loop.
 pub struct HostedService {
     router: iroh::protocol::Router,
@@ -210,11 +236,14 @@ impl HostedService {
         let endpoint = tokio::time::timeout(START_TIMEOUT, endpoint_config.bind())
             .await
             .map_err(|_| ServeError::Timeout)??;
+        // MB-7: endpoints that authenticated here use the established connection lane.
+        let known = hub_net::KnownPeerEndpoints::default();
         let router = HubRouterBuilder::new(endpoint)
             .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
+            .with_known_peers(known.clone())
             .accept_handler_with_limits(
                 hub_net::HubProtocol::Mailbox,
-                MailboxHandler::new(Arc::clone(&service)),
+                MailboxHandler::new(Arc::clone(&service)).with_known_peers(known),
                 ProtocolLimits::mailbox_service(),
             )?
             .spawn()?;

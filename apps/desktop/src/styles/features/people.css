@@ -748,7 +748,8 @@
 /* The BOT badge by an automated account's name (features/people/BotBadge.tsx): the design      */
 /* system's label badge, which each look styles; this only keeps it on the name's line.         */
 
-.hub-scope-bot-badge.hub-part-root {
+/* The AI badge (docs/design/bot-mcp.md 5.8) follows the BOT badge on the same line.          */
+:is(.hub-scope-bot-badge.hub-part-root, .hub-scope-ai-badge.hub-part-root) {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -756,6 +757,8 @@
   vertical-align: middle;
   line-height: 1;
 }
+
+.hub-scope-bot-badge.hub-part-root + .hub-scope-ai-badge.hub-part-root { margin-inline-start: var(--hub-space-1); }
 
 /* ------------------------------------------------------------------------------------------ */
 /* A bot's profile card in a Space (features/scopedSpaces/botCommands/BotProfileCommands.tsx):  */

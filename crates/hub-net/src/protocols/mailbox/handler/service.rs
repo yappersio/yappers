@@ -166,6 +166,11 @@ pub trait MailboxService: Send + Sync + fmt::Debug + 'static {
     fn response_account(&self, _session: &Self::Session) -> Option<[u8; 32]> {
         None
     }
+    /// Whether the store counts `account` as established (MB-2): only then are its
+    /// endpoints named as known peers and served from the established reserves.
+    fn is_established(&self, _account: [u8; 32]) -> bool {
+        false
+    }
     /// Executes received work and prepares its charged reply before releasing
     /// scheduling admission. Request byte ownership must reach all blocking work.
     fn handle(
@@ -181,6 +186,9 @@ impl<S: MailboxService> MailboxService for Arc<S> {
     }
     fn response_account(&self, session: &Self::Session) -> Option<[u8; 32]> {
         self.as_ref().response_account(session)
+    }
+    fn is_established(&self, account: [u8; 32]) -> bool {
+        self.as_ref().is_established(account)
     }
     async fn handle(
         &self,

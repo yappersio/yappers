@@ -17,7 +17,9 @@ use crate::codec::CanonicalBytes;
 /// The store charges every grant's bytes to the allocation's control budget,
 /// so bytes, not this count, are the working bound.
 pub const MAX_ACTIVE_GRANTS: usize = 32_768;
-/// Maximum retained revoked or opaque grant decisions in one store allocation.
+/// Maximum revoked or opaque grant decisions one ledger holds at once. A revoked decision is
+/// held only until its store applies it (the revision floor then stands for it), so this
+/// bounds revocations in flight and opaque future decisions, never the contacts ever revoked.
 pub const MAX_RETIRED_GRANTS: usize = 65_536;
 /// Combined bounded grant ledger count, including opaque no-rights decisions.
 pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
@@ -35,6 +37,17 @@ crate::wire::open_u16_registry!(
 );
 impl crate::codec::ValidateField for GrantKind {}
 impl crate::codec::ValidateField for GrantState {}
+
+crate::codec::extensions! {
+    /// The grant ledger's optional fields.
+    pub struct GrantLedgerExtensions {
+        /// The allocation's revision floor: the highest revision of a revoked contact WRITE or
+        /// AUTHORITY_READ decision the store applied and dropped (lifetime caps audit
+        /// 2026-11-29, L12). A decision with no row at or below it is stale and never applies,
+        /// and a new grant starts above it, so the store keeps no row per revoked contact.
+        2 => revision_floor: u32,
+    }
+}
 
 crate::codec::extensions! {
     /// A temporary ordinary WRITE grant addressed only to the checking device's own slot.
@@ -114,10 +127,11 @@ mailbox_body! {
 
 mailbox_body! {
     /// Store-scoped current and retired exact grant decisions.
-    StoreGrantState, max = STORE_GRANT_STATE_MAX_BYTES, ext = 64, {
+    StoreGrantState, max = STORE_GRANT_STATE_MAX_BYTES, ext = 64,
+        ext_type = GrantLedgerExtensions, {
         /// Stable store identity for the enclosed grant namespace.
         store_id: StoreId,
-        /// At most 32,768 active plus 65,536 retired grant decisions.
+        /// At most 32,768 active plus 65,536 pending-revoked or opaque grant decisions.
         updates: BoundedVec<CanonicalBytes<GrantUpdate, 219>, MAX_GRANT_DECISIONS>,
     }; validate = validate_store_state
 }
@@ -244,27 +258,25 @@ fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
 /// digest and by the store's grant table: whether `bytes` stays once delivery
 /// is done.
 ///
-/// A revoked provider-check grant (one carrying `probe_slot`) leaves it, and
-/// with it the ledger's digest: its id comes from a fresh random tag of one
-/// check, it is never activated again, and with no row the store refuses every
-/// write under it. A revoked WAKE grant leaves it too: its id is stable, the
-/// revoke is a one-shot decision, the store drops its own row in the same
-/// apply, and a later activation continues above the revoked revision from the
-/// member device's high-water. Every other decision stays, including a revoked
-/// contact grant: its id is the peer's, so a later activation continues above
-/// every revision it ever had, and a ticket of an older revision never
-/// verifies again. Those rows are bounded by the peers ever revoked, not by
-/// checks.
+/// No revoked decision this build understands stays. A revoked provider-check grant (one
+/// carrying `probe_slot`) leaves: its id comes from a fresh random tag of one check and is
+/// never activated again. A revoked WAKE grant leaves: a later activation continues above
+/// the revoked revision from the member device's high-water. A revoked contact WRITE or
+/// AUTHORITY_READ grant leaves and raises the ledger's revision floor to its revision
+/// ([`floored`]): a decision with no row at or below the floor never applies again, and a
+/// later activation starts above it, so a ticket of an older revision never verifies again.
+/// The ledger therefore holds the live grants, not one row per contact ever revoked
+/// (lifetime caps audit 2026-11-29, L12). Opaque decisions stay.
 pub fn retained_in_ledger(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
 ) -> Result<bool, CanonicalWireError> {
     retained(bytes, false)
 }
 
-/// The same rule while a revoked WAKE decision is still being delivered to its
-/// store: the member's own ledger holds it until the replayed `GrantBatch`
-/// answers APPLIED, then `retire_space_wake_grant` drops it. This is delivery
-/// state, never the settled rule.
+/// The same rule while a revoked decision is still being delivered to its store: the
+/// owner's ledger holds a revoked contact or WAKE decision until the replayed `GrantBatch`
+/// answers APPLIED (or RETIRED), then retires it. This is delivery state, never the settled
+/// rule. A revoked provider-check grant leaves at once.
 pub fn retained_pending_in_ledger(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
 ) -> Result<bool, CanonicalWireError> {
@@ -273,7 +285,7 @@ pub fn retained_pending_in_ledger(
 
 fn retained(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
-    keep_pending_wake_revoke: bool,
+    pending: bool,
 ) -> Result<bool, CanonicalWireError> {
     let (update, decision) = inspect_decision(bytes)?;
     if decision.is_none_or(|(_, state)| state != GrantState::REVOKED) {
@@ -282,11 +294,37 @@ fn retained(
     match update.kind {
         GrantKind::WRITE => {
             let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
-            Ok(grant.ext.probe_slot.is_none())
+            Ok(pending && grant.ext.probe_slot.is_none())
         }
-        GrantKind::WAKE => Ok(keep_pending_wake_revoke),
+        GrantKind::AUTHORITY_READ | GrantKind::WAKE => Ok(pending),
         _ => Ok(true),
     }
+}
+
+/// The revision of a decision the revision floor governs: a known contact WRITE grant (not a
+/// provider check) or AUTHORITY_READ grant. Provider checks use one-shot random ids and WAKE
+/// grants their device high-water, so neither is floored. `None` for every other decision.
+pub fn floored(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+) -> Result<Option<u32>, CanonicalWireError> {
+    let (update, decision) = inspect_decision(bytes)?;
+    let Some((revision, _)) = decision else {
+        return Ok(None);
+    };
+    Ok(match update.kind {
+        GrantKind::WRITE => decode_canonical_body::<Grant>(update.payload.as_slice())?
+            .ext
+            .probe_slot
+            .is_none()
+            .then_some(revision),
+        GrantKind::AUTHORITY_READ => Some(revision),
+        _ => None,
+    })
+}
+
+/// The ledger's revision floor; zero when none was raised.
+pub fn revision_floor(state: &StoreGrantState) -> u32 {
+    state.ext.revision_floor.unwrap_or(0)
 }
 
 /// Reads the visible identity and only a fully understood policy decision.

@@ -9,10 +9,11 @@ import { MAX_LINE_BYTES } from "../yappers-bot.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "..", "fixtures", "fixture.mjs");
+const cronFixture = join(here, "..", "fixtures", "cron-fixture.mjs");
 
 class FakeServer {
-  constructor() {
-    this.child = spawn(process.execPath, [fixture], {
+  constructor(script = fixture) {
+    this.child = spawn(process.execPath, [script], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -116,8 +117,8 @@ class FakeServer {
   }
 }
 
-function start(t) {
-  const server = new FakeServer();
+function start(t, script = fixture) {
+  const server = new FakeServer(script);
   t.after(async () => {
     await server.close();
   });
@@ -670,4 +671,121 @@ test("bot.status reads the host counters", async (t) => {
   const followUp = await nextJson(server);
   assert.equal(followUp.type, "set_profile");
   assert.equal(followUp.about, "status:5");
+});
+
+// The cron fixture declares two jobs: the hello is answered with their declaration.
+async function cronHandshake(server, hello = {}) {
+  server.send({ v: 1, type: "hello", bot: "crons", account: "a".repeat(64), spaces: [], ...hello });
+  const declare = await nextJson(server);
+  assert.equal(declare.type, "schedule_declare");
+  server.send({ v: 1, type: "reply", id: declare.id, ok: true, result: { declared: 2 } });
+  return declare;
+}
+
+async function answerProfile(server, about) {
+  const request = await nextJson(server);
+  assert.equal(request.type, "set_profile");
+  assert.equal(request.about, about);
+  server.send({ v: 1, type: "reply", id: request.id, ok: true, result: {} });
+}
+
+function tick(name, tickId, missed = 0) {
+  return { v: 1, type: "event", event: "tick", name, tick: tickId, scheduled_at_ms: 1, missed };
+}
+
+test("declared crons are sent on hello with their wire fields", async (t) => {
+  const server = start(t, cronFixture);
+  const declare = await cronHandshake(server);
+  assert.deepEqual(declare.jobs, [
+    { name: "count", every: "5m" },
+    { name: "digest", cron: "0 9 * * *", tz: "+03:00", missed: "once" },
+  ]);
+});
+
+test("a bot without crons declares only when an earlier run did", async (t) => {
+  const server = start(t);
+  server.send({ v: 1, type: "hello", bot: "testbot", account: "a".repeat(64), spaces: [], declared_crons: 1 });
+  const profile = await nextJson(server);
+  assert.equal(profile.type, "set_profile");
+  const declare = await nextJson(server);
+  assert.equal(declare.type, "schedule_declare");
+  assert.deepEqual(declare.jobs, []);
+});
+
+test("a tick runs its job and is answered; a failing job is reported", async (t) => {
+  const server = start(t, cronFixture);
+  await cronHandshake(server);
+
+  server.send(tick("count", "7", 2));
+  await answerProfile(server, "count:2");
+  const done = await nextJson(server);
+  assert.equal(done.type, "tick_done");
+  assert.equal(done.name, "count");
+  assert.equal(done.tick, "7");
+  assert.equal(done.ok, true);
+  assert.equal(done.error, undefined);
+  server.send({ v: 1, type: "reply", id: done.id, ok: true, result: { taken: true } });
+
+  server.send(tick("digest", "8"));
+  const failed = await nextJson(server);
+  assert.equal(failed.type, "tick_done");
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, "Error");
+
+  // The bot goes on: a tick without a job of its own reaches bot.on("tick").
+  server.send(tick("orphan", "9"));
+  await answerProfile(server, "generic:orphan");
+  const generic = await nextJson(server);
+  assert.equal(generic.type, "tick_done");
+  assert.equal(generic.ok, true);
+});
+
+test("bot.cron schedules at runtime and removeCron removes", async (t) => {
+  const server = start(t, cronFixture);
+  await cronHandshake(server);
+
+  server.send(commandEvent("remind"));
+  const set = await nextJson(server);
+  assert.equal(set.type, "schedule_set");
+  assert.equal(set.name, "reminder:1");
+  assert.equal(set.every, "1d");
+  server.send({ v: 1, type: "reply", id: set.id, ok: true, result: { name: "reminder:1", next_ms: 5 } });
+  await answerProfile(server, "cron:5");
+
+  server.send(commandEvent("cronlist"));
+  const list = await nextJson(server);
+  assert.equal(list.type, "schedule_list");
+  server.send({ v: 1, type: "reply", id: list.id, ok: true, result: { jobs: [{ name: "a" }], max_jobs: 64 } });
+  await answerProfile(server, "jobs:1");
+
+  server.send(commandEvent("unremind"));
+  const removed = await nextJson(server);
+  assert.equal(removed.type, "schedule_remove");
+  assert.equal(removed.name, "reminder:1");
+  server.send({ v: 1, type: "reply", id: removed.id, ok: true, result: { removed: true } });
+  await answerProfile(server, "removed:true");
+});
+
+test("ready and Space lifecycle events reach their handlers", async (t) => {
+  const server = start(t, cronFixture);
+  await cronHandshake(server);
+  server.send({ v: 1, type: "event", event: "ready", spaces: [{ id: "s1", name: "S" }], syncing: [], online: true });
+  await answerProfile(server, "ready:1:true");
+  server.send({ v: 1, type: "event", event: "space_joined", space: "s2", name: "T", synced: false });
+  await answerProfile(server, "joined:s2");
+  server.send({ v: 1, type: "event", event: "space_left", space: "s1", name: "S", reason: "banned" });
+  await answerProfile(server, "left:s1:banned");
+});
+
+test("stop runs its handlers within the grace, then the bot exits", async (t) => {
+  const server = start(t, cronFixture);
+  await cronHandshake(server);
+  const exited = new Promise((resolve) => server.child.once("exit", (code) => resolve(code)));
+  server.send({ v: 1, type: "event", event: "stop", grace_ms: 3000 });
+  await answerProfile(server, "bye");
+  const code = await Promise.race([
+    exited,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("still running")), 2500)),
+  ]);
+  assert.equal(code, 0);
 });

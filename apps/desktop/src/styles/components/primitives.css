@@ -747,7 +747,16 @@
 .hub-scope-choice-cards.hub-part-group-label { grid-column:1/-1;color:var(--hub-text-secondary);font:var(--hub-type-body); }
 
 .hub-scope-choice-cards.hub-part-root { border: 0; padding: 0; margin: 0; display: grid; gap: var(--hub-space-2); }
-.hub-scope-choice-cards.hub-part-label { padding: 0; color: var(--hub-text-secondary); }
+.hub-scope-choice-cards.hub-part-label {
+  padding: 0;
+  color: var(--hub-text-secondary);
+  /* A legend names the group in one line: a squeezed column must not break it
+     letter by letter (the form column can be narrow while a dialog resizes). */
+  inline-size: max-content;
+  max-inline-size: 100%;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
 .hub-scope-choice-cards.hub-part-items {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -1495,6 +1504,40 @@
 /* An outcome with its own button (Retry, Finish import) keeps the button on the text's line. */
 .hub-scope-callout.hub-part-body:has(> :is(.hub-scope-button, button)) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hub-space-1) var(--hub-space-2); }
 .hub-scope-callout.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-block-start: var(--hub-space-1); }
+
+/* The mailbox signup note reserves and releases its own layout row, like the composer's
+   feedback strip (8.2 C): the surrounding card morphs instead of jumping when it appears. */
+.hub-scope-mailbox-signup-slot {
+  interpolate-size: allow-keywords;
+  block-size: auto;
+  overflow: clip;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+.hub-scope-mailbox-signup-slot[data-state="closed"] {
+  block-size: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-control);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-mailbox-signup-slot {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-mailbox-signup-slot[data-state="closed"] {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-micro);
+}
 
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */

@@ -31,8 +31,8 @@ use hub_viewbase::{
     account_document::AccountDocumentDescriptor,
     checkpoint::{
         RotatingCheckpointDocument, RotationDiagnostic, prepare_rotating_account_checkpoint,
-        reduce_verified_account_sources_with_rotation, rotating_current_set, rotation_retention,
-        rotation_trails,
+        reduce_verified_account_sources_with_rotation, reduction_anchor, rotating_current_set,
+        rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -2095,4 +2095,95 @@ fn a_trailing_device_rotates_and_every_store_keeps_a_few_generations() {
         }
         assert_eq!(trailing_rotations, 3);
     }
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// L17: a device offline while its siblings rotated past its anchor window used to ignore every
+/// newer checkpoint until it was paired again. Its reduction anchor now grows with the days since
+/// it last raised its anchor, so the newest container applies, and the view matches the active
+/// sibling's, without a re-pair. The same container under the bare anchor stays refused.
+#[test]
+fn a_device_offline_past_the_anchor_window_catches_up_without_pairing_again() {
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[0].edit_profile(&world, "start");
+    settle(&world, &mut devices, &[(0, 1)]);
+    // The sibling's thousands of rotations while device 1 slept, as one generation jump.
+    devices[0]
+        .anchor
+        .set(3 * hub_core::limits::CORE_GENERATION_WINDOW);
+    devices[0].edit_profile(&world, "while away");
+    devices[0].rotate(&world);
+    let current = devices[0].view(&world);
+    let generation = current.rotating().unwrap().core_generation();
+    let stale_anchor = devices[1].anchor.get();
+    assert!(generation > stale_anchor + hub_core::limits::CORE_GENERATION_WINDOW);
+    let container = devices[0].documents[&generation].clone();
+    devices[1].documents.insert(generation, container);
+
+    let refused = fold(&world, &devices[1].documents, stale_anchor);
+    assert!(
+        refused
+            .rotating()
+            .is_none_or(|applied| applied.core_generation() != generation),
+        "the bare anchor still refuses it"
+    );
+    let anchor = reduction_anchor(stale_anchor, Some(1_000), 1_000 + DAY_MS);
+    let caught_up = fold(&world, &devices[1].documents, anchor);
+    assert_eq!(
+        caught_up.rotating().unwrap().core_generation(),
+        generation,
+        "a day later the sibling's checkpoint applies"
+    );
+    assert_eq!(caught_up.profile_name(), current.profile_name());
+    assert_eq!(caught_up.profile_name(), "while away");
+}
+
+/// L17: the catch-up only widens Rule G. A checkpoint past the window that a revoked device
+/// wrote after its freeze point still never applies, however long the device slept.
+#[test]
+fn a_revoked_siblings_checkpoint_past_the_window_never_applies() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let before = devices[0].edit_profile(&world, "start");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0]
+        .anchor
+        .set(3 * hub_core::limits::CORE_GENERATION_WINDOW);
+    devices[0].edit_profile(&world, "after the freeze");
+    let checkpoint = devices[0].rotate(&world);
+    let generation = *devices[0].documents.keys().max().unwrap();
+    world.revoke(0, &before);
+    let container = devices[0].documents[&generation].clone();
+    devices[1].documents.insert(generation, container);
+    let anchor = reduction_anchor(devices[1].anchor.get(), Some(0), 365 * DAY_MS);
+    let view = fold(&world, &devices[1].documents, anchor);
+    assert!(
+        view.rotating()
+            .is_none_or(|applied| applied.operation_id() != checkpoint.unsigned.operation_id),
+        "a revoked author's checkpoint never applies"
+    );
+    assert_eq!(view.profile_name(), "start");
+}
+
+/// L17: the reduction anchor grows by whole days only, never without a known raise instant, and
+/// never within two windows of the generation ceiling.
+#[test]
+fn the_reduction_anchor_grows_by_whole_days_and_stays_below_the_ceiling() {
+    let per_day = hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY;
+    assert_eq!(reduction_anchor(7, None, u64::MAX), 7);
+    assert_eq!(reduction_anchor(7, Some(1_000), 1_000 + DAY_MS - 1), 7);
+    assert_eq!(
+        reduction_anchor(7, Some(1_000), 1_000 + DAY_MS),
+        7 + per_day
+    );
+    assert_eq!(
+        reduction_anchor(7, Some(5), 0),
+        7,
+        "a clock step back raises nothing"
+    );
+    let ceiling = u32::MAX - 2 * hub_core::limits::CORE_GENERATION_WINDOW;
+    assert_eq!(reduction_anchor(7, Some(0), u64::MAX), ceiling);
+    assert_eq!(reduction_anchor(u32::MAX, Some(0), u64::MAX), u32::MAX);
 }

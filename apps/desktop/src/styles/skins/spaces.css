@@ -2951,3 +2951,14 @@
   inset-block-end: 100%;
   inset-inline-start: 0;
 }
+
+/* The topic is the name's second line in every experience: each skin above sets its
+   title-row gap for the icon-to-name distance, while the topic keeps its own tight row. */
+.hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
+  row-gap: var(--hub-space-0-5);
+}
+
+/* With a topic the icon centres on both lines; Night's one-line nudge would push it low. */
+.hub-exp-night .hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) > .hub-part-icon {
+  margin-block-start: 0;
+}

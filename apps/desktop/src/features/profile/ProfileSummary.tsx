@@ -18,10 +18,12 @@ export function ProfileSummary({
   name,
   presence = null,
   status,
+  activity = null,
   about,
   aboutLabel,
   banner,
   bot = false,
+  ai = false,
   fields,
 }: {
   scope: "person-card" | "messages-profile";
@@ -30,16 +32,21 @@ export function ProfileSummary({
   name: string;
   presence?: "online" | "offline" | null;
   status: string | null;
+  /** What the person shares as doing now, already formatted in the reader's language. */
+  activity?: string | null;
   about: string | null;
   aboutLabel: string;
   banner: string | null | undefined;
   /** The account declares itself automated: a BOT badge after the name. */
   bot?: boolean;
+  /** An AI model operates the bot: an AI badge after the BOT badge. */
+  ai?: boolean;
   fields?: ReactNode;
 }) {
   const part = (partName: string) =>
     `hub-has-scope hub-scope-${scope} hub-has-part hub-part-${partName}`;
   const statusText = status?.trim() ?? "";
+  const activityText = activity?.trim() ?? "";
   const aboutText = about?.trim() ?? "";
   return (
     <>
@@ -50,13 +57,20 @@ export function ProfileSummary({
           data-user-text="" className={part("name")}
         >
           {name}
-          {bot && <> <BotBadge /></>}
+          {bot && <> <BotBadge ai={ai} /></>}
         </h3>
         {statusText.length > 0 && (
           <p data-scope={scope} data-part="status" data-type="caption" dir="auto"
             data-user-text="" className={part("status")}
           >
             {statusText}
+          </p>
+        )}
+        {activityText.length > 0 && (
+          <p data-scope={scope} data-part="activity" data-type="caption" dir="auto"
+            data-user-text="" className={part("activity")}
+          >
+            {activityText}
           </p>
         )}
       </div>

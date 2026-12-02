@@ -91,6 +91,10 @@ impl<'app> ProfileSearchUseCases<'app> {
             .app
             .profile_commands(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let ai_operated = self
+            .app
+            .profile_ai_operated(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -110,6 +114,7 @@ impl<'app> ProfileSearchUseCases<'app> {
                 automated: automated.then_some(true),
                 commands,
                 accepts_pokes: accepts_pokes.then_some(true),
+                ai_operated: (automated && ai_operated).then_some(true),
                 ..ProfileCardExt::default()
             },
         };

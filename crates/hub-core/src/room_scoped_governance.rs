@@ -134,6 +134,9 @@ pub enum SpaceField {
     /// The join guard, lockdown and join rate (moderation pack,
     /// 2026-11-27): an odd code, as it changes who joins.
     JoinGuard,
+    /// Space onboarding's welcome, rules and questions
+    /// (`ONBOARDING_SET`): an odd code, as it changes what content counts.
+    Onboarding,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -153,6 +156,7 @@ open_field!(
     GiphyRating = 11,
     AutoMod = 12,
     JoinGuard = 13,
+    Onboarding = 15,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
@@ -337,6 +341,10 @@ pub enum SubjectKey {
     /// id. Its updates write it. Tag 29: a build that does not know it
     /// ignores the record.
     Thread(RoomOperationId),
+    /// `ONBOARDED(incarnation)` (Space onboarding): one membership
+    /// incarnation's acceptance of the Space's onboarding, keyed by its
+    /// membership operation id. Tag 31, odd: it changes what content counts.
+    Onboarded(RoomOperationId),
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -396,7 +404,10 @@ impl SubjectKey {
             Self::Invite(invite_operation_id)
             | Self::JoinLink(invite_operation_id)
             | Self::Sound(invite_operation_id)
-            | Self::Thread(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
+            | Self::Thread(invite_operation_id)
+            | Self::Onboarded(invite_operation_id) => {
+                reject_zero_id(invite_operation_id.as_bytes())
+            }
             Self::Role(role_id) => reject_zero_id(role_id.as_bytes()),
             Self::Assign {
                 membership_operation_id,
@@ -471,7 +482,7 @@ impl SubjectKey {
             }
             Self::Unknown { tag, .. } => {
                 if *tag < KNOWN_SUBJECT_TAGS
-                    || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28 | 29 | 30)
+                    || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28 | 29 | 30 | 31)
                 {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
@@ -576,6 +587,10 @@ impl Serialize for SubjectKey {
             Self::Thread(thread_id) => {
                 tuple.serialize_element(&29_u16)?;
                 tuple.serialize_element(&RawBody(thread_id.as_bytes()))?;
+            }
+            Self::Onboarded(membership) => {
+                tuple.serialize_element(&31_u16)?;
+                tuple.serialize_element(&RawBody(membership.as_bytes()))?;
             }
             Self::WordFilterPage(page) => {
                 tuple.serialize_element(&18_u16)?;
@@ -802,6 +817,13 @@ impl<'de> Deserialize<'de> for SubjectKey {
                             .try_into()
                             .map_err(|_| de::Error::custom("thread subject body is not an id"))?;
                         SubjectKey::Thread(RoomOperationId::from_bytes(bytes))
+                    }
+                    31 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let bytes: [u8; 32] = body.as_slice().try_into().map_err(|_| {
+                            de::Error::custom("onboarded subject body is not an id")
+                        })?;
+                        SubjectKey::Onboarded(RoomOperationId::from_bytes(bytes))
                     }
                     28 => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);

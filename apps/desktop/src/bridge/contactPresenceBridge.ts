@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { array, assertBoolean, assertClosedValue, assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
 import type { SessionIdentity } from "../state/session/currentSession";
 import type { PersonPresence } from "../shared/presence/personPresence";
+import { parsePresenceActivity } from "../shared/presence/presenceActivity";
 export interface ContactPresenceSnapshot extends SessionIdentity {
   capturedAtMs: number;
   partial: boolean;
@@ -21,14 +22,21 @@ export function parseContactPresence(value: unknown, binding: SessionIdentity): 
   if (source.refreshAtMs !== null) assertSafeCount(source.refreshAtMs, "Presence refresh");
   const people = array(source.people, "Presence people").map(value => {
     const row = record(value, "Person presence");
-    exactKeys(row, ["accountId", "state", "hidden", "lastSeenMs"], "Person presence");
+    const hasActivity = Object.prototype.hasOwnProperty.call(row, "activity");
+    exactKeys(row, ["accountId", "state", "hidden", "lastSeenMs", ...(hasActivity ? ["activity"] : [])], "Person presence");
     assertScopedId(row.accountId, "Presence peer"); assertClosedValue(row.state, ["online", "offline", "unknown"] as const, "Presence state");
     assertBoolean(row.hidden, "Presence hidden");
     if (row.lastSeenMs !== null) assertSafeCount(row.lastSeenMs, "Presence last seen");
     if ((row.hidden || row.state !== "offline") && row.lastSeenMs !== null || row.hidden && row.state === "online") {
       throw new BridgeValidationError("Invalid privacy-aware presence");
     }
-    return { accountId: row.accountId, state: row.state, hidden: row.hidden, lastSeenMs: row.lastSeenMs };
+    const activity = hasActivity && row.activity !== null
+      ? parsePresenceActivity(row.activity, "Person presence activity")
+      : null;
+    if (activity !== null && (row.state !== "online" || row.hidden)) {
+      throw new BridgeValidationError("Invalid privacy-aware presence activity");
+    }
+    return { accountId: row.accountId, state: row.state, hidden: row.hidden, lastSeenMs: row.lastSeenMs, activity };
   });
   if (people.length > 1024 || new Set(people.map(row => row.accountId)).size !== people.length ||
       people.some(row => row.accountId === binding.accountId) || source.partial && people.some(row => row.state === "online") ||

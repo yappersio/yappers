@@ -48,6 +48,7 @@ fn operation() -> CanonicalBytes<GovernanceEnvelope, 262000> {
 }
 
 #[test]
+#[ignore = "boundary at the reachability ceiling: builds a million operations; run with --ignored"]
 fn exact_operation_ceiling_succeeds_and_one_extra_operation_is_refused() {
     let operation = operation();
     let count = MAX_GOVERNANCE_OPERATIONS.div_ceil(512);

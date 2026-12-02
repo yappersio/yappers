@@ -214,7 +214,9 @@ export type RelayDraftAction =
   | { type: "add" }
   | { type: "remove"; id: number }
   | { type: "test"; id: number; revision: number; test: RelayFieldTest }
-  | { type: "reset"; settings: RelaySettings };
+  | { type: "reset"; settings: RelaySettings }
+  /** A community list relay ticked (`on`) or unticked: the same fields a typed relay fills. */
+  | { type: "use_listed"; url: string; on: boolean };
 
 const IDLE: RelayFieldTest = { kind: "idle" };
 
@@ -268,7 +270,75 @@ export function relayDraftReducer(draft: RelayDraft, action: RelayDraftAction): 
       );
     case "reset":
       return toRelayDraft(action.settings, draft.nextId);
+    case "use_listed":
+      return action.on ? useListedRelay(draft, action.url) : dropListedRelay(draft, action.url);
   }
+}
+
+/** The canonical URL a field's text names, else `null`. */
+function fieldUrl(field: RelayField): string | null {
+  const checked = checkRelayUrl(withRelayScheme(field.text));
+  return checked.ok ? checked.url : null;
+}
+
+/** The canonical URLs the draft's custom fields name; none while the draft chooses the default. */
+export function draftRelayUrls(draft: RelayDraft): string[] {
+  if (draft.choice !== "custom") return [];
+  return draft.fields.flatMap((field) => {
+    const url = fieldUrl(field);
+    return url === null ? [] : [url];
+  });
+}
+
+/** Whether one more listed relay fits beside the draft's filled fields. */
+export function draftHasRoomForRelay(draft: RelayDraft): boolean {
+  const filled = draft.choice === "custom" ? draft.fields.filter((field) => field.text.trim() !== "").length : 0;
+  return filled < MAX_CUSTOM_RELAYS;
+}
+
+/**
+ * Ticking a listed relay: the draft chooses custom relays and names `url` in its first empty
+ * field, or a new one. A draft that already names it only switches to custom; one with no room
+ * left is unchanged (the box says why). Saving then takes the usual path: probe, restart warning.
+ */
+function useListedRelay(draft: RelayDraft, url: string): RelayDraft {
+  const custom = draft.choice === "custom";
+  const fields = custom ? draft.fields : [];
+  if (fields.some((field) => fieldUrl(field) === url)) return { ...draft, choice: "custom" };
+  if (!draftHasRoomForRelay(draft)) return draft;
+  const empty = fields.findIndex((field) => field.text.trim() === "");
+  if (empty >= 0) {
+    return {
+      ...draft,
+      choice: "custom",
+      fields: fields.map((field, index) =>
+        index === empty ? { ...field, text: url, revision: field.revision + 1, test: IDLE } : field,
+      ),
+    };
+  }
+  return {
+    choice: "custom",
+    fields: [...fields, { id: draft.nextId, text: url, revision: 0, test: IDLE }],
+    nextId: draft.nextId + 1,
+  };
+}
+
+/**
+ * Unticking a listed relay: every field naming `url` goes. When no filled field is left the
+ * draft returns to the default relays, as a person clearing their last relay would choose.
+ */
+function dropListedRelay(draft: RelayDraft, url: string): RelayDraft {
+  if (draft.choice !== "custom") return draft;
+  const fields = draft.fields.filter((field) => fieldUrl(field) !== url);
+  if (fields.length === draft.fields.length) return draft;
+  if (fields.every((field) => field.text.trim() === "")) {
+    return {
+      choice: "default",
+      fields: [{ id: draft.nextId, text: "", revision: 0, test: IDLE }],
+      nextId: draft.nextId + 1,
+    };
+  }
+  return { ...draft, fields };
 }
 
 // -- Applying the draft --

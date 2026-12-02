@@ -1588,7 +1588,7 @@ mod tests {
         state
             .app
             .friend_private_decisions()
-            .block(&device, peer, super::super::now_ms().unwrap())
+            .block(&device, peer, super::super::now_ms())
             .unwrap();
         let record = DmCallRecord {
             owner,
@@ -2198,7 +2198,7 @@ mod tests {
             .block(
                 device.signing_device(),
                 ended.peer_account_id,
-                super::super::now_ms().unwrap(),
+                super::super::now_ms(),
             )
             .unwrap();
         device.lock();
