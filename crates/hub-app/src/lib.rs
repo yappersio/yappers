@@ -124,6 +124,8 @@ mod sticker_animation;
 mod sticker_image;
 mod sticker_pack;
 mod sticker_pack_net;
+mod sticker_reuse;
+mod sticker_store;
 #[cfg(feature = "swarm-hooks")]
 pub use dm_poke::DmPokeStats;
 pub use dm_poke::{DmPokeError, DmPokeEvent, DmPokeSendOutcome, DmPokeSender, DmPokeState};
@@ -277,6 +279,7 @@ pub use sticker_pack_net::{
     PACK_MANIFEST_DIRECTORY, PACK_MANIFEST_FILE_PURPOSE, STICKER_DIRECTORY, STICKER_FILE_PURPOSE,
     StickerPackFolders, StickerPackPeerDialer,
 };
+pub use sticker_store::{local_sticker_bytes, store_local_sticker};
 /// The token that stops a sticker pack copy, the request in flight included.
 pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 
@@ -438,8 +441,9 @@ pub use dm_attachments::{
     DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment,
     DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
     direct_message_sticker_attachment, direct_message_sticker_bytes,
-    export_direct_message_attachment, export_direct_message_attachment_with_protection,
-    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
+    direct_message_sticker_local_bytes, export_direct_message_attachment,
+    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
+    invalidate_dm_sticker_reuse, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
     stage_direct_message_attachments, stage_direct_message_sticker,
 };
@@ -869,6 +873,10 @@ pub struct HubApp {
     responder_work: responder_work::ResponderWork,
     /// M20: what this account's served sticker pack manifests name, kept between requests.
     sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
+    /// Each DM conversation's reusable sticker attachments by sticker id.
+    pub(crate) dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex,
+    /// Each Space channel and key epoch's reusable sticker attachments.
+    pub(crate) scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
     unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
@@ -1207,6 +1215,8 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             sticker_pack_index: Arc::default(),
+            dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex::default(),
+            scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),

@@ -692,10 +692,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
     (message.gif !== undefined && message.gif !== null) || message.gifInvalid === true ? (
       <GifCard gif={message.gif} invalid={message.gifInvalid === true} messageId={message.deliveryId} />
     ) : undefined;
-  // Review M4: a DM sticker is its one file, shown once this device holds it.
+  // Review M4: a DM sticker is its one file. The host checks the shared
+  // sticker store first, so a pack or an earlier chat's copy renders without
+  // this message's attachment being fetched.
   const stickerFile = message.sticker !== undefined && message.sticker !== null
-    && message.attachments.length === 1 && message.attachments[0].state === "available"
-    ? message.attachments[0] : undefined;
+    && message.attachments.length === 1 ? message.attachments[0] : undefined;
   const isSticker = message.sticker !== undefined && message.sticker !== null;
   // A GIF's text is empty (or the protocol fallback); it never enters the text renderer, so a
   // GIPHY title or URL cannot become a preview or a link.
