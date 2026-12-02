@@ -932,10 +932,7 @@ fn route_hint_mode(
 
 fn unix_time_ms() -> Result<u64, LocalDeviceBindError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => LocalDeviceBindError::SystemClockBeforeEpoch,
-        ClockError::Overflow => LocalDeviceBindError::SystemTimeOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| LocalDeviceBindError::SystemTimeOverflow)
 }
 
 /// The root one imported Enable admin action creates, under the device's own
@@ -1081,8 +1078,6 @@ pub enum LocalDeviceBindError {
     DeviceRouteEnvelopeIdentityMismatch,
     #[error("durable local transport route is not canonical IPv4 loopback")]
     InvalidLocalTransportRoute,
-    #[error("system clock is before the Unix epoch")]
-    SystemClockBeforeEpoch,
     #[error("system time does not fit protocol milliseconds")]
     SystemTimeOverflow,
     #[error(transparent)]

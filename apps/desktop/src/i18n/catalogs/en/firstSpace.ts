@@ -15,6 +15,7 @@ export const firstSpaceMessages = {
     creators: "Creators",
     school: "School club",
     local: "Local community",
+    "fantasy-rpg": "Fantasy RPG",
   },
   templateDescriptions: {
     gaming: "Clips, squads and a lobby for game night.",
@@ -24,6 +25,7 @@ export const firstSpaceMessages = {
     creators: "A showcase, feedback and a stage for your audience.",
     school: "Meetings, projects and a place to study together.",
     local: "Neighbours, recommendations and local meetups.",
+    "fantasy-rpg": "A roleplay world with regions, races and classes.",
   },
   channels: {
     general: "general",

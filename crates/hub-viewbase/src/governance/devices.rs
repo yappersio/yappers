@@ -168,8 +168,17 @@ pub(super) fn reduce_devices<F: Family>(
                 }
             }
 
-            prior_evidence.extend(eligible.iter().map(|(id, _)| *id));
-            prior_evidence.extend(freezes.iter().map(|freeze| freeze.governance_op_id));
+            // The next generation must descend from every earlier generation's authorizations
+            // and removals. Each authorization of this generation already descends from all of
+            // the earlier ones (it was eligible), so requiring this generation's evidence is the
+            // same requirement by transitivity: the walk stops at the previous generation
+            // instead of re-walking the device's whole history every generation, which made a
+            // device re-paired a few thousand times exhaust the ancestry work budget.
+            prior_evidence = eligible
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(freezes.iter().map(|freeze| freeze.governance_op_id))
+                .collect();
             prior_evidence.sort_unstable();
             prior_evidence.dedup();
             let activation_id = selected_authorization_id.and_then(|authorization_id| {

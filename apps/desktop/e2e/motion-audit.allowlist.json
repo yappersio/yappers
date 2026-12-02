@@ -51,6 +51,10 @@
     {
       "key": "src/styles/features/poke.css|keyframes|box-shadow|@keyframes hub-poke-glow",
       "reason": "The reduced-motion poke cue: one 400 ms inset edge glow on a received poke, rare and one-shot (poke has a per-friend cooldown). It replaces the shake for reduced-motion users; an overlay with opacity would need a positioned pseudo-element on the shell layout layer, which changes its containing block."
+    },
+    {
+      "key": "src/styles/features/webxdc.css|keyframes|max-block-size|@keyframes webxdc-pins-open",
+      "reason": "The pinned Yapps strip reserves a new layout row above the chat when it first appears. A transform would overlap the messages instead of pushing them down; it is a one-shot, short open on a small row, not a scroll or continuous animation."
     }
   ]
 }

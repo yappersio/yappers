@@ -1,4 +1,4 @@
-// The seven starter templates as bundled v1 JSON files, one per language.
+// The eight starter templates as bundled v1 JSON files, one per language.
 // The chooser's labels stay in `firstSpace.templates`; the plan (names,
 // channels, ordering) comes from these files, the same reader an imported
 // template uses.
@@ -14,6 +14,7 @@ export const BUILTIN_TEMPLATE_IDS = [
   "creators",
   "school",
   "local",
+  "fantasy-rpg",
 ] as const;
 export type BuiltinTemplateId = (typeof BUILTIN_TEMPLATE_IDS)[number];
 

@@ -7,10 +7,7 @@ use hub_core::{
     mailbox::{
         authority::GovernancePage,
         record_stream::{governance_summary, write_recovery_stream},
-        records::{
-            RecordHead, RecoveryContactState, RecoveryContactSummary, RetiredContact,
-            RetiredContactState,
-        },
+        records::{RecordHead, RecoveryContactState, RecoveryContactSummary},
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -68,16 +65,6 @@ fn stage_by(
         .unwrap(),
         contacts: BoundedVec::new(vec![
             CanonicalBytes::from_bytes_preserving_unknown(summary).unwrap(),
-        ])
-        .unwrap(),
-        retired: BoundedVec::new(vec![
-            CanonicalBytes::from_value(&RetiredContact {
-                account: f.peer.account(),
-                grant_revision: 2,
-                state: RetiredContactState::BLOCKED,
-                ext: Default::default(),
-            })
-            .unwrap(),
         ])
         .unwrap(),
         ext: Default::default(),
@@ -216,7 +203,7 @@ fn complete_paged_recovery_installs_components_and_exact_contact_retirement_evid
         .mailbox()
         .recovered_evidence(f.local.account(), None, 64)
         .unwrap();
-    assert_eq!(evidence.entries.len(), 2);
+    assert_eq!(evidence.entries.len(), 1);
     match &evidence.entries[0] {
         hub_store::mailbox::restore::RecoveredEvidence::Contact(row) => {
             assert!(row.summary.as_bytes().ends_with(&[3, 2, 1, 9]))

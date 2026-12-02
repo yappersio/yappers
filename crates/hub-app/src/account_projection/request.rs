@@ -50,6 +50,7 @@ pub(super) fn request_profile(
         photo_hash: None,
         banner: None,
         automated: false,
+        ai_operated: false,
         revision: None,
         accepts_pokes: false,
     }))

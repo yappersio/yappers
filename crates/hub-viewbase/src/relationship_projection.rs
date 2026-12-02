@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+/// The fixed part of the traversal guard. Never-brick R8 (2026-11-29): the account's own
+/// policies of a pair are not capped, so the guard grows with them (`+ 64 x (policies +
+/// edges)`); every walk is linear in the graph, so the guard only stops a bug.
 pub const MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS: usize = 1_000_000;
 
 /// US-05: how long after this account ignored a request from an account that account's new
@@ -272,7 +275,19 @@ pub fn project_relationship_contact(
         .collect();
     let parents = collect_parents(&public, &private);
 
-    let mut traversal_steps = 0_usize;
+    let private_edges = private
+        .keys()
+        .filter_map(|id| parents.get(&NodeId::Private(*id)))
+        .fold(0_usize, |total, parents| {
+            total.saturating_add(parents.len())
+        });
+    let mut traversal_steps = Steps::new(
+        private
+            .len()
+            .saturating_add(private_edges)
+            .saturating_mul(64)
+            .saturating_add(MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS),
+    );
     let (contact, pending_inbound) =
         match winning_active_block(&private, &parents, &mut traversal_steps)? {
             Some(block) => (
@@ -367,7 +382,7 @@ fn collect_parents(
 fn winning_active_block(
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    traversal_steps: &mut usize,
+    traversal_steps: &mut Steps,
 ) -> Result<Option<OperationId>, RelationshipContactProjectionError> {
     let blocks: BTreeSet<_> = private
         .values()
@@ -391,7 +406,7 @@ fn winning_active_block(
 fn block_ancestors(
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    traversal_steps: &mut usize,
+    traversal_steps: &mut Steps,
 ) -> Result<BTreeSet<OperationId>, RelationshipContactProjectionError> {
     let mut indegree: BTreeMap<_, _> = private.keys().copied().map(|id| (id, 0_usize)).collect();
     let mut children = BTreeMap::<OperationId, Vec<OperationId>>::new();
@@ -462,7 +477,7 @@ fn project_request_contact(
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
     private: &BTreeMap<OperationId, &AcceptedPrivateRelationshipPolicy>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    traversal_steps: &mut usize,
+    traversal_steps: &mut Steps,
 ) -> Result<(Option<ContactView>, bool), RelationshipContactProjectionError> {
     let generation_start = request_generation_start(public, private);
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
@@ -586,15 +601,20 @@ fn project_request_contact(
     // in its causal past, the way blocking ends a friendship, and unblocking
     // never reopens one: an exact unblock leaves no contact for what the
     // block saw, and only a later request starts a relationship again.
+    let mut current_ancestors = CurrentRequestedAncestors::default();
     for policy in private.values() {
         let node = NodeId::Private(policy.operation_id);
         if policy.kind != PrivateRelationshipPolicyKind::Block {
             continue;
         }
-        for requested in requested_ancestors(node, public, parents, traversal_steps)? {
-            if !request_is_current(requested, public, generation_start) {
-                continue;
-            }
+        let closed = current_ancestors.of_parents(
+            node,
+            public,
+            parents,
+            generation_start,
+            traversal_steps,
+        )?;
+        for requested in closed.iter().copied() {
             let request = public[&requested];
             requests
                 .entry(RequestKey {
@@ -756,7 +776,7 @@ fn frontier_nodes(
     candidates: impl Iterator<Item = NodeId>,
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
     within: Option<&BTreeSet<NodeId>>,
-    traversal_steps: &mut usize,
+    traversal_steps: &mut Steps,
 ) -> Result<BTreeSet<NodeId>, RelationshipContactProjectionError> {
     let candidates: BTreeSet<_> = candidates.collect();
     let mut ancestors = BTreeSet::new();
@@ -782,42 +802,115 @@ fn frontier_nodes(
     Ok(candidates.difference(&ancestors).copied().collect())
 }
 
-/// Every live `Requested` public event in the causal past of `node`, a
-/// block, reached through its parents: its relationship parents, its
-/// operation parents and its source's earlier policy.
-fn requested_ancestors(
-    node: NodeId,
-    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
-    parents: &BTreeMap<NodeId, Vec<NodeId>>,
-    traversal_steps: &mut usize,
-) -> Result<BTreeSet<RelationshipEventId>, RelationshipContactProjectionError> {
-    let mut requested = BTreeSet::new();
-    let mut pending = parents.get(&node).cloned().unwrap_or_default();
-    let mut visited = BTreeSet::new();
-    while let Some(ancestor) = pending.pop() {
-        if !visited.insert(ancestor) {
-            continue;
-        }
-        bump_traversal(traversal_steps)?;
-        if let NodeId::Public(event_id) = ancestor
-            && public
-                .get(&event_id)
-                .is_some_and(|event| event.kind == PublicRelationshipEventKind::Requested)
-        {
-            requested.insert(event_id);
-        }
-        if let Some(ancestor_parents) = parents.get(&ancestor) {
-            pending.extend(ancestor_parents.iter().copied());
-        }
-    }
-    Ok(requested)
+/// The current `Requested` public events in the causal past of nodes (never-brick R8), each
+/// node's set computed once and shared: a block's walk no longer repeats every earlier block's,
+/// so a long block/unblock history of one pair costs linear work, not quadratic.
+#[derive(Default)]
+struct CurrentRequestedAncestors {
+    memo: BTreeMap<NodeId, std::rc::Rc<BTreeSet<RelationshipEventId>>>,
 }
 
-fn bump_traversal(traversal_steps: &mut usize) -> Result<(), RelationshipContactProjectionError> {
-    *traversal_steps = traversal_steps.saturating_add(1);
-    if *traversal_steps > MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS {
+impl CurrentRequestedAncestors {
+    /// Every current request reached through `node`'s parents: its relationship parents, its
+    /// operation parents and its source's earlier policy.
+    fn of_parents(
+        &mut self,
+        node: NodeId,
+        public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
+        parents: &BTreeMap<NodeId, Vec<NodeId>>,
+        generation_start: u64,
+        traversal_steps: &mut Steps,
+    ) -> Result<BTreeSet<RelationshipEventId>, RelationshipContactProjectionError> {
+        let mut found = BTreeSet::new();
+        for parent in parents.get(&node).into_iter().flatten().copied() {
+            self.fill(parent, public, parents, generation_start, traversal_steps)?;
+            if let Some(set) = self.memo.get(&parent) {
+                found.extend(set.iter().copied());
+            }
+        }
+        Ok(found)
+    }
+
+    /// Computes the set of `root` and every ancestor not yet held, children after parents.
+    fn fill(
+        &mut self,
+        root: NodeId,
+        public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
+        parents: &BTreeMap<NodeId, Vec<NodeId>>,
+        generation_start: u64,
+        traversal_steps: &mut Steps,
+    ) -> Result<(), RelationshipContactProjectionError> {
+        let empty = std::rc::Rc::new(BTreeSet::new());
+        let mut stack = vec![(root, false)];
+        let mut entered = BTreeSet::new();
+        while let Some((node, expanded)) = stack.pop() {
+            if self.memo.contains_key(&node) {
+                continue;
+            }
+            let node_parents = parents.get(&node).map_or(&[][..], Vec::as_slice);
+            if !expanded {
+                // A node met again before it finished is on a cycle; it closes as found so far.
+                if !entered.insert(node) {
+                    continue;
+                }
+                bump_traversal(traversal_steps)?;
+                stack.push((node, true));
+                for parent in node_parents {
+                    if !self.memo.contains_key(parent) {
+                        bump_traversal(traversal_steps)?;
+                        stack.push((*parent, false));
+                    }
+                }
+                continue;
+            }
+            let own = match node {
+                NodeId::Public(event_id)
+                    if request_is_current(event_id, public, generation_start) =>
+                {
+                    Some(event_id)
+                }
+                _ => None,
+            };
+            let held: Vec<_> = node_parents
+                .iter()
+                .filter_map(|parent| self.memo.get(parent))
+                .filter(|set| !set.is_empty())
+                .cloned()
+                .collect();
+            let set = match (own, held.as_slice()) {
+                (None, []) => empty.clone(),
+                (None, [only]) => only.clone(),
+                _ => {
+                    let mut set: BTreeSet<_> = own.into_iter().collect();
+                    for parent in &held {
+                        set.extend(parent.iter().copied());
+                    }
+                    std::rc::Rc::new(set)
+                }
+            };
+            self.memo.insert(node, set);
+        }
+        Ok(())
+    }
+}
+
+/// Steps taken against a guard sized from the input.
+struct Steps {
+    taken: usize,
+    limit: usize,
+}
+
+impl Steps {
+    const fn new(limit: usize) -> Self {
+        Self { taken: 0, limit }
+    }
+}
+
+fn bump_traversal(traversal_steps: &mut Steps) -> Result<(), RelationshipContactProjectionError> {
+    traversal_steps.taken = traversal_steps.taken.saturating_add(1);
+    if traversal_steps.taken > traversal_steps.limit {
         return Err(RelationshipContactProjectionError::TraversalLimit {
-            limit: MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS,
+            limit: traversal_steps.limit,
         });
     }
     Ok(())

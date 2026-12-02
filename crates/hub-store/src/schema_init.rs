@@ -14,7 +14,8 @@ pub const FIRST_SCHEMA_VERSION: u64 = 2;
 /// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
 /// know is left alone: a dropped table never refuses a store, and an older build never wipes a
 /// newer build's table.
-/// 2 (CLK-A17): the stored DM edit row holds its revision; a store of 1 starts fresh.
+/// 2: stored rows changed after the first baseline, the DM edit row among them (it holds its
+/// revision, CLK-A17); a store of 1 starts fresh.
 pub const CURRENT_SCHEMA_VERSION: u64 = 2;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
@@ -223,6 +224,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING_ORDER)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
@@ -284,6 +290,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
     write.open_table(schema::ROOM_SCOPED_AUTOMOD_FINGERPRINTS)?;
     write.open_table(schema::ROOM_SCOPED_OBJECT_RECLAIMS)?;
+    write.open_table(schema::ROOM_SCOPED_OBJECT_REFERENCES)?;
     write.open_table(schema::ROOM_SCOPED_OBJECT_BUDGETS)?;
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;

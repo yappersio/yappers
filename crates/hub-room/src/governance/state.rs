@@ -284,6 +284,11 @@ pub struct GovernanceState {
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
+    /// Space onboarding: the current `ONBOARDING_SET`, whole.
+    onboarding: Option<(
+        RoomOperationId,
+        Arc<hub_core::room_onboarding::RoomOnboardingSetAction>,
+    )>,
     history_policy: Option<(RoomOperationId, RoomHistoryEntitlement)>,
     /// The word filter's current settings and pages (test round 1, T34).
     word_filter_settings: Option<GovernanceWordFilterVersion>,
@@ -295,6 +300,9 @@ pub struct GovernanceState {
     /// Every admitted incarnation-founding record, with effect or without,
     /// to its account.
     founders: Sharded<RoomOperationId, AccountId>,
+    /// External findings 5, C16: each account [`Self::founders`] names, to how many of its
+    /// records it founds, so [`Self::founded_here`] is one lookup, never a roster scan.
+    founder_accounts: Sharded<AccountId, u32>,
     /// Every stored record's creation time, with or without effect: a
     /// history anchor's.
     created: Sharded<RoomOperationId, u64>,
@@ -446,12 +454,14 @@ impl GovernanceState {
             avatar: None,
             join_policy: None,
             infrastructure: None,
+            onboarding: None,
             history_policy: None,
             word_filter_settings: None,
             word_filter_pages: BTreeMap::new(),
             automod_settings: None,
             automod_domain_pages: BTreeMap::new(),
             founders: Sharded::default(),
+            founder_accounts: Sharded::default(),
             created: Sharded::default(),
             admitted: Sharded::default(),
             invites: Sharded::default(),
@@ -559,6 +569,7 @@ impl GovernanceState {
             avatar,
             join_policy,
             infrastructure,
+            onboarding,
             history_policy,
             word_filter_settings,
             word_filter_pages,
@@ -566,6 +577,7 @@ impl GovernanceState {
             automod_domain_pages,
             automod_versions,
             founders,
+            founder_accounts,
             created,
             admitted,
             invites,
@@ -1629,13 +1641,13 @@ impl GovernanceState {
         self.has_joined(account_id)
     }
 
-    /// Every account that ever joined: the founder, and every account an
+    /// Whether `account_id` ever joined: the founder, or an account an
     /// admitted acceptance of its own names, with effect or without, ended
     /// or not -- what tells a removed member from an account this device
-    /// never saw join.
+    /// never saw join. One lookup, whatever the Space's size.
     #[must_use]
-    pub fn joined_accounts(&self) -> BTreeSet<AccountId> {
-        self.founders.values().copied().collect()
+    pub fn founded_here(&self, account_id: AccountId) -> bool {
+        self.founder_accounts.contains_key(&account_id)
     }
 
     /// Roster-only scale fixture for cross-crate unit tests. It is never admitted,
@@ -3141,6 +3153,43 @@ impl GovernanceState {
 
     /// The latest authorized relay pin; an empty list explicitly clears it.
     #[must_use]
+    pub fn onboarding(
+        &self,
+    ) -> Option<(
+        RoomOperationId,
+        &hub_core::room_onboarding::RoomOnboardingSetAction,
+    )> {
+        self.onboarding
+            .as_ref()
+            .map(|(operation_id, set)| (*operation_id, set.as_ref()))
+    }
+
+    /// Space onboarding: whether `account_id`'s current membership is held
+    /// by the onboarding gate at `at_ms` -- by the version in force then and
+    /// the incarnation's acceptances -- and is not exempt: the owner, an
+    /// Admin and holders of `manage_space` never are.
+    #[must_use]
+    pub fn onboarding_pending(&self, account_id: AccountId, at_ms: u64) -> bool {
+        if self.moderation.onboarding().is_none() {
+            return false;
+        }
+        let Some(membership) = self.membership(account_id) else {
+            return false;
+        };
+        let Some(joined_at_ms) = self.joined_at(membership) else {
+            return false;
+        };
+        if !self
+            .moderation
+            .onboarding_pending_at(membership, joined_at_ms, at_ms)
+        {
+            return false;
+        }
+        !self
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE))
+    }
+
     pub fn infrastructure(&self) -> Option<&RoomSpaceInfrastructureSetAction> {
         self.infrastructure.as_ref().map(|(_, value)| value)
     }

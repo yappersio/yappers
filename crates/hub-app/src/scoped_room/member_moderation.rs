@@ -49,14 +49,23 @@ pub struct ScopedJoinGuard {
 
 /// When `account_id`'s timeout in force at `at_ms` ends, if it is timed out
 /// then: what a reaction, a vote, voice and app writes are refused by, read
-/// at their signed time or this device's clock.
+/// at their signed time or this device's clock. Space onboarding: a member
+/// the onboarding gate holds at `at_ms` (`GovernanceState::onboarding_pending`)
+/// is refused the same way until it accepts, which reads as `u64::MAX`.
 #[must_use]
 pub(crate) fn timed_out_until(
     state: &GovernanceState,
     account_id: AccountId,
     at_ms: u64,
 ) -> Option<u64> {
-    state.moderation().timeout_until_at(account_id, at_ms)
+    state
+        .moderation()
+        .timeout_until_at(account_id, at_ms)
+        .or_else(|| {
+            state
+                .onboarding_pending(account_id, at_ms)
+                .then_some(u64::MAX)
+        })
 }
 
 /// Whether `account_id` speaks in `channel_id` now: voice standing Speak,

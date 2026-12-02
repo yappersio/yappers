@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod opaque;
 
 // Reserve one bounded slot row, activation envelope, maintenance cursor and index keys.
-const SLOT_CONTROL_RESERVATION: u64 = 4_096;
+pub(crate) const SLOT_CONTROL_RESERVATION: u64 = 4_096;
 
 impl Store {
     pub(crate) fn install_roster_slots(
@@ -212,3 +212,11 @@ fn waiting_key(allocation: AllocationId) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests;
+
+/// The control bytes an empty allocation (roster and one device) is charged:
+/// its whole canonical roster bound plus one slot reservation.
+pub(crate) fn control_charge_of_empty() -> u64 {
+    use hub_core::codec::CanonicalBody;
+    u64::try_from(AllocationControlRow::MAX_BODY_BYTES + 32).unwrap_or(u64::MAX)
+        + SLOT_CONTROL_RESERVATION
+}

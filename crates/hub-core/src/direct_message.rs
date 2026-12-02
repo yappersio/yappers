@@ -251,6 +251,9 @@ extensions! {
         /// its own content type (see [`DIRECT_MESSAGE_POLL_CONTENT_TYPE`]).
         /// Field 8, the even one named by [`DIRECT_MESSAGE_POLL_MARKER_FIELD`].
         8 => poll: PollMarker,
+        /// The author forwarded this DM from another chat: a display-only label, never the
+        /// original author or chat. Even: an older build shows the DM without the label.
+        32 => forwarded: (),
     }
 }
 
@@ -676,9 +679,12 @@ extensions! {
         /// mode. Only with `app`.
         6 => app_mode: crate::webxdc_records::AppMode,
         /// Compaction: a second attachment of this DM is the state the instance starts from
-        /// (its first update). Only with `app`. Field 10 and above stay reserved for future
-        /// app metadata.
+        /// (its first update). Only with `app`. Fields 10 to 30 stay reserved for future app
+        /// metadata.
         8 => app_carry: crate::webxdc_records::AppCarryRef,
+        /// The author forwarded this DM from another chat: a display-only label, never the
+        /// original author or chat. Even: an older build shows the DM without the label.
+        32 => forwarded: (),
     }
 }
 

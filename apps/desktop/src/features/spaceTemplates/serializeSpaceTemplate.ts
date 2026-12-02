@@ -55,6 +55,7 @@ export function spaceTemplateDocument(plan: SpaceTemplatePlan): Record<string, u
       ...(channel.slowMode === 0 ? {} : { slow_mode: channel.slowMode }),
       ...(channel.forumTags.length === 0 ? {} : { forum_tags: channel.forumTags }),
       ...(channel.readOnlyFor.length === 0 ? {} : { read_only_for: channel.readOnlyFor }),
+      ...(channel.writers.length === 0 ? {} : { writers: channel.writers }),
       ...(channel.privateTo.length === 0 ? {} : { private_to: channel.privateTo }),
     })),
     roles: plan.roles.map((role) => ({
@@ -74,6 +75,20 @@ export function spaceTemplateDocument(plan: SpaceTemplatePlan): Record<string, u
           },
         }),
     ...(plan.welcome === null ? {} : { welcome: plan.welcome }),
+    ...(plan.onboarding === null
+      ? {}
+      : {
+          onboarding: {
+            welcome: plan.onboarding.welcome,
+            rules: plan.onboarding.rules,
+            questions: plan.onboarding.questions.map((question) => ({
+              title: question.title,
+              multiple: question.multiple,
+              required: question.required,
+              options: question.options.map((option) => ({ label: option.label, roles: option.roles })),
+            })),
+          },
+        }),
     ...(plan.suggestedBots.length === 0
       ? {}
       : {

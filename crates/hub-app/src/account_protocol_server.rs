@@ -965,10 +965,7 @@ impl fmt::Debug for AccountProtocolServer {
 
 fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => AccountProtocolServerError::ClockUnavailable,
-        ClockError::Overflow => AccountProtocolServerError::ClockOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| AccountProtocolServerError::ClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -350,11 +350,15 @@ impl DesktopState {
 
     /// What the Space's word filter makes of `text` if it were sent now: the
     /// composer's check before sending. Needs membership; signs nothing.
+    /// `references` are the text's references as a send passes them; the
+    /// people and roles they name count toward AutoMod's mention limit.
     pub async fn scoped_check_outgoing_text(
         &self,
         space_id: String,
         text: String,
+        references: Option<Vec<super::ScopedTextReferenceInput>>,
     ) -> Result<ScopedOutgoingTextCheckResponse, DesktopStateError> {
+        let refs = super::scoped_spaces::text_refs_for_caption(&text, references.as_deref());
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.write().await;
         self.ready_account()?;
@@ -366,7 +370,7 @@ impl DesktopState {
         } = self
             .app
             .scoped_rooms()
-            .check_outgoing_text(room_id, &text)
+            .check_outgoing_text(room_id, &text, &refs)
             .map_err(map_scoped_room_error)?;
         Ok(ScopedOutgoingTextCheckResponse {
             blocked,
@@ -392,9 +396,7 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let clock = now_ms();
-        let result = clock.map(|now| author(device.signing_device(), now));
-        result?.map_err(map_scoped_room_error)
+        author(device.signing_device(), now_ms()).map_err(map_scoped_room_error)
     }
 }
 
@@ -556,7 +558,7 @@ mod tests {
         );
 
         let check = owner
-            .scoped_check_outgoing_text(space_id.clone(), "buy SPAM, salaklar".to_owned())
+            .scoped_check_outgoing_text(space_id.clone(), "buy SPAM, salaklar".to_owned(), None)
             .await
             .unwrap();
         assert_eq!(

@@ -249,7 +249,7 @@ impl DesktopState {
                 account_snapshot(
                     &self.app,
                     account,
-                    now_ms()?,
+                    now_ms(),
                     self.friend_invite.lock_unpoisoned().clone(),
                     self.joiner_pairing_snapshot()?,
                     &self.device_book,

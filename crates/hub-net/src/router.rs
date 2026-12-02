@@ -61,6 +61,9 @@ const MAX_KNOWN_PEER_ADDRESSES: usize = 256;
 // the code dialers read as "try again later" (a nonzero code is a protocol's
 // own refusal); the close reason says which.
 const INBOUND_ENDED_CLOSE_CODE: u32 = 0;
+/// The close reason of a connection refused at a protocol's inbound limits,
+/// before any request was read: a client may dial again shortly.
+pub(crate) const INBOUND_LIMIT_REASON: &[u8] = b"inbound connection limit";
 // How long the TLS accept of a raw protocol (the scoped room session and its
 // join preview, blobs, voice links) may take once its ALPN is known, as a
 // bounded protocol's handshake may: a dialer that never completes it, or
@@ -799,7 +802,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
                 );
                 connection.close(
                     iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
-                    b"inbound connection limit",
+                    INBOUND_LIMIT_REASON,
                 );
                 return Err(iroh::protocol::AcceptError::from_err(error));
             }

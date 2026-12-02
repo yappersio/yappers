@@ -1224,3 +1224,50 @@ fn a_lane_with_an_unknown_kind_between_two_messages_shows_both_in_every_order() 
         "{report:?}"
     );
 }
+
+/// Forwarding: a forwarded message wears its label for every reader -- the author and a member
+/// who admits it -- and keeps it through an edit, which never carries the label itself; a plain
+/// message wears none.
+#[test]
+fn a_forwarded_message_keeps_its_label_for_every_reader_and_through_an_edit() {
+    let owner = TestAccount::create("forward-label-owner");
+    let member = TestAccount::create("forward-label-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let plain = send(&owner, room_id, channel_id, "typed here", 1_100);
+    let scoped = owner.app.scoped_rooms();
+    let sent = scoped
+        .send_forwarded_text(owner.device(), room_id, channel_id, "seen elsewhere", 1_110)
+        .expect("forward a message");
+    let forwarded = Message {
+        room_id,
+        channel_id,
+        message_id: sent.message_id,
+        create_operation_id: sent.operation_id,
+    };
+    assert!(!view_of(&owner, plain).forwarded);
+    assert!(view_of(&owner, forwarded).forwarded);
+    assert_eq!(view_of(&owner, forwarded).content, text("seen elsewhere"));
+
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    assert!(
+        view_of(&member, forwarded).forwarded,
+        "the member reads the label"
+    );
+    assert!(!view_of(&member, plain).forwarded);
+
+    scoped
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            forwarded.create_operation_id,
+            "seen elsewhere, edited",
+            &[],
+            1_120,
+        )
+        .expect("the author edits the forwarded message");
+    let edited = view_of(&owner, forwarded);
+    assert!(edited.edited);
+    assert!(edited.forwarded, "an edit keeps the create's label");
+    assert_eq!(edited.content, text("seen elsewhere, edited"));
+}

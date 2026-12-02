@@ -24,12 +24,26 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
     stickers: [{ sticker: { stickerId: "e".repeat(64), title: "Wave", width: 64, height: 64, encodedBytes: 300 }, keywords: "👋🙂" }],
   })),
   stickerPackLinkSticker: vi.fn((_link: string, file: string) => Promise.resolve(new Uint8Array([Number(file[1]) + 1, 0]))),
+  stickerPackFileOpen: vi.fn(),
+  stickerPackFileSticker: vi.fn((_token: string, file: string) => Promise.resolve(new Uint8Array([Number(file[1]) + 5, 0]))),
+  stickerPackFileClose: vi.fn(() => Promise.resolve()),
 }));
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import type { PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
+import { expressionsDelete, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
-import { addLinkedPack, ImportPackDialog, importPackStep, linkHost, linkedPackTitle, type ImportPackState } from "./ImportPackDialog";
+import {
+  addLinkedPack,
+  addPack,
+  fileReader,
+  ImportPackDialog,
+  importPackStep,
+  linkHost,
+  linkedPackTitle,
+  PACK_ARCHIVE_MAX_BYTES,
+  readPackFile,
+  type ImportPackState,
+} from "./ImportPackDialog";
 import { packStickers, usePersonalStickers } from "./personalStickerStore";
 import { addPublicPack, addReceivedSticker, packCopyStep, StickerInfoDialog } from "./StickerInfoDialog";
 
@@ -190,7 +204,7 @@ describe("Import pack from link", () => {
     expect(adding).toContain("Adding 1 of 2");
     const error = render(<ImportPackDialog open portal={false} onClose={() => {}}
       initial={{ kind: "error", link: "https://x", code: "sticker_pack_not_a_pack" }} />);
-    expect(error).toContain("That link doesn&#x27;t point to a sticker pack.");
+    expect(error).toContain("That isn&#x27;t a sticker pack, or its pack.json can&#x27;t be read.");
   });
 
   it("downloads every sticker into a new pack, and Cancel adds nothing", async () => {
@@ -208,5 +222,48 @@ describe("Import pack from link", () => {
     cancelled.abort();
     expect(await addLinkedPack("https://github.com/a/b", PREVIEW, "Dots", () => {}, cancelled.signal)).toBe("cancelled");
     expect(usePersonalStickers.getState().document.packs).toEqual([]);
+  });
+
+  it("offers a pack file in file mode, with the same preview and confirm", () => {
+    const pick = render(<ImportPackDialog open portal={false} onClose={() => {}} from="file" />);
+    expect(pick).toContain("Import a sticker pack");
+    expect(pick).toContain("Choose a pack file");
+    expect(pick).toContain('accept=".zip,application/zip"');
+    expect(pick).not.toContain("https://github.com/");
+    const failed = render(<ImportPackDialog open portal={false} onClose={() => {}} from="file"
+      initial={{ kind: "error", link: "party.zip", code: "sticker_pack_unsafe" }} />);
+    expect(failed).toContain("Choose a pack file");
+    expect(failed).toContain("That pack points at something unsafe");
+    const preview = render(<ImportPackDialog open portal={false} onClose={() => {}} from="file"
+      initial={{ kind: "preview", link: "party.zip", preview: { host: "", manifest: PREVIEW.manifest } }} />);
+    expect(preview).toContain("Add this pack?");
+  });
+
+  it("refuses an oversized pack file before reading it", async () => {
+    const unread = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    await expect(readPackFile({ size: PACK_ARCHIVE_MAX_BYTES + 1, arrayBuffer: unread }))
+      .rejects.toMatchObject({ code: "sticker_pack_too_large" });
+    expect(unread).not.toHaveBeenCalled();
+    await expect(readPackFile({ size: PACK_ARCHIVE_MAX_BYTES, arrayBuffer: unread })).resolves.toHaveLength(1);
+  });
+
+  it("adds a pack file's stickers through the same path, and a failed read leaves nothing", async () => {
+    const result = await addPack(fileReader("t1"), PREVIEW, "Dots", () => {}, new AbortController().signal);
+    expect(result).toBe("added");
+    expect(stickerPackFileSticker).toHaveBeenCalledWith("t1", "s0.webp");
+    const document = usePersonalStickers.getState().document;
+    expect(document.packs).toHaveLength(1);
+    expect(document.packs[0]!.title).toBe("Dots");
+    expect(document.packs[0]!.source).toBeUndefined();
+    expect(packStickers(document, document.packs[0]!).map((sticker) => sticker.title)).toEqual(["Zero", "One"]);
+
+    usePersonalStickers.setState({ document: { version: 1, packs: [], stickers: [], favourites: [] } });
+    vi.mocked(expressionsDelete).mockClear();
+    const failing = (file: string) => file === "s1.webp"
+      ? Promise.reject(new Error("sticker_pack_too_large"))
+      : Promise.resolve(new Uint8Array([9, 0]));
+    await expect(addPack(failing, PREVIEW, "Dots", () => {}, new AbortController().signal)).rejects.toThrow();
+    expect(usePersonalStickers.getState().document.packs).toEqual([]);
+    expect(expressionsDelete).toHaveBeenCalled();
   });
 });

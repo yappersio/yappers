@@ -50,9 +50,9 @@ describe("the two dock hints", () => {
 });
 
 describe("starter template list", () => {
-  it("offers the seven templates in the window's order", () => {
+  it("offers the eight templates in the window's order", () => {
     expect(FIRST_SPACE_TEMPLATE_IDS).toEqual([
-      "gaming", "friends", "study", "community", "creators", "school", "local",
+      "gaming", "friends", "study", "community", "creators", "school", "local", "fantasy-rpg",
     ]);
   });
 

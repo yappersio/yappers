@@ -28,6 +28,7 @@ async fn signup_recovers_after_backend_io_and_failed_reopen_stops_the_service() 
         let store_id = StoreId::from_bytes([72; 16]);
         let mut policy = config.store_config(store_id);
         policy.cache_bytes = 8 * 1024 * 1024;
+        policy.signup_min_bits = 0;
         let fault = Arc::new(AtomicUsize::new(0));
         let injected = Arc::clone(&fault);
         policy.capacity_probe = Some(Arc::new(move |path| {
@@ -124,4 +125,48 @@ async fn signup_recovers_after_backend_io_and_failed_reopen_stops_the_service() 
         }
         service.shutdown().await.unwrap();
     }
+}
+
+/// SRV-11: a lock poisoned by a panic stops the service, so systemd restarts
+/// it, instead of leaving a live process that refuses every write.
+#[tokio::test]
+#[allow(clippy::panic)]
+async fn a_poisoned_lock_stops_the_service_for_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let clock = ClockSample {
+        wall_ms: 1_800_000_000_000,
+        monotonic_ms: 1000,
+    };
+    let config = ServiceConfig::new(
+        MailboxSigningKey::from_seed([82; 32].into()),
+        MailboxSigningKey::from_seed([83; 32].into()),
+        Arc::new(move || Some(clock)),
+    )
+    .unwrap();
+    let mut policy = config.store_config(StoreId::from_bytes([82; 16]));
+    policy.cache_bytes = 8 * 1024 * 1024;
+    policy.capacity_probe = Some(Arc::new(|_| Ok(u64::MAX)));
+    let store = Store::open(
+        directory.path().join("messages"),
+        directory.path().join("ledger"),
+        policy,
+        clock,
+        [82; 16],
+    )
+    .unwrap();
+    let service = Service::new(Arc::new(store), config).unwrap();
+    assert!(service.shared.store().is_ok());
+    let shared = Arc::clone(&service.shared);
+    let _ = std::thread::spawn(move || {
+        let _cursor = shared.maintenance.lock().unwrap();
+        panic!("dependency panic while the maintenance cursor is held");
+    })
+    .join();
+    // The next maintenance turn meets the poisoned lock and stops the service.
+    assert!(!service.shared.maintain());
+    assert!(matches!(service.shared.store(), Err(StoreError::Poisoned)));
+    tokio::time::timeout(Duration::from_secs(1), service.storage_failed())
+        .await
+        .unwrap();
+    service.shutdown().await.unwrap();
 }

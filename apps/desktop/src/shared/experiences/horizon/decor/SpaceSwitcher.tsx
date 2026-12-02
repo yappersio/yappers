@@ -24,7 +24,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { arcY, beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { arcXRight, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -347,6 +347,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
+  // The farthest right the add tile may stand: the arc falls towards the window's corner, and
+  // past this x the tile would sink into the panels' top edge (measured, below).
+  const [actionLimit, setActionLimit] = useState<number | null>(null);
 
   // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
   useLayoutEffect(() => {
@@ -379,6 +382,14 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         }
       }
       layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
+      // The panels start one shell gutter below the extent (the layout's second row): the tile's
+      // bottom stays a gap above them, so the add tile never sits on a panel's edge.
+      if (arc.length > 0) {
+        const gutter = parseFloat(getComputedStyle(layout).gridTemplateRows.split(" ")[1] ?? "") || 0;
+        const lowest = Math.ceil(bottom) + gutter - ACTION_GAP_PX - ACTION_PX / 2;
+        const limit = Math.floor(arcXRight(lowest, width) - ACTION_PX / 2);
+        setActionLimit((previous) => (previous === limit ? previous : limit));
+      }
     };
     const observer = new ResizeObserver(measure);
     // Only the labels the measure reads: a far beacon's never reaches the extent.
@@ -421,6 +432,15 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       scrolling.dispose();
     };
   }, []);
+  // The add tile's centre on a non-empty arc: after the last place the wide arc shows (the dock's
+  // spare room belongs to the places, and `+` then sits at its end), inside the window, and never
+  // farther right than the panels' top edge allows.
+  let arcTile: number | null = null;
+  if (arc.length > 0 && actions.length > 0) {
+    const lastVisible = Math.min(Math.floor(BEACON_REACH), Math.max(0, arc.length - 1 - center));
+    const edge = ACTION_PX / 2 + 8;
+    arcTile = Math.max(edge, Math.min(width - edge, actionLimit ?? Infinity, actionX(lastVisible, width)));
+  }
   const onBlur = (event: FocusEvent<HTMLUListElement>) => {
     const next = event.relatedTarget;
     if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMoved(null);
@@ -464,19 +484,25 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           </HubButton>
         </li>
       )}
-      {arc.map((itemIndex, position) => (
-        <BeaconEntry
-          key={items[itemIndex].id}
-          props={props}
-          index={itemIndex}
-          position={position}
-          pose={beaconPose(position - center, width)}
-          onFocusBeacon={setMoved}
-        />
-      ))}
+      {arc.map((itemIndex, position) => {
+        const pose = beaconPose(position - center, width);
+        // A place right of the add tile's spot fades out like one beyond reach: the tile ends the
+        // dock, and the wheel or the keys bring that place back towards the apex.
+        const covered = arcTile !== null && position > center &&
+          pose.x + pose.size / 2 > arcTile - ACTION_PX / 2 - ACTION_GAP_PX;
+        return (
+          <BeaconEntry
+            key={items[itemIndex].id}
+            props={props}
+            index={itemIndex}
+            position={position}
+            pose={covered ? { ...pose, opacity: 0, badge: 0, label: 0, reachable: false } : pose}
+            onFocusBeacon={setMoved}
+          />
+        );
+      })}
       {actions.map((itemIndex, position) => {
-        const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
-        const x = arc.length ? actionX(lastVisible, width) : width / 2 - 84 + 168 * position;
+        const x = arcTile ?? width / 2 - 84 + 168 * position;
         return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
           x={x} y={arcY(x, width)} />;
       })}

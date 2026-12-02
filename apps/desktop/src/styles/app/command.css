@@ -67,6 +67,8 @@
   padding: var(--hub-space-2);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Keep the rounded row's insets symmetric when the result list scrolls. */
+  scrollbar-gutter: stable both-edges;
 }
 
 .hub-scope-command.hub-part-empty {
@@ -108,6 +110,12 @@
   border-radius: var(--hub-radius-sm);
   color: var(--hub-text-secondary);
   background: var(--hub-surface-sunken);
+}
+
+/* A Space result already has its round avatar: the glyph tile's square is not its frame. */
+.hub-scope-command.hub-part-item-icon[data-space] {
+  border-radius: 50%;
+  background: transparent;
 }
 
 .hub-scope-command.hub-part-item-text {

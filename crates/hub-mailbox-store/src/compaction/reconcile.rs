@@ -38,7 +38,9 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     let mut control = 0_u64;
     let mut record_bytes = 0_u64;
     let mut record_allocations = 0_u64;
-    let mut steady = 0_u64;
+    // Per allocation: its usage row and its resident copies, for the
+    // replay-fence and fair-share checks below.
+    let mut usages = std::collections::BTreeMap::new();
     walk(&tx, schema::ALLOCATIONS, b"", |key, bytes| {
         let allocation =
             AllocationId::from_bytes(key.try_into().map_err(|_| StoreError::Integrity)?);
@@ -64,7 +66,8 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         }
         let usage: AllocationUsage = get(&tx, schema::ALLOCATION_USAGE, key)?;
         add(&mut allocations, 1)?;
-        add(&mut bodies, copies::verify(&tx, allocation, &usage)?)?;
+        let resident = copies::verify(&tx, allocation, &usage)?;
+        add(&mut bodies, resident)?;
         let grant_charge = grants::verify(&tx, allocation, config.store_id)?;
         let slot_charge = slots::control_charge(&tx, allocation, Some(&row))?;
         if usage.control_bytes
@@ -82,7 +85,8 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
                 .checked_add(1)
                 .ok_or(StoreError::Integrity)?;
         }
-        add(&mut steady, usage.record_steady_bytes)
+        usages.insert(allocation, (usage, resident));
+        Ok(())
     })?;
     let mut observed_bodies = 0;
     let mut resident_body_bytes = 0_u64;
@@ -126,6 +130,17 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
             return Err(StoreError::Integrity);
         }
         previous_terminal = Some(id);
+        // A tombstone may outlive its reclaimed allocation; it then counts
+        // store-wide only.
+        let owner = AllocationId::from_bytes(
+            key.get(32..)
+                .ok_or(StoreError::Integrity)?
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        if let Some((_, resident)) = usages.get_mut(&owner) {
+            add(resident, 1)?;
+        }
         let deadline = tables::u64_value(value)?;
         if tables::raw_get(&tx, schema::COPY_META, id.as_bytes())?.is_some()
             || tables::raw_get(
@@ -152,6 +167,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         schema::RECORD_GC,
         schema::RECORD_RETIRED,
         schema::RECORD_PAGES,
+        schema::STANDING,
     ] {
         walk(&tx, table, b"", |key, _| {
             let allocation = key.get(..32).ok_or(StoreError::Integrity)?;
@@ -170,11 +186,23 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         return Err(StoreError::Integrity);
     }
     let global = counters::global(&tx)?;
+    // Every allocation's fences are its resident copies plus its tombstones,
+    // and the holder counts follow from the usage rows.
+    if usages
+        .values()
+        .any(|(usage, fences)| usage.terminal_entries != *fences)
+    {
+        return Err(StoreError::Integrity);
+    }
+    let mut recounted = global.clone();
+    crate::fair::recount(&mut recounted, usages.values().map(|(usage, _)| usage))?;
+    if recounted != global {
+        return Err(StoreError::Integrity);
+    }
     if u64::from(global.allocations) != allocations
         || global.control_bytes != control
         || global.record_bytes != record_bytes
         || u64::from(global.record_allocations) != record_allocations
-        || global.record_steady_bytes != steady
         || global.resident_body_bytes != resident_body_bytes
         || global.terminal_entries != terminals
         || global.terminal_bytes

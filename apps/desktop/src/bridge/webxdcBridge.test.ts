@@ -7,6 +7,7 @@ import {
   parseWebxdcDraft,
   parseWebxdcInstance,
   parseWebxdcManifest,
+  parseYappPermissions,
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
@@ -56,20 +57,30 @@ describe("mini app bridge", () => {
       homepage: "https://yappers.io/yapps/chess",
       categories: ["games"],
       l10n: { tr: { name: "Satranç", description: null } },
+      permissions: ["notifications", "net", 3, "notifications"],
     });
+    // Known permissions once each; an unknown one is dropped, never a refusal.
+    expect(manifest.permissions).toEqual(["notifications"]);
     expect(manifest.categories).toEqual(["games"]);
     expect(manifest.homepage).toBe("https://yappers.io/yapps/chess");
     expect(parseWebxdcManifest({
-      description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {},
+      description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {}, permissions: [],
     }).homepage).toBeNull();
     expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
     expect(() => parseWebxdcManifest({
-      description: null, author: null, homepage: null, categories: ["other"], l10n: {},
+      description: null, author: null, homepage: null, categories: ["other"], l10n: {}, permissions: [],
     })).toThrow();
     expect(() => parseWebxdcManifest({
-      description: null, author: null, homepage: null, categories: [], l10n: {},
+      description: null, author: null, homepage: null, categories: [], l10n: {}, permissions: [],
       icon: "assets/icon.svg",
     })).toThrow();
+  });
+
+  it("reads a Yapp's permission state and refuses an unknown one", () => {
+    expect(parseYappPermissions({ notifications: "off" })).toEqual({ notifications: "off" });
+    expect(parseYappPermissions({ notifications: "prompt" }).notifications).toBe("prompt");
+    expect(() => parseYappPermissions({ notifications: "maybe" })).toThrow();
+    expect(() => parseYappPermissions({ notifications: "granted", camera: "granted" })).toThrow();
   });
 
   it("reads a sendToChat draft for a DM or a Space channel", () => {

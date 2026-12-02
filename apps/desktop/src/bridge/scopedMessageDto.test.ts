@@ -420,3 +420,14 @@ describe("parseScopedMessage: the arrived-after-removal note (ADR 0066)", () => 
     );
   });
 });
+
+describe("parseScopedMessage: the forwarded label", () => {
+  it("reads it when the host sends it, and its absence as not forwarded", () => {
+    expect(parseScopedMessage(baseMessage(availableContent("hi"))).forwarded).toBeUndefined();
+    expect(parseScopedMessage({ ...baseMessage(availableContent("hi")), forwarded: true }).forwarded).toBe(true);
+  });
+
+  it("refuses a label that is not a boolean", () => {
+    expect(() => parseScopedMessage({ ...baseMessage(availableContent("hi")), forwarded: 1 })).toThrow();
+  });
+});

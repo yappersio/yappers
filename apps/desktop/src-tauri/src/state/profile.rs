@@ -73,7 +73,7 @@ impl DesktopState {
         let result = self
             .app
             .profile_authoring()
-            .set(device.signing_device(), update, now_ms()?);
+            .set(device.signing_device(), update, now_ms());
         device.lock();
         result.map_err(map_profile_authoring_error)?;
 
@@ -103,7 +103,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_automated_account(
             device.signing_device(),
             automated,
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(map_profile_authoring_error)?;
@@ -112,10 +112,34 @@ impl DesktopState {
         Ok(())
     }
 
-    /// Swarm hooks: publishes the local account's slash commands, as the bot runtime does
-    /// through `hub_app::ProfileAuthoring::set_bot_commands`.
-    #[cfg(feature = "swarm-hooks")]
-    pub async fn swarm_set_bot_commands(
+    /// Declares the local bot account AI-operated or not
+    /// (`hub_app::ProfileAuthoring::set_ai_operated`, docs/design/bot-mcp.md 5.8): the bot host
+    /// sets it while an MCP grant is active.
+    pub async fn set_ai_operated(&self, ai_operated: bool) -> Result<(), DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::ProfileUpdate);
+        }
+        let result = self.app.profile_authoring().set_ai_operated(
+            device.signing_device(),
+            ai_operated,
+            now_ms(),
+        );
+        device.lock();
+        result.map_err(map_profile_authoring_error)?;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Publishes the local bot account's slash commands
+    /// (`hub_app::ProfileAuthoring::set_bot_commands`); `None` withdraws them. The bot host calls
+    /// it with the script's commands and its own (`/ai-off`, `/ai-status` while AI-operated).
+    pub async fn set_bot_commands(
         &self,
         commands: Option<hub_core::bot_commands::BotCommandList>,
     ) -> Result<(), DesktopStateError> {
@@ -130,7 +154,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_bot_commands(
             device.signing_device(),
             commands.as_ref(),
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(map_profile_authoring_error)?;
@@ -356,7 +380,7 @@ mod tests {
                     let authoring = state.app.profile_authoring().set(
                         device.signing_device(),
                         update,
-                        now_ms().unwrap(),
+                        now_ms(),
                     );
                     device.lock();
                     panic!(

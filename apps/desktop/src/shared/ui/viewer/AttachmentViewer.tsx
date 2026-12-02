@@ -9,7 +9,7 @@
 // (`ViewerSource.load`) and are wrapped as `previewContent.ts` says.
 
 import { Download, FolderOpen } from "lucide-react";
-import { useMemo, useRef, useState, type ReactElement } from "react";
+import { useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -32,6 +32,8 @@ import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview"
 import { revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
 import { useAppearance } from "../../theme/useAppearance";
+import { HubContextMenu } from "../primitive/HubMenu";
+import type { HubMenuEntry } from "../primitive/menuModel";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import "../../../mobile/MobileViewer.css";
 
@@ -54,6 +56,8 @@ export interface AttachmentViewerProps {
   onSystemOpen?(expected: ExpectedAttachmentMetadata, mime: string): Promise<void>;
   /** Where focus goes when the opener is gone. */
   focusFallback?(): HTMLElement | null;
+  /** The file's menu (copy, save, open with, forward), opened over the content; built on open. */
+  menu?(): HubMenuEntry[];
 }
 
 export interface ViewerBodyProps {
@@ -178,6 +182,40 @@ export function ViewerBody({
   }
 }
 
+/**
+ * The file's menu over the viewer's content, when the owner gives one: a box that takes no layout
+ * of its own (`display: contents`), so the content keeps its size. The menu's event stops here, so
+ * the message row behind the window does not open its own menu as well.
+ */
+function ViewerMenu({ label, menu, children }: { label: string; menu?: () => HubMenuEntry[]; children: ReactNode }) {
+  const items = menu?.() ?? [];
+  if (items.length === 0) return <>{children}</>;
+  return (
+    <HubContextMenu
+      label={label}
+      items={items}
+      renderTarget={(target) => (
+        <div
+          {...target}
+          data-scope="viewer"
+          data-part="menu-target"
+          className="hub-has-scope hub-scope-viewer hub-has-part hub-part-menu-target"
+          onContextMenu={(event) => {
+            event.stopPropagation();
+            target.onContextMenu?.(event);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) event.stopPropagation();
+            target.onKeyDown?.(event);
+          }}
+        >
+          {children}
+        </div>
+      )}
+    />
+  );
+}
+
 /** The line under the content: what was cut or left uncoloured, or how to use the picture. */
 export function viewerNote(
   content: PreviewContent,
@@ -218,6 +256,7 @@ export function AttachmentViewer({
   onSystemOpen,
   focusFallback,
   received = true,
+  menu,
 }: AttachmentViewerProps) {
   const { localeTag, messages, locale } = useI18n();
   const confirm = useConfirm();
@@ -354,22 +393,24 @@ export function AttachmentViewer({
       focusFallback={focusFallback}
       contentProps={{ "data-viewer": layoutInfo.kind, "data-mobile-viewer": isMobileRuntime() ? "" : undefined, "data-filled": filled ? "" : undefined }}
     >
-      <ViewerBody
-        source={source}
-        info={info}
-        state={state}
-        undecodable={undecodable}
-        filled={filled}
-        saving={saving}
-        onUndecodable={() => setUndecodable(true)}
-        onFill={setFilled}
-        onDismiss={isMobileRuntime() ? onClose : undefined}
-        onSave={onSave === undefined ? undefined : () => void save()}
-        onRetry={() => {
-          setUndecodable(false);
-          setAttempt((count) => count + 1);
-        }}
-      />
+      <ViewerMenu label={messages.forward.fileActions} menu={menu}>
+        <ViewerBody
+          source={source}
+          info={info}
+          state={state}
+          undecodable={undecodable}
+          filled={filled}
+          saving={saving}
+          onUndecodable={() => setUndecodable(true)}
+          onFill={setFilled}
+          onDismiss={isMobileRuntime() ? onClose : undefined}
+          onSave={onSave === undefined ? undefined : () => void save()}
+          onRetry={() => {
+            setUndecodable(false);
+            setAttempt((count) => count + 1);
+          }}
+        />
+      </ViewerMenu>
     </HubDialog>
   );
 }

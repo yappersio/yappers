@@ -253,6 +253,8 @@ pub struct ScopedStagedAttachments {
     thread: Option<RoomOperationId>,
     /// A bot's embeds and components ([`ScopedStagedAttachments::set_bot_rich`]).
     bot_rich: Option<super::ScopedBotRich>,
+    /// The message is forwarded from another chat ([`ScopedStagedAttachments::set_forwarded`]).
+    forwarded: bool,
 }
 
 impl ScopedStagedAttachments {
@@ -268,6 +270,12 @@ impl ScopedStagedAttachments {
     /// declares itself automated.
     pub fn set_bot_rich(&mut self, rich: Option<super::ScopedBotRich>) {
         self.bot_rich = rich;
+    }
+
+    /// Labels the message these attachments commit into as forwarded from another chat: the
+    /// payload's even field 32, display only, naming neither the original author nor the chat.
+    pub fn set_forwarded(&mut self, forwarded: bool) {
+        self.forwarded = forwarded;
     }
 
     /// Webxdc S5: makes the message these attachments commit into start a mini app whose
@@ -446,7 +454,7 @@ impl ScopedRoomUseCases {
     /// carrying exactly one still WebP and the even sticker marker, so an
     /// older client shows a plain `.webp` attachment. The caller checked the
     /// marker against the bytes. `reply_to` makes it a reply like any
-    /// attachment message's.
+    /// attachment message's; `forwarded` labels it forwarded from another chat.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn send_sticker_bytes(
         &self,
@@ -458,6 +466,7 @@ impl ScopedRoomUseCases {
         marker: hub_core::sticker::StickerMarker,
         reply_to: Option<RoomOperationId>,
         thread: Option<RoomOperationId>,
+        forwarded: bool,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let file_name = ContentFileName::new("sticker.webp".to_owned())
@@ -481,6 +490,7 @@ impl ScopedRoomUseCases {
             )
             .await?;
         staged.set_thread(thread);
+        staged.set_forwarded(forwarded);
         let result = self.commit_staged_sticker(device, &mut staged, marker, reply_to, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
         let sent = result?;
@@ -839,6 +849,7 @@ impl ScopedRoomUseCases {
             app: None,
             thread: None,
             bot_rich: None,
+            forwarded: false,
         })
     }
 
@@ -1041,6 +1052,7 @@ impl ScopedRoomUseCases {
             sticker.clone(),
             staged.thread,
             staged.bot_rich.as_ref(),
+            staged.forwarded,
         )?;
         if staged.bot_rich.is_some()
             && !super::member_profiles::local_automated(&self.app, self.local_account_id()?)
@@ -1106,7 +1118,7 @@ impl ScopedRoomUseCases {
         // Test round 1, T34: an honest sender refuses a caption the word
         // filter blocks, before anything is signed; 6e E3: and attachments
         // from a newcomer on probation.
-        self.refuse_blocked_text(&context_state, text)?;
+        self.refuse_blocked_text(&context_state, text, &refs)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -1248,6 +1260,7 @@ impl ScopedRoomUseCases {
             sticker,
             thread,
             staged.bot_rich.as_ref(),
+            staged.forwarded,
         )?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -1351,12 +1364,14 @@ fn attachment_message_body(
     sticker: Option<hub_core::sticker::StickerMarker>,
     thread: Option<RoomOperationId>,
     rich: Option<&super::ScopedBotRich>,
+    forwarded: bool,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
     ext.set_text_refs(text_refs);
     ext.app = app;
     ext.sticker = sticker;
     ext.thread = thread.map(Some);
+    ext.forwarded = forwarded.then_some(());
     if let Some(rich) = rich {
         ext.embeds = rich.embeds.clone();
         ext.components = rich.components.clone();

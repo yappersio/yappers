@@ -171,7 +171,7 @@ impl DesktopState {
             .iter()
             .map(|id| parse_account_id(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -221,7 +221,7 @@ impl DesktopState {
         description: Option<String>,
     ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -354,7 +354,7 @@ impl DesktopState {
         let room = parse_scoped_room_id(&group_id)?;
         let target = parse_account_id(&account_id)?;
         let (hint, display) = self.group_invite_hints(room).await?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -411,7 +411,7 @@ impl DesktopState {
         full_history: bool,
     ) -> Result<(), DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -492,7 +492,7 @@ impl DesktopState {
         let mut requests = self
             .app
             .scoped_rooms()
-            .group_approval_requests(room, now_ms()?)
+            .group_approval_requests(room, now_ms())
             .map_err(map_scoped_room_error)?
             .into_iter()
             .map(|request| GroupApprovalDto {
@@ -512,7 +512,7 @@ impl DesktopState {
         requests.extend(
             self.app
                 .scoped_rooms()
-                .pending_join_requests(room, now_ms()?)
+                .pending_join_requests(room, now_ms())
                 .map_err(super::scoped_space_settings::map_scoped_join_request_error)?
                 .into_iter()
                 .filter_map(|request| {
@@ -543,7 +543,7 @@ impl DesktopState {
         } else {
             None
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -614,7 +614,7 @@ impl DesktopState {
     ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
         let operation = super::scoped_spaces::parse_scoped_operation_id(&operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

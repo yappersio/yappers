@@ -21,8 +21,10 @@ crate::wire::open_u16_registry!(
 );
 impl crate::codec::ValidateField for AckDisposition {}
 crate::wire::open_u16_registry!(
-    /// Open per-grant reconciliation outcome.
-    GrantResultState { APPLIED=0, STALE=1, CONFLICT=2 }
+    /// Open per-grant reconciliation outcome. RETIRED: the store holds no row for the grant
+    /// and its revision is at or below the allocation's revision floor, which the result's
+    /// revision carries; the decision never applies and the owner drops its own row.
+    GrantResultState { APPLIED=0, STALE=1, CONFLICT=2, RETIRED=3 }
 );
 impl crate::codec::ValidateField for GrantResultState {}
 
@@ -33,7 +35,7 @@ mailbox_body! {
         id: GrantId,
         /// Current accepted revision at this store.
         revision: u32,
-        /// Open result: 0 applied, 1 stale, 2 conflict.
+        /// Open result: 0 applied, 1 stale, 2 conflict, 3 retired.
         state: GrantResultState,
     }; validate = |value: &GrantResult| check_result(value.state.code(), value.state.is_known())
 }

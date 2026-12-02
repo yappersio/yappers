@@ -33,9 +33,13 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
+import { CommunityRelaysGroup } from "./CommunityLists";
+import { useCommunityCatalog, type CommunityCatalogState } from "./communityCatalog";
 import {
   applyRelayDraft,
   checkRelayUrl,
+  draftHasRoomForRelay,
+  draftRelayUrls,
   latestRelayStatus,
   relayDraftChanges,
   relayDraftDirty,
@@ -120,6 +124,7 @@ export function SettingsNetworkSection() {
   const guard = useNetworkRestartGuard();
   const confirm = useConfirm();
   const { messages } = useI18n();
+  const community = useCommunityCatalog();
 
   async function loadCurrent() {
     if (readBusy.current || !mounted.current) return;
@@ -386,6 +391,11 @@ export function SettingsNetworkSection() {
         changed();
       }}
       onTest={(field) => void test(field)}
+      community={community}
+      onUseListed={(url, on) => {
+        dispatch({ type: "use_listed", url, on });
+        changed();
+      }}
       onApply={() => void apply()}
       onRetry={() => void loadCurrent()}
       onDiscard={() => {
@@ -445,6 +455,8 @@ export function NetworkSettingsView({
   onRetry,
   onDiscard,
   serverLink = null,
+  community = null,
+  onUseListed = () => {},
 }: {
   settings: RelaySettings | null;
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
@@ -473,6 +485,10 @@ export function NetworkSettingsView({
   onDiscard(): void;
   /** "Add your server", below the relays once they loaded. */
   serverLink?: ReactNode;
+  /** The community relay list; `null` leaves it out. */
+  community?: CommunityCatalogState | null;
+  /** A listed relay ticked or unticked: the draft's fields follow. */
+  onUseListed?(url: string, on: boolean): void;
 }) {
   const { messages } = useI18n();
   const text = messages.network;
@@ -592,6 +608,15 @@ export function NetworkSettingsView({
                 </SettingsRow>
               )}
             </SettingsGroup>
+          )}
+          {community !== null && (
+            <CommunityRelaysGroup
+              state={community}
+              selected={draftRelayUrls(draft)}
+              roomLeft={draftHasRoomForRelay(draft)}
+              disabled={applying}
+              onToggle={onUseListed}
+            />
           )}
           <SettingsSaveBar
             dirty={dirty}
