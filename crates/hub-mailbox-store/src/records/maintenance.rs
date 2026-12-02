@@ -2,6 +2,7 @@
 //! Live pointers are never reclaimed; every released reservation updates all totals.
 
 use super::{decode_key, decode_row, pointer, policy};
+use crate::quarantine::RowCursor;
 use crate::{Result, Store, StoreError, counters, schema, tables, transaction::WriteTransaction};
 use hub_core::{
     bounded::BoundedBytes,
@@ -34,12 +35,15 @@ impl GcBudget {
 
 impl Store {
     pub(crate) fn maintain_records_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
-        Ok(self.maintain_record_work_tx(tx, now)?.processed)
+        Ok(self
+            .maintain_record_work_tx(tx, now, &RowCursor::new(None))?
+            .processed)
     }
     pub(crate) fn maintain_record_work_tx(
         &self,
         tx: &WriteTransaction,
         now: u64,
+        at: &RowCursor,
     ) -> Result<crate::MaintenanceOutcome> {
         let mut moved = 0;
         let mut abandoned = 0;
@@ -59,11 +63,12 @@ impl Store {
             128 * 1024,
         )?;
         for (key, bytes) in &candidates {
+            at.set(Some((schema::RECORD_CANDIDATES, key.clone())));
             let Some(candidate) = scan_row::<CandidateRecordRow>(bytes)? else {
                 continue;
             };
             if now.saturating_sub(candidate.last_progress_ms) >= policy::DAY_MS {
-                let (allocation, kind, id) = decode_key(key)?;
+                let (allocation, kind, id) = decode_key(key).map_err(|_| StoreError::RowShape)?;
                 self.abandon_candidate(tx, allocation, kind, id)?;
                 abandoned += 1;
                 moved += 1;
@@ -79,11 +84,12 @@ impl Store {
             128 * 1024,
         )?;
         for (key, bytes) in &retired {
+            at.set(Some((schema::RECORD_RETIRED, key.clone())));
             let Some(row) = scan_row::<RetiredAuthorityRecord>(bytes)? else {
                 continue;
             };
             if u64::from(row.retire_after_day) <= now / policy::DAY_MS {
-                let (allocation, kind, id) = decode_key(key)?;
+                let (allocation, kind, id) = decode_key(key).map_err(|_| StoreError::RowShape)?;
                 self.retire_to_gc(tx, allocation, kind, id)?;
                 moved += 1;
             }
@@ -99,6 +105,7 @@ impl Store {
         )?;
         let mut more_gc = false;
         let removed = if let Some((key, _)) = garbage.first() {
+            at.set(Some((schema::RECORD_GC, key.clone())));
             let removed = self.cleanup_record_prefix(tx, key, &mut GcBudget::new())?;
             if removed > 0 && tables::raw_get(tx, schema::RECORD_GC, key)?.is_some() {
                 // Retain the preceding cursor until this prefix's bounded page
@@ -130,6 +137,8 @@ impl Store {
             // Newly abandoned/retired records may sort before the GC cursor;
             // one follow-up also reaches those after the scan wraps.
             more_due_work: moved > 0 || more_gc,
+            quarantined: 0,
+            quarantine_stopped: false,
         })
     }
 
@@ -149,28 +158,31 @@ impl Store {
             if budget.rows == 0 || budget.bytes < policy::MAX_PAGE {
                 break;
             }
-            let (allocation, kind, id) = decode_key(&key)?;
+            let (allocation, kind, id) = decode_key(&key).map_err(|_| StoreError::RowShape)?;
             let live = pointer(tx, allocation, kind)?;
+            // Everything below is this GC row's own shape: a GC row for a
+            // live, missing or undeletable record is quarantined, never the
+            // store blamed.
             if live.current == Some(id) || live.candidate == Some(id) {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             let stored: StoredRecordRow = match tables::get(tx, schema::RECORD_HEADS, &key) {
                 Ok(Some(row)) => row,
                 Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
                 | Err(StoreError::Unsupported) => continue,
-                Err(StoreError::Canonical(_)) => return Err(StoreError::Integrity),
-                Ok(None) => return Err(StoreError::Integrity),
+                Err(StoreError::Canonical(_)) => return Err(StoreError::RowShape),
+                Ok(None) => return Err(StoreError::RowShape),
                 Err(error) => return Err(error),
             };
             if stored.state != StoredRecordState::DELETING {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             let head = stored.head.decode()?;
             let Some(mut gc) = scan_row::<RecordGcRow>(&bytes)? else {
                 continue;
             };
             if gc.next_page > head.page_count {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             while gc.next_page < head.page_count
                 && budget.rows > 0
@@ -256,7 +268,7 @@ fn scan_row<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Result<Option<T>
         Ok(row) => Ok(Some(row)),
         Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
         | Err(StoreError::Unsupported) => Ok(None),
-        Err(StoreError::Canonical(_)) => Err(StoreError::Integrity),
+        Err(StoreError::Canonical(_)) => Err(StoreError::RowShape),
         Err(error) => Err(error),
     }
 }

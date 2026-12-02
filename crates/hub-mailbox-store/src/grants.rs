@@ -89,6 +89,7 @@ impl Store {
         let old_charge = charge_usage(previous.as_ref(), &usage_key)?;
         let mut changes = Vec::with_capacity(request.grants.len());
         let mut removals = Vec::new();
+        let mut forgotten = Vec::new();
         let mut restrictive = true;
         let mut results = Vec::with_capacity(request.grants.len());
         for bytes in request.grants.as_slice() {
@@ -138,6 +139,9 @@ impl Store {
                 }
             }
             if state == GrantResultState::APPLIED {
+                if update.kind == GrantKind::WRITE && !active {
+                    forgotten.push(update.id);
+                }
                 let probe = if update.kind == GrantKind::WRITE && policy.is_some() {
                     Some(decode_canonical_body::<Grant>(update.payload.as_slice())?)
                 } else {
@@ -257,6 +261,17 @@ impl Store {
                 tables::delete(tx, schema::GRANTS, &key)?;
                 tables::delete(tx, schema::GRANT_ORDER, &order)?;
             }
+            if !forgotten.is_empty() {
+                let slots = roster
+                    .slots
+                    .as_slice()
+                    .iter()
+                    .map(|slot| Ok(slot.decode()?.slot))
+                    .collect::<Result<Vec<_>>>()?;
+                for grant in forgotten {
+                    crate::wake::forget_sender_tx(tx, access.allocation, &slots, grant)?;
+                }
+            }
             usage.digest =
                 digest::bounded_digest(tx, self.config.store_id, access.allocation, &usage)?;
             tables::put(tx, schema::USAGE, &usage_key, &usage)?;
@@ -337,8 +352,11 @@ fn add_count(usage: &mut ControlUsage, active: bool) -> Result<()> {
 pub(crate) fn usage_key(allocation: AllocationId) -> Vec<u8> {
     [b"control/".as_slice(), allocation.as_bytes()].concat()
 }
+/// Index key and row overhead charged per grant beside its encoded row.
+pub(crate) const GRANT_ROW_OVERHEAD: usize = 18 + 50;
 pub(crate) fn grant_charge(row: &StoredGrant) -> Result<u64> {
-    u64::try_from(encode_canonical_body(row)?.len() + 18 + 50).map_err(|_| StoreError::Quota)
+    u64::try_from(encode_canonical_body(row)?.len() + GRANT_ROW_OVERHEAD)
+        .map_err(|_| StoreError::Quota)
 }
 fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
     match usage {

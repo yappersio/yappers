@@ -86,3 +86,23 @@ fn actual_io_failure_reopens_without_losing_admission_or_reporting_failed_writes
         .unwrap()
         .into_outcome();
 }
+
+/// SRV-11: a panic while the writer is held poisons it. Every later write
+/// refuses, so the store must report it for the host to stop and restart.
+#[test]
+#[allow(clippy::panic)]
+fn a_panic_under_the_writer_reports_the_store_poisoned() {
+    let f = Fixture::new(1);
+    assert!(!f.store.poisoned());
+    let store = &f.store;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _writer = store.lock_writer().unwrap();
+        panic!("dependency panic while the writer is held");
+    }));
+    assert!(panicked.is_err());
+    assert!(matches!(
+        f.store.write(f.clock, false, |_, _| Ok(())),
+        Err(StoreError::Poisoned)
+    ));
+    assert!(f.store.poisoned(), "the host must see the poisoned writer");
+}
