@@ -635,6 +635,203 @@ pub(super) fn reduce_peer(
     })
 }
 
+/// What one refresh pass prepared from the state it read: the rows of the peers that moved,
+/// and the header and unrelated blocks when the header must be rebuilt. Nothing is written.
+struct PreparedRefresh {
+    header_missing: bool,
+    part: AccountPart,
+    rows: Vec<RefreshedPeerRow>,
+    retiring: Vec<AccountId>,
+    unrelated_blocks: BTreeMap<AccountId, OperationId>,
+    unrelated_intervals: BTreeMap<AccountId, Vec<hub_viewbase::BlockInterval>>,
+    reserved: BTreeSet<AccountId>,
+}
+
+/// P-2: reduces the account part and the peers `snapshot` says moved: every dirty peer, and on
+/// a header rebuild every peer whose local dependency or policies moved.
+fn prepare_refresh(
+    app: &crate::HubApp,
+    account_id: AccountId,
+    snapshot: &hub_store::AccountViewRefreshState,
+) -> Result<PreparedRefresh, super::RebuildAccountViewError> {
+    let store = app.store();
+    let dirty = snapshot.dirty.iter().copied().collect::<BTreeMap<_, _>>();
+    let header_missing = snapshot.header.is_none();
+    #[cfg(test)]
+    if header_missing {
+        ACCOUNT_FOLDS.with(|count| count.set(count.get() + 1));
+    }
+    let evidence = store
+        .account_views()
+        .load_account_evidence_in_read(account_id)
+        .map_err(|error| {
+            super::RebuildAccountViewError::Prepare(Box::new(
+                AccountViewPublicationError::Store(error),
+            ))
+        })?;
+    let authority = app.cached_current_authority(account_id)?;
+    let part = prepare_account_part(account_id, evidence, authority.as_deref())?;
+    let accepted = part
+        .sources
+        .iter()
+        .flat_map(SourceReduction::accepted)
+        .collect::<Vec<_>>();
+    let policies = group_private_policies_by_peer(account_id, &accepted);
+    let digests = policies
+        .iter()
+        .map(|(peer, policies)| (*peer, policy_digest(policies)))
+        .collect::<BTreeMap<_, _>>();
+    // Only a header rebuild reconciles unrelated blocks, and only it reads the reserved set;
+    // a peer-only publication never copies every peer key.
+    let reserved = if header_missing {
+        snapshot.peers.keys().copied().collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
+    let mut rebuild = dirty.keys().copied().collect::<BTreeSet<_>>();
+    let no_policies_digest = policy_digest(&[]);
+    if header_missing {
+        if part.local_dep != snapshot.state.local_dep {
+            #[cfg(test)]
+            FULL_PEER_FOLDS.with(|count| count.set(count.get() + 1));
+            rebuild.extend(reserved.iter().copied());
+        } else {
+            for (peer, row) in snapshot.peers.iter() {
+                if row.policy_digest != digests.get(peer).copied().unwrap_or(no_policies_digest)
+                {
+                    rebuild.insert(*peer);
+                }
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(rebuild.len());
+    let mut retiring = Vec::new();
+    for peer_account in rebuild {
+        let expected_mark = dirty.get(&peer_account).copied();
+        let Some(peer_evidence) = store
+            .account_views()
+            .load_peer_evidence_in_read(account_id, peer_account)
+            .map_err(|error| {
+                super::RebuildAccountViewError::Prepare(Box::new(
+                    AccountViewPublicationError::Store(error),
+                ))
+            })?
+        else {
+            if expected_mark.is_some() {
+                rows.push(RefreshedPeerRow {
+                    peer_account,
+                    expected_mark,
+                    row: None,
+                    block: None,
+                    intervals: Vec::new(),
+                });
+            }
+            continue;
+        };
+        let contexts = super::build_peer_contexts_without_retaining(
+            store,
+            account_id,
+            std::slice::from_ref(&peer_evidence.peer_governance),
+        )?;
+        let reduction = reduce_peer(
+            store,
+            &part,
+            peer_account,
+            &peer_evidence,
+            policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
+            &contexts,
+        )?;
+        if reduction.row.retired.is_some()
+            && !store
+                .relationships()
+                .peer_is_retired(account_id, peer_account)
+                .unwrap_or(true)
+        {
+            retiring.push(peer_account);
+        }
+        rows.push(RefreshedPeerRow {
+            peer_account,
+            expected_mark,
+            row: Some(reduction.row),
+            block: reduction.block,
+            intervals: reduction.intervals,
+        });
+    }
+    let mut unrelated_blocks = BTreeMap::new();
+    let mut unrelated_intervals = BTreeMap::new();
+    if header_missing {
+        for peer_account in blocked_policy_peers(account_id, &accepted) {
+            if reserved.contains(&peer_account) {
+                continue;
+            }
+            let view = super::policy_only_view(
+                account_id,
+                peer_account,
+                policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
+            )?;
+            if !view.block_intervals().is_empty() {
+                unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
+            }
+            if let Some(contact) = view.contact() {
+                let block = contact
+                    .private_policy_operation_id
+                    .filter(|_| contact.state == hub_core::wire::ContactState::BLOCKED)
+                    .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+                unrelated_blocks.insert(peer_account, block);
+            }
+        }
+    }
+    Ok(PreparedRefresh {
+        header_missing,
+        part,
+        rows,
+        retiring,
+        unrelated_blocks,
+        unrelated_intervals,
+        reserved,
+    })
+}
+
+/// M19 3.4, SW-23: the account's current view for a reader that must not wait for a
+/// relationship publication in flight: the published header and rows, with the rows of every
+/// peer that moved since reduced again, as the refresh would publish them. Nothing is
+/// published, and the whole account is never folded: the pairs that did not move keep their
+/// published rows.
+pub(crate) fn read_account_view_unpublished(
+    app: &crate::HubApp,
+    account_id: AccountId,
+) -> Result<hub_store::CurrentAccountView, super::RebuildAccountViewError> {
+    let store = app.store();
+    let snapshot = store.account_views().refresh_state(account_id)?;
+    if snapshot.header.is_some()
+        && snapshot.dirty.is_empty()
+        && let Some(view) = store.account_views().current_view(account_id)?
+    {
+        return Ok(view);
+    }
+    let prepared = prepare_refresh(app, account_id, &snapshot)?;
+    let header = snapshot
+        .header
+        .clone()
+        .unwrap_or_else(|| prepared.part.header.clone());
+    let mut peers = (*snapshot.peers).clone();
+    for refreshed in prepared.rows {
+        match refreshed.row {
+            Some(row) => {
+                peers.insert(refreshed.peer_account, Arc::new(row));
+            }
+            None => {
+                peers.remove(&refreshed.peer_account);
+            }
+        }
+    }
+    Ok(hub_store::CurrentAccountView::unpublished(
+        snapshot.state.clone(),
+        Arc::new(header),
+        Arc::new(peers),
+    ))
+}
+
 /// P-2: the ordinary refresh. It reads the header and dirty marks, reduces only the peers the
 /// account part says moved, and publishes their rows with per-peer compare-and-swap. A friend
 /// request costs one peer row and the account core; a profile edit costs the header alone.
@@ -670,136 +867,19 @@ pub(super) fn refresh_account_view(
                 .current_view(account_id)?
                 .map(Arc::new));
         }
-        let dirty = snapshot.dirty.iter().copied().collect::<BTreeMap<_, _>>();
-        let header_missing = snapshot.header.is_none();
-        #[cfg(test)]
-        if header_missing {
-            ACCOUNT_FOLDS.with(|count| count.set(count.get() + 1));
-        }
-        let evidence = store
-            .account_views()
-            .load_account_evidence_in_read(account_id)
-            .map_err(|error| {
-                super::RebuildAccountViewError::Prepare(Box::new(
-                    AccountViewPublicationError::Store(error),
-                ))
-            })?;
-        let authority = app.cached_current_authority(account_id)?;
-        let part = prepare_account_part(account_id, evidence, authority.as_deref())?;
+        let PreparedRefresh {
+            header_missing,
+            part,
+            rows,
+            retiring,
+            unrelated_blocks,
+            unrelated_intervals,
+            reserved,
+        } = prepare_refresh(app, account_id, &snapshot)?;
         if header_missing {
             // The header carries the profile this refresh publishes; the banner of that profile
             // is kept beside it as a whole-view publication keeps it.
             app.remember_profile_facts(&part.base);
-        }
-        let accepted = part
-            .sources
-            .iter()
-            .flat_map(SourceReduction::accepted)
-            .collect::<Vec<_>>();
-        let policies = group_private_policies_by_peer(account_id, &accepted);
-        let digests = policies
-            .iter()
-            .map(|(peer, policies)| (*peer, policy_digest(policies)))
-            .collect::<BTreeMap<_, _>>();
-        // Only a header rebuild reconciles unrelated blocks, and only it reads the reserved set;
-        // a peer-only publication never copies every peer key.
-        let reserved = if header_missing {
-            snapshot.peers.keys().copied().collect::<BTreeSet<_>>()
-        } else {
-            BTreeSet::new()
-        };
-        let mut rebuild = dirty.keys().copied().collect::<BTreeSet<_>>();
-        let no_policies_digest = policy_digest(&[]);
-        if header_missing {
-            if part.local_dep != snapshot.state.local_dep {
-                #[cfg(test)]
-                FULL_PEER_FOLDS.with(|count| count.set(count.get() + 1));
-                rebuild.extend(reserved.iter().copied());
-            } else {
-                for (peer, row) in snapshot.peers.iter() {
-                    if row.policy_digest != digests.get(peer).copied().unwrap_or(no_policies_digest)
-                    {
-                        rebuild.insert(*peer);
-                    }
-                }
-            }
-        }
-        let mut rows = Vec::with_capacity(rebuild.len());
-        let mut retiring = Vec::new();
-        for peer_account in rebuild {
-            let expected_mark = dirty.get(&peer_account).copied();
-            let Some(peer_evidence) = store
-                .account_views()
-                .load_peer_evidence_in_read(account_id, peer_account)
-                .map_err(|error| {
-                    super::RebuildAccountViewError::Prepare(Box::new(
-                        AccountViewPublicationError::Store(error),
-                    ))
-                })?
-            else {
-                if expected_mark.is_some() {
-                    rows.push(RefreshedPeerRow {
-                        peer_account,
-                        expected_mark,
-                        row: None,
-                        block: None,
-                        intervals: Vec::new(),
-                    });
-                }
-                continue;
-            };
-            let contexts = super::build_peer_contexts_without_retaining(
-                store,
-                account_id,
-                std::slice::from_ref(&peer_evidence.peer_governance),
-            )?;
-            let reduction = reduce_peer(
-                store,
-                &part,
-                peer_account,
-                &peer_evidence,
-                policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
-                &contexts,
-            )?;
-            if reduction.row.retired.is_some()
-                && !store
-                    .relationships()
-                    .peer_is_retired(account_id, peer_account)
-                    .unwrap_or(true)
-            {
-                retiring.push(peer_account);
-            }
-            rows.push(RefreshedPeerRow {
-                peer_account,
-                expected_mark,
-                row: Some(reduction.row),
-                block: reduction.block,
-                intervals: reduction.intervals,
-            });
-        }
-        let mut unrelated_blocks = BTreeMap::new();
-        let mut unrelated_intervals = BTreeMap::new();
-        if header_missing {
-            for peer_account in blocked_policy_peers(account_id, &accepted) {
-                if reserved.contains(&peer_account) {
-                    continue;
-                }
-                let view = super::policy_only_view(
-                    account_id,
-                    peer_account,
-                    policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
-                )?;
-                if !view.block_intervals().is_empty() {
-                    unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
-                }
-                if let Some(contact) = view.contact() {
-                    let block = contact
-                        .private_policy_operation_id
-                        .filter(|_| contact.state == hub_core::wire::ContactState::BLOCKED)
-                        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
-                    unrelated_blocks.insert(peer_account, block);
-                }
-            }
         }
         let write = AccountViewRefreshWrite {
             header: header_missing.then(|| part.header.clone()),

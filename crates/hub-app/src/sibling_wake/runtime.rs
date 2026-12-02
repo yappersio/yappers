@@ -30,7 +30,7 @@ fn states(network: &PushNetwork) -> Snapshot {
     let Ok(authority) = network.app.current_manifest_authority(network.account_id) else {
         return Snapshot::default();
     };
-    let Ok(prepared) = crate::account_view_publication::prepare_account_view_for_reading(
+    let Ok(reduction) = crate::account_view_publication::prepare_account_reduction_for_reading(
         network.app.store(),
         network.account_id,
         Some(&authority),
@@ -44,7 +44,7 @@ fn states(network: &PushNetwork) -> Snapshot {
         network.device.generation(),
     );
     let mut latest = BTreeMap::<Device, (u64, SiblingWakeState)>::new();
-    for op in &prepared.base.domain().decoded {
+    for op in &reduction.domain().decoded {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
             continue;
         };

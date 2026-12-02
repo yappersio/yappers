@@ -750,6 +750,7 @@ impl HubApp {
 }
 
 mod peer_reduction;
+pub(crate) use peer_reduction::read_account_view_unpublished;
 #[cfg(test)]
 pub(crate) use peer_reduction::{
     take_account_folds_for_test, take_full_peer_folds_for_test, take_pair_views_reduced_for_test,
@@ -778,6 +779,14 @@ pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
 thread_local! {
     static ROW_ORACLE: Cell<bool> = const { Cell::new(true) };
     static ORACLE_RUNS: Cell<usize> = const { Cell::new(0) };
+    /// Whole-account relationship folds run on this thread since the last call.
+    static WHOLE_ACCOUNT_FOLDS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test-only: how many whole-account relationship folds ran on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_whole_account_folds_for_test() -> usize {
+    WHOLE_ACCOUNT_FOLDS.with(|folds| folds.replace(0))
 }
 
 /// Test-only: how many oracle assertions actually ran on this thread.
@@ -938,6 +947,28 @@ pub(crate) fn prepare_account_view_for_reading(
         None => None,
     };
     prepare_account_view_from_evidence(store, evidence, false, authority)
+}
+
+/// M19 3.4: the account half of the current view for a read that needs only the account's own
+/// core -- its domain operations, its Space directory -- and publishes nothing. It reads no
+/// relationship and folds no pair, so no relationship publication's gate refuses it (SW-23).
+pub(crate) fn prepare_account_reduction_for_reading(
+    store: &Store,
+    account_id: AccountId,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<hub_viewbase::AccountReduction, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_account_evidence_in_read(account_id)?;
+    let authority = match authority {
+        Some(authority) => {
+            let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
+            (authority.governance().reduction().governance_heads == durable_frontier)
+                .then_some(authority)
+        }
+        None => None,
+    };
+    Ok(peer_reduction::prepare_account_part(account_id, evidence, authority)?.base)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -1635,6 +1666,8 @@ fn reduce_relationships(
     ),
     AccountViewPublicationError,
 > {
+    #[cfg(test)]
+    WHOLE_ACCOUNT_FOLDS.with(|folds| folds.set(folds.get() + 1));
     let documents = evidence
         .documents()
         .iter()

@@ -3704,6 +3704,67 @@ async fn an_action_on_one_friend_reduces_only_that_pair() {
     );
 }
 
+/// M19 3.4: while Bob's removal is still being published on Alice's device, her account
+/// projection reads the published rows with the moved pair reduced again: no whole-account
+/// fold, Carol's unchanged pair never reduced, and the same view the full read fold gives.
+#[tokio::test]
+async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
+    use crate::account_view_publication::{
+        prepare_account_view_for_reading, read_account_view_unpublished,
+        take_pair_views_reduced_for_test, take_whole_account_folds_for_test,
+        without_pair_view_cache,
+    };
+    let alice = local_account(ALICE_WORDS, "read-held-alice", 19).await;
+    let bob = local_account(BOB_WORDS, "read-held-bob", 49).await;
+    let carol = local_account(CAROL_WORDS, "read-held-carol", 79).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    let removal = ended.remove(0);
+    let decision = FriendControlBody::decision(removal.decision);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
+    receive_held(&alice, decision, &authority);
+
+    let _ = take_pair_views_reduced_for_test();
+    let _ = take_whole_account_folds_for_test();
+    let view = read_account_view_unpublished(&alice.app, alice.account_id).unwrap();
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    assert_eq!(
+        take_whole_account_folds_for_test(),
+        0,
+        "a read never folds the whole account"
+    );
+    let reduced = take_pair_views_reduced_for_test()
+        .into_iter()
+        .filter(|(local, _)| *local == alice.account_id)
+        .map(|(_, peer)| peer)
+        .collect::<Vec<_>>();
+    assert!(
+        !reduced.contains(&carol.account_id),
+        "an unchanged pair is never reduced for a read: {reduced:?}"
+    );
+    let full = without_pair_view_cache(|| {
+        prepare_account_view_for_reading(alice.app.store(), alice.account_id, None)
+    })
+    .unwrap();
+    assert_eq!(
+        &view.materialize_checkpoint().unwrap(),
+        full.checkpoint.checkpoint(),
+        "the read differs from the full read fold"
+    );
+}
+
 /// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About nine
 /// minutes in a debug build (each action reduces the whole pair history), so it runs on request.
 #[tokio::test]

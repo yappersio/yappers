@@ -25,7 +25,7 @@ pub(super) fn sibling_hold(
     now_ms: u64,
 ) -> Option<u64> {
     let authority = app.current_manifest_authority(account).ok()?;
-    let prepared = crate::account_view_publication::prepare_account_view_for_reading(
+    let reduction = crate::account_view_publication::prepare_account_reduction_for_reading(
         app.store(),
         account,
         Some(&authority),
@@ -33,7 +33,7 @@ pub(super) fn sibling_hold(
     .ok()?;
     let active = authority.manifest().id_body.active_devices.as_slice();
     let mut latest = BTreeMap::<(DeviceId, u32), (u64, &RingHolds)>::new();
-    for op in &prepared.base.domain().decoded {
+    for op in &reduction.domain().decoded {
         let DecodedDomainBody::RingHolds(holds) = op.body() else {
             continue;
         };

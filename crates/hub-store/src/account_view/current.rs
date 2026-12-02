@@ -42,6 +42,17 @@ impl CurrentAccountView {
         }
     }
 
+    /// M19 3.4: a view a reader built from the published rows and the rows of the peers that
+    /// moved since, reduced without publishing them (SW-23: while a relationship publication
+    /// holds its gate).
+    pub fn unpublished(
+        state: AccountViewState,
+        header: Arc<AccountViewHeader>,
+        peers: Arc<BTreeMap<AccountId, Arc<AccountViewPeerRow>>>,
+    ) -> Self {
+        Self::new(state, header, peers, None)
+    }
+
     pub fn account_id(&self) -> AccountId {
         self.header.account_id
     }

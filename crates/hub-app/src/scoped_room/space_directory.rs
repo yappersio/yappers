@@ -100,7 +100,7 @@ use hub_viewbase::SpaceDirectoryReduction;
 
 use crate::{
     AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
-    account_view_publication::prepare_account_view_for_reading,
+    account_view_publication::prepare_account_reduction_for_reading,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -356,12 +356,14 @@ pub(super) fn read_directory_with_reclaimer(
     // one, spares the fold validating it again. SW-23: a read, so a
     // relationship publication in flight never refuses it.
     let authority = app.cached_current_authority(account_id).ok().flatten();
-    let prepared = prepare_account_view_for_reading(store, account_id, authority.as_deref())
-        .map_err(|error| {
-            tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
-            ScopedRoomError::SpaceDirectoryUnavailable
-        })?;
-    let directory = Arc::new(prepared.base.space_directory().clone());
+    let reduction =
+        prepare_account_reduction_for_reading(store, account_id, authority.as_deref()).map_err(
+            |error| {
+                tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
+                ScopedRoomError::SpaceDirectoryUnavailable
+            },
+        )?;
+    let directory = Arc::new(reduction.space_directory().clone());
     // Only a successful current-account fold supplies LEFT proof. No list-absence,
     // inaccessible-channel or transient read failure can reach this cleanup.
     let reclaimed = if view_id.is_some() {

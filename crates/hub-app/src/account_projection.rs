@@ -257,7 +257,7 @@ impl HubApp {
     }
 
     /// [`Self::current_projection_source`] once the stored view went stale: the rebuilt view, the
-    /// view folded for reading, or `None` when neither could be had.
+    /// view read without publishing, or `None` when neither could be had.
     fn rebuilt_projection_source(
         &self,
         account_id: AccountId,
@@ -286,25 +286,31 @@ impl HubApp {
             Err(error) => tracing::debug!(
                 ?error,
                 publication_in_flight = error.publication_in_flight(),
-                "account projection: the account view did not rebuild; folding it for reading"
+                "account projection: the account view did not rebuild; reading it unpublished"
             ),
         }
-        let authority = self.cached_current_authority(account_id).ok().flatten();
-        match crate::account_view_publication::prepare_account_view_for_reading(
-            self.store(),
-            account_id,
-            authority.as_deref(),
-        ) {
-            Ok(read) => Ok(Some(CurrentAccountProjectionSource {
-                view: None,
-                checkpoint: Some(Arc::new(read.checkpoint.checkpoint().clone())),
-                governance_frontier: read.evidence.governance_frontier().to_vec(),
-                governance_operations: read.evidence.governance().to_vec(),
-            })),
+        match crate::account_view_publication::read_account_view_unpublished(self, account_id) {
+            Ok(view) => {
+                let source = self
+                    .store()
+                    .account_views()
+                    .load_current_projection_source(account_id)?;
+                if view.header().governance_heads.as_slice() != source.governance_frontier {
+                    tracing::debug!(
+                        "account projection: the governance moved under the read; it reads again"
+                    );
+                    return Ok(None);
+                }
+                Ok(Some(CurrentAccountProjectionSource {
+                    view: Some(view),
+                    checkpoint: None,
+                    ..source
+                }))
+            }
             Err(error) => {
                 tracing::warn!(
                     ?error,
-                    "account projection: the account view did not fold for reading"
+                    "account projection: the account view did not read without publishing"
                 );
                 Ok(None)
             }
