@@ -1,0 +1,63 @@
+#!/usr/sbin/nft -f
+# Per-source rate limits for the ports a Yappers Docker stack publishes (deploy/docker).
+#
+# Docker publishes ports by DNAT, so that traffic never reaches the host's `input` chain and a
+# host firewall written for the systemd layout (deploy/firewall/nftables.conf.tmpl) does not
+# see it. This table limits new connections the same way, with the same rates and the same
+# kernel-memory-only dynamic sets, and leaves Docker's own rules alone:
+#
+#   forward  published ports after DNAT; matched by the ORIGINAL destination port
+#            (`ct original proto-dst`), so a remapped host port (RELAY_HTTPS_PORT=8443) is
+#            still the number you list below. Runs at priority filter - 10, before Docker's
+#            iptables-nft FORWARD rules (priority filter) and DOCKER-USER.
+#   input    ports that reach a host process instead of being DNATed: docker-proxy answers
+#            IPv6 and loopback-originated connections when Docker's ip6tables support is off.
+#
+# Both chains only ever drop what is over the limit; nothing is accepted here (policy accept),
+# so Docker, ufw and the provider firewall keep deciding everything else. IPv6 sources are
+# grouped by /64. Nothing is logged or written to disk. The table is its own (`yappers_docker`):
+# loading it again replaces it, deleting it restores the previous state, and it never touches
+# Docker's tables.
+#
+# Ports (edit both chains if you changed RELAY_*_PORT / MAILBOX_PORT in the compose settings):
+#   TCP 80, 443 (relay)   UDP 7842 (relay QUIC)   UDP 7843 (mailbox)
+#
+# Load:   sudo nft -f docker-ratelimit.nft        Remove:  sudo nft delete table inet yappers_docker
+# Check:  sudo nft -c -f docker-ratelimit.nft     (parse only; changes nothing)
+table inet yappers_docker {}
+delete table inet yappers_docker
+
+table inet yappers_docker {
+	set web_v4    { type ipv4_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+	set web_v6    { type ipv6_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+	set quic_v4   { type ipv4_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+	set quic_v6   { type ipv6_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+	set mailbox_v4 { type ipv4_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+	set mailbox_v6 { type ipv6_addr; size 262144; flags dynamic,timeout; timeout 1m; }
+
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+
+		meta l4proto tcp ct status dnat ct original proto-dst { 80, 443 } ct state new update @web_v4 { ip saddr limit rate over 30/second burst 60 packets } drop
+		meta l4proto tcp ct status dnat ct original proto-dst { 80, 443 } ct state new update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second burst 60 packets } drop
+
+		meta l4proto udp ct status dnat ct original proto-dst 7842 ct state new update @quic_v4 { ip saddr limit rate over 50/second burst 100 packets } drop
+		meta l4proto udp ct status dnat ct original proto-dst 7842 ct state new update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } drop
+
+		meta l4proto udp ct status dnat ct original proto-dst 7843 ct state new update @mailbox_v4 { ip saddr limit rate over 20/second burst 40 packets } drop
+		meta l4proto udp ct status dnat ct original proto-dst 7843 ct state new update @mailbox_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 20/second burst 40 packets } drop
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+
+		tcp dport { 80, 443 } ct state new update @web_v4 { ip saddr limit rate over 30/second burst 60 packets } drop
+		tcp dport { 80, 443 } ct state new update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second burst 60 packets } drop
+
+		udp dport 7842 ct state new update @quic_v4 { ip saddr limit rate over 50/second burst 100 packets } drop
+		udp dport 7842 ct state new update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } drop
+
+		udp dport 7843 ct state new update @mailbox_v4 { ip saddr limit rate over 20/second burst 40 packets } drop
+		udp dport 7843 ct state new update @mailbox_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 20/second burst 40 packets } drop
+	}
+}
