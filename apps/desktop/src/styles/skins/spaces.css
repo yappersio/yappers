@@ -2957,3 +2957,8 @@
 .hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
   row-gap: var(--hub-space-0-5);
 }
+
+/* With a topic the icon centres on both lines; Night's one-line nudge would push it low. */
+.hub-exp-night .hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) > .hub-part-icon {
+  margin-block-start: 0;
+}
