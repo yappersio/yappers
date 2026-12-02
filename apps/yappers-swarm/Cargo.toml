@@ -39,6 +39,7 @@ reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-n
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 axum.workspace = true
 hub-crypto.workspace = true
+hub-store.workspace = true
 hub-push-gateway = { path = "../hub-push-gateway", features = ["swarm-hooks"] }
 clap.workspace = true
 mimalloc = { workspace = true, optional = true }

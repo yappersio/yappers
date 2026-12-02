@@ -111,6 +111,16 @@ pub fn main_entry() -> ExitCode {
     let profile = args.work_dir.join("mem-profile.json");
     #[cfg(feature = "mem-profile")]
     mem_profile::start(profile.clone());
+    // Audio lab: a headless Linux host has no OS keystore; seal the data folder's key under a
+    // password instead, as yappers-server does (`HUB_SWARM_DATA_KEY_PASSWORD`).
+    if let Some(password) = std::env::var_os("HUB_SWARM_DATA_KEY_PASSWORD") {
+        let _ = std::fs::create_dir_all(&args.data_dir);
+        let password = hub_crypto::VaultPassword::new(password.to_string_lossy().into_owned());
+        if let Err(error) = hub_store::data_key::unlock_or_create_with_password(&args.data_dir, &password) {
+            eprintln!("yappers-bot: data key: {error}");
+            return ExitCode::from(2);
+        }
+    }
     let code = runtime.block_on(run(args, started));
     runtime.shutdown_timeout(Duration::from_secs(5));
     #[cfg(feature = "mem-profile")]
