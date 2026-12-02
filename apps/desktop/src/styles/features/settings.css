@@ -847,3 +847,35 @@
 .hub-scope-button.hub-part-root[data-settings-action="blocked"] { inline-size: 100%; justify-content: flex-start; text-align: start; }
 .hub-scope-button.hub-part-root[data-settings-action="blocked"] > .hub-scope-button.hub-part-label-stack { flex: 1; align-items: center; justify-items: start; text-align: start; }
 .hub-scope-button.hub-part-root[data-settings-action="blocked"] > .hub-scope-button.hub-part-trailing { margin-inline-start: auto; }
+
+/* -- Relays and Mailbox: the community list (`CommunityLists.tsx`) -- */
+
+.hub-scope-settings-community.hub-part-status {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-settings-community.hub-part-details {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-1);
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-settings-community.hub-part-details > [data-tone="warning"] {
+  color: var(--hub-state-warning-strong);
+}
+
+.hub-scope-settings-community.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-3);
+}

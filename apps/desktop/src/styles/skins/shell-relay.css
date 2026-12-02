@@ -121,8 +121,7 @@
   white-space: nowrap;
 }
 
-/* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers; a
- * named row numbers its tabs "01", "02" (the mockup's prefix), an icon row does not. */
+/* Tabs: an icon and the label in condensed caps; no index numerals. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
@@ -130,33 +129,12 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
-  counter-reset: relay-tab;
   align-items: stretch;
   gap: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry {
   display: flex;
-}
-
-.hub-exp-relay [data-layout="relay"]
-  .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
-  counter-increment: relay-tab;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
-  .hub-part-item[data-kind="destination"]::before {
-  content: counter(relay-tab, decimal-leading-zero) / "";
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
-  .hub-part-item[data-kind="destination"][aria-current="page"]::before {
-  color: var(--hub-accent);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
@@ -1532,7 +1510,7 @@
 }
 
 /* ======================================================================
-   SPEAKING RING, FRAME, TEXTURES, ARRIVAL, EMPTY ART
+   SPEAKING RING, TEXTURES, ARRIVAL, EMPTY ART
    ====================================================================== */
 .hub-exp-relay .hub-scope-avatar.hub-part-ring {
   box-shadow: var(--hub-shadow-skins-shell-relay-3);
@@ -1556,47 +1534,6 @@
 
 .hub-exp-relay .hub-scope-avatar.hub-part-ring-outer[data-state="on"] {
   opacity: 0.5;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-root[data-frame="relay"] {
-  position: relative;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-bracket {
-  position: absolute;
-  width: 16px;
-  height: 16px;
-  border: 0 solid var(--hub-text-tertiary);
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="tl"] {
-  inset-block-start: 10px;
-  inset-inline-start: 10px;
-  border-block-start-width: 1.5px;
-  border-inline-start-width: 1.5px;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="tr"] {
-  inset-block-start: 10px;
-  inset-inline-end: 10px;
-  border-block-start-width: 1.5px;
-  border-inline-end-width: 1.5px;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="bl"] {
-  inset-block-end: 10px;
-  inset-inline-start: 10px;
-  border-block-end-width: 1.5px;
-  border-inline-start-width: 1.5px;
-}
-
-.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="br"] {
-  inset-block-end: 10px;
-  inset-inline-end: 10px;
-  border-block-end-width: 1.5px;
-  border-inline-end-width: 1.5px;
 }
 
 .hub-exp-relay .hub-scope-relay-texture.hub-part-root {

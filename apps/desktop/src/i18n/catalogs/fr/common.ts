@@ -100,6 +100,7 @@ export const commonMessages = {
     kibibyte: "Ko",
     mebibyte: "Mo",
     gibibyte: "Go",
+    tebibyte: "To",
     mebibytesPerSecond: "Mio/s",
     day: "jours",
   },

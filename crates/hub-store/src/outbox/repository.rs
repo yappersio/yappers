@@ -1456,6 +1456,30 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Expired, now_ms, true)
     }
 
+    /// Never-brick R6 (2026-11-29): ends a friend decision none of whose peer's devices took it
+    /// within [`crate::OWNED_FRIEND_DECISION_LIFETIME_MS`] of its creation, so a pair whose
+    /// friend is gone for good can still retire. The caller only passes a removal (it reads
+    /// the sealed payload); another kind, or a decision inside its lifetime, is refused.
+    pub fn expire_owned_friend_decision(
+        &self,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        let delivery = self
+            .get(delivery_id)?
+            .ok_or(OutboxStoreError::DeliveryNotFound)?;
+        if delivery.envelope.kind != PacketKind::FRIEND_DECISION
+            || delivery
+                .envelope
+                .created_at_ms
+                .saturating_add(crate::OWNED_FRIEND_DECISION_LIFETIME_MS)
+                > now_ms
+        {
+            return Err(OutboxStoreError::NotExpired);
+        }
+        self.transition_terminal(delivery_id, OutboxState::Expired, now_ms, false)
+    }
+
     pub fn dead_letter(
         &self,
         delivery_id: DeliveryId,

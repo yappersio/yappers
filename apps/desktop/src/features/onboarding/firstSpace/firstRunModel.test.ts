@@ -8,6 +8,7 @@ import {
   shouldStopFriendsPulse,
   shouldStopSpacesPulse,
 } from "./firstRunModel";
+import { BUILTIN_TEMPLATE_IDS } from "../../spaceTemplates/builtinSpaceTemplates";
 
 describe("the first-Space welcome", () => {
   const home = { onHome: true, listReady: true, spaceCount: 0, dismissed: false };
@@ -49,9 +50,13 @@ describe("the two dock hints", () => {
 });
 
 describe("starter template list", () => {
-  it("offers the five templates in the window's order", () => {
+  it("offers the eight templates in the window's order", () => {
     expect(FIRST_SPACE_TEMPLATE_IDS).toEqual([
-      "gaming", "friends", "study", "community", "creators",
+      "gaming", "friends", "study", "community", "creators", "school", "local", "fantasy-rpg",
     ]);
+  });
+
+  it("matches the bundled template ids", () => {
+    expect(FIRST_SPACE_TEMPLATE_IDS).toEqual(BUILTIN_TEMPLATE_IDS);
   });
 });

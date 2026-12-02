@@ -239,3 +239,64 @@ fn a_new_contact_grant_takes_an_eighth_of_the_allocation() {
         assert_eq!((grant.max_items, grant.max_bytes), (1_250, 2 * 1024 * 1024));
     }
 }
+
+/// Review of the lifetime caps fix (L12): once a store acknowledges a revocation the ledger
+/// keeps no row for the former friend, so its row can no longer refuse a refresh. A refresh
+/// for a peer the account view does not list as an accepted or pending contact (here: no view
+/// row at all, as after a garbage-collected retirement or on a restored device) is refused and
+/// writes nothing.
+#[test]
+fn a_former_friend_without_a_view_row_gets_no_grant_from_a_refresh() {
+    let f = fixture();
+    let account = f.local.account();
+    let peer = f.peer.account();
+    prepare(&f);
+    for source in Fixture::stores() {
+        let revoked = f
+            .store
+            .mailbox()
+            .prepare_own_grant(
+                &f.local.device,
+                account,
+                peer,
+                source,
+                OwnGrantChange::Revoke,
+            )
+            .unwrap();
+        let update = revoked.grants.as_slice()[0].decode().unwrap();
+        let grant =
+            hub_core::codec::decode_canonical_body::<Grant>(update.payload.as_slice()).unwrap();
+        assert!(
+            f.store
+                .mailbox()
+                .retire_acknowledged_grant(
+                    account,
+                    source,
+                    GrantKind::WRITE,
+                    update.id,
+                    hub_store::mailbox::control::GrantAcknowledgement::Applied(grant.revision),
+                )
+                .unwrap()
+        );
+        assert!(
+            f.store
+                .mailbox()
+                .own_grant_decision(account, source, GrantKind::WRITE, update.id)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let before = f.store.mailbox().own_control_revision(account).unwrap();
+    assert!(
+        prepare_reply_grants(false, &f.store, account, peer, &f.local.device, |_| {
+            Some(owner_service().public_key())
+        })
+        .is_err(),
+        "an automatic refresh never re-grants a peer that is not a live contact"
+    );
+    assert_eq!(
+        f.store.mailbox().own_control_revision(account).unwrap(),
+        before,
+        "the refused refresh wrote nothing"
+    );
+}

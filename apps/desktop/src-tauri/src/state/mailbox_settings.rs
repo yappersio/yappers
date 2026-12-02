@@ -27,6 +27,19 @@ use configuration::read_setting;
 use configuration::{BUNDLED_CATALOG, SETTINGS_FILE, bundled_catalog};
 
 impl DesktopState {
+    /// Every mailbox pin this device trusts now: the bundled ones and the current choice's. The
+    /// community list never offers one of these store ids under another key.
+    pub(crate) fn mailbox_known_pins(&self) -> Vec<MailboxCatalogSource> {
+        self.mailbox_settings
+            .sources(&self.mailbox_settings.choice())
+    }
+
+    /// The pins the current mailbox choice selects.
+    pub(crate) fn mailbox_selected_pins(&self) -> Vec<MailboxCatalogSource> {
+        self.mailbox_settings
+            .selected(&self.mailbox_settings.choice())
+    }
+
     /// Reports configuration, independently of durable signup and active account placement.
     pub async fn mailbox_settings(&self) -> Result<MailboxSettingsResponse, DesktopStateError> {
         let choice = self.mailbox_settings.choice();
@@ -205,7 +218,7 @@ impl DesktopState {
                     &providers,
                     hub_app::mailbox::switching::selection_fingerprint(&load.catalog, &providers),
                     owner.row().authority_epoch,
-                    now_ms()?,
+                    now_ms(),
                     true,
                 )
                 .map_err(|_| DesktopStateError::MailboxSettingsInUse)?;
@@ -318,9 +331,7 @@ impl DesktopState {
         if hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut request_id).is_err() {
             return MailboxTestResponse::failed("unavailable");
         }
-        let Ok(corrected_now_ms) = now_ms() else {
-            return MailboxTestResponse::failed("unavailable");
-        };
+        let corrected_now_ms = now_ms();
         let Ok(trusted_relays) =
             hub_core::bounded::BoundedVec::new(configured.trusted_relays().to_vec())
         else {

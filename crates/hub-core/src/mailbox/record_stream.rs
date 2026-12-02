@@ -15,9 +15,9 @@ use state::State;
 use std::io::{Read, Write};
 
 /// Complete governance CB concatenation ceiling, including each canonical prefix.
-pub const MAX_GOVERNANCE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_GOVERNANCE_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 /// Existing account governance closure operation ceiling.
-pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
+pub const MAX_GOVERNANCE_OPERATIONS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// One separately bounded governance page, retaining exact signed child bytes.
 pub type GovernancePageBytes = CanonicalBytes<GovernancePage, 262000>;
 

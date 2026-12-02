@@ -61,6 +61,11 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
     `Kanal oluşturuldu ama konusu kaydedilemedi. ${reason} Kanal ayarlarından ayarlayabilirsin.`,
   slowModeSaveFailed: (reason: string) =>
     `Kanal oluşturuldu ama yavaş modu kaydedilemedi. ${reason} Kanal ayarlarından ayarlayabilirsin.`,
+  roomAppSetFailedTitle: "Oda oluşturuldu ama Yapp'i ayarlanamadı",
+  roomAppSetFailedLine: "Odayı aç ve tekrar denemek için Uygulama seç'e bas.",
+  roomAppInstallerOnly:
+    "Burada Yapp'i yalnızca uygulama kurabilenler seçebilir. Odayı şimdi oluşturup Yapp'ini sonra ayarlayabilirsin.",
+  roomAppPickFirst: "Bu odayı oluşturmak için bir Yapp seç.",
 
   channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {

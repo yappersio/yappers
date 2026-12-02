@@ -1,6 +1,7 @@
 // App info (note 33, S4): the app's name, version and size, where it came from (a file sent in
-// the chat, or the signed catalog entry this device verified), what it stored here, and "Remove
-// from this chat", which deletes the instance on this device after a confirmation.
+// the chat, or the signed catalog entry this device verified), what it stored here, its reminders
+// switch when it asks for them (2026-11-29), and "Remove from this chat", which deletes the
+// instance on this device after a confirmation.
 
 import { Archive, Trash2 } from "lucide-react";
 
@@ -15,6 +16,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { catalogSourceOf, forgetCatalogSource } from "./catalogSources";
 import { webxdcDisplayName } from "./WebxdcCard";
+import { WebxdcPermissionSwitch } from "./WebxdcPermissionSwitch";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { closeWebxdcInfo, refreshWebxdcChat, useWebxdcStore, webxdcInfoInstance } from "./webxdcStore";
 
@@ -112,6 +114,7 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
           {formatNumber(instance.lastSerial, localeTag, 0)}
         </Row>
       </dl>
+      <WebxdcPermissionSwitch instance={instance.instance} bundleHash={instance.bundleHash} />
     </HubDialog>
   );
 }

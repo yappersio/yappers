@@ -50,6 +50,10 @@ pub struct SpaceTemplatePlanChannel {
     pub topic: Option<String>,
     pub read_only_for: Vec<String>,
     pub private_to: Vec<String>,
+    /// Roles that post in a channel read-only for everyone (the template's
+    /// `writers`): a read-write grant each beside everyone's read-only one.
+    #[serde(default)]
+    pub writers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,7 +194,12 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
         // role exists, and "@everyone" is only a read-only grant of an open
         // channel.
         let mut granted = std::collections::HashSet::new();
-        for role in channel.private_to.iter().chain(&channel.read_only_for) {
+        for role in channel
+            .private_to
+            .iter()
+            .chain(&channel.read_only_for)
+            .chain(&channel.writers)
+        {
             if !granted.insert(role.as_str()) {
                 return plan_invalid();
             }
@@ -198,9 +207,11 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
                 role_target(role)?;
             }
         }
+        let read_only_everyone = channel.read_only_for.iter().any(|role| role == EVERYONE);
         if channel.private_to.iter().any(|role| role == EVERYONE)
-            || (!channel.private_to.is_empty()
-                && channel.read_only_for.iter().any(|role| role == EVERYONE))
+            || (!channel.private_to.is_empty() && read_only_everyone)
+            || (!channel.writers.is_empty()
+                && (!read_only_everyone || channel.writers.iter().any(|role| role == EVERYONE)))
         {
             return plan_invalid();
         }
@@ -226,11 +237,17 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
                     hub_core::room_scoped_control::RoomChannelAccessMode::READ_ONLY,
                 ));
             }
-        } else if channel.read_only_for.iter().any(|role| role == EVERYONE) {
+        } else if read_only_everyone {
             access.push((
                 BlueprintTarget::Everyone,
                 hub_core::room_scoped_control::RoomChannelAccessMode::READ_ONLY,
             ));
+            for role in &channel.writers {
+                access.push((
+                    role_target(role)?,
+                    hub_core::room_scoped_control::RoomChannelAccessMode::READ_WRITE,
+                ));
+            }
         } else {
             access.push((
                 BlueprintTarget::Everyone,
@@ -363,6 +380,7 @@ mod tests {
                     topic: Some("Start here.".to_owned()),
                     read_only_for: vec!["@everyone".to_owned()],
                     private_to: vec![],
+                    writers: vec![],
                 },
                 SpaceTemplatePlanChannel {
                     name: " staff ".to_owned(),
@@ -371,6 +389,7 @@ mod tests {
                     topic: None,
                     read_only_for: vec![],
                     private_to: vec!["Host".to_owned()],
+                    writers: vec![],
                 },
                 SpaceTemplatePlanChannel {
                     name: " quiet ".to_owned(),
@@ -379,6 +398,7 @@ mod tests {
                     topic: None,
                     read_only_for: vec!["Host".to_owned()],
                     private_to: vec![],
+                    writers: vec![],
                 },
             ],
         }
@@ -425,6 +445,39 @@ mod tests {
                 if layers.len() == 1 && layers[0].target == BlueprintTarget::Role(0)
                     && layers[0].deny.contains(RoomPermissions::CREATE_THREADS)
         ));
+    }
+
+    /// Space onboarding follow-up: a writer posts in a channel read-only for
+    /// everyone -- a read-write grant beside everyone's read-only one -- and
+    /// is refused anywhere else.
+    #[test]
+    fn writers_post_in_a_channel_read_only_for_everyone() {
+        let mut with_writer = plan();
+        with_writer.channels[0].writers = vec!["Host".to_owned()];
+        let blueprint = blueprint_of(with_writer).expect("the plan maps");
+        assert_eq!(
+            blueprint.channels[0].access,
+            vec![
+                (
+                    BlueprintTarget::Everyone,
+                    hub_core::room_scoped_control::RoomChannelAccessMode::READ_ONLY
+                ),
+                (
+                    BlueprintTarget::Role(0),
+                    hub_core::room_scoped_control::RoomChannelAccessMode::READ_WRITE
+                ),
+            ]
+        );
+        let mut open = plan();
+        open.channels[2].read_only_for = vec![];
+        open.channels[2].writers = vec!["Host".to_owned()];
+        assert!(blueprint_of(open).is_err());
+        let mut unknown = plan();
+        unknown.channels[0].writers = vec!["Missing".to_owned()];
+        assert!(blueprint_of(unknown).is_err());
+        let mut everyone = plan();
+        everyone.channels[0].writers = vec!["@everyone".to_owned()];
+        assert!(blueprint_of(everyone).is_err());
     }
 
     #[test]

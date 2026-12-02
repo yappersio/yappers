@@ -346,6 +346,9 @@ pub struct ScopedSpaceMember {
     /// The member's account declares itself automated (a bot): its card says
     /// so, or, for the local account, its own profile. Members see a BOT badge.
     pub automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8): its card says so, or, for the
+    /// local account, its own profile. Members see an AI badge by the BOT badge.
+    pub ai_operated: bool,
 }
 
 /// P-PRESENCE-SCALE section 3: one page of a Space's members
@@ -541,13 +544,16 @@ pub struct ScopedVoiceParticipant {
 /// signed creation time of its newest state, clamped to its receipt, `None`
 /// when it hid it or was never seen -- and, only while it is online and this
 /// device holds a live session with it, that session's link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedMemberPresence {
     pub account_id: AccountId,
     pub online: bool,
     pub mirror: bool,
     pub last_seen_ms: Option<u64>,
     pub link: Option<ScopedPeerLink>,
+    /// What the member is doing now, when it shared it and this device read
+    /// it (owner-approved 2026-11-30); never stored.
+    pub activity: Option<hub_core::presence_state::PresenceActivity>,
 }
 
 /// The link of this device's newest live session with a member (plan slice
@@ -1027,6 +1033,9 @@ pub struct ScopedMessageView {
     /// and components"); `None` when it carries neither. A reader draws them only for an
     /// author whose card marks it automated; an edit replaces them for everyone.
     pub bot_rich: Option<Box<super::ScopedBotRich>>,
+    /// The author forwarded this message from another chat (the create's even field 32): a
+    /// label only, which names neither the original author nor the chat.
+    pub forwarded: bool,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -1059,6 +1068,10 @@ pub(crate) struct SpaceWakeMessageFacts {
     pub deleted: bool,
     pub held_for_review: bool,
     pub newcomer: bool,
+    /// External findings 5, B9: a poll whose definition this device does not hold yet, so its
+    /// options cannot be judged: the wake waits for it (asked for here) rather than wake for
+    /// what may be held.
+    pub poll_pending: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -2020,9 +2033,11 @@ impl ScopedRoomUseCases {
         // The first page's own finds, read again on every page so a later
         // page leaves them out.
         let mut first: Vec<AccountId> = Vec::new();
-        if member_profiles::local_member_name(&self.app, local_account_id)
-            .is_some_and(|name| member_profiles::name_match(&name, &query).is_some())
-        {
+        // External findings 5, B14: names are searched as the Space shows them, masked, so a
+        // filtered word never finds the member whose name hides it.
+        if member_profiles::local_member_name(&self.app, local_account_id).is_some_and(|name| {
+            member_profiles::name_match(&self.masked(&state, &name), &query).is_some()
+        }) {
             first.push(local_account_id);
         }
         if let Some(lower) = account_prefix_floor(&query) {
@@ -2057,9 +2072,21 @@ impl ScopedRoomUseCases {
             wanted,
             wanted.saturating_mul(4),
         );
+        let shown = member_profiles::member_display_names(
+            &self.app,
+            room_id,
+            &state,
+            local_account_id,
+            found.accounts.iter().copied(),
+        );
         for account_id in found.accounts {
-            // The names rows can hold a member removed a moment ago.
-            if state.is_member(account_id) && !first.contains(&account_id) {
+            // The names rows can hold a member removed a moment ago; a name matches as shown.
+            if state.is_member(account_id)
+                && !first.contains(&account_id)
+                && shown
+                    .get(&account_id)
+                    .is_some_and(|name| member_profiles::name_match(name, &query).is_some())
+            {
                 accounts.push(account_id);
             }
         }
@@ -2120,7 +2147,8 @@ impl ScopedRoomUseCases {
             account_id,
             is_owner: state.owner_account_id() == Some(account_id),
             is_local: account_id == local_account_id,
-            display_name: named.as_ref().map(|(name, _)| name.clone()),
+            // External findings 5, B14: shown masked by the Space's word filter.
+            display_name: named.as_ref().map(|(name, _)| self.masked(state, name)),
             membership_operation_id,
             is_admin: state.is_admin(account_id),
             role_ids,
@@ -2128,6 +2156,7 @@ impl ScopedRoomUseCases {
             profile_revision: named.as_ref().map(|(_, mark)| mark.profile_revision),
             photo_hash: named.as_ref().and_then(|(_, mark)| mark.photo_hash),
             automated: named.as_ref().is_some_and(|(_, mark)| mark.automated),
+            ai_operated: named.as_ref().is_some_and(|(_, mark)| mark.ai_operated),
         }
     }
 
@@ -2709,6 +2738,7 @@ impl ScopedRoomUseCases {
             deleted: message.deleted,
             held_for_review: false,
             newcomer: message.newcomer,
+            poll_pending: false,
         };
         if facts.deleted {
             return Ok(Some(facts));
@@ -2724,22 +2754,22 @@ impl ScopedRoomUseCases {
                 | MessageBodyRead::Malformed
                 | MessageBodyRead::NeedsNewerVersion => return Ok(Some(facts)),
             };
-        facts.member_refs = body
-            .payload
-            .ext
-            .member_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|member| member.account_id)
-            .collect();
-        facts.role_refs = body
-            .payload
-            .ext
-            .role_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|role| role.role_id)
-            .collect();
+        // External findings 5, B10: only the references a reader shows wake anyone -- each
+        // usable in the text (`valid_text_refs`) -- the same ones AutoMod's mention limit counts.
+        let usable = body.payload.text.as_ref().map_or_else(Vec::new, |text| {
+            hub_core::channel_message_payload::valid_text_refs(text.as_str(), &body.payload.ext)
+        });
+        for reference in usable {
+            match reference.target {
+                hub_core::channel_message_payload::TextRefTarget::Member(account_id) => {
+                    facts.member_refs.push(account_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Role(role_id) => {
+                    facts.role_refs.push(role_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Channel(_) => {}
+            }
+        }
         facts.reply_author = body.reply_to.and_then(|reply| {
             self.resolve_message(room_id, channel_id, reply.target_operation_id)
                 .ok()
@@ -2761,6 +2791,41 @@ impl ScopedRoomUseCases {
             &body.payload.ext,
         )?;
         facts.held_for_review = shown.review.is_some();
+        // External findings 5, B9: a poll's question and options hold its message as its text
+        // does, so a held poll wakes nobody.
+        if !facts.held_for_review && body.payload.ext.poll.is_some() {
+            let state = governance::state(&self.app, room_id)?;
+            let topic = index::channel_topic(room_id, channel_id)?;
+            // The stored definition itself, hidden or not: what a reader's card would show.
+            match super::poll_states::definition_store(
+                self.app.store(),
+                topic,
+                create_operation_id,
+            )? {
+                Some(definition) => {
+                    let mut poll = super::ScopedPollView::unresolved();
+                    poll.question = definition.payload.question.as_str().to_owned();
+                    poll.options = definition
+                        .payload
+                        .options
+                        .as_slice()
+                        .iter()
+                        .map(|option| super::ScopedPollOption {
+                            text: option.as_str().to_owned(),
+                            count: 0,
+                            chosen: false,
+                        })
+                        .collect();
+                    facts.held_for_review = self
+                        .filter_poll(&state, room_id, channel_id, create_operation_id, &mut poll)?
+                        .is_some();
+                }
+                None => {
+                    facts.poll_pending = true;
+                    super::poll_sync::want(&self.app, room_id, channel_id, &[create_operation_id]);
+                }
+            }
+        }
         Ok(Some(facts))
     }
 
@@ -2960,6 +3025,7 @@ impl ScopedRoomUseCases {
                 thread: None,
                 bot_command: None,
                 bot_rich: None,
+                forwarded: false,
             });
         }
         let Some(current) = &message.current else {
@@ -2987,6 +3053,7 @@ impl ScopedRoomUseCases {
                 thread: None,
                 bot_command: None,
                 bot_rich: None,
+                forwarded: false,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3056,6 +3123,7 @@ impl ScopedRoomUseCases {
                     components: ext.components.clone(),
                 })
             }),
+            forwarded: ext.forwarded.is_some(),
         })
     }
 
@@ -3287,9 +3355,7 @@ impl ScopedRoomUseCases {
                     hub_store::RoomScopedIndexTable::ObjectReclaims,
                     &hub_store::object_reclaims_key(object_id),
                 )?
-                .is_some_and(|reason| {
-                    reason.as_slice() == [super::index::flood::Reclaim::Invalid as u8]
-                });
+                .is_some_and(|reason| super::index::flood::reclaim_malformed(&reason));
             return Ok(if invalid {
                 MessageBodyRead::Malformed
             } else {
@@ -3562,6 +3628,8 @@ pub(super) fn shown_revision(
     // is in, and which command it runs.
     ext.thread = create.payload.ext.thread;
     ext.bot_command = create.payload.ext.bot_command;
+    // Only the create says whether the message was forwarded.
+    ext.forwarded = create.payload.ext.forwarded;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             ext,

@@ -6,25 +6,17 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
     mailbox::{
-        grants::{Grant, GrantKind},
-        ids::{GrantId, SlotId},
-        records::{
-            RecordHead, RecoveryContactState, RecoveryContactSummary, RetiredContact,
-            RetiredContactState,
-        },
+        ids::SlotId,
+        records::{RecordHead, RecoveryContactState, RecoveryContactSummary},
         sync_types::MailboxSyncState,
     },
     wire::{ContactState, X25519PublicKey},
 };
-use hub_crypto::{
-    DeviceKeyBundle, EntropySource, OsEntropy,
-    mailbox::{MailboxSecret, slot_id},
-};
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, mailbox::slot_id};
 use hub_store::mailbox::{
     MailboxError,
     restore::{DurablePublication, PublicationAuthority},
 };
-use std::collections::BTreeMap;
 
 #[expect(
     clippy::too_many_arguments,
@@ -171,37 +163,6 @@ fn metadata(
             ext: Default::default(),
         })?);
     }
-    let floors = grant_floors(&state)?;
-    let blocks = store.account_blocks(account).map_err(MailboxError::from)?;
-    let mut peers = store
-        .relationships()
-        .retired_peers(account)
-        .map_err(MailboxError::from)?
-        .into_iter()
-        .map(|peer| (peer, RetiredContactState::REMOVED))
-        .collect::<BTreeMap<_, _>>();
-    peers.extend(
-        blocks
-            .keys()
-            .copied()
-            .map(|peer| (peer, RetiredContactState::BLOCKED)),
-    );
-    let secret = MailboxSecret::from_bytes(state.mrs.into());
-    let mut retired = Vec::new();
-    for (peer, status) in peers {
-        let mut revision = 0;
-        for roster in state.rosters.as_slice() {
-            let roster = roster.decode()?;
-            let id = secret.grant_id(roster.store_id, roster.allocation, peer)?;
-            revision = revision.max(floors.get(&(roster.store_id, id)).copied().unwrap_or(0));
-        }
-        retired.push(CanonicalBytes::from_value(&RetiredContact {
-            account: peer,
-            grant_revision: revision,
-            state: status,
-            ext: Default::default(),
-        })?);
-    }
     Ok(RecoveryMetadata {
         mailbox: CanonicalBytes::from_value(&state)?,
         manifest: BoundedBytes::new(encode_canonical_body(manifest)?)
@@ -217,26 +178,42 @@ fn metadata(
         )
         .map_err(|_| AuthorityError::Capacity)?,
         contacts: BoundedVec::new(contacts).map_err(|_| AuthorityError::Capacity)?,
-        retired: BoundedVec::new(retired).map_err(|_| AuthorityError::Capacity)?,
         ext: hub_core::mailbox::records::RecoveryMetadataExtensions {
             spaces: spaces.map(CanonicalBytes::from_value).transpose()?,
             ..Default::default()
         },
     })
 }
-fn grant_floors(
-    state: &MailboxSyncState,
-) -> Result<BTreeMap<(StoreId, GrantId), u32>, AuthorityPublishError> {
-    let mut floors = BTreeMap::new();
-    for exact in state.grants.as_slice() {
-        let ledger = exact.decode()?;
-        for exact in ledger.updates.as_slice() {
-            let update = exact.decode()?;
-            if update.kind == GrantKind::WRITE {
-                let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
-                floors.insert((ledger.store_id, grant.id), grant.revision);
-            }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Lifetime caps audit 2026-11-29 (L13): blocks are uncapped and retired peers have their
+    /// own store, so the record's former 65,536-entry list of their union refused every later
+    /// backup once it filled. The record holds neither; a blocked account builds it as usual.
+    #[tokio::test]
+    async fn recovery_metadata_never_copies_blocked_or_retired_peers() {
+        let service = crate::service_test_support::CurrentService::new(None).await;
+        let (_directory, app, node) = service.account().await;
+        let account = node.identity().account_id();
+        let device = node.shared_signing_device();
+        let now = hub_core::time::unix_now_ms_saturating();
+        for index in 0..3_u8 {
+            app.friend_private_decisions()
+                .block(&device, AccountId::from_bytes([0x60 + index; 32]), now)
+                .unwrap();
         }
+        assert_eq!(app.store().account_blocks(account).unwrap().len(), 3);
+        let state = app
+            .store()
+            .mailbox()
+            .current_sync_state(account)
+            .unwrap()
+            .unwrap();
+        let authority = app.current_manifest_authority(account).unwrap();
+        let data = metadata(app.store(), state, authority.manifest(), None).unwrap();
+        assert!(data.contacts.is_empty());
     }
-    Ok(floors)
 }

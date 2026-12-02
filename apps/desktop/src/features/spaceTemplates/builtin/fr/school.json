@@ -1,0 +1,104 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Club scolaire",
+  "description": "Réunions, projets et un lieu pour étudier ensemble.",
+  "locale": "fr",
+  "categories": [
+    "Informations",
+    "Club",
+    "Vocal"
+  ],
+  "channels": [
+    {
+      "name": "bienvenue",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici, puis #annonces pour la prochaine réunion.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "annonces",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Changements de réunion, échéances et inscriptions.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "ressources",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Diapos, formulaires et liens de chaque réunion.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Discussion entre les réunions."
+    },
+    {
+      "name": "présentations",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Dis bonjour et raconte ce qui te passionne."
+    },
+    {
+      "name": "projets",
+      "kind": "forum",
+      "category": "Club",
+      "topic": "Propose un projet ou montre ce que ton équipe a fait.",
+      "forum_tags": [
+        "Idées",
+        "En cours",
+        "Vitrine",
+        "Aide"
+      ]
+    },
+    {
+      "name": "aide",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Bloqué ? Demande ici, quelqu'un t'aidera.",
+      "slow_mode": 60
+    },
+    {
+      "name": "hors-sujet",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Pauses, mèmes et tout le reste."
+    },
+    {
+      "name": "Salle de réunion",
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Salle d'étude",
+      "kind": "voice",
+      "category": "Vocal"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Bienvenue ! Regarde #annonces pour la prochaine réunion."
+}

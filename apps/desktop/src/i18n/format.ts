@@ -3,6 +3,7 @@ export interface ByteUnits {
   kibibyte: string;
   mebibyte: string;
   gibibyte: string;
+  tebibyte: string;
 }
 
 export function formatNumber(
@@ -26,16 +27,16 @@ export function clockTimeFormat(localeTag: string, timeZone?: string): Intl.Date
 
 /** The calendar date in the language's own style ("22 Jul 2026"); `null` reads as a dash. */
 export function formatDate(value: number | null, localeTag: string): string {
-  if (value === null) return "—";
+  if (value === null) return "–";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "–";
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }).format(date);
 }
 
 export function formatDateTime(value: number | null, localeTag: string): string {
-  if (value === null) return "—";
+  if (value === null) return "–";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "–";
   return new Intl.DateTimeFormat(localeTag, {
     dateStyle: "short",
     timeStyle: "medium",
@@ -55,5 +56,8 @@ export function formatBytes(
   if (bytes < 1_073_741_824) {
     return `${formatNumber(bytes / 1_048_576, localeTag)} ${units.mebibyte}`;
   }
-  return `${formatNumber(bytes / 1_073_741_824, localeTag)} ${units.gibibyte}`;
+  if (bytes < 1_099_511_627_776) {
+    return `${formatNumber(bytes / 1_073_741_824, localeTag)} ${units.gibibyte}`;
+  }
+  return `${formatNumber(bytes / 1_099_511_627_776, localeTag)} ${units.tebibyte}`;
 }

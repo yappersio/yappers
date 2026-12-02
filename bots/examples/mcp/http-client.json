@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "yappers-mybot": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/bots/mybot/mcp",
+      "headers": {
+        "Authorization": "Bearer ymcp_REPLACE_WITH_THE_TOKEN_FROM_bot_mcp_enable"
+      }
+    }
+  }
+}

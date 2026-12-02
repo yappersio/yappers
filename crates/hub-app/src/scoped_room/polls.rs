@@ -61,6 +61,20 @@ pub(super) struct PollDraft {
     ends_at_ms: Option<u64>,
 }
 
+impl PollDraft {
+    /// External findings 5, B9: `text`, the poll message's fallback line, with each option on
+    /// a line of its own after it: what an honest sender's word filter and newcomer probation
+    /// judge, so an option is held to them as the question is.
+    pub(super) fn judged_text(&self, text: &str) -> String {
+        let mut judged = text.to_owned();
+        for option in self.options.as_slice() {
+            judged.push('\n');
+            judged.push_str(option.as_str());
+        }
+        judged
+    }
+}
+
 /// One page of a poll's voters, with the cursor for the next page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedPollVotersPage {

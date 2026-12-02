@@ -168,10 +168,7 @@ pub(super) fn configure_mailbox(
 
 pub(super) fn current_time_ms() -> Result<u64, HubKeyCommandError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => HubKeyCommandError::SystemClockBeforeEpoch,
-        ClockError::Overflow => HubKeyCommandError::SystemClockOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| HubKeyCommandError::SystemClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -184,8 +181,6 @@ pub enum HubKeyCommandError {
     MailboxConfigMissing,
     #[error("no local authority has been prepared; run hub-key publish first")]
     HubKeyUnavailable,
-    #[error("system clock is before the Unix epoch")]
-    SystemClockBeforeEpoch,
     #[error("system clock does not fit the protocol timestamp")]
     SystemClockOverflow,
     #[error(transparent)]

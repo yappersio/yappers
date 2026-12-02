@@ -30,12 +30,7 @@ impl DesktopState {
             .map_err(CommandError::from)?;
         let words = self
             .app
-            .reveal_recovery_words(
-                password,
-                now_ms().map_err(CommandError::from)?,
-                presence_reason,
-                host_confirmation,
-            )
+            .reveal_recovery_words(password, now_ms(), presence_reason, host_confirmation)
             .await
             .map_err(|error| match error {
                 RecoveryWordsError::NotAdminDevice => CommandError::from_code("not_admin_device"),

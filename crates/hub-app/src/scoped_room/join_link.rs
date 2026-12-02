@@ -159,6 +159,7 @@ impl ScopedRoomUseCases {
             return Err(ScopedJoinLinkCreateError::PolicyIsInviteOnly { room_id });
         }
         require_invite(&state, room_id, account_id)?;
+        super::onboarding::refuse_held(&state, account_id, now_ms)?;
         self.require_member_capacity(&state)?;
         let active = state
             .join_links()

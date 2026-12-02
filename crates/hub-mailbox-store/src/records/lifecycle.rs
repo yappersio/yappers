@@ -55,18 +55,9 @@ impl Store {
             .checked_add(candidate.reserved_charge)
             .ok_or(StoreError::Integrity)?;
         let mut usage = super::usage(tx, allocation)?;
-        let mut global = counters::global(tx)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_sub(1)
-            .ok_or(StoreError::Integrity)?;
-        usage.record_steady_bytes = usage
-            .record_steady_bytes
-            .checked_add(candidate.reserved_charge)
-            .ok_or(StoreError::Integrity)?;
-        global.record_steady_bytes = global
-            .record_steady_bytes
-            .checked_add(candidate.reserved_charge)
             .ok_or(StoreError::Integrity)?;
         if previous.is_some() && head.kind == RecordKind::ACCOUNT_AUTHORITY {
             pointer.supersession_sequence = pointer
@@ -74,7 +65,6 @@ impl Store {
                 .checked_add(1)
                 .ok_or(StoreError::Integrity)?;
         }
-        counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
             tx,
@@ -220,18 +210,9 @@ impl Store {
                 return Err(StoreError::Integrity);
             }
         }
-        let mut global = counters::global(tx)?;
         let mut usage = super::usage(tx, allocation)?;
         pointer.steady_bytes = pointer
             .steady_bytes
-            .checked_sub(stored.charged_bytes)
-            .ok_or(StoreError::Integrity)?;
-        global.record_steady_bytes = global
-            .record_steady_bytes
-            .checked_sub(stored.charged_bytes)
-            .ok_or(StoreError::Integrity)?;
-        usage.record_steady_bytes = usage
-            .record_steady_bytes
             .checked_sub(stored.charged_bytes)
             .ok_or(StoreError::Integrity)?;
         if kind == RecordKind::ACCOUNT_AUTHORITY {
@@ -253,7 +234,6 @@ impl Store {
             },
         )?;
         tables::remove(tx, schema::RECORD_RETIRED, &key)?;
-        counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
             tx,

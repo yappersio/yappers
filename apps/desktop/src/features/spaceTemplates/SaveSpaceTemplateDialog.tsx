@@ -88,6 +88,7 @@ export function SaveSpaceTemplateDialog({
           automod: value.availability.automod,
           joinGuard: value.availability.joinGuard,
           welcome: value.availability.welcome,
+          onboarding: value.availability.onboarding,
           icon: value.availability.icon,
           suggestedBots: value.source.suggestedBots.length > 0,
         });
@@ -234,6 +235,14 @@ export function SaveSpaceTemplateDialog({
               disabled={!availability.welcome}
               busy={busy}
               onChange={(welcome) => setOptions((current) => ({ ...current, welcome }))}
+            />
+            <IncludeRow
+              label={text.onboardingHeading}
+              detail={plan.onboarding === null ? text.onboardingOff : text.included}
+              checked={options.onboarding}
+              disabled={!availability.onboarding}
+              busy={busy}
+              onChange={(onboarding) => setOptions((current) => ({ ...current, onboarding }))}
             />
             <IncludeRow
               label={text.iconOn}

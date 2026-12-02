@@ -63,6 +63,9 @@ pub struct ProfileReduction {
     pub commands: Option<hub_core::bot_commands::BotCommandsRef>,
     /// Whether the selected profile accepts friend pokes; absent means false.
     pub accepts_pokes: bool,
+    /// Whether `profile`'s operation declares the bot AI-operated (docs/design/bot-mcp.md 5.8),
+    /// kept outside the stored ProfileView shape like the banner.
+    pub ai_operated: bool,
     pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
@@ -394,6 +397,12 @@ fn reduce_profile_iter<'a>(
                 .accepts_pokes
         })
         .unwrap_or(false);
+    let ai_operated = profile.as_ref().is_some_and(|selected| {
+        profile_body(selected.operation_id, &indexed)
+            .ext
+            .ai_operated
+            == Some(true)
+    });
 
     Ok(ProfileReduction {
         account_id,
@@ -403,6 +412,7 @@ fn reduce_profile_iter<'a>(
         automated,
         commands,
         accepts_pokes,
+        ai_operated,
         heads,
         accepted,
         buffered,

@@ -210,7 +210,7 @@ impl DesktopState {
                 gate.enter().await;
             }
             let mut network = self.network.lock().await;
-            let now_ms = now_ms()?;
+            let now_ms = now_ms();
             let result = match (allow_network_start, network.running_identity()) {
                 (false, None) => Ok(None),
                 (_, Some(identity)) if identity == context.identity => {
@@ -353,7 +353,7 @@ impl DesktopState {
             context.identity.account_id(),
             friend_invite_account(&friend_invite)?,
             work_bits,
-            now_ms()?,
+            now_ms(),
         )
         .await
         .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
@@ -386,7 +386,7 @@ impl DesktopState {
                     friend_invite,
                     display_name,
                     work,
-                    now_ms()?,
+                    now_ms(),
                 )
                 .await;
             let failure = result.as_ref().map_or_else(
@@ -462,7 +462,7 @@ impl DesktopState {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
             let result = network
-                .accept_friend(Arc::clone(&self.app), request_id, now_ms()?)
+                .accept_friend(Arc::clone(&self.app), request_id, now_ms())
                 .await;
             let failure = result.as_ref().map_or_else(
                 |error| friend_network_failure(Some(error)),

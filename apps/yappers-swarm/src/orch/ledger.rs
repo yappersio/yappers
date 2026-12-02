@@ -312,10 +312,19 @@ pub struct BlockRecord {
     pub error: Option<String>,
 }
 
+/// One coverage rank's terminal outcome. A skip is explicitly not a pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum CoverageOutcome {
+    Passed,
+    Failed { reason: String },
+    Skipped { reason: String },
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ledger {
-    pub coverage: BTreeMap<u8, bool>,
+    pub coverage: BTreeMap<u8, CoverageOutcome>,
     pub started_at: u64,
     /// A life run keeps its own friend, device, block and membership ledger;
     /// the fixed verifier leaves those to the life oracle.

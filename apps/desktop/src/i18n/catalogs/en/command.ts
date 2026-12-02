@@ -39,6 +39,7 @@ export const commandMessages = {
     profile: ["Profile", "Your name, about and status", "display name"] as const,
     accounts: ["Accounts", "Switch, add or manage accounts on this device", "switch", "account"] as const,
     privacy: ["Privacy", "Identity and privacy", "identity"] as const,
+    activity: ["Activity", "What you share as doing", "presence", "status"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,
     language: ["Language", "The language Yappers speaks", "locale", "turkish", "english"] as const,
     chat: ["Chat", "GIF search with your own key", "gif", "giphy"] as const,

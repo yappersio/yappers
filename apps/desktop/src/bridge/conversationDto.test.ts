@@ -81,3 +81,15 @@ describe("GIF DM parsing", () => {
       .toThrow();
   });
 });
+
+describe("the forwarded label", () => {
+  it("reads it when the host sends it, and its absence as not forwarded", () => {
+    const [plain, forwarded] = parseConversationPage(page([message(), message({ forwarded: true })])).messages;
+    expect(plain.forwarded).toBeUndefined();
+    expect(forwarded.forwarded).toBe(true);
+  });
+
+  it("refuses a label that is not a boolean", () => {
+    expect(() => parseConversationPage(page([message({ forwarded: "yes" })]))).toThrow();
+  });
+});

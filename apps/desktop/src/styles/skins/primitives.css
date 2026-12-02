@@ -442,31 +442,9 @@
     clip-path: var(--hub-cut-clip);
   }
 
-  /* Numbered tabs with the lime underline. */
-  .hub-scope-tabs.hub-part-list {
-    counter-reset: hub-tab;
-  }
-  .hub-scope-tabs.hub-part-trigger {
-    counter-increment: hub-tab;
-  }
-  .hub-scope-tabs.hub-part-trigger::before {
-    content: counter(hub-tab, decimal-leading-zero) / "";
-    font: var(--hub-type-micro);
-    color: var(--hub-text-tertiary);
-  }
+  /* Tabs with the lime underline. */
   .hub-scope-tabs.hub-part-trigger[data-state="open"] {
     color: var(--hub-accent);
-  }
-  /* A narrow phone keeps every tab's number and words by tightening the tabs, as the system
-     navigation does in a narrow window; the number never folds onto two lines. */
-  @media (width < 360px) {
-    .hub-scope-tabs.hub-part-trigger {
-      gap: var(--hub-space-1);
-      padding-inline: var(--hub-space-1-5);
-    }
-  }
-  .hub-scope-tabs.hub-part-trigger::before {
-    flex: none;
   }
 
   /* The stepper's dots are square signal pips; the current one is lime (test 0.0.1 #100). */

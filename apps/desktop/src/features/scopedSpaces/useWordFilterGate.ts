@@ -14,6 +14,8 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ComposerFeedback } from "../../shared/ui/composite/HubComposer";
 import { toast } from "../../shared/ui/overlay/toast";
 
+import type { SpaceReference } from "../../state/sendIntents";
+
 import { useOutgoingScreen, type OutgoingVerdict } from "./scopedOutgoingCheck";
 import { entriesText, reviewLabels } from "./wordFilterModel";
 
@@ -56,8 +58,15 @@ export function gateVerdict(
 }
 
 export interface WordFilterGate {
-  /** Whether the send of `trimmed` (the text `submitted` trimmed) may go on. */
-  passes(trimmed: string, submitted: string): Promise<boolean>;
+  /**
+   * Whether the send of `trimmed` (the text `submitted` trimmed), carrying `references`, may go
+   * on.
+   */
+  passes(
+    trimmed: string,
+    submitted: string,
+    references?: readonly SpaceReference[],
+  ): Promise<boolean>;
   /** The person typed: a note this gate showed under the composer goes. */
   typed(): void;
 }
@@ -74,10 +83,10 @@ export function useWordFilterGate(
   const noted = useRef(false);
 
   const passes = useCallback(
-    async (trimmed: string, submitted: string) => {
+    async (trimmed: string, submitted: string, references: readonly SpaceReference[] = []) => {
       if (trimmed.length === 0) return true;
       const result = gateVerdict(
-        await screen(trimmed),
+        await screen(trimmed, references),
         submitted,
         () => latest.current,
         text,

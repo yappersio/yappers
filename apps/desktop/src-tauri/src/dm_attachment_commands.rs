@@ -100,11 +100,18 @@ pub async fn dm_send_attachments(
     text: Option<String>,
     reply_to: Option<String>,
     attachment_selection: DmAttachmentSelectionRef,
+    forwarded: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .dm_send_attachments(peer_account_id, text, reply_to, attachment_selection)
+        .dm_send_attachments_labelled(
+            peer_account_id,
+            text,
+            reply_to,
+            attachment_selection,
+            forwarded.unwrap_or(false),
+        )
         .await;
     emit_dm_result(&app, &state, result)
 }

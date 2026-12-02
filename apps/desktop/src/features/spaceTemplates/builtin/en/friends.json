@@ -4,24 +4,62 @@
   "name": "Friends",
   "description": "Memes, plans and a place to hang out.",
   "locale": "en",
-  "categories": [],
+  "categories": [
+    "Information",
+    "Chat",
+    "Voice"
+  ],
   "channels": [
     {
+      "name": "welcome",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here, then pull up a chair in #general.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
       "name": "general",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Whatever's going on today."
     },
     {
       "name": "memes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "The good ones only. Questionable ones welcome too."
     },
     {
       "name": "plans",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Weekends, trips and who's driving."
+    },
+    {
+      "name": "music",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "What you're listening to right now."
+    },
+    {
+      "name": "photos",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Recent pics, pets and places."
     },
     {
       "name": "Hangout",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Movie Night",
+      "kind": "voice",
+      "category": "Voice"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Welcome! Say hi in #general and make yourself at home."
 }

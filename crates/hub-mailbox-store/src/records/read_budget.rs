@@ -22,6 +22,10 @@ struct Counts {
 pub(crate) struct AuthorityReadBudget(Mutex<Counts>);
 
 impl AuthorityReadBudget {
+    pub(crate) fn poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     /// Charges `bytes` to `grant` and `endpoint`; a grant may read twice its
     /// advertised snapshot budget in one hour, enough for one interrupted retry.
     pub(crate) fn charge(

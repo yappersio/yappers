@@ -412,3 +412,122 @@ async fn messages_queued_before_a_removal_reach_the_peer_first() {
     );
     endpoint.close().await;
 }
+
+/// Never-brick R6 (review 2026-11-30): only a friend removal ends unsent after its lifetime, so
+/// a pair whose friend is gone can retire; an acceptance never does, so a friend offline past
+/// the lifetime still completes the friendship when it returns.
+#[tokio::test]
+async fn only_a_removal_expires_unsent_after_its_lifetime() {
+    let requester = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
+    let remover = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
+    let requester_account = requester.root.account_id();
+    let remover_account = remover.root.account_id();
+    let requester_directory = tempfile::tempdir().unwrap();
+    let requester_app = Arc::new(HubApp::open(Some(requester_directory.path())).unwrap());
+    install_local_account(&requester_app, &requester);
+    let remover_directory = tempfile::tempdir().unwrap();
+    let remover_app = Arc::new(HubApp::open(Some(remover_directory.path())).unwrap());
+    install_local_account(&remover_app, &remover);
+    crate::friend_test_support::know_peer(&requester_app, &remover_app);
+    let requested = requester_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&requester.device),
+            requester_app
+                .current_manifest_authority(requester_account)
+                .unwrap(),
+            &requester.card(),
+            &remover.card(),
+            FriendDisplayName::new("Requester".to_owned()).unwrap(),
+            1_000,
+            &mut PatternEntropy(151),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &remover_app,
+        &remover.device,
+        &requested.request,
+        requester_app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
+    )
+    .unwrap();
+    let accepted = remover_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&remover.device),
+            remover_app
+                .current_manifest_authority(remover_account)
+                .unwrap(),
+            &remover.card(),
+            requester_account,
+            requested.request_id,
+            2_500,
+            &mut PatternEntropy(131),
+        )
+        .unwrap();
+    let mut ended = remover_app
+        .friend_authoring()
+        .end_friendship(
+            Arc::clone(&remover.device),
+            remover_app
+                .current_manifest_authority(remover_account)
+                .unwrap(),
+            &remover.card(),
+            requester_account,
+            3_000,
+            &mut PatternEntropy(141),
+        )
+        .unwrap();
+    let removal = ended.remove(0).delivery;
+    let acceptance = accepted.delivery;
+    assert_eq!(acceptance.envelope.kind, PacketKind::FRIEND_DECISION);
+    assert!(crate::queued_friend_control::is_removal_payload(
+        &remover_app,
+        &remover.device,
+        remover_account,
+        &removal,
+    ));
+    assert!(!crate::queued_friend_control::is_removal_payload(
+        &remover_app,
+        &remover.device,
+        remover_account,
+        &acceptance,
+    ));
+    let outbox = remover_app.store().outbox();
+    let lifetime = hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS;
+    assert!(
+        outbox
+            .expire_owned_friend_decision(
+                removal.envelope.delivery_id,
+                removal.envelope.created_at_ms + lifetime - 1,
+            )
+            .is_err()
+    );
+    outbox
+        .expire_owned_friend_decision(
+            removal.envelope.delivery_id,
+            removal.envelope.created_at_ms + lifetime,
+        )
+        .unwrap();
+    assert_eq!(
+        outbox
+            .status(removal.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Expired
+    );
+    // The acceptance stays pending however long the peer is away.
+    if let Some(status) = outbox.status(acceptance.envelope.delivery_id).unwrap() {
+        assert_ne!(status.state, OutboxState::Expired);
+    }
+}

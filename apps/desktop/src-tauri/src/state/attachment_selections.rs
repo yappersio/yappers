@@ -21,8 +21,9 @@ use hub_core::sync::LockExt;
 use std::sync::Arc;
 use std::{collections::BTreeMap, path::PathBuf};
 
+use hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES;
 use hub_core::{
-    content::{CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
+    content::ContentFileName,
     ids::{AccountId, RoomChannelId, RoomId},
     limits::ROOM_ATTACHMENT_REFS,
 };
@@ -34,9 +35,6 @@ use super::{DesktopState, DesktopStateError, now_ms};
 
 const SELECTION_TTL_MS: u64 = 10 * 60 * 1_000;
 const MAX_SELECTIONS: usize = 32;
-/// The most bytes the copies staged for pasted files may take together, over every selection at
-/// once: a paste is for small things, and each copy sits on disk beside the original it came from.
-const STAGED_TOTAL_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 #[cfg(test)]
 #[derive(Clone, Default)]
@@ -140,7 +138,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let now_ms = now_ms()?;
+        let now_ms = now_ms();
         let selection = self
             .attachment_selections
             .lock_unpoisoned()
@@ -184,7 +182,7 @@ impl DesktopState {
                 },
                 attachment_index,
                 expected_selection_generation,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?
             .map(Into::into);
@@ -212,7 +210,7 @@ impl DesktopState {
                     room_id: space_id,
                     channel_id,
                 },
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         Ok(DiscardSpaceAttachmentSelectionResponse::discarded())
@@ -287,8 +285,6 @@ pub(crate) enum AttachmentAddError {
     Selection(AttachmentSelectionError),
     /// The selection would hold more files than one message carries.
     TooManyFiles,
-    /// The staged copies would take more room than they may.
-    StagedTooLarge,
 }
 
 impl From<AttachmentSelectionError> for AttachmentAddError {
@@ -402,7 +398,6 @@ impl AttachmentSelectionRegistry {
             if self.entries.len() >= MAX_SELECTIONS {
                 return Err(AttachmentSelectionError::Capacity.into());
             }
-            self.check_staged_room(&files)?;
             return Ok(self.insert(binding, files, expires_at_ms)?);
         };
         validate_selection_token(token)?;
@@ -428,7 +423,6 @@ impl AttachmentSelectionRegistry {
             return Err(AttachmentAddError::TooManyFiles);
         }
         self.prune(now_ms);
-        self.check_staged_room(&files)?;
         let entry = self
             .entries
             .get_mut(token)
@@ -468,30 +462,6 @@ impl AttachmentSelectionRegistry {
             expires_at_ms,
             generation: 0,
         })
-    }
-
-    /// The bytes the staged copies of every selection take now.
-    fn staged_bytes(&self) -> u64 {
-        self.entries
-            .values()
-            .flat_map(|entry| entry.files.iter())
-            .filter(|file| file.staged)
-            .fold(0_u64, |total, file| total.saturating_add(file.size_bytes))
-    }
-
-    /// Whether the staged copies among `additions` fit beside the ones held now.
-    fn check_staged_room(
-        &self,
-        additions: &[SelectedAttachment],
-    ) -> Result<(), AttachmentAddError> {
-        let added = additions
-            .iter()
-            .filter(|file| file.staged)
-            .fold(0_u64, |total, file| total.saturating_add(file.size_bytes));
-        if self.staged_bytes().saturating_add(added) > STAGED_TOTAL_MAX_BYTES {
-            return Err(AttachmentAddError::StagedTooLarge);
-        }
-        Ok(())
     }
 
     /// Forgets a selection, deleting the copies staged for its pasted files.
@@ -727,14 +697,14 @@ pub(crate) fn release_staged(files: &[SelectedAttachment]) {
     }
 }
 
-/// A file on disk as a selection holds it: a regular file within the content limit, named by its
-/// path.
+/// A file on disk as a selection holds it: a regular file within the attachment content limit,
+/// named by its path.
 pub(super) fn selected_attachment(
     path: PathBuf,
 ) -> Result<SelectedAttachment, AttachmentSelectionError> {
     let metadata =
         std::fs::metadata(&path).map_err(|_| AttachmentSelectionError::SourceUnavailable)?;
-    if !metadata.is_file() || metadata.len() > CONTENT_MAX_PLAINTEXT_BYTES {
+    if !metadata.is_file() || metadata.len() > SCOPED_ATTACHMENT_MAX_FILE_BYTES {
         return Err(AttachmentSelectionError::SourceUnavailable);
     }
     let file_name = path
@@ -1286,26 +1256,27 @@ mod tests {
     }
 
     #[test]
-    fn the_staged_copies_of_all_selections_share_a_bound() {
+    fn staged_copies_have_no_aggregate_byte_bound() {
         let directory = tempfile::tempdir().unwrap();
         let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
-        let mut large = staged_copy(directory.path(), "large", "large.bin");
-        large.size_bytes = STAGED_TOTAL_MAX_BYTES;
-        registry
-            .add_files(None, account, session, target, vec![large], 100)
+        let mut first = staged_copy(directory.path(), "large", "large.bin");
+        first.size_bytes = 100 * 1024 * 1024;
+        let started = registry
+            .add_files(None, account, session, target, vec![first], 100)
             .unwrap();
-        let small = staged_copy(directory.path(), "small", "small.txt");
-        assert!(matches!(
-            registry.add_files(None, account, session, target, vec![small], 100),
-            Err(AttachmentAddError::StagedTooLarge)
-        ));
-        // A file the app did not stage takes no room from its copies.
-        let mut dropped = staged_copy(directory.path(), "dropped", "dropped.txt");
-        dropped.staged = false;
+        let mut second = staged_copy(directory.path(), "large-2", "large-2.bin");
+        second.size_bytes = 100 * 1024 * 1024;
         assert!(
             registry
-                .add_files(None, account, session, target, vec![dropped], 100)
+                .add_files(
+                    Some((started.token.as_str(), 0)),
+                    account,
+                    session,
+                    target,
+                    vec![second],
+                    101,
+                )
                 .is_ok()
         );
     }

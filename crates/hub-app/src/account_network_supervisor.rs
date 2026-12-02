@@ -325,10 +325,8 @@ impl AccountNetworkSupervisor {
         relays.sort();
         relays.dedup();
         relays.truncate(1);
-        let now_ms = crate::pairing_approval::wall_time_ms_or(
-            PairingInvitationError::ClockUnavailable,
-            PairingInvitationError::ClockOverflow,
-        )?;
+        let now_ms =
+            crate::pairing_approval::wall_time_ms_or(PairingInvitationError::ClockOverflow)?;
         let expires_at_ms = now_ms
             .checked_add(PAIRING_SESSION_CONTROL_TTL_MS)
             .ok_or(PairingInvitationError::ClockOverflow)?;

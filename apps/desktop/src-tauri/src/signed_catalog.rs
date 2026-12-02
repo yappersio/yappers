@@ -1,8 +1,9 @@
 //! The trust primitives two signed catalogs share: the pinned Ed25519 keys,
 //! domain-separated signature verification, the catalog generation rule's
 //! helpers, localized text and the URL allowlist checks. The Yapps catalog
-//! (`webxdc_catalog`) and the sticker catalog (`sticker_catalog`) keep their
-//! own formats and bounds; only this trust surface is common.
+//! (`webxdc_catalog`), the sticker catalog (`sticker_catalog`) and the
+//! community relay and mailbox list (`community_catalog`) keep their own
+//! formats and bounds; only this trust surface is common.
 //!
 //! A signature covers a domain string and a NUL byte before the exact payload
 //! bytes when the catalog names a domain. The Yapps catalog signs its payload
@@ -28,6 +29,10 @@ pub(crate) const MAX_ID_BYTES: usize = 64;
 /// The sticker catalog's signature domain. A Yapps signature is over the raw
 /// bytes, never over this prefix, so the two catalogs cannot be confused.
 pub(crate) const STICKER_CATALOG_DOMAIN: &str = "yappers-sticker-catalog-v1";
+
+/// The community relay and mailbox list's signature domain, distinct from both
+/// other catalogs so no signature of theirs verifies as this list.
+pub(crate) const COMMUNITY_CATALOG_DOMAIN: &str = "yappers-community-catalog-v1";
 
 /// 64 lowercase hex characters: the main catalog key, shared with Yapps.
 pub(crate) const MAIN_PUBLIC_KEY_HEX: &str =
