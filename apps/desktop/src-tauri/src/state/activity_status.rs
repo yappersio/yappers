@@ -614,7 +614,7 @@ impl DesktopState {
         let sample = tokio::task::spawn_blocking(platform::sample)
             .await
             .map_err(|_| DesktopStateError::ActivityStatusUnavailable)?;
-        let checked_at_ms = now_ms()?;
+        let checked_at_ms = now_ms();
         let previous = self.activity_status.previous();
         let next = choose_activity(
             &sample.processes,
@@ -722,7 +722,7 @@ impl DesktopState {
         let super::StartupAccount::Ready(identity) = self.ready_account()? else {
             return Ok(None);
         };
-        let captured_at_ms = now_ms()?.min(hub_core::limits::MAX_JS_SAFE_INTEGER);
+        let captured_at_ms = now_ms().min(hub_core::limits::MAX_JS_SAFE_INTEGER);
         let projection = self
             .app
             .project_ready_account(identity.account_id(), captured_at_ms)

@@ -429,7 +429,7 @@ impl DesktopState {
                 return Err(error);
             }
         };
-        self.join_selection(selection_target, base, account_id, vec![staged], now_ms()?)
+        self.join_selection(selection_target, base, account_id, vec![staged], now_ms())
     }
 
     /// Adds the files dropped on the channel of a Space to the selection `base` names, or starts

@@ -145,7 +145,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedOnboardingStatusResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.read().await;
         self.ready_account()?;
         self.app
@@ -191,9 +191,7 @@ impl DesktopState {
     /// role, whenever the gate holds it in `room_id`. Best effort; a refusal
     /// is logged and retried on the next change.
     pub async fn accept_space_onboarding_as_bot(&self, room_id: RoomId) {
-        let Ok(now) = now_ms() else {
-            return;
-        };
+        let now = now_ms();
         let pending = {
             let _operation = self.operations.read().await;
             self.app

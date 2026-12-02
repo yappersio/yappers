@@ -744,6 +744,7 @@ impl DesktopState {
     /// failure and consumed only by a send; a staged file whose DM was never
     /// queued is released again. A caption longer than a DM with files may
     /// carry is `dm_attachment_text_too_long`, before any file is touched.
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub async fn dm_send_attachments(
         &self,
         peer_account_id: String,
@@ -930,6 +931,7 @@ impl DesktopState {
     /// sent in the conversation reused or a new one encrypted from memory,
     /// and the marker in the DM's extension. A failed send releases only a
     /// copy it staged itself.
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub async fn dm_send_sticker(
         &self,
         peer_account_id: String,

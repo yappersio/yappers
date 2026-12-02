@@ -127,7 +127,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_ai_operated(
             device.signing_device(),
             ai_operated,
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(map_profile_authoring_error)?;
