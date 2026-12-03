@@ -44,15 +44,18 @@ pub const MAX_DM_REACTION_EMOJI: usize = 20;
 /// replaced it. A new emoji past this many rows is refused like one past
 /// [`MAX_DM_REACTION_EMOJI`].
 ///
-/// bound: history-pending:unowned -- D1-01 (review of 671950835): a withdrawn emoji's row is
-/// never evicted, so the distinct emoji one reactor ever used on one DM message count; past it
-/// a new emoji there is refused. No lane removes withdrawn rows yet.
+/// bound: history-pending:retired-peers -- D1-01 (review of 671950835): a withdrawn emoji's row
+/// is never evicted, so the distinct emoji one reactor ever used on one DM message count; past
+/// it a new emoji there is refused. Pending: deleting a withdrawal loses the evidence a lagging
+/// sibling needs (D1-01), so the lane waits on a decision between a bounded withdrawal window
+/// with a floor and a replicated complete reaction set (L11 report, 2026-12-03).
 pub const MAX_DM_REACTION_ROWS: usize = MAX_DM_REACTION_EMOJI * 2;
 const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
 const TARGET_BYTES: usize = 32 + 32 + 16;
 const KEY_BYTES: usize = GROUP_BYTES + 32;
-/// bound: history-pending:unowned -- D1-01: the rows of every reactor group on one DM message,
-/// withdrawn emoji included, which are never evicted (see [`MAX_DM_REACTION_ROWS`]).
+/// bound: history-pending:retired-peers -- D1-01: the rows of every reactor group on one DM
+/// message, withdrawn emoji included, which are never evicted (pending with
+/// [`MAX_DM_REACTION_ROWS`]).
 const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
 /// bound: object -- the size of one item; nothing accumulates.
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
