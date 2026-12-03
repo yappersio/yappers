@@ -15,6 +15,7 @@ mod app_mirror;
 mod app_room;
 mod ban_invites;
 mod bot_crons;
+mod bots_e2e;
 mod calls;
 mod catch_up;
 mod clock_skew;
@@ -643,6 +644,9 @@ coverage_ranks! {
         .await
         .map_err(|_| "coverage rank 75 (bot-crons) timed out".to_owned())?,
     76 => covers::run(exec).await,
+    77 => tokio::time::timeout(bots_e2e::TIMEOUT, bots_e2e::run(exec))
+        .await
+        .map_err(|_| "coverage rank 77 (bots-e2e) timed out".to_owned())?,
 }
 
 #[cfg(test)]

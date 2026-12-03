@@ -43,7 +43,7 @@ hub-push-gateway = { path = "../hub-push-gateway", features = ["swarm-hooks"] }
 clap.workspace = true
 mimalloc = { workspace = true, optional = true }
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }
-hub-bot-host = { workspace = true, features = ["host"] }
+hub-bot-host = { workspace = true, features = ["host", "mcp"] }
 hub-mailbox = { path = "../hub-mailbox", features = ["swarm-hooks"] }
 hub-core.workspace = true
 hub-app.workspace = true

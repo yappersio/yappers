@@ -38,7 +38,7 @@ fn example(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../bots/examples/{name}"))
 }
 
-async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, String> {
+pub(super) async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, String> {
     LocalController(Arc::clone(&bot.bot))
         .control(command)
         .await
@@ -158,7 +158,11 @@ async fn logged(bot: &LoadedBot, needle: &str) -> Result<(), String> {
     }
 }
 
-async fn open_bot(root: &Path, name: &str, source: &str) -> Result<Arc<LoadedBot>, String> {
+pub(super) async fn open_bot(
+    root: &Path,
+    name: &str,
+    source: &str,
+) -> Result<Arc<LoadedBot>, String> {
     let loaded = LoadedBot::open(
         root,
         name,
@@ -182,7 +186,12 @@ async fn open_bot(root: &Path, name: &str, source: &str) -> Result<Arc<LoadedBot
     Ok(loaded)
 }
 
-async fn join(exec: &Exec, loaded: &LoadedBot, owner: &str, space: &str) -> Result<(), String> {
+pub(super) async fn join(
+    exec: &Exec,
+    loaded: &LoadedBot,
+    owner: &str,
+    space: &str,
+) -> Result<(), String> {
     let link = call(
         exec,
         owner,
@@ -560,7 +569,7 @@ async fn exercise(
     Ok(())
 }
 
-async fn send(
+pub(super) async fn send(
     exec: &Exec,
     device: &str,
     space: &str,
@@ -577,7 +586,7 @@ async fn send(
     .map(|_| ())
 }
 
-async fn update(
+pub(super) async fn update(
     exec: &Exec,
     device: &str,
     space: &str,
@@ -596,7 +605,7 @@ async fn update(
     .map(|_| ())
 }
 
-async fn wait_app(
+pub(super) async fn wait_app(
     exec: &Exec,
     device: &str,
     space: &str,
@@ -623,7 +632,7 @@ async fn wait_app(
     }
 }
 
-async fn update_log(
+pub(super) async fn update_log(
     exec: &Exec,
     device: &str,
     space: &str,
@@ -701,7 +710,7 @@ fn fold_ledger(updates: &Value, deployer: &str) -> u64 {
 }
 
 /// Nothing published under a Yapp carries a raw account id or a prefix of one.
-fn no_raw_account(updates: &Value, accounts: &[&str]) -> Result<(), String> {
+pub(super) fn no_raw_account(updates: &Value, accounts: &[&str]) -> Result<(), String> {
     let published = updates.to_string();
     for account in accounts {
         if !account.is_empty()
@@ -735,7 +744,7 @@ async fn wait_commands(loaded: &LoadedBot, bot: &str) -> Result<(), String> {
     }
 }
 
-async fn wait_host_call(
+pub(super) async fn wait_host_call(
     exec: &Exec,
     device: &str,
     instance: &str,
@@ -764,7 +773,7 @@ async fn wait_host_call(
     }
 }
 
-async fn wait_press(
+pub(super) async fn wait_press(
     exec: &Exec,
     device: &str,
     space: &str,
@@ -805,7 +814,7 @@ async fn wait_press(
     }
 }
 
-async fn wait_record(
+pub(super) async fn wait_record(
     kv: &KvStore,
     prefix: &str,
     matches: impl Fn(&Value) -> bool,
@@ -824,14 +833,14 @@ async fn wait_record(
     }
 }
 
-fn record(kv: &KvStore, prefix: &str) -> Option<Value> {
+pub(super) fn record(kv: &KvStore, prefix: &str) -> Option<Value> {
     all_keys(kv, prefix)
         .into_iter()
         .filter_map(|key| kv.get(&key).ok().flatten())
         .find(|value| value.is_object())
 }
 
-fn all_keys(kv: &KvStore, prefix: &str) -> Vec<String> {
+pub(super) fn all_keys(kv: &KvStore, prefix: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut after: Option<String> = None;
     loop {
