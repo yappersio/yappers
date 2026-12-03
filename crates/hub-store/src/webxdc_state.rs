@@ -18,6 +18,13 @@
 //! admitted. An instance id must be the one its place derives (HUNT-apps-6), and
 //! an unreadable row is quarantined on its own instead of stopping the app
 //! (HUNT-apps-3 to 5).
+//!
+//! YI-2: there is no instance-wide byte gate. Each author device has its own share of
+//! [`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`] logical bytes in an instance, counted from the
+//! signed body alone (`update_charge`); of its updates a device keeps the longest prefix in
+//! author sequence order that fits, so one member never fills an app for the others, and the
+//! kept set is a function of that author device's delivered updates, never of arrival order
+//! (`admit_to_share_in_write`).
 
 use hub_core::{
     direct_message::DirectMessageAttachment,
@@ -28,7 +35,7 @@ use hub_core::{
     limits::ALLOWED_CLOCK_SKEW_MS,
     webxdc::{
         WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES,
-        WEBXDC_UPDATE_BYTES_PER_INSTANCE, WEBXDC_UPDATE_PAGE, WebxdcInstanceId, WebxdcSalt,
+        WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE, WEBXDC_UPDATE_PAGE, WebxdcInstanceId, WebxdcSalt,
         WebxdcSeen,
     },
 };
@@ -43,9 +50,11 @@ const ROW_VERSION: u8 = 2;
 /// row is quarantined rather than migrated.
 const INSTANCE_ROW_VERSION: u8 = 2;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
-/// What a sealed update row holds beyond its payload and summary: the causal set at its bound
-/// (64 entries of account, device and sequence), the author, the counters and the seal.
-const ROW_ROOM_BYTES: u64 = 64 * 80 + 512;
+/// What one causal entry (account, device and sequence) counts against its author's share.
+const SEEN_ENTRY_CHARGE: u64 = 80;
+/// What one update counts against its author's share beyond its payload, summary and causal
+/// set: the author, the sequence and the counters.
+const UPDATE_BASE_CHARGE: u64 = 64;
 
 /// What kind of chat an instance lives in: a DM, a group or Space text
 /// channel (S5), or a Space app room (S6).
@@ -390,7 +399,8 @@ pub enum WebxdcAuthorOutcome {
     /// ([`hub_core::webxdc_records::APP_UPDATE_PACE`]); nothing was stored or sent, and a write
     /// at `retry_at_ms` or later keeps it.
     TooFast { retry_at_ms: u64 },
-    /// The instance holds its whole byte quota: nothing was stored or sent.
+    /// This device holds its whole share of the instance
+    /// ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]): nothing was stored or sent.
     Full,
 }
 
@@ -410,9 +420,13 @@ pub enum WebxdcUpdateOutcome {
     /// The payload is not the JSON text the app update contract requires: the update is
     /// dropped and counted, so one bad row can never wedge the view.
     InvalidPayload,
-    /// The instance holds its whole byte quota ([`WEBXDC_UPDATE_BYTES_PER_INSTANCE`]): nothing
-    /// new is admitted and nothing stored is ever deleted, so the log never gets a hole and every
-    /// update already admitted stays deduplicated. The refusal is counted and the host says so.
+    /// YI-2: the update falls past its author device's share of the instance
+    /// ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]): it is outside the longest prefix, in author
+    /// sequence order, of that device's updates that fits the share. Other authors are judged
+    /// on their own shares and still admitted. In sequence order nothing stored is deleted; a
+    /// lower sequence that arrives late may push that same author device's highest rows out of
+    /// the prefix, so every device keeps the same set. The refusal is counted and the host says
+    /// so.
     Full,
     /// The instance is not here yet: the update waits for it in the bounded pending buffer.
     /// A full buffer refuses the update before its receipt ([`WebxdcStateError::WaitingFull`]),
@@ -423,6 +437,9 @@ pub enum WebxdcUpdateOutcome {
     /// A friend's DM update written while this account blocked its author: never applied, not
     /// even after the unblock, but judged in its place so the author's later updates go on.
     WrittenWhileBlocked,
+    /// YI-2 moderation: signed within the window of one of its author's purges in this instance
+    /// ([`WebxdcState::purge_author_updates`]): refused, however often it is delivered again.
+    Purged,
 }
 
 /// One update that reached this device before the DM that carries its instance. The key is
@@ -474,74 +491,332 @@ pub(crate) fn update_key(account: AccountId, instance: &WebxdcInstanceId, serial
     key
 }
 
-fn update_range(account: AccountId, instance: &WebxdcInstanceId) -> (Vec<u8>, Vec<u8>) {
-    let start = update_prefix(account, instance);
-    let mut end = start.clone();
-    end.extend_from_slice(&[u8::MAX; 8]);
-    (start, end)
+/// YI-2: what one update counts against its author device's share. A logical size every
+/// device computes the same from the signed body alone (payload, summary as signed, causal set
+/// and a fixed overhead), never the locally sealed row, whose seal, local serial and arrival
+/// time differ per device.
+fn update_charge(payload: &[u8], summary: &str, seen: &[WebxdcSeen]) -> u64 {
+    (payload.len() as u64)
+        .saturating_add(summary.len() as u64)
+        .saturating_add((seen.len() as u64).saturating_mul(SEEN_ENTRY_CHARGE))
+        .saturating_add(UPDATE_BASE_CHARGE)
 }
 
-/// The stored update rows and sealed bytes of one instance. A row that predates the usage
-/// table is counted from the update range once and written back, so the bound still applies.
-fn update_usage_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-    instance: &WebxdcInstanceId,
-) -> Result<(u64, u64), WebxdcStateError> {
-    let key = update_prefix(account, instance);
-    if let Some(value) = write
-        .open_table(schema::WEBXDC_UPDATE_USAGE)?
-        .get(key.as_slice())?
-    {
-        let bytes: [u8; 16] = value
-            .value()
+/// YI-2: one author device's share of one instance, the ledger row under its
+/// [`cursor_key`] in `WEBXDC_UPDATE_USAGE`. `charged` is the charge of its held rows (each
+/// one's charge is kept in its author index entry), `highest` the highest author sequence
+/// held, and `edge`, when not 0, the lowest author sequence known to fall past the share:
+/// that one and every higher one stay out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AuthorShare {
+    charged: u64,
+    highest: u64,
+    edge: u64,
+}
+
+impl AuthorShare {
+    fn decode(bytes: &[u8]) -> Result<Self, WebxdcStateError> {
+        let bytes: [u8; 24] = bytes
             .try_into()
-            .map_err(|_| WebxdcStateError::Corrupt("update usage row is invalid"))?;
-        return Ok((
-            u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-            u64::from_be_bytes(bytes[8..].try_into().unwrap()),
-        ));
+            .map_err(|_| WebxdcStateError::Corrupt("author share row is invalid"))?;
+        let word = |index: usize| {
+            let mut value = [0_u8; 8];
+            value.copy_from_slice(&bytes[index * 8..index * 8 + 8]);
+            u64::from_be_bytes(value)
+        };
+        Ok(Self {
+            charged: word(0),
+            highest: word(1),
+            edge: word(2),
+        })
     }
-    let (start, end) = update_range(account, instance);
-    let table = write.open_table(schema::WEBXDC_UPDATES)?;
-    let mut count = 0_u64;
-    let mut bytes = 0_u64;
-    for row in table.range(start.as_slice()..=end.as_slice())? {
-        let (_, value) = row?;
-        count = count
-            .checked_add(1)
-            .ok_or(WebxdcStateError::Corrupt("update count overflow"))?;
-        bytes = bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(WebxdcStateError::Corrupt("update byte usage overflow"))?;
+
+    fn encode(self) -> [u8; 24] {
+        let mut value = [0_u8; 24];
+        value[..8].copy_from_slice(&self.charged.to_be_bytes());
+        value[8..16].copy_from_slice(&self.highest.to_be_bytes());
+        value[16..].copy_from_slice(&self.edge.to_be_bytes());
+        value
     }
-    drop(table);
-    write_usage_in_write(write, account, instance, count, bytes)?;
-    Ok((count, bytes))
 }
 
-fn write_usage_in_write(
+/// An author index entry: the row's local serial and its charge ([`update_charge`]).
+fn encode_author_entry(local_serial: u64, charge: u64) -> [u8; 16] {
+    let mut value = [0_u8; 16];
+    value[..8].copy_from_slice(&local_serial.to_be_bytes());
+    value[8..].copy_from_slice(&charge.to_be_bytes());
+    value
+}
+
+fn decode_author_entry(bytes: &[u8]) -> Result<(u64, u64), WebxdcStateError> {
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| WebxdcStateError::Corrupt("update author index is invalid"))?;
+    let mut local_serial = [0_u8; 8];
+    let mut charge = [0_u8; 8];
+    local_serial.copy_from_slice(&bytes[..8]);
+    charge.copy_from_slice(&bytes[8..]);
+    Ok((u64::from_be_bytes(local_serial), u64::from_be_bytes(charge)))
+}
+
+fn author_share_in_write(
     write: &redb::WriteTransaction,
-    account: AccountId,
-    instance: &WebxdcInstanceId,
-    count: u64,
-    bytes: u64,
+    share_key: &[u8],
+) -> Result<AuthorShare, WebxdcStateError> {
+    write
+        .open_table(schema::WEBXDC_UPDATE_USAGE)?
+        .get(share_key)?
+        .map_or(Ok(AuthorShare::default()), |value| {
+            AuthorShare::decode(value.value())
+        })
+}
+
+fn write_author_share_in_write(
+    write: &redb::WriteTransaction,
+    share_key: &[u8],
+    share: AuthorShare,
 ) -> Result<(), WebxdcStateError> {
-    let key = update_prefix(account, instance);
-    if count == 0 {
-        write
-            .open_table(schema::WEBXDC_UPDATE_USAGE)?
-            .remove(key.as_slice())?;
-    } else {
-        let mut value = [0_u8; 16];
-        value[..8].copy_from_slice(&count.to_be_bytes());
-        value[8..].copy_from_slice(&bytes.to_be_bytes());
-        write
-            .open_table(schema::WEBXDC_UPDATE_USAGE)?
-            .insert(key.as_slice(), value.as_slice())?;
-    }
+    write
+        .open_table(schema::WEBXDC_UPDATE_USAGE)?
+        .insert(share_key, share.encode().as_slice())?;
     Ok(())
 }
+
+/// The key of `author_account`'s purge markers in `instance`; one marker's key adds its purge.
+fn author_purge_prefix(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(author_account.as_bytes());
+    key
+}
+
+fn author_purge_key(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    purge: RoomOperationId,
+) -> Vec<u8> {
+    let mut key = author_purge_prefix(account, instance, author_account);
+    key.extend_from_slice(purge.as_bytes());
+    key
+}
+
+/// Whether an update `author_account` signed at `signed_at_ms` lies within the window of one
+/// of its purge markers in `instance`: one range read over that author's markers.
+fn author_purged_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    signed_at_ms: u64,
+) -> Result<bool, WebxdcStateError> {
+    let table = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+    let prefix = author_purge_prefix(account, instance, author_account);
+    for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+        let (key, value) = entry?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        let (since, cutoff) = decode_purge_window(value.value())?;
+        if (since..=cutoff).contains(&signed_at_ms) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn decode_purge_window(value: &[u8]) -> Result<(u64, u64), WebxdcStateError> {
+    let bytes: [u8; 16] = value
+        .try_into()
+        .map_err(|_| WebxdcStateError::Corrupt("author purge row is invalid"))?;
+    Ok((
+        u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+        u64::from_be_bytes(bytes[8..].try_into().unwrap()),
+    ))
+}
+
+/// YI-2: judges one new update of `author_serial` and `charge` against its author device's
+/// share ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]) and returns whether it is admitted. The
+/// caller has ruled out a duplicate or conflict through the author index.
+///
+/// The rule, the same on every device and for every author (this account's own devices too):
+/// of one author device's delivered updates in one instance, the kept set is the longest
+/// prefix in author sequence order whose cumulative charge stays within the share. A sequence
+/// never delivered is no part of it (an honest device can lose a signed sequence and never
+/// reissues it, so nothing waits for a gap). A refused row is not held, so the ledger keeps
+/// its `edge`: the first sequence past the share, above which nothing is admitted.
+///
+/// - At or above the edge: refused (the prefix below it is unchanged and only grew).
+/// - Held rows plus this one fit the share: admitted wherever it falls, since every prefix of
+///   a set within the share is within it too, and the edge row still does not fit.
+/// - It does not fit and lies above every held row: refused, and it becomes the edge.
+/// - It does not fit and lies below a held row (out of order at the share's edge): held rows
+///   are evicted from the top (their rows, author index entries and DM history rows, counted
+///   in `dropped_updates`) until it fits, and the lowest evicted one becomes the edge; when it
+///   does not fit with no held row above it left, it is refused and becomes the edge.
+///
+/// Determinism: by induction over arrivals, the held set is always the longest fitting
+/// prefix of the delivered set and the edge its first row past the share, whatever the order
+/// the updates arrived in and whatever other authors wrote. Cost: one ledger read in order;
+/// only the last case reads that one author device's index entries (never its rows), from
+/// the top down, and every entry it reads but one is evicted, so a row is read there at most
+/// once in its life plus once per arrival: linear in the author's updates whatever their
+/// order (a hostile author delivering its sequences in descending order included).
+fn admit_to_share_in_write(
+    write: &redb::WriteTransaction,
+    record: &mut WebxdcInstance,
+    author_account: AccountId,
+    author_device: DeviceId,
+    author_serial: u64,
+    charge: u64,
+) -> Result<bool, WebxdcStateError> {
+    let (account, instance) = (record.account, record.instance);
+    let share_key = cursor_key(account, &instance, author_account, author_device);
+    let mut share = author_share_in_write(write, &share_key)?;
+    if share.edge != 0 && author_serial >= share.edge {
+        return Ok(false);
+    }
+    if let Some(charged) = share
+        .charged
+        .checked_add(charge)
+        .filter(|charged| *charged <= WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE)
+    {
+        share.charged = charged;
+        share.highest = share.highest.max(author_serial);
+        write_author_share_in_write(write, &share_key, share)?;
+        return Ok(true);
+    }
+    if author_serial > share.highest {
+        share.edge = author_serial;
+        write_author_share_in_write(write, &share_key, share)?;
+        return Ok(false);
+    }
+    // Out of order at the share's edge. The held rows are a fitting prefix, so the kept set is
+    // that prefix cut from its top until this row fits, or, when it does not fit even after
+    // every held row above it went, the rows below it. Each row read past the first leaves.
+    let mut charged = share.charged;
+    let mut edge = share.edge;
+    let mut evicted = Vec::new();
+    let mut kept_above = None;
+    {
+        let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        let above = author_key(
+            account,
+            &instance,
+            author_account,
+            author_device,
+            author_serial.saturating_add(1),
+        );
+        let top = author_key(account, &instance, author_account, author_device, u64::MAX);
+        for entry in authors
+            .range::<&[u8]>(above.as_slice()..=top.as_slice())?
+            .rev()
+        {
+            let (row_key, value) = entry?;
+            note_share_index_read();
+            let sequence = <[u8; 8]>::try_from(&row_key.value()[share_key.len()..])
+                .map(u64::from_be_bytes)
+                .map_err(|_| WebxdcStateError::Corrupt("update author index key is invalid"))?;
+            if fits_share(charged, charge) {
+                kept_above = Some(sequence);
+                break;
+            }
+            let (local_serial, row_charge) = decode_author_entry(value.value())?;
+            charged = charged.saturating_sub(row_charge);
+            edge = sequence;
+            evicted.push((sequence, local_serial));
+        }
+    }
+    let admitted = fits_share(charged, charge);
+    let highest = match kept_above {
+        Some(sequence) => sequence,
+        None if admitted => author_serial,
+        None => {
+            edge = author_serial;
+            let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+            let below = author_key(account, &instance, author_account, author_device, 0);
+            let at = author_key(
+                account,
+                &instance,
+                author_account,
+                author_device,
+                author_serial,
+            );
+            let last = authors
+                .range::<&[u8]>(below.as_slice()..at.as_slice())?
+                .next_back()
+                .transpose()?;
+            note_share_index_read();
+            match last {
+                Some((row_key, _)) => <[u8; 8]>::try_from(&row_key.value()[share_key.len()..])
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| WebxdcStateError::Corrupt("update author index key is invalid"))?,
+                None => 0,
+            }
+        }
+    };
+    for (sequence, local_serial) in &evicted {
+        let index_key = author_key(account, &instance, author_account, author_device, *sequence);
+        write
+            .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
+            .remove(index_key.as_slice())?;
+        write
+            .open_table(schema::WEBXDC_UPDATES)?
+            .remove(update_key(account, &instance, *local_serial).as_slice())?;
+        if let Some(peer) = record.dm_peer() {
+            crate::message_archive::remove_app_update_in_write(
+                write,
+                account,
+                peer,
+                instance,
+                *local_serial,
+            )
+            .map_err(|_| {
+                WebxdcStateError::Corrupt("mini app update history row could not be removed")
+            })?;
+        }
+    }
+    let evicted = u32::try_from(evicted.len()).unwrap_or(u32::MAX);
+    record.dropped_updates = record.dropped_updates.saturating_add(evicted);
+    write_author_share_in_write(
+        write,
+        &share_key,
+        AuthorShare {
+            charged: if admitted {
+                charged.saturating_add(charge)
+            } else {
+                charged
+            },
+            highest,
+            edge,
+        },
+    )?;
+    Ok(admitted)
+}
+
+/// Whether a row of `charge` fits beside `charged` in one author device's share.
+fn fits_share(charged: u64, charge: u64) -> bool {
+    charged
+        .checked_add(charge)
+        .is_some_and(|total| total <= WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the author index entries this thread's out-of-order admissions read.
+    static SHARE_INDEX_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_share_index_read() {
+    SHARE_INDEX_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_share_index_read() {}
 
 fn author_key(
     account: AccountId,
@@ -1223,6 +1498,38 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(instances)
     }
 
+    /// The bytes one instance keeps on this device: its sealed update rows
+    /// and its sealed `localStorage` row. The bundle is an ordinary attachment
+    /// and is counted where that file is listed.
+    pub fn instance_bytes(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstance,
+    ) -> Result<u64, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let mut total = 0_u64;
+        {
+            let table = read.open_table(schema::WEBXDC_UPDATES)?;
+            let prefix = update_prefix(account, &instance.instance);
+            for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+                let (key, value) = entry?;
+                if !key.value().starts_with(&prefix) {
+                    break;
+                }
+                total = total.saturating_add(value.value().len() as u64);
+            }
+        }
+        {
+            let table = read.open_table(schema::WEBXDC_STORAGE)?;
+            if let Some(value) = table
+                .get(crate::webxdc_storage::row_key(account, &instance.instance_hex()).as_slice())?
+            {
+                total = total.saturating_add(value.value().len() as u64);
+            }
+        }
+        Ok(total)
+    }
+
     /// Updates after local `after_serial`, oldest first, at most `limit`.
     pub fn updates(
         &self,
@@ -1316,33 +1623,34 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(decode_recent_authors(value.value()).unwrap_or_default())
     }
 
-    /// Whether an update of `payload_bytes` would pass the instance's byte quota
-    /// ([`WEBXDC_UPDATE_BYTES_PER_INSTANCE`]). A local author is refused before anything is
-    /// signed; with the largest payload it is the status a host shows ("this Yapp is full").
-    /// The sealed row carries more than the payload (summary, causal set, seal): the check
-    /// keeps that room, so a write it lets through is never refused at admission.
+    /// Whether an update of `payload_bytes` from this account's device `author_device` would
+    /// fall past that device's share of the instance ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`],
+    /// YI-2). A local author is refused before anything is signed; with the largest payload it
+    /// is the status a host shows ("this Yapp is full" for this device). The check charges the
+    /// largest summary and causal set the payload can come with, so a write it lets through is
+    /// never refused at admission.
     pub fn update_quota_reached(
         &self,
         account: AccountId,
         instance: &WebxdcInstanceId,
+        author_device: DeviceId,
         payload_bytes: usize,
     ) -> Result<bool, WebxdcStateError> {
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_UPDATE_USAGE)?;
-        let bytes = match table.get(update_prefix(account, instance).as_slice())? {
-            Some(value) => {
-                let value: [u8; 16] = value
-                    .value()
-                    .try_into()
-                    .map_err(|_| WebxdcStateError::Corrupt("update usage row is invalid"))?;
-                u64::from_be_bytes(value[8..].try_into().unwrap())
-            }
-            None => 0,
+        let share_key = cursor_key(account, instance, account, author_device);
+        let share = match table.get(share_key.as_slice())? {
+            Some(value) => AuthorShare::decode(value.value())?,
+            None => AuthorShare::default(),
         };
-        let row = (payload_bytes as u64)
+        let largest = (payload_bytes as u64)
             .saturating_add(WEBXDC_MAX_SUMMARY_BYTES as u64)
-            .saturating_add(ROW_ROOM_BYTES);
-        Ok(bytes.saturating_add(row) > WEBXDC_UPDATE_BYTES_PER_INSTANCE)
+            .saturating_add((WEBXDC_MAX_SEEN as u64).saturating_mul(SEEN_ENTRY_CHARGE))
+            .saturating_add(UPDATE_BASE_CHARGE);
+        // A new update of this device takes a sequence above every one it signed, so once an
+        // edge is known it falls past the share.
+        Ok(share.edge != 0
+            || share.charged.saturating_add(largest) > WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE)
     }
 
     /// Insert an instance record unless this device already holds the instance.
@@ -1617,6 +1925,228 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(existed)
     }
 
+    /// YI-2 moderation (a Space member purge): deletes every held update of `author_account`
+    /// (all its devices) in `instance` signed within `since_ms..=cutoff_ms`, with their author
+    /// index entries and DM history rows, and keeps the window as the marker of `purge` in the
+    /// same write: an update of that author signed within it is refused from then on
+    /// ([`WebxdcUpdateOutcome::Purged`]), however often it is delivered again. One marker per
+    /// purge, keyed by its operation id, so two purges far apart never cover what lies between
+    /// them; a purge's marker never changes and [`Self::lift_author_purge`] removes it.
+    ///
+    /// Each touched author device's share is counted again from the rows it keeps, and its
+    /// edge is forgotten: a row it refused as past the share may fit the share the purge freed,
+    /// as it does on a device that held the purge before the rows. The caller delivers the
+    /// author's updates again so they are judged anew. Returns how many update rows went. The
+    /// app replays the log on open, so a removed update is gone from this device's app state
+    /// from the next open.
+    #[allow(clippy::too_many_arguments)]
+    pub fn purge_author_updates(
+        &self,
+        seal_key: &hub_crypto::WebxdcStorageKey,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_account: AccountId,
+        purge: RoomOperationId,
+        since_ms: u64,
+        cutoff_ms: u64,
+    ) -> Result<u64, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let Some(record) = instance_in_write(&write, account, instance)? else {
+            return Ok(0);
+        };
+        let mut window = [0_u8; 16];
+        window[..8].copy_from_slice(&since_ms.to_be_bytes());
+        window[8..].copy_from_slice(&cutoff_ms.to_be_bytes());
+        {
+            let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+            purges.insert(
+                author_purge_key(account, instance, author_account, purge).as_slice(),
+                window.as_slice(),
+            )?;
+            // The markers changed: they follow no fingerprint until the caller marks one.
+            purges.remove(update_prefix(account, instance).as_slice())?;
+        }
+        let prefix = author_purge_prefix(account, instance, author_account);
+        // (author index key, local serial, charge, whether it goes)
+        let mut entries = Vec::new();
+        {
+            let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+            let updates = write.open_table(schema::WEBXDC_UPDATES)?;
+            for entry in authors.range::<&[u8]>(prefix.as_slice()..)? {
+                let (row_key, entry_value) = entry?;
+                if !row_key.value().starts_with(&prefix) {
+                    break;
+                }
+                let (local_serial, charge) = decode_author_entry(entry_value.value())?;
+                // A row that no longer opens is left as it is.
+                let goes = updates
+                    .get(update_key(account, instance, local_serial).as_slice())?
+                    .and_then(|row| decode_update(row.value(), seal_key, account, instance).ok())
+                    .is_some_and(|update| (since_ms..=cutoff_ms).contains(&update.signed_at_ms));
+                entries.push((row_key.value().to_vec(), local_serial, charge, goes));
+            }
+        }
+        let mut removed = 0_u64;
+        {
+            let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
+            let mut authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+            for (row_key, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
+                updates.remove(update_key(account, instance, *local_serial).as_slice())?;
+                authors.remove(row_key.as_slice())?;
+                removed = removed.saturating_add(1);
+            }
+        }
+        if let Some(peer) = record.dm_peer() {
+            for (_, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
+                crate::message_archive::remove_app_update_in_write(
+                    &write,
+                    account,
+                    peer,
+                    *instance,
+                    *local_serial,
+                )
+                .map_err(|_| {
+                    WebxdcStateError::Corrupt("mini app update history row could not be removed")
+                })?;
+            }
+        }
+        // Each touched author device's share again from what it keeps; the index key ends with
+        // the device's share key and the 8-byte author sequence.
+        let mut kept: std::collections::BTreeMap<Vec<u8>, (u64, u64)> =
+            std::collections::BTreeMap::new();
+        let mut touched = std::collections::BTreeSet::new();
+        for (row_key, _, charge, goes) in &entries {
+            let split = row_key
+                .len()
+                .checked_sub(8)
+                .ok_or(WebxdcStateError::Corrupt(
+                    "update author index key is invalid",
+                ))?;
+            let share_key = row_key[..split].to_vec();
+            let sequence =
+                u64::from_be_bytes(row_key[split..].try_into().map_err(|_| {
+                    WebxdcStateError::Corrupt("update author index key is invalid")
+                })?);
+            if *goes {
+                touched.insert(share_key);
+            } else {
+                let held = kept.entry(share_key).or_default();
+                held.0 = held.0.saturating_add(*charge);
+                held.1 = held.1.max(sequence);
+            }
+        }
+        for share_key in touched {
+            let (charged, highest) = kept.get(&share_key).copied().unwrap_or_default();
+            write_author_share_in_write(
+                &write,
+                &share_key,
+                AuthorShare {
+                    charged,
+                    highest,
+                    edge: 0,
+                },
+            )?;
+        }
+        write.commit()?;
+        Ok(removed)
+    }
+
+    /// YI-2 moderation: removes the marker of `purge` of `author_account` in `instance` (the
+    /// purge was voided), so the updates only it covered are judged again when delivered.
+    /// Returns whether one was there.
+    pub fn lift_author_purge(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_account: AccountId,
+        purge: RoomOperationId,
+    ) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let lifted = {
+            let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+            let lifted = purges
+                .remove(author_purge_key(account, instance, author_account, purge).as_slice())?
+                .is_some();
+            if lifted {
+                // The markers changed: they follow no fingerprint until the caller marks one.
+                purges.remove(update_prefix(account, instance).as_slice())?;
+            }
+            lifted
+        };
+        write.commit()?;
+        Ok(lifted)
+    }
+
+    /// YI-2 moderation: every purge marker of `instance`, as (author, purge, since, cutoff).
+    pub fn author_purges(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<Vec<(AccountId, RoomOperationId, u64, u64)>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+        let prefix = update_prefix(account, instance);
+        let mut purges = Vec::new();
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+            let (key, value) = entry?;
+            let key = key.value();
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            // The instance's own row is the fingerprint of the purges it follows.
+            if key.len() == prefix.len() {
+                continue;
+            }
+            let ids = <[u8; 64]>::try_from(&key[prefix.len()..])
+                .map_err(|_| WebxdcStateError::Corrupt("author purge key is invalid"))?;
+            let mut author = [0_u8; 32];
+            let mut purge = [0_u8; 32];
+            author.copy_from_slice(&ids[..32]);
+            purge.copy_from_slice(&ids[32..]);
+            let (since, cutoff) = decode_purge_window(value.value())?;
+            purges.push((
+                AccountId::from_bytes(author),
+                RoomOperationId::from_bytes(purge),
+                since,
+                cutoff,
+            ));
+        }
+        Ok(purges)
+    }
+
+    /// YI-2 moderation: whether `instance`'s purge markers were last brought to the purges whose
+    /// fingerprint is `fingerprint`. One point read. The row goes with the instance's markers,
+    /// so a rebuilt instance is brought to its purges again, and every marker change drops it
+    /// in the same write, so markers a pass left half changed are never taken as settled.
+    pub fn author_purges_follow(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        fingerprint: &[u8; 32],
+    ) -> Result<bool, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+        let held = table.get(update_prefix(account, instance).as_slice())?;
+        Ok(held.is_some_and(|value| value.value() == fingerprint.as_slice()))
+    }
+
+    /// YI-2 moderation: records that `instance`'s purge markers now follow the purges whose
+    /// fingerprint is `fingerprint` ([`Self::author_purges_follow`]).
+    pub fn mark_author_purges_followed(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        fingerprint: [u8; 32],
+    ) -> Result<(), WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
+            update_prefix(account, instance).as_slice(),
+            fingerprint.as_slice(),
+        )?;
+        write.commit()?;
+        Ok(())
+    }
+
     /// Y7 (review 5.10): marks the instance as needing a newer Yappers: an update, or its
     /// mode, names something this build cannot read. Idempotent.
     pub fn mark_needs_newer_app(
@@ -1662,8 +2192,8 @@ impl<'store> WebxdcStateRepository<'store> {
         if payload.len() as u64 != carry.size || *blake3::hash(&payload).as_bytes() != carry.hash {
             return Err(WebxdcStateError::InvalidUpdate);
         }
-        let (count, bytes) = update_usage_in_write(&write, account, instance)?;
-        if count != 0 || record.next_serial != 1 {
+        // Every stored row took a local serial, so a first serial still due means none is held.
+        if record.next_serial != 1 {
             return Ok(false);
         }
         let update = WebxdcUpdate {
@@ -1679,15 +2209,8 @@ impl<'store> WebxdcStateRepository<'store> {
             signed_at_ms: received_at_ms,
         };
         // The carry is the state blob, not an update payload: it is bounded by its own cap
-        // (`APP_CARRY_MAX_BYTES`), not by the update's.
+        // (`APP_CARRY_MAX_BYTES`), not by the update's, and takes no author device's share.
         let row = encode_update(&update, key, account, instance)?;
-        write_usage_in_write(
-            &write,
-            account,
-            instance,
-            1,
-            bytes.saturating_add(row.len() as u64),
-        )?;
         write
             .open_table(schema::WEBXDC_UPDATES)?
             .insert(update_key(account, instance, 1).as_slice(), row.as_slice())?;
@@ -1858,8 +2381,9 @@ pub(crate) fn instance_in_write(
 }
 
 /// HUNT-apps-4: drop an instance whose own row no longer decodes, with the rows under its key
-/// (updates, the author index, the recent-author row, storage). Its place builds it again on
-/// the next open (a channel message, an app room pin); a DM's app is gone from this device.
+/// (updates, the author index, the author shares, the recent-author row, storage). Its place
+/// builds it again on the next open (a channel message, an app room pin); a DM's app is gone
+/// from this device.
 /// History rows that named its updates are skipped when served. The per-device cursors stay:
 /// a lane row built again never reissues a sequence this device already signed (HUNT-apps-7b,
 /// [`WebxdcStateRepository::take_lane_sequence`]).
@@ -1872,6 +2396,8 @@ fn quarantine_instance_in_write(
     for table in [
         schema::WEBXDC_UPDATES,
         schema::WEBXDC_UPDATE_AUTHORS,
+        schema::WEBXDC_UPDATE_USAGE,
+        schema::WEBXDC_AUTHOR_PURGES,
         schema::WEBXDC_RECENT_AUTHORS,
     ] {
         let mut table = write.open_table(table)?;
@@ -2127,10 +2653,14 @@ pub(crate) fn delete_instance_in_write(
             authors.remove(row_key.as_slice())?;
         }
     }
-    {
-        let mut cursors = write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+    for table in [
+        schema::WEBXDC_UPDATE_CURSORS,
+        schema::WEBXDC_UPDATE_USAGE,
+        schema::WEBXDC_AUTHOR_PURGES,
+    ] {
+        let mut table = write.open_table(table)?;
         let mut keys = Vec::new();
-        for entry in cursors.range::<&[u8]>(prefix.as_slice()..)? {
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
             let (row_key, _) = entry?;
             if !row_key.value().starts_with(&prefix) {
                 break;
@@ -2138,12 +2668,9 @@ pub(crate) fn delete_instance_in_write(
             keys.push(row_key.value().to_vec());
         }
         for row_key in keys {
-            cursors.remove(row_key.as_slice())?;
+            table.remove(row_key.as_slice())?;
         }
     }
-    write
-        .open_table(schema::WEBXDC_UPDATE_USAGE)?
-        .remove(prefix.as_slice())?;
     if let Some(peer) = record.dm_peer() {
         let rows = pending_rows_of_instance(write, account, peer, instance)?;
         let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
@@ -2335,9 +2862,11 @@ pub(crate) fn append_update_in_write(
     // stays with the packet, and no later open or delivery pass can wedge on it.
     // HUNT-apps-1/2, review 5.2: a friend's DM update keeps its author device's pace -- the
     // sliding window of contract 4.5 on its signed time (never past this device's clock and
-    // the allowed skew) -- judged in sequence order, so every device keeps the same set in any
-    // arrival order. An update whose predecessor is not here yet waits for it; one judged
-    // before is never judged again. The author's host refuses a write past it before sending.
+    // the allowed skew, nor before the instance's creation) -- judged in sequence order, so
+    // devices whose clocks agree within the skew keep the same set in any arrival order; an
+    // update signed past a device's own clock is judged at that device's clamp, so devices
+    // whose clocks differ more may keep different sets of such updates. An update whose
+    // predecessor is not here yet waits for it; one judged before is never judged again. The author's host refuses a write past it before sending.
     let mut dm_pace = None;
     if let Some(signed_at_ms) = signed_at_ms
         && author_account != record.account
@@ -2370,8 +2899,11 @@ pub(crate) fn append_update_in_write(
                 author_account,
                 signed_at_ms,
             )?;
-            let signed_at_ms =
-                signed_at_ms.min(received_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
+            // CLK-A10: nor before the instance was created, a time every device reads from the
+            // same signed create, so a run signed as made in 1970 buys no pace.
+            let signed_at_ms = signed_at_ms
+                .max(record.created_at_ms)
+                .min(received_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
             let step = DmPaceStep {
                 key: pace_key,
                 next,
@@ -2423,6 +2955,23 @@ pub(crate) fn append_update_in_write(
             .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
         return Ok(WebxdcUpdateOutcome::TooFast);
     }
+    // YI-2 moderation: an update its author signed within the window of one of the author's
+    // purges here stays out, even after the purge cleared the author's share.
+    let effective_signed_at = signed_at_ms.unwrap_or(received_at_ms);
+    if author_purged_in_write(
+        write,
+        account,
+        instance,
+        author_account,
+        effective_signed_at,
+    )? {
+        if let Some(step) = &dm_pace {
+            step.judged(write, false)?;
+        }
+        return Ok(WebxdcUpdateOutcome::Purged);
+    }
+    // YI-2: charged on the body as signed, before the summary is made display safe.
+    let charge = update_charge(&payload, &summary, &seen);
     // HUNT-apps-9: the summary is host chrome text; it never carries direction overrides.
     let summary = hub_core::webxdc::display_safe(&summary);
     // Review 5.9: `seen` is the author's signed claim and is stored exactly as signed, so
@@ -2461,11 +3010,7 @@ pub(crate) fn append_update_in_write(
     {
         let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
         if let Some(existing) = authors.get(dedupe_key.as_slice())? {
-            let existing: [u8; 8] = existing
-                .value()
-                .try_into()
-                .map_err(|_| WebxdcStateError::Corrupt("update author index is invalid"))?;
-            let existing_serial = u64::from_be_bytes(existing);
+            let (existing_serial, _) = decode_author_entry(existing.value())?;
             let updates = write.open_table(schema::WEBXDC_UPDATES)?;
             let existing_row = updates
                 .get(update_key(account, instance, existing_serial).as_slice())?
@@ -2487,10 +3032,16 @@ pub(crate) fn append_update_in_write(
         }
     }
     let local_serial = record.next_serial;
-    let (update_count, update_bytes) = update_usage_in_write(write, account, instance)?;
-    // F2 (review 2026-11-26): the log is never cut at its head. Past the quota nothing new is
-    // admitted, from any author; what is stored stays whole and deduplicated.
-    if update_bytes.saturating_add(row.len() as u64) > WEBXDC_UPDATE_BYTES_PER_INSTANCE {
+    // YI-2: each author device is judged on its own share, never on what others wrote, and the
+    // log is never cut at its head (see `admit_to_share_in_write`).
+    if !admit_to_share_in_write(
+        write,
+        &mut record,
+        author_account,
+        author_device,
+        author_serial,
+        charge,
+    )? {
         if let Some(step) = &dm_pace {
             step.judged(write, false)?;
         }
@@ -2500,20 +3051,14 @@ pub(crate) fn append_update_in_write(
             .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
         return Ok(WebxdcUpdateOutcome::Full);
     }
-    write_usage_in_write(
-        write,
-        account,
-        instance,
-        update_count.saturating_add(1),
-        update_bytes.saturating_add(row.len() as u64),
-    )?;
     write.open_table(schema::WEBXDC_UPDATES)?.insert(
         update_key(account, instance, local_serial).as_slice(),
         row.as_slice(),
     )?;
-    write
-        .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
-        .insert(dedupe_key.as_slice(), local_serial.to_be_bytes().as_slice())?;
+    write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?.insert(
+        dedupe_key.as_slice(),
+        encode_author_entry(local_serial, charge).as_slice(),
+    )?;
     let cursor = cursor_key(account, instance, author_account, author_device);
     {
         let mut cursors = write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
@@ -2867,15 +3412,112 @@ mod tests {
         instance: WebxdcInstanceId,
         serial: u64,
     ) -> hub_core::webxdc::DirectMessageAppUpdate {
+        lane_update_with(instance, serial, b"{}")
+    }
+
+    fn lane_update_with(
+        instance: WebxdcInstanceId,
+        serial: u64,
+        payload: &[u8],
+    ) -> hub_core::webxdc::DirectMessageAppUpdate {
         let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
             instance,
             serial,
-            b"{}",
+            payload,
             "",
             Vec::new(),
         )
         .unwrap();
         hub_core::codec::decode_canonical_body(&body).unwrap()
+    }
+
+    /// The author sequences `PEER`'s `DEVICE` holds in `instance`, ascending, and its ledger row.
+    fn peer_share(store: &Store, instance: &WebxdcInstanceId) -> (Vec<u64>, AuthorShare) {
+        let share_key = cursor_key(ACCOUNT, instance, PEER, DEVICE);
+        let read = store.database().begin_read().unwrap();
+        let authors = read.open_table(schema::WEBXDC_UPDATE_AUTHORS).unwrap();
+        let mut held = Vec::new();
+        for entry in authors.range::<&[u8]>(share_key.as_slice()..).unwrap() {
+            let (row_key, _) = entry.unwrap();
+            let row_key = row_key.value();
+            if !row_key.starts_with(&share_key) {
+                break;
+            }
+            let mut sequence = [0_u8; 8];
+            sequence.copy_from_slice(&row_key[share_key.len()..]);
+            held.push(u64::from_be_bytes(sequence));
+        }
+        let usage = read.open_table(schema::WEBXDC_UPDATE_USAGE).unwrap();
+        let share =
+            AuthorShare::decode(usage.get(share_key.as_slice()).unwrap().unwrap().value()).unwrap();
+        (held, share)
+    }
+
+    /// Hostile review of YI-2: an author device's updates delivered in descending sequence
+    /// order (a hostile author signs high sequences with old times, and the app queue applies
+    /// the oldest signed first) keep the same rows and ledger as ascending order, and each one
+    /// that arrives below a full share reads at most two author index entries, one of them
+    /// evicted. The old path read and sorted every held entry for each such arrival.
+    #[test]
+    fn descending_delivery_past_the_share_stays_linear_and_keeps_the_ascending_rows() {
+        let (room_id, channel_id) = (
+            RoomId::from_bytes([0x21; 32]),
+            RoomChannelId::from_bytes([0x22; 32]),
+        );
+        let mut channel = record();
+        channel.instance = hub_core::webxdc::channel_instance_id(room_id, channel_id, PEER, &SALT);
+        channel.place = WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id: RoomOperationId::from_bytes([0x23; 32]),
+            bundle_origin: RoomOperationId::from_bytes([0x24; 32]),
+        };
+        let instance = channel.instance;
+        let filler = format!("\"{}\"", "x".repeat(WEBXDC_MAX_UPDATE_BYTES - 2));
+        let total = 2_200_u64;
+        let mut outcomes = Vec::new();
+        for descending in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            let state = store.webxdc_state();
+            assert!(state.insert_instance(test_key(), &channel).unwrap());
+            let mut order: Vec<u64> = (1..=total).collect();
+            if descending {
+                order.reverse();
+            }
+            SHARE_INDEX_READS.with(|reads| reads.set(0));
+            for batch in order.chunks(500) {
+                let lanes: Vec<WebxdcLaneUpdate> = batch
+                    .iter()
+                    .map(|sequence| WebxdcLaneUpdate {
+                        author_account: PEER,
+                        author_device: DEVICE,
+                        update: lane_update_with(instance, *sequence, filler.as_bytes()),
+                        signed_at_ms: 1_000,
+                    })
+                    .collect();
+                state
+                    .apply_lane_updates(test_key(), ACCOUNT, &instance, &lanes)
+                    .unwrap();
+            }
+            let reads = SHARE_INDEX_READS.with(std::cell::Cell::get);
+            let (held, share) = peer_share(&store, &instance);
+            outcomes.push((held, share, reads));
+        }
+        let (ascending, descending) = (&outcomes[0], &outcomes[1]);
+        let held = ascending.0.len() as u64;
+        assert!(held < total, "the share stops the author");
+        assert_eq!(ascending.0, (1..=held).collect::<Vec<_>>());
+        assert_eq!(descending.0, ascending.0, "the same rows in either order");
+        assert_eq!(descending.1, ascending.1, "the same ledger in either order");
+        assert_eq!(ascending.1.edge, held + 1);
+        assert_eq!(ascending.2, 0, "in order, no index entry is read");
+        assert!(
+            descending.2 <= 2 * (total - held),
+            "{} index reads for {} arrivals below a full share",
+            descending.2,
+            total - held
+        );
     }
 
     /// HUNT-apps-7b: an app room row that no longer decodes starts fresh and is built again,
@@ -3011,8 +3653,9 @@ mod tests {
         }
     }
 
-    /// F2 (review 5.1): the quota is a stop. Past it a new update is refused as `Full`, and
-    /// no stored row is ever deleted: the first update is still there, every one dedupes.
+    /// F2 (review 5.1), YI-2: an author device's share is a stop. Past it a new update of that
+    /// device in sequence order is refused as `Full`, and no stored row is deleted: the first
+    /// update is still there, every one dedupes.
     #[test]
     fn no_stored_update_is_ever_deleted_at_the_quota() {
         let (store, _temp) = open();
@@ -4276,6 +4919,50 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// CLK-A10: a friend that signs its DM updates as made in 1970, one second apart, buys no
+    /// pace: no update counts as signed before its instance was created, so past the burst the
+    /// rest of a fast run is paced.
+    #[test]
+    fn a_backdated_update_burst_is_paced() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let created_at_ms = 1_700_000_000_000;
+        store
+            .webxdc_state()
+            .insert_instance(
+                test_key(),
+                &WebxdcInstance {
+                    created_at_ms,
+                    ..record()
+                },
+            )
+            .unwrap();
+        let burst = hub_core::webxdc_records::APP_UPDATE_PACE.burst as u64;
+        let mut paced = 0;
+        for serial in 1..=burst + 20 {
+            let outcome = store
+                .webxdc_state()
+                .append_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    PEER,
+                    OTHER_DEVICE,
+                    serial,
+                    br#"{"n":1}"#.to_vec(),
+                    String::new(),
+                    Vec::new(),
+                    created_at_ms + 1_000,
+                    Some(1 + serial * 1_000),
+                )
+                .unwrap();
+            if matches!(outcome, WebxdcUpdateOutcome::TooFast) {
+                paced += 1;
+            }
+        }
+        assert_eq!(paced, 20, "past the burst every update of the run is paced");
     }
 
     /// The peer's update `serial` as its friend packet would bring it.

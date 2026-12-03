@@ -371,6 +371,15 @@ impl DesktopState {
         instance_hex: &str,
         expected_bundle_hash: Option<[u8; 32]>,
     ) -> Result<WebxdcPreparedStorage, WebxdcHostError> {
+        // Compaction: a carried state not on this device yet is fetched before anything is
+        // locked; until it is applied the open answers `WaitingForState`.
+        if let (Some(instance), Ok(Some(identity))) = (
+            decode_instance_hex(instance_hex),
+            self.app.store().local_identity(),
+        ) && let Ok(Some(record)) = self.app.webxdc().instance(identity.account_id(), &instance)
+        {
+            let _ = self.webxdc_fetch_channel_carry(&record).await;
+        }
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await
@@ -619,16 +628,15 @@ impl DesktopState {
         // view closes after that, its in-memory map must not bring the orphan row back.
         let instance_id =
             decode_instance_hex(instance).ok_or(WebxdcHostError::InstanceUnavailable)?;
-        if self
+        let Some(record) = self
             .app
             .webxdc()
             .instance(account, &instance_id)
             .map_err(|_| WebxdcHostError::StateUnavailable)?
-            .is_none()
-        {
+        else {
             return Ok(());
-        }
-        if storage_bytes(local) > WEBXDC_STORAGE_QUOTA_BYTES {
+        };
+        if (storage_bytes(local) as u64) > self.yapp_storage_quota(&record.bundle_hash) {
             return Err(WebxdcHostError::Storage);
         }
         let plaintext = serde_json::to_vec(&StoredStorage {
@@ -1082,6 +1090,64 @@ impl DesktopState {
         })))
     }
 
+    /// Compaction: a group or Space Yapp (text channel or app room) whose carried state is not
+    /// on this device yet fetches that state's file first, as its bundle is fetched before an
+    /// open; the instance does not run before it is applied
+    /// (`ScopedRoomUseCases::load_channel_app_carry` reads only local blobs). A file no holder
+    /// can serve now waits for one in hub-app's retry book. Nothing happens for an instance
+    /// without a pending carry, which costs one record read.
+    pub(crate) async fn webxdc_fetch_channel_carry(
+        &self,
+        record: &hub_store::WebxdcInstance,
+    ) -> Result<(), DesktopStateError> {
+        if record.mode.carry.as_ref().is_none_or(|carry| carry.applied)
+            || matches!(record.place, hub_store::WebxdcPlace::Dm { .. })
+        {
+            return Ok(());
+        }
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let files = {
+            let _operation = self.operations.read().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+            }
+            let files = self
+                .app
+                .scoped_rooms()
+                .channel_app_carry_files(device.signing_device(), record);
+            device.lock();
+            files.map_err(super::scoped_spaces::map_scoped_room_error)?
+        };
+        let hub_app::ChannelAppCarryFiles::Files {
+            room_id,
+            channel_id,
+            message,
+            files,
+        } = files
+        else {
+            return Ok(());
+        };
+        for file in files {
+            self.scoped_fetch_attachment(
+                super::encode_id(room_id.as_bytes()),
+                super::encode_id(channel_id.as_bytes()),
+                super::encode_id(message.as_bytes()),
+                super::encode_id(file.origin_operation_id.as_bytes()),
+                super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
+                super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                    file_name: file.file_name.as_str().to_owned(),
+                    media_type: file.media_type.as_str().to_owned(),
+                    plaintext_bytes: file.plaintext_bytes,
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Webxdc S6: the app room's state epoch and the payloads its app holds here, after
     /// materializing what reached the room, in local serial order; `None` while it runs no
     /// app here. What the swarm probe compares across devices.
@@ -1097,6 +1163,8 @@ impl DesktopState {
         let hub_store::WebxdcPlace::AppRoom { state_epoch, .. } = record.place else {
             return Ok(None);
         };
+        // Compaction: the carried state's file comes first, as an open fetches it.
+        self.webxdc_fetch_channel_carry(&record).await?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -1363,10 +1431,14 @@ impl DesktopState {
 }
 
 impl DesktopState {
-    /// Whether the instance holds its whole update quota: no new update (the largest an app may
-    /// send) is admitted on this device, from anyone, until a later build adds checkpoints.
+    /// Whether this device holds its whole share of the instance (YI-2): no new update of its
+    /// own (the largest an app may send) is admitted, until a later build adds checkpoints.
+    /// Other members still write on their own shares.
     pub(crate) fn webxdc_storage_full(&self, account: AccountId, instance: &str) -> bool {
         let Some(instance) = decode_instance_hex(instance) else {
+            return false;
+        };
+        let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
             return false;
         };
         self.app
@@ -1375,6 +1447,7 @@ impl DesktopState {
             .update_quota_reached(
                 account,
                 &instance,
+                identity.device_id(),
                 hub_core::webxdc::WEBXDC_MAX_UPDATE_BYTES,
             )
             .unwrap_or(false)

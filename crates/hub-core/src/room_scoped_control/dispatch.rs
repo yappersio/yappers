@@ -742,8 +742,11 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::ThreadUpdated(_)
         | DecodedRoomScopedControlAction::ForumTagsSet(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
-        | DecodedRoomScopedControlAction::SpaceArchived(_)
-        | DecodedRoomScopedControlAction::LossVoided(_) => public,
+        | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
+        // ADR 0066 section 7, hostile audit GV-1: a void lives in the scope of the record it
+        // voids -- a channel's prune, access revocation or override in that channel's scope --
+        // so the Space scope never names a channel record.
+        DecodedRoomScopedControlAction::LossVoided(_) => public || channel,
         // ADR 0063: ownership is Space-wide, like the Admin class only the
         // owner appoints.
         DecodedRoomScopedControlAction::OwnershipOffered(_)

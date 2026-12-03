@@ -428,6 +428,10 @@ pub(crate) const CONTENT_PIN_HASHES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_hashes");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
+/// Device-local "stop resharing" rows: per exact content id or chat, empty
+/// values. They grant nothing and never affect the user's own devices.
+pub(crate) const STORAGE_UNSHARE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("storage_unshare");
 pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::RECORDS;
 pub(crate) const PHYSICAL_BLOB_OWNERS: TableDefinition<&[u8], &[u8]> =
@@ -684,12 +688,21 @@ pub(crate) const WEBXDC_INSTANCE_MESSAGES: TableDefinition<&[u8], &[u8]> =
 /// -> the update row (`webxdc_updates`).
 pub(crate) const WEBXDC_UPDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_updates");
-/// The stored rows and sealed bytes one instance holds, account || instance -> count, bytes.
-/// Kept beside the rows so the per-instance bound is one point read, not a scan.
+/// YI-2: each author device's share of an instance, account || instance || author account ||
+/// author device -> charged bytes, highest held author serial, edge serial (0 for none). Kept
+/// beside the rows so an in-order admission is one point read, not a scan.
 pub(crate) const WEBXDC_UPDATE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_usage");
+/// YI-2 moderation: one Space member purge of one author in one instance, account || instance
+/// || author account || purge operation id -> the purge window's first and last signed
+/// millisecond (big-endian u64s). A purge's row never changes; its void removes it. Beside them,
+/// account || instance -> the fingerprint of the Space purges the rows were last brought to,
+/// dropped with every marker change.
+pub(crate) const WEBXDC_AUTHOR_PURGES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_author_purges");
 /// Note 33 S3: dedupe by an update's author and its per-device sequence, account || instance ||
-/// author account || author device || author serial -> local serial (`webxdc_update_authors`).
+/// author account || author device || author serial -> local serial, the update's charge
+/// against its author's share (`webxdc_update_authors`).
 pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_authors");
 /// Note 33 S3: the newest serial this device holds from each author device of an instance,

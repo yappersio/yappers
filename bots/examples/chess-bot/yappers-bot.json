@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "name": "chess-bot",
+  "description": "Referee chess games and play as the opponent.",
+  "author": "Yappers",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "chess-bot.mjs",
+  "commands": [
+    {
+      "name": "chess",
+      "description": "Start a game of chess; the bot referees and can play",
+      "options": [
+        {
+          "name": "opponent",
+          "description": "The member to play against; leave it to play the bot",
+          "type": "user"
+        }
+      ]
+    }
+  ],
+  "permissions": ["view_channel", "send_message", "attach_files"],
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/chess-bot"
+}

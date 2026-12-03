@@ -14,7 +14,12 @@
 //! incarnation (deep audit 2026-11-12, H1). Naming the record it overrides,
 //! the joined record had seen it, so a joined record concurrent with a leave
 //! never revives it. The fold reads no causal parents and is commutative, so
-//! any delivery order of the same records reduces to the same directory. When several joined records name one incarnation,
+//! any delivery order of the same records reduces to the same directory. Left records of one
+//! incarnation with the same signed time and reason are one leave (a re-signed copy, H22): a
+//! joined record that names one of them relists all of them. Two genuinely separate leaves of one
+//! incarnation in the same millisecond with the same reason (two devices leaving at once) fold as
+//! one too; both end the same incarnation the same way, so naming either relists the leave they
+//! made together. When several joined records name one incarnation,
 //! the latest by `(created_at_ms, operation_id)` supplies its bootstrap hints
 //! and the earliest `created_at_ms` its join time: when the account first
 //! recorded it.
@@ -167,6 +172,7 @@ enum DirectoryRecord {
     Left {
         incarnation: Incarnation,
         rank: JoinedRank,
+        reason: u16,
     },
 }
 
@@ -193,6 +199,7 @@ pub fn reduce_space_directory(
             DecodedDomainBody::SpaceDirectoryLeft(left) => Some(DirectoryRecord::Left {
                 incarnation: (left.room_id, left.membership_operation_id),
                 rank: (unsigned.id_body.created_at_ms, unsigned.operation_id),
+                reason: left.reason.code(),
             }),
             _ => None,
         }
@@ -203,7 +210,9 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
     let mut joined = BTreeMap::<Incarnation, (JoinedRank, SpaceDirectoryBootstrap)>::new();
     let mut first_joined = BTreeMap::<Incarnation, u64>::new();
     let mut latest_left = BTreeMap::<Incarnation, JoinedRank>::new();
-    let mut left_records = BTreeMap::<OperationId, (Incarnation, JoinedRank)>::new();
+    let mut left_records = BTreeMap::<OperationId, (Incarnation, JoinedRank, u16)>::new();
+    // The newest record of each leave: Left records of one incarnation, signed time and reason.
+    let mut leaves = BTreeMap::<(Incarnation, u64, u16), JoinedRank>::new();
     let mut relisted = Vec::<(Incarnation, OperationId)>::new();
     let mut revision = 0_u64;
     for record in records {
@@ -225,20 +234,28 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
                     joined.insert(incarnation, (rank, bootstrap));
                 }
             }
-            DirectoryRecord::Left { incarnation, rank } => {
+            DirectoryRecord::Left {
+                incarnation,
+                rank,
+                reason,
+            } => {
                 revision = revision.max(rank.0);
                 let latest = latest_left.entry(incarnation).or_insert(rank);
                 *latest = (*latest).max(rank);
-                left_records.insert(rank.1, (incarnation, rank));
+                left_records.insert(rank.1, (incarnation, rank, reason));
+                let leave = leaves.entry((incarnation, rank.0, reason)).or_insert(rank);
+                *leave = (*leave).max(rank);
             }
         }
     }
     // The latest left record of each incarnation a joined record named.
     let mut relisted_through = BTreeMap::<Incarnation, JoinedRank>::new();
     for (incarnation, left) in relisted {
-        if let Some((left_incarnation, rank)) = left_records.get(&left)
+        if let Some((left_incarnation, named, reason)) = left_records.get(&left)
             && *left_incarnation == incarnation
         {
+            // Naming one record of a leave relists every record of it.
+            let rank = &leaves[&(incarnation, named.0, *reason)];
             let through = relisted_through.entry(incarnation).or_insert(*rank);
             *through = (*through).max(*rank);
         }
@@ -362,6 +379,50 @@ mod tests {
         DirectoryRecord::Left {
             incarnation: incarnation(room_marker, marker),
             rank: (at_ms, left_id(room_marker, marker, at_ms)),
+            reason: 1,
+        }
+    }
+
+    /// H22: a re-signed copy of a left record (same incarnation, time and reason, another id)
+    /// is the same leave. A joined record naming the original relists the copy too, so every
+    /// subset of {left, copy, relisting record} that holds the relisting record folds the
+    /// incarnation live, whichever id ranks higher.
+    #[test]
+    fn a_relisting_record_relists_every_copy_of_the_left_record_it_names() {
+        let original = left_at(1, 1, 500);
+        for copy_marker in [0x00, 0xff] {
+            let copy = DirectoryRecord::Left {
+                incarnation: incarnation(1, 1),
+                rank: (500, OperationId::from_bytes([copy_marker; 32])),
+                reason: 1,
+            };
+            let rejoin = relisting(1, 1, 600, 500);
+            for records in [
+                vec![joined(1, 1, 10, 1), original.clone(), rejoin.clone()],
+                vec![
+                    joined(1, 1, 10, 1),
+                    original.clone(),
+                    copy.clone(),
+                    rejoin.clone(),
+                ],
+            ] {
+                let reduction = fold_directory(records);
+                assert_eq!(live(&reduction), vec![incarnation(1, 1)]);
+                assert!(!reduction.has_left(room(1), incarnation(1, 1).1));
+            }
+            // A left record of another reason at the same time is another leave.
+            let other = DirectoryRecord::Left {
+                incarnation: incarnation(1, 1),
+                rank: (500, OperationId::from_bytes([0xff; 32])),
+                reason: 2,
+            };
+            let reduction = fold_directory([
+                joined(1, 1, 10, 1),
+                original.clone(),
+                other,
+                relisting(1, 1, 600, 500),
+            ]);
+            assert!(reduction.has_left(room(1), incarnation(1, 1).1));
         }
     }
 

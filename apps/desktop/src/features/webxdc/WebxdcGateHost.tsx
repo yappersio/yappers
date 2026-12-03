@@ -1,6 +1,7 @@
 // The mini app safety gate's dialogs (2026-11-23): the one-time introduction a new account reads
-// on this device, the trust card each new bundle hash gets before its app loads, and (2026-11-29)
-// the question about each permission the Yapp declares and was never asked about here. All sit on
+// on this device, the trust card each new bundle hash gets before its app loads, the storage card
+// for a raised declared quota, and (2026-11-29) the question about each permission the Yapp
+// declares and was never asked about here. All sit on
 // the one open path (`requestWebxdcOpen`); Cancel closes without opening anything.
 
 import { BellRing, TriangleAlert } from "lucide-react";
@@ -25,6 +26,7 @@ import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { shownYappName } from "./yappName";
 import { webxdcPhraseMatches } from "./webxdcGate";
 import {
+  acceptWebxdcQuota,
   answerWebxdcPermissions,
   cancelWebxdcGate,
   confirmWebxdcIntro,
@@ -157,6 +159,31 @@ export function WebxdcGateHost() {
   }
 
   const request = gate.request;
+  if (gate.step === "storage") {
+    const quota = gate.quota;
+    if (quota === undefined) return null;
+    const now = formatBytes(quota.nowBytes, localeTag, messages.common.units);
+    const previous = formatBytes(quota.previousBytes, localeTag, messages.common.units);
+    return (
+      <HubDialog open onClose={cancelWebxdcGate} size="sm" title={text.storageQuotaTitle} titleWrap
+        closeLabel={messages.common.close}
+        footer={
+          <Actions>
+            <HubButton variant="secondary" onClick={cancelWebxdcGate}>{messages.common.cancel}</HubButton>
+            <HubButton variant="primary" onClick={acceptWebxdcQuota}>{text.storageQuotaOpen}</HubButton>
+          </Actions>
+        }
+      >
+        <div {...scope("storage")}>
+          <p data-type="body">{text.storageQuotaBody(now)}</p>
+          <HubCallout tone="info">{text.storageQuotaChanges}</HubCallout>
+          {quota.previousBytes > 0 && (
+            <p data-type="caption">{text.storageQuotaPrevious(previous, now)}</p>
+          )}
+        </div>
+      </HubDialog>
+    );
+  }
   const baseLanguage = locale.split("-")[0]!;
   const localized = manifest?.l10n[locale] ?? manifest?.l10n[baseLanguage] ?? null;
   // A name posing as the product shows as the neutral one (`yappName.ts`).
@@ -171,7 +198,7 @@ export function WebxdcGateHost() {
       footer={
         <Actions>
           <HubButton variant="secondary" onClick={cancelWebxdcGate}>{messages.common.cancel}</HubButton>
-          <HubButton variant="primary" onClick={trustWebxdcApp}>{text.trustOpen}</HubButton>
+          <HubButton variant="primary" onClick={() => trustWebxdcApp(manifest?.storageQuotaBytes ?? null)}>{text.trustOpen}</HubButton>
         </Actions>
       }
     >

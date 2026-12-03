@@ -35,6 +35,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "fault_relays" => relays(bot, args).await,
         "fault_endpoint_id" => endpoint_id(bot),
         "fault_network_change" => Ok(swarm_hooks::network_change(&bot.state).await),
+        // Privacy-mode binds from now on skip (or use again) the local network, as a device
+        // whose peers are on other networks (`hub_net::swarm_hooks::set_private_lan_off`).
+        "coverage_private_lan" => {
+            let off = args["off"].as_bool().unwrap_or(false);
+            hub_net::swarm_hooks::set_private_lan_off(off);
+            Ok(json!({ "off": hub_net::swarm_hooks::private_lan_off() }))
+        }
         "coverage_inbound_pressure" => {
             let endpoint = endpoint_id(bot).and_then(|v| {
                 v["endpointId"]

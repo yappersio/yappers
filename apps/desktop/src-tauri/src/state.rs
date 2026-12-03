@@ -211,9 +211,15 @@ pub use packet::{
     PacketDeliveryResponse, RecentActivityResponse,
 };
 mod content;
+mod storage;
+mod yapp_storage;
 pub use content::{
     ContentCacheClearedResponse, ContentCacheUsageResponse, ContentResourcePolicyInput,
     ContentResourcePreviewResponse, ContentResourceSettingsResponse,
+};
+pub use storage::{
+    StorageDeleteInput, StorageDeleteResponse, StoragePruneInput, StoragePruneResponse,
+    StorageSnapshotResponse, StorageUnshareInput,
 };
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};
@@ -810,6 +816,9 @@ pub struct DesktopState {
     /// This account's answer to the mini-app catalog's GitHub IP notice (see
     /// `state/webxdc_catalog.rs`).
     webxdc_catalog: DesktopWebxdcCatalog,
+    /// The effective storage quota agreed to for each Yapp bundle
+    /// (`state/yapp_storage.rs`).
+    yapp_storage: yapp_storage::DesktopYappStorage,
     /// Yapp permissions and device-local reminders (`webxdc/notify.rs`).
     yapp_notify: Arc<crate::yapp_notify::YappNotifyStore>,
     /// This account's sticker catalog consent and generation (see
@@ -2376,6 +2385,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
+        let yapp_storage = yapp_storage::DesktopYappStorage::open(app.store().data_dir());
         let yapp_notify = Arc::new(crate::yapp_notify::YappNotifyStore::open(
             app.store().data_dir().join(crate::yapp_notify::FILE),
         ));
@@ -2502,6 +2512,7 @@ impl DesktopState {
             poke_settings,
             push_settings,
             webxdc_catalog,
+            yapp_storage,
             yapp_notify,
             sticker_catalog,
             backup_production: backup_production::BackupProduction::default(),

@@ -241,16 +241,27 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     )
 }
 
-/// Whether the Space owner may void `action`, a loss (ADR 0066 section 7):
-/// any loss but a member's own leave and an ownership acceptance.
+/// Hostile audit GV-1: whether `action` removes content -- a purge or a prune -- which the
+/// owner may void like a loss, though it takes no grant from anyone.
+pub fn is_content_removal(action: &DecodedRoomScopedControlAction) -> bool {
+    matches!(
+        action,
+        DecodedRoomScopedControlAction::MemberPurged(_)
+            | DecodedRoomScopedControlAction::ContentPruned(_)
+    )
+}
+
+/// Whether the Space owner may void `action` (ADR 0066 section 7): any loss but a member's own
+/// leave and an ownership acceptance, and a purge or prune (hostile audit GV-1).
 pub fn is_voidable(action: &DecodedRoomScopedControlAction) -> bool {
-    is_loss(action)
-        && !matches!(action, DecodedRoomScopedControlAction::OwnershipAccepted(_))
-        && !matches!(
-            action,
-            DecodedRoomScopedControlAction::Denial(denial)
-                if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
-        )
+    is_content_removal(action)
+        || (is_loss(action)
+            && !matches!(action, DecodedRoomScopedControlAction::OwnershipAccepted(_))
+            && !matches!(
+                action,
+                DecodedRoomScopedControlAction::Denial(denial)
+                    if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+            ))
 }
 
 /// Every operation id an action names.

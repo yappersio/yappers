@@ -44,6 +44,13 @@ export const webxdcMessages = {
   trustChanged: "Ceci est une version différente de celle à laquelle tu as fait confiance.",
   trustOfficial: "Catalogue officiel ✓",
   trustOpen: "Je fais confiance à cette appli et je l’ouvre",
+  storageQuotaTitle: "Cette Yapp demande plus d’espace",
+  storageQuotaBody: (now: string): string => `Cette Yapp peut désormais garder jusqu’à ${now} sur cet appareil.`,
+  storageQuotaChanges:
+    "Son état enregistré et ses mises à jour restent sur cet appareil pour que l’appli reprenne où vous l’avez laissée. Vous pourrez retirer la Yapp et son état ensemble plus tard.",
+  storageQuotaPrevious: (previous: string, now: string): string =>
+    `La version précédente gardait jusqu’à ${previous} ; celle-ci passe à ${now}.`,
+  storageQuotaOpen: "D’accord, ouvrir",
   paneOpening: "Démarrage de l'appli",
   paneFailed: "L'appli n'a pas démarré",
   paneRetry: "Réessayer",

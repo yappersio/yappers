@@ -12,6 +12,13 @@
 //! relay settings at the end and writes one JSON evidence line per check plus
 //! a short summary into the run directory.
 //!
+//! Privacy mode still connects directly on the local network (owner decision
+//! 2026-11-13, `hub_net::endpoint::private_lan`), and every bot runs on one
+//! machine, so before the switch both bots turn the swarm-only
+//! `coverage_private_lan` switch on: their privacy endpoints bind no private
+//! interface socket, as two devices on different networks, whose only path is
+//! a relay. The LAN path itself is covered by `private_lan_tests`.
+//!
 //! Public network only: a loopback network has no relays. The coordinator
 //! runs this probe; this file is compiled and unit-tested here.
 
@@ -298,6 +305,9 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         }
 
         for device in [&device_a, &device_b] {
+            // Peers on other networks (see the module doc): the privacy bind below
+            // finds no LAN path to the other bot.
+            call(exec, device, "coverage_private_lan", json!({"off":true})).await?;
             call(
                 exec,
                 device,
@@ -569,6 +579,7 @@ async fn restore(
             "pkarr": before_settings["pkarr"],
         });
         call(exec, device, "relay_settings", json!({"settings":setting})).await?;
+        call(exec, device, "coverage_private_lan", json!({"off":false})).await?;
         let privacy = before_privacy["connectionPrivacy"].clone();
         call(exec, device, "privacy", json!({"choice":privacy})).await?;
         Ok(())

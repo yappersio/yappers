@@ -5205,9 +5205,11 @@ impl<'a> Ctx<'a> {
         } else {
             verdict
         };
-        // ADR 0066 section 7: a loss the owner voided takes nothing.
+        // ADR 0066 section 7: a loss the owner voided takes nothing, and a purge or prune it
+        // voided removes nothing (hostile audit GV-1).
         let verdict = if verdict.is_effective()
-            && subject::is_loss(&self.record(node).action)
+            && (subject::is_loss(&self.record(node).action)
+                || subject::is_content_removal(&self.record(node).action))
             && self.voided(node)
         {
             no_effect(ScopedRejectReason::LossVoided)
@@ -5242,7 +5244,10 @@ impl<'a> Ctx<'a> {
         let Some(target) = self.lookup(loss) else {
             return Err(unresolved());
         };
-        if !subject::is_voidable(&self.record(target).action) {
+        // Hostile audit GV-1: a void lives in its loss's own scope.
+        if !subject::is_voidable(&self.record(target).action)
+            || self.record(target).channel() != self.record(node).channel()
+        {
             return Ok(reject(ScopedRejectReason::LossNotVoidable));
         }
         if !self.standing(node)?.owner {
@@ -5904,13 +5909,10 @@ impl<'a> Ctx<'a> {
             Action::RoleUpdated(update) => {
                 self.role_updated(node, update.role_id, update.permissions)
             }
+            // Hostile audit GV-2: removing a role needs every bit it carries, as granting it does.
             Action::RoleDeleted(deletion) => {
                 self.role_standing(node, deletion.role_id)?;
-                self.require(
-                    node,
-                    RoomPermissions::MANAGE_ROLES,
-                    Reason::RolePermissionDenied,
-                )
+                self.require_grant(node, self.mask_at(node, deletion.role_id))
             }
             Action::RoleAssigned(assignment) => self.role_assigned(
                 node,
@@ -8237,6 +8239,37 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// Hostile audit GV-1: the authors the effective prune `node` spares, ascending, by the role
+    /// order a purge follows -- none for the owner's prune; otherwise the owner it faces and
+    /// every Admin to it, an Admin's own prune sparing the other Admins too. Its author is never
+    /// spared from its own prune. Read through the ownership chain and every Admin appointment,
+    /// so a later record that changes the answer judges it again.
+    pub(super) fn prune_spared(&self, node: NodeId) -> Vec<AccountId> {
+        if matches!(self.standing(node), Ok(standing) if standing.owner) {
+            return Vec::new();
+        }
+        let author = self.record(node).author();
+        let mut candidates: std::collections::BTreeSet<AccountId> = self
+            .ownership_chain()
+            .iter()
+            .filter_map(|link| ownership_of(self.graph, *link).map(|(owner, _)| owner))
+            .collect();
+        for appointment in self.bucket(Watch::AdminAppointments) {
+            if let Action::AdminAppointed(action) = &self.record(*appointment).action {
+                candidates.insert(action.subject_account_id);
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|account| *account != author)
+            .filter(|account| {
+                self.owner_facing(node, *account)
+                    || self.subject_is_admin(node, *account)
+                    || self.admin_racing(node, *account)
+            })
+            .collect()
+    }
+
     /// Whether `account` is an Admin to `node`, a denial or purge acting on
     /// it: one of its incarnations is, by [`Ctx::role_subject_is_admin`] --
     /// what the record's clock, frontier or causal past had seen, never an
@@ -8418,7 +8451,9 @@ impl<'a> Ctx<'a> {
         permissions: RoomPermissions,
     ) -> Judged<GovernanceVerdict> {
         self.role_standing(node, role)?;
-        self.require_grant(node, permissions)
+        // Hostile audit GV-2: an update needs every bit of the new mask and every bit it drops
+        // from the versions it supersedes (no walk of the role's history).
+        self.require_grant(node, permissions.union(self.removed_bits(node)))
     }
 
     /// A role assignment (today's `authorize_role_assigned`).
@@ -8714,14 +8749,12 @@ impl<'a> Ctx<'a> {
         let assignment = self.removal_standing(node, assignment_id, |assignment| {
             validate_role_unassignment_context(&assignment.operation, &record.operation).is_ok()
         })?;
-        let standing = self.standing(node)?;
-        let verdict = standing.verdict(
-            RoomPermissions::MANAGE_ROLES,
-            ScopedRejectReason::RolePermissionDenied,
-        );
         let Action::RoleAssigned(action) = &self.record(assignment).action else {
             return Ok(reject(ScopedRejectReason::InvalidRoleContext));
         };
+        let standing = self.standing(node)?;
+        // Hostile audit GV-2: unassigning a role needs every bit it carries, as assigning does.
+        let verdict = self.require_grant(node, self.mask_at(node, action.role_id))?;
         if verdict.is_effective()
             && !standing.owner
             && (self.owner_facing(node, action.subject_account_id)

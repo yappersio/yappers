@@ -62,10 +62,12 @@ pub const PEER_LACKS_PROTOCOL_CONFIRM_WINDOW: Duration = Duration::from_secs(10 
 /// How long a confirmed refusal blocks dials of its key.
 pub const PEER_LACKS_PROTOCOL_FIRST_BLOCK: Duration = Duration::from_secs(10 * 60);
 
-/// The longest block: each later refusal doubles the block up to this (D7:
-/// until restart or 24 h). A refusal this long after a block ended starts
-/// afresh.
-pub const PEER_LACKS_PROTOCOL_MAX_BLOCK: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest block: each later refusal doubles the block up to this. A
+/// refusal this long after a block ended starts afresh. One hour, not a day: a
+/// peer that updates (or finishes a restart) is dialed again within the hour
+/// even when it never dials us first (never-brick NET-6). Bound class: a
+/// process-local, self-expiring back-off; time frees it.
+pub const PEER_LACKS_PROTOCOL_MAX_BLOCK: Duration = Duration::from_secs(60 * 60);
 
 /// How many (local endpoint, remote endpoint, ALPN) keys are kept at once.
 pub const PEER_LACKS_PROTOCOL_CAPACITY: usize = 1024;
@@ -595,6 +597,8 @@ mod tests {
             block = table.refused(local, remote, alpn, at).unwrap();
         }
         assert_eq!(block, PEER_LACKS_PROTOCOL_MAX_BLOCK);
+        // NET-6 (never-brick): a peer that refused for a while is dialed again within the hour.
+        assert!(PEER_LACKS_PROTOCOL_MAX_BLOCK <= 60 * MINUTE);
         // Any success forgets it.
         table.forget(local, remote, alpn);
         assert_eq!(table.blocked_for(local, remote, alpn, at), None);

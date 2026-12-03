@@ -176,6 +176,7 @@ describe("directDeliveryView", () => {
       tick: "delivered",
       label: "delivered",
       actionable: false,
+      resendable: false,
     });
   });
 
@@ -190,14 +191,16 @@ describe("directDeliveryView", () => {
       tick: "sending",
       label: "sending",
       actionable: true,
+      resendable: false,
     });
   });
 
-  it("never offers actions on a failed delivery", () => {
+  it("offers only Send again on a failed delivery (never-brick R4)", () => {
     expect(directDeliveryView(own, undefined, indexActivity([activity("failed")]))).toEqual({
       tick: "failed",
       label: "notDelivered",
       actionable: false,
+      resendable: true,
     });
   });
 
@@ -207,6 +210,7 @@ describe("directDeliveryView", () => {
       tick: "sent",
       label: "sent",
       actionable: false,
+      resendable: false,
     });
     expect(directDeliveryView(own, undefined, index)?.tick).toBe("sent");
   });

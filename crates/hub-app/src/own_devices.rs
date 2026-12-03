@@ -27,6 +27,30 @@ use hub_core::{
 };
 use hub_viewbase::DeviceFeatureProjection;
 
+/// The newest record (by source sequence) of each device the manifest lists as active, `skip`
+/// excluded. A device-keyed record of a revoked or replaced device -- a wake interest, a ring
+/// hold -- decides nothing, even while the account core still holds it.
+pub(crate) fn latest_per_active_device<'a, T>(
+    records: impl IntoIterator<Item = ((DeviceId, u32), u64, &'a T)>,
+    active: &[hub_core::manifest::ActiveDeviceEntry],
+    skip: Option<(DeviceId, u32)>,
+) -> BTreeMap<(DeviceId, u32), (u64, &'a T)> {
+    let mut latest = BTreeMap::<(DeviceId, u32), (u64, &'a T)>::new();
+    for (key, source_seq, record) in records {
+        if Some(key) == skip
+            || !active
+                .iter()
+                .any(|device| (device.device_id, device.device_generation) == key)
+        {
+            continue;
+        }
+        if latest.get(&key).is_none_or(|(seq, _)| *seq < source_seq) {
+            latest.insert(key, (source_seq, record));
+        }
+    }
+    latest
+}
+
 use crate::{DeviceAuthorityStatus, DeviceManagementError, HubApp};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -295,6 +319,36 @@ impl HubApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(device: u8) -> hub_core::manifest::ActiveDeviceEntry {
+        hub_core::manifest::ActiveDeviceEntry {
+            device_id: DeviceId::from_bytes([device; 32]),
+            device_generation: 1,
+            signing_public_key: hub_core::wire::Ed25519PublicKey::from_bytes([device; 32]),
+            encryption_public_key: hub_core::wire::X25519PublicKey::from_bytes([device; 32]),
+            iroh_endpoint_id: hub_core::ids::IrohEndpointId::from_bytes([device; 32]),
+        }
+    }
+
+    /// H22: a revoked device's newest wake interest or ring hold -- still held by the account
+    /// core until its writer retires -- decides nothing; only devices the manifest lists count.
+    #[test]
+    fn a_revoked_devices_device_records_decide_nothing() {
+        let key = |device: u8| (DeviceId::from_bytes([device; 32]), 1);
+        let records = [
+            (key(1), 1, &"old"),
+            (key(1), 3, &"new"),
+            (key(2), 9, &"revoked"),
+            (key(3), 1, &"own"),
+        ];
+        let latest = latest_per_active_device(records, &[entry(1), entry(3)], Some(key(3)));
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[&key(1)], (3, &"new"));
+        assert!(
+            !latest.contains_key(&key(2)),
+            "a revoked device's record decides nothing"
+        );
+    }
 
     #[test]
     fn last_seen_caps_a_future_declaration_and_takes_the_later_evidence() {

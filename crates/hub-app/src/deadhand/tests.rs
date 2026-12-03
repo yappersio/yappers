@@ -837,10 +837,19 @@ fn a_pending_wipe_is_read_without_arming_it() {
     let due = T0 + 3 * DAY_MS;
     assert!(!deadhand_wipe_pending(directory.path(), due));
     assert!(
-        !directory.path().join(ARMED_FILE).exists(),
+        !armed(directory.path()),
         "reading a pending wipe must not arm it"
     );
-    fs::write(directory.path().join(ARMED_FILE), due.to_be_bytes()).unwrap();
+    let progress = Progress {
+        anchor_ms: T0,
+        counted_ms: 3 * DAY_MS,
+        wall_only_ms: 3 * DAY_MS,
+        seen_ms: due,
+        // The read at `due` above opened the elapsed counter there.
+        counter_ms: Some(0),
+        grace_ms: Some(0),
+    };
+    progress.store(directory.path()).unwrap();
     assert!(!deadhand_wipe_pending(
         directory.path(),
         due + WIPE_GRACE_MS - 1
@@ -1197,15 +1206,210 @@ async fn a_clock_jump_alone_never_wipes() {
         start(T0 + DAY_MS + WIPE_GRACE_MS).await.unwrap(),
         DeadhandStart::Continue
     );
-    // A stale arming from before the current period does not count.
+    // A progress that does not read counts anew from the last unlock.
     fs::write(
-        directory.path().join(ARMED_FILE),
+        directory.path().join(PROGRESS_FILE),
         (T0 - DAY_MS).to_be_bytes(),
     )
     .unwrap();
     let due = T0 + 3 * DAY_MS;
     assert_eq!(start(due).await.unwrap(), DeadhandStart::Continue);
     assert!(directory.path().join("vault").exists());
+}
+
+/// Whether the inactivity wipe of `directory` is armed.
+fn armed(directory: &Path) -> bool {
+    fs::read(directory.join(PROGRESS_FILE))
+        .ok()
+        .and_then(|bytes| Progress::decode(&bytes))
+        .is_some_and(|progress| progress.grace_ms.is_some())
+}
+
+/// Runs the rest of a test on a monotonic clock at `monotonic_ms` ([`monotonic_now`]).
+fn at_monotonic(monotonic_ms: u64) {
+    TEST_MONOTONIC_MS.with(|cell| cell.set(Some(monotonic_ms)));
+}
+
+/// CLK-A7: a wall clock that jumps years ahead while the app runs counts as wall-only time, as a
+/// suspend does, and arms the wipe; set right again before the grace ends, it takes the jump
+/// back: no wipe, a day on or later. Real inactivity, on the monotonic clock, still wipes.
+#[test]
+fn a_forward_wall_jump_corrected_while_running_never_wipes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    at_monotonic(hour);
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * 365 * DAY_MS));
+    assert!(
+        armed(directory.path()),
+        "the jump counts as a suspend would"
+    );
+    at_monotonic(2 * hour);
+    assert!(!app.deadhand_inactivity_due(T0 + 2 * hour));
+    assert!(
+        !armed(directory.path()),
+        "set right, the jump is taken back"
+    );
+    at_monotonic(2 * hour + WIPE_GRACE_MS);
+    assert!(!app.deadhand_inactivity_due(T0 + 2 * hour + WIPE_GRACE_MS));
+
+    // Three days of real inactivity in all arm it, and a grace more wipes.
+    at_monotonic(3 * DAY_MS);
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(armed(directory.path()));
+    at_monotonic(3 * DAY_MS + WIPE_GRACE_MS);
+    assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 re-review: two forward jumps while the app runs -- one past the period, one past the
+/// grace -- never wipe: armed, the grace passes on the monotonic clock, so no wipe comes before a
+/// real grace has run.
+#[test]
+fn two_forward_jumps_while_running_never_wipe_before_a_real_grace() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    at_monotonic(60_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    assert!(armed(directory.path()));
+    at_monotonic(120_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 6 * DAY_MS));
+    at_monotonic(60_000 + WIPE_GRACE_MS - 1);
+    assert!(!app.deadhand_inactivity_due(T0 + 6 * DAY_MS + WIPE_GRACE_MS - 1));
+    at_monotonic(60_000 + WIPE_GRACE_MS);
+    assert!(app.deadhand_inactivity_due(T0 + 6 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 review: a laptop suspended with the app open and locked stops the monotonic clock
+/// while the wall clock runs on. The suspended days count: the wipe arms on waking past the
+/// period and wipes a grace later.
+#[test]
+fn a_suspend_with_the_app_open_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    // Ten days suspended: the monotonic clock moved a minute.
+    at_monotonic(60_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 10 * DAY_MS));
+    assert!(armed(directory.path()));
+    at_monotonic(60_000 + WIPE_GRACE_MS);
+    assert!(app.deadhand_inactivity_due(T0 + 10 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 review: a wall clock set back a day every day takes back no time the monotonic clock
+/// counted, so the wipe still comes on time.
+#[test]
+fn a_clock_set_back_every_day_still_wipes_on_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    // Each day the wall clock is set back to the same time.
+    for day in 1..=3 {
+        at_monotonic(day * DAY_MS);
+        assert!(!app.deadhand_inactivity_due(T0 + hour));
+    }
+    assert!(armed(directory.path()), "three real days arm it");
+    at_monotonic(4 * DAY_MS);
+    assert!(app.deadhand_inactivity_due(T0 + hour));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7: a wall clock set back after a jump forward armed the wipe takes the jump back: the
+/// real deadline still wipes, never years later; and an unlock dated on a clock since set back
+/// postpones the wipe by one period at most.
+#[tokio::test]
+async fn a_clock_set_back_never_postpones_the_real_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(password_account(directory.path(), "app password"));
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let start = |now_ms| deadhand_start(directory.path(), now_ms, &[], None);
+    assert_eq!(
+        start(T0 + 400 * DAY_MS).await.unwrap(),
+        DeadhandStart::Continue
+    );
+    assert!(armed(directory.path()));
+    assert_eq!(start(T0 + DAY_MS).await.unwrap(), DeadhandStart::Continue);
+    assert!(
+        !armed(directory.path()),
+        "the jump back takes the arming back"
+    );
+    let due = T0 + 3 * DAY_MS;
+    assert_eq!(start(due).await.unwrap(), DeadhandStart::Continue);
+    assert_eq!(
+        start(due + WIPE_GRACE_MS).await.unwrap(),
+        DeadhandStart::InactivityWipe
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    drop(password_account(directory.path(), "app password"));
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0 + 300 * DAY_MS,
+            ..StoredDeadhand::default()
+        },
+    );
+    let start = |now_ms| deadhand_start(directory.path(), now_ms, &[], None);
+    assert_eq!(start(T0).await.unwrap(), DeadhandStart::Continue);
+    assert_eq!(
+        start(T0 + 3 * DAY_MS).await.unwrap(),
+        DeadhandStart::Continue
+    );
+    assert_eq!(
+        start(T0 + 3 * DAY_MS + WIPE_GRACE_MS).await.unwrap(),
+        DeadhandStart::InactivityWipe
+    );
 }
 
 #[tokio::test]
@@ -1527,11 +1731,11 @@ async fn durable_activity_supersedes_arming_from_before_the_unlock_after_restart
         },
     );
     assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
-    let old_arming = fs::read(directory.path().join(ARMED_FILE)).unwrap();
+    let old_arming = fs::read(directory.path().join(PROGRESS_FILE)).unwrap();
     fs::create_dir(directory.path().join(STAGED_SETTINGS_FILE)).unwrap();
     app.record_deadhand_presence(T0 + 3 * DAY_MS + 1).unwrap();
     // Model an old arming unlink not surviving a crash. The durable activity must win.
-    fs::write(directory.path().join(ARMED_FILE), old_arming).unwrap();
+    fs::write(directory.path().join(PROGRESS_FILE), old_arming).unwrap();
     drop(app);
     assert_eq!(
         deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[], None)
@@ -1539,7 +1743,11 @@ async fn durable_activity_supersedes_arming_from_before_the_unlock_after_restart
             .unwrap(),
         DeadhandStart::Continue
     );
-    assert!(directory.path().join(ARMED_FILE).exists());
+    assert!(directory.path().join(PROGRESS_FILE).exists());
+    assert!(
+        !armed(directory.path()),
+        "the old unlock's arming does not count"
+    );
 }
 
 #[test]
@@ -1698,7 +1906,7 @@ async fn panic_and_duress_do_not_read_corrupt_or_unreadable_activity() {
         // A view fallback must never authorize an inactivity wipe from stale settings.
         assert!(!app.deadhand_inactivity_due(T0 + 100 * DAY_MS));
         assert!(!app.deadhand_inactivity_due(T0 + 101 * DAY_MS));
-        assert!(!directory.path().join(ARMED_FILE).exists());
+        assert!(!armed(directory.path()));
         assert!(duress_matches(directory.path(), &password("duress")));
         assert!(!duress_matches(directory.path(), &password("wrong")));
         app.confirm_deadhand_wipe(password("right"), T0 + 1)
@@ -1839,7 +2047,7 @@ async fn damaged_metadata_unlocks_and_never_arms_from_the_old_deadline_across_re
                     .unwrap(),
                 DeadhandStart::Continue
             );
-            assert!(!directory.path().join(ARMED_FILE).exists(), "{fault}");
+            assert!(!armed(directory.path()), "{fault}");
         }
         let app = HubApp::open(Some(directory.path())).unwrap();
         if fault == "settings corrupt" {
@@ -1920,7 +2128,7 @@ fn pending_activity_repairs_a_corrupt_record_in_the_view_and_final_flush() {
             activity
         );
         assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
-        assert!(!directory.path().join(ARMED_FILE).exists());
+        assert!(!armed(directory.path()));
     }
 }
 

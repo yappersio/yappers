@@ -479,7 +479,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             a.str("params")?,
         )
         .await
-        .map_err(|e| CmdError::new("yapp_host_call", e))?),
+        // The host's own refusal is the code (`host_unavailable`, `unknown_method`,
+        // `invalid_params`, ...), as the probes judge it.
+        .map_err(|code| CmdError::new(&code, "yapp_host_call"))?),
         "webxdc_create_app_room" => Ok(json!({
             "channelId": swarm_hooks::webxdc_create_app_room(
                 &bot.state,
@@ -620,6 +622,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 )
                 .await?,
         ),
+        // A reaction to the message a bot's send named: the bot protocol's `message_id` is the
+        // message's create operation id, which a reaction resolves to its message id first, as
+        // the bot host does for the bot's own reactions.
+        "react_space_op" => react_space_op(bot, &a).await,
         "pin_space" => pin_space(bot, &a).await,
         "unpin_space" => {
             let message = view::find_space_message(
@@ -1816,6 +1822,37 @@ async fn redeem_invite(bot: &Bot, a: &Args<'_>) -> CmdResult {
     )
 }
 
+async fn react_space_op(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let (space, channel, operation) = (
+        a.str("spaceId")?,
+        a.str("channelId")?,
+        a.str("operationId")?,
+    );
+    let around = to_json(
+        &bot.state
+            .scoped_channel_messages_around(space.clone(), channel.clone(), operation.clone(), 1)
+            .await?,
+    )?;
+    let message_id = around["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["createOperationId"].as_str() == Some(operation.as_str()))
+        .and_then(|message| message["messageId"].as_str().map(str::to_owned))
+        .ok_or_else(|| CmdError::new("scoped_not_found", "no such message here yet"))?;
+    to_json(
+        &bot.state
+            .scoped_set_reaction(
+                space,
+                channel,
+                message_id,
+                a.str("emoji")?,
+                a.bool_or("present", true),
+            )
+            .await?,
+    )
+}
+
 async fn join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let max_uses =
         a.0.get("maxUses")
@@ -1886,7 +1923,7 @@ async fn join_link_mirror(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 fn read_mailbox_sources(path: &std::path::Path) -> Result<Value, String> {
-    let sources = hub_app::mailbox::configuration::catalog::read(path)
+    let sources = hub_app::mailbox::configuration::catalog::read_published(path)
         .map_err(|error| format!("{error:?}"))?
         .ok_or_else(|| "missing catalog".to_owned())?;
     serde_json::to_value(&sources).map_err(|error| error.to_string())
@@ -2832,7 +2869,7 @@ async fn mailbox_catalog(bot: &Bot) -> CmdResult {
     use hub_app::mailbox::configuration::catalog;
     let path =
         std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
-    let sources = catalog::read(std::path::Path::new(&path))
+    let sources = catalog::read_published(std::path::Path::new(&path))
         .map_err(|e| CmdError::bad_args(e.to_string()))?
         .ok_or_else(|| CmdError::bad_args("missing catalog"))?;
     let loaded =
@@ -2936,21 +2973,27 @@ mod unknown_content_tests {
 mod catalog_reader_tests {
     use super::read_mailbox_sources;
 
+    /// `HUB_MAILBOX_CATALOG` names an operator-published catalog, the bare array the bundled
+    /// `operator/mailbox-catalog.json` is (`catalog::read_published`); the versioned envelope
+    /// is for catalog files the app writes itself, and is no operator catalog.
     #[test]
-    fn the_probe_uses_the_versioned_catalog_reader() {
+    fn the_probe_uses_the_published_catalog_reader() {
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("raw.json");
         std::fs::write(&raw, "[]").unwrap();
-        // The product reads only the version 1 envelope; a bare list is refused.
-        assert!(read_mailbox_sources(&raw).is_err());
-        let versioned = directory.path().join("versioned.json");
-        std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
+        assert_eq!(read_mailbox_sources(&raw).unwrap(), serde_json::json!([]));
+        let enveloped = directory.path().join("enveloped.json");
+        std::fs::write(&enveloped, r#"{"version":1,"value":[]}"#).unwrap();
+        assert!(read_mailbox_sources(&enveloped).is_err());
+        let operator = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../desktop/src-tauri/operator/mailbox-catalog.json");
         assert_eq!(
-            read_mailbox_sources(&versioned).unwrap(),
-            serde_json::json!([])
+            read_mailbox_sources(&operator)
+                .unwrap()
+                .as_array()
+                .map(Vec::len),
+            Some(2),
+            "the bundled operator catalog reads through the same reader"
         );
-        let newer = directory.path().join("newer.json");
-        std::fs::write(&newer, r#"{"version":2,"value":[]}"#).unwrap();
-        assert!(read_mailbox_sources(&newer).is_err());
     }
 }

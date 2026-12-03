@@ -176,7 +176,21 @@ fn prepare(
     if destination.has_custody()? {
         return Ok(None);
     }
-    if destination.prior.len() >= MAX_PRIOR_SEND_VARIANTS {
+    let mut prior = destination.prior.as_slice().to_vec();
+    if prior.len() >= MAX_PRIOR_SEND_VARIANTS {
+        // Never-brick R11: a prior variant no store can hold (never committed, never sent
+        // with an uncertain answer) is no custody witness; the oldest such go first, so
+        // ticket epoch changes before custody never run a message out of variants.
+        let mut kept = Vec::with_capacity(prior.len());
+        for encoded in prior {
+            let variant = encoded.decode()?;
+            if variant.committed || variant.ever_committed || variant.uncertain {
+                kept.push(encoded);
+            }
+        }
+        prior = kept;
+    }
+    if prior.len() >= MAX_PRIOR_SEND_VARIANTS {
         return Err(MailboxError::Capacity(MailboxPool::Metadata));
     }
     let original = destination
@@ -193,7 +207,6 @@ fn prepare(
         old.revision,
         old.kind.code(),
     )?;
-    let mut prior = destination.prior.as_slice().to_vec();
     prior.push(CanonicalBytes::from_value(&ClientSendVariant {
         ticket: destination.ticket.clone(),
         header: original,

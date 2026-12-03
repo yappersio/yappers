@@ -44,41 +44,46 @@
 //!
 //! A link's addresses are its author's to choose, and a card in a message
 //! previews with nobody asking ([`ScopedPreviewDial::Unasked`]). Such a preview
-//! dials only when every direct address the link names is public and every
-//! relay is one the user chose (`hub_net::ScopedDialer::may_dial_unasked`);
-//! otherwise it dials nothing and reads
-//! [`ScopedJoinPreviewStatus::NeedsClick`], so a stranger's message never
-//! makes this device probe its own network or a relay the stranger runs. A
-//! preview the user asked for ([`ScopedPreviewDial::UserAsked`]) dials the
+//! dials nothing and reads [`ScopedJoinPreviewStatus::NeedsClick`] (hostile
+//! audit PR-1): any dial would tell the link's author this device's address
+//! and when it read the message -- a tracking pixel -- and could probe its
+//! own network or a relay the author runs. This is the rule image and page
+//! embeds follow: merely showing a row tells no sender-chosen server anything.
+//! The card still shows the link's own signed name. A preview the user asked
+//! for ([`ScopedPreviewDial::UserAsked`]) dials the
 //! link's public addresses and its relays, never an address that is not
 //! public (`hub_net::without_private_addresses`).
 //!
 //! ## Cost
 //!
-//! The answering side answers one request per connection, within
-//! [`PREVIEW_SERVE_DEADLINE`], at most [`PREVIEW_CONCURRENCY`] at once, and
-//! at most [`PREVIEWS_PER_PEER`] per asking endpoint each
-//! [`PREVIEW_PEER_WINDOW`], answering [`RoomJoinPreviewStatus::BUSY`] past
-//! that. External findings 5, A4: no stranger holds a slot from anyone else.
-//! An endpoint's new connection takes the place of its own one still silent,
-//! and with every slot taken, of the oldest connection that has not sent its
-//! request yet -- an honest one sends it at once -- so connections that never
-//! ask cannot crowd out one that does; only with every slot answering is a new
-//! connection closed. Past [`PREVIEW_PEERS_TRACKED`] asking endpoints the
-//! window of the one first seen longest ago is forgotten, never a new one
-//! refused. The asking side
-//! bounds each exchange by [`PREVIEW_EXCHANGE_DEADLINE`] and keeps each
-//! answer, and each code it resolved, in a small [`ScopedJoinPreviewCache`]
-//! for [`PREVIEW_ANSWER_TTL`] ([`PREVIEW_UNREACHABLE_TTL`] for nobody
-//! answering); what the local state tells is read afresh every time, so a
-//! card turns to joined as soon as the join lands.
+//! The answering side waits on at most [`PREVIEW_READS`] connections at once
+//! for their request, [`PREVIEW_READS_PER_SOURCE`] of them per source address
+//! (a direct /24 or /64, or every relayed source together). External findings
+//! 5, A4 and hostile audit PR-2: no stranger holds a place from anyone else.
+//! An endpoint's new connection takes the place of its own one still silent;
+//! past its source's share it takes the place of that source's oldest silent
+//! connection, and with every place taken, of the oldest silent connection of
+//! the source holding the most -- an honest asker sends its request at once --
+//! so connections that never ask cannot crowd out one that does, and a new
+//! connection is never refused for them. A request is read under
+//! [`PREVIEW_READ_TIMEOUT`] before it takes an answering slot, so a silent
+//! connection holds none; then it is answered within
+//! [`PREVIEW_SERVE_DEADLINE`]: at most [`PREVIEW_CONCURRENCY`] at once, one
+//! per asking endpoint and [`PREVIEW_SLOTS_PER_SOURCE`] per source address,
+//! answering [`RoomJoinPreviewStatus::BUSY`] past that, and at most
+//! [`PREVIEWS_PER_PEER`] per asking endpoint each [`PREVIEW_PEER_WINDOW`],
+//! counted only for a request that got a slot. Past [`PREVIEW_PEERS_TRACKED`]
+//! asking endpoints the window of the one first seen longest ago is
+//! forgotten, never a new one refused. The asking side bounds each exchange by
+//! [`PREVIEW_EXCHANGE_DEADLINE`] and keeps each answer, and each code it
+//! resolved, in a small [`ScopedJoinPreviewCache`] for [`PREVIEW_ANSWER_TTL`]
+//! ([`PREVIEW_UNREACHABLE_TTL`] for nobody answering); what the local state
+//! tells is read afresh every time, so a card turns to joined as soon as the
+//! join lands.
 
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -101,7 +106,8 @@ use hub_core::{
 use hub_crypto::{PermanentCode, ShortCode};
 use hub_net::{
     GenericFrameIoError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError,
-    ScopedListener, ScopedRecvStream, ScopedSendStream, short_code_registry::ShortCodeRegistry,
+    ScopedListener, ScopedRecvStream, ScopedSendStream, SourceAddress,
+    short_code_registry::ShortCodeRegistry,
 };
 use hub_room::GovernanceState;
 use tokio::{io::AsyncWriteExt, time::Instant};
@@ -134,6 +140,16 @@ const PREVIEW_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PREVIEW_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// The most previews one device answers at once.
 const PREVIEW_CONCURRENCY: usize = 4;
+/// The most connections one device waits on for their request at once.
+const PREVIEW_READS: usize = 64;
+/// The most connections one source address has waited on at once: a direct
+/// /24 or /64, or every relayed source together ([`SourceAddress`]).
+const PREVIEW_READS_PER_SOURCE: usize = PREVIEW_READS / 4;
+/// The most previews one asking endpoint holds at once.
+const PREVIEW_SLOTS_PER_ENDPOINT: usize = 1;
+/// The most previews one source address holds at once: a direct /24 or /64,
+/// or every relayed source together ([`SourceAddress`]).
+const PREVIEW_SLOTS_PER_SOURCE: usize = PREVIEW_CONCURRENCY / 2;
 /// The most previews one device answers one asking endpoint per
 /// [`PREVIEW_PEER_WINDOW`].
 const PREVIEWS_PER_PEER: u32 = 6;
@@ -209,8 +225,7 @@ pub enum ScopedJoinPreviewStatus {
 /// (see the module doc's "Privacy").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedPreviewDial {
-    /// A card showing a link in a message: dials only a link whose direct
-    /// addresses are all public and whose relays the user chose.
+    /// A card showing a link in a message: dials nothing (hostile audit PR-1).
     Unasked,
     /// The user asked for the preview: dials the link's public addresses and
     /// its relays.
@@ -469,10 +484,10 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
     }
 }
 
-/// What the device `link` names answers for it, kept for a while. M-06: a
-/// preview nobody asked for dials nothing unless the link's addresses allow
-/// it ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no
-/// preview dials an address that is not public.
+/// What the device `link` names answers for it, kept for a while. M-06 and
+/// hostile audit PR-1: a preview nobody asked for dials nothing
+/// ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no preview
+/// dials an address that is not public.
 async fn remote_preview(
     network: &PreviewNetwork<'_>,
     link: &PreviewedLink,
@@ -488,10 +503,7 @@ async fn remote_preview(
         invite_operation_id: link.invite_operation_id(),
     };
     let asked = match link.endpoint_hint().endpoint_addr() {
-        Ok(remote)
-            if network.dial == ScopedPreviewDial::Unasked
-                && !network.dialer.may_dial_unasked(&remote) =>
-        {
+        Ok(_) if network.dial == ScopedPreviewDial::Unasked => {
             return ScopedJoinPreviewStatus::NeedsClick;
         }
         Ok(remote) => match hub_net::without_private_addresses(remote) {
@@ -799,114 +811,250 @@ pub(crate) fn attach_join_preview_server(
 /// Answers every preview `listener` accepts until it closes or `app` is
 /// gone, under the bounds of the module doc's "Cost".
 pub(super) async fn serve_join_previews(app: Weak<HubApp>, listener: Arc<dyn ScopedListener>) {
-    let serving = Arc::new(Mutex::new(ServingPreviews::default()));
-    let mut limiter = PreviewLimiter::default();
+    let admission = Arc::new(PreviewAdmission::default());
     while let Ok(link) = listener.accept().await {
         if app.strong_count() == 0 {
             link.close(PREVIEW_CLOSE_DONE, b"");
             return;
         }
-        let peer = link.remote().endpoint_id();
-        let mut book = serving.lock().unwrap_or_else(PoisonError::into_inner);
-        if !book.make_room(peer) {
-            drop(book);
-            link.close(PREVIEW_CLOSE_DONE, b"");
-            continue;
-        }
-        let allowed = limiter.allow(peer, Instant::now());
-        let id = book.next_id;
-        book.next_id = book.next_id.wrapping_add(1);
-        let asked = Arc::new(AtomicBool::new(false));
+        let reading = admission.start_read(
+            link.remote().endpoint_id(),
+            SourceAddress::of(link.source_ip()),
+            &link,
+        );
+        let id = reading.id;
         let task = tokio::spawn({
             let app = app.clone();
-            let link = Arc::clone(&link);
-            let asked = Arc::clone(&asked);
-            let serving = Arc::clone(&serving);
+            let admission = Arc::clone(&admission);
             async move {
-                let answering = serve_preview(&app, link.as_ref(), allowed, &asked);
-                if let Ok(Err(error)) =
-                    tokio::time::timeout(PREVIEW_SERVE_DEADLINE, answering).await
+                let serving = serve_preview(&app, &admission, link.as_ref(), reading);
+                if let Ok(Err(error)) = tokio::time::timeout(PREVIEW_SERVE_DEADLINE, serving).await
                 {
                     tracing::debug!(?error, "scoped join preview: answering a preview failed");
                 }
                 link.close(PREVIEW_CLOSE_DONE, b"");
-                serving
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .slots
-                    .retain(|slot| slot.id != id);
             }
         });
-        book.slots.push(ServingPreview {
-            id,
-            peer,
-            link,
-            asked,
-            task: task.abort_handle(),
-        });
+        admission.track_read(id, task.abort_handle());
     }
 }
 
-/// The previews being answered, oldest first, at most [`PREVIEW_CONCURRENCY`].
-#[derive(Default)]
-struct ServingPreviews {
-    slots: Vec<ServingPreview>,
-    next_id: u64,
-}
-
-/// One preview connection being answered.
-struct ServingPreview {
-    id: u64,
-    peer: IrohEndpointId,
-    link: Arc<dyn ScopedLink>,
-    /// Whether its request came: from then on its slot is never taken.
-    asked: Arc<AtomicBool>,
-    task: tokio::task::AbortHandle,
-}
-
-impl ServingPreviews {
-    /// Makes room for a new connection of `peer` (see the module doc's
-    /// "Cost"): ends `peer`'s own connection still silent, else, with every
-    /// slot taken, the oldest silent one; false when every slot is answering.
-    fn make_room(&mut self, peer: IrohEndpointId) -> bool {
-        let silent = |slot: &ServingPreview| !slot.asked.load(Ordering::Acquire);
-        let ended = self
-            .slots
-            .iter()
-            .position(|slot| slot.peer == peer && silent(slot))
-            .or_else(|| {
-                (self.slots.len() >= PREVIEW_CONCURRENCY)
-                    .then(|| self.slots.iter().position(silent))
-                    .flatten()
-            });
-        if let Some(index) = ended {
-            let slot = self.slots.remove(index);
-            slot.task.abort();
-            slot.link.close(PREVIEW_CLOSE_DONE, b"");
-        }
-        self.slots.len() < PREVIEW_CONCURRENCY
-    }
-}
-
-/// Answers the one preview request `link` carries: `BUSY` unless `allowed`.
-/// `asked` is set once the request came.
+/// Answers the one preview request `link` carries: reads it under
+/// [`PREVIEW_READ_TIMEOUT`], holding `reading` only that long, before taking a
+/// slot, then answers `BUSY` unless the request is admitted.
 async fn serve_preview(
     app: &Weak<HubApp>,
+    admission: &Arc<PreviewAdmission>,
     link: &dyn ScopedLink,
-    allowed: bool,
-    asked: &AtomicBool,
+    reading: PreviewRead,
 ) -> Result<(), PreviewExchangeError> {
-    let (mut send, mut recv) = link.accept_bi().await?;
-    let request = read_body::<RoomJoinPreviewRequest>(&mut recv).await?;
-    asked.store(true, Ordering::Release);
-    let response = match (allowed, app.upgrade(), current_time_ms()) {
-        (true, Some(app), Some(now_ms)) => answer_preview(&app, &request, now_ms),
+    let read = tokio::time::timeout(PREVIEW_READ_TIMEOUT, read_preview_request(link)).await;
+    drop(reading);
+    let (mut send, _recv, request) = read.map_err(|_| PreviewExchangeError::ReadTimedOut)??;
+    let slot = admission.try_admit(
+        link.remote().endpoint_id(),
+        SourceAddress::of(link.source_ip()),
+        Instant::now(),
+    );
+    let response = match (slot.as_ref(), app.upgrade(), current_time_ms()) {
+        (Some(_), Some(app), Some(now_ms)) => answer_preview(&app, &request, now_ms),
         _ => RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::BUSY),
     };
     write_body(&mut send, &response).await?;
     send.shutdown().await?;
+    drop(slot);
     let _ = tokio::time::timeout(PREVIEW_CLOSE_GRACE, link.closed()).await;
     Ok(())
+}
+
+/// The request `link` carries and the stream to answer it on.
+async fn read_preview_request(
+    link: &dyn ScopedLink,
+) -> Result<(ScopedSendStream, ScopedRecvStream, RoomJoinPreviewRequest), PreviewExchangeError> {
+    let (send, mut recv) = link.accept_bi().await?;
+    let request = read_body::<RoomJoinPreviewRequest>(&mut recv).await?;
+    Ok((send, recv, request))
+}
+
+/// What one answering device admits at once and per window (see the module
+/// doc's "Cost"): the connections it waits on for their request, live slots
+/// by asking endpoint and source address, and each endpoint's answered count.
+#[derive(Default)]
+struct PreviewAdmission {
+    book: Mutex<PreviewAdmissionBook>,
+}
+
+#[derive(Default)]
+struct PreviewAdmissionBook {
+    /// The connections waited on for their request, oldest first, at most
+    /// [`PREVIEW_READS`].
+    reading: Vec<WaitingRead>,
+    next_read: u64,
+    limiter: PreviewLimiter,
+    total: usize,
+    by_endpoint: BTreeMap<IrohEndpointId, usize>,
+    by_source: BTreeMap<SourceAddress, usize>,
+}
+
+impl PreviewAdmission {
+    /// Leave to wait on `link`, of the asking endpoint `peer` from `source`,
+    /// for its request: never refused, it first ends the silent connection
+    /// [`read_to_end`] picks (see the module doc's "Cost").
+    fn start_read(
+        self: &Arc<Self>,
+        peer: IrohEndpointId,
+        source: SourceAddress,
+        link: &Arc<dyn ScopedLink>,
+    ) -> PreviewRead {
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting: Vec<(IrohEndpointId, SourceAddress)> = book
+            .reading
+            .iter()
+            .map(|read| (read.peer, read.source))
+            .collect();
+        let ended = read_to_end(&waiting, peer, source).map(|index| book.reading.remove(index));
+        let id = book.next_read;
+        book.next_read = book.next_read.wrapping_add(1);
+        book.reading.push(WaitingRead {
+            id,
+            peer,
+            source,
+            link: Arc::clone(link),
+            task: None,
+        });
+        drop(book);
+        // Ended outside the lock: the ended task's own read leave takes it when it stops.
+        if let Some(ended) = ended {
+            if let Some(task) = ended.task {
+                task.abort();
+            }
+            ended.link.close(PREVIEW_CLOSE_DONE, b"");
+        }
+        PreviewRead {
+            admission: Arc::clone(self),
+            id,
+        }
+    }
+
+    /// Notes the task waiting on the read `id`, so ending it stops the task.
+    fn track_read(&self, id: u64, task: tokio::task::AbortHandle) {
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(read) = book.reading.iter_mut().find(|read| read.id == id) {
+            read.task = Some(task);
+        }
+    }
+
+    /// One live slot for the asking endpoint `peer` from `source` at `now`,
+    /// or `None` while its window, endpoint or source share is spent. A
+    /// request refused for want of a slot spends none of its window.
+    fn try_admit(
+        self: &Arc<Self>,
+        peer: IrohEndpointId,
+        source: SourceAddress,
+        now: Instant,
+    ) -> Option<PreviewSlot> {
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        let endpoint_slots = book.by_endpoint.get(&peer).copied().unwrap_or_default();
+        let source_slots = book.by_source.get(&source).copied().unwrap_or_default();
+        if book.total >= PREVIEW_CONCURRENCY
+            || endpoint_slots >= PREVIEW_SLOTS_PER_ENDPOINT
+            || source_slots >= PREVIEW_SLOTS_PER_SOURCE
+            || !book.limiter.allow(peer, now)
+        {
+            return None;
+        }
+        book.total += 1;
+        *book.by_endpoint.entry(peer).or_default() += 1;
+        *book.by_source.entry(source).or_default() += 1;
+        Some(PreviewSlot {
+            admission: Arc::clone(self),
+            peer,
+            source,
+        })
+    }
+}
+
+/// The connection whose waiting read a new one of `peer` from `source` ends,
+/// given those waiting (`(endpoint, source)`, oldest first): the endpoint's
+/// own; else, with its source's share spent, that source's oldest; else, with
+/// every place taken, the oldest of the source holding the most. `None` while
+/// there is room.
+fn read_to_end(
+    waiting: &[(IrohEndpointId, SourceAddress)],
+    peer: IrohEndpointId,
+    source: SourceAddress,
+) -> Option<usize> {
+    if let Some(index) = waiting.iter().position(|read| read.0 == peer) {
+        return Some(index);
+    }
+    let held = |source: SourceAddress| waiting.iter().filter(|read| read.1 == source).count();
+    if held(source) >= PREVIEW_READS_PER_SOURCE {
+        return waiting.iter().position(|read| read.1 == source);
+    }
+    if waiting.len() < PREVIEW_READS {
+        return None;
+    }
+    let busiest = waiting
+        .iter()
+        .map(|read| read.1)
+        .max_by_key(|candidate| held(*candidate))?;
+    waiting.iter().position(|read| read.1 == busiest)
+}
+
+/// One connection waited on for its request.
+struct WaitingRead {
+    id: u64,
+    peer: IrohEndpointId,
+    source: SourceAddress,
+    link: Arc<dyn ScopedLink>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+/// Leave to wait on one connection for its request, released when dropped.
+struct PreviewRead {
+    admission: Arc<PreviewAdmission>,
+    id: u64,
+}
+
+impl Drop for PreviewRead {
+    fn drop(&mut self) {
+        self.admission
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reading
+            .retain(|read| read.id != self.id);
+    }
+}
+
+/// One live preview slot, released when dropped.
+struct PreviewSlot {
+    admission: Arc<PreviewAdmission>,
+    peer: IrohEndpointId,
+    source: SourceAddress,
+}
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        let mut book = self
+            .admission
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        book.total = book.total.saturating_sub(1);
+        release(&mut book.by_endpoint, self.peer);
+        release(&mut book.by_source, self.source);
+    }
+}
+
+/// Drops one count of `key`, forgetting the key when none is left.
+fn release<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
+    if let Some(count) = counts.get_mut(&key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            counts.remove(&key);
+        }
+    }
 }
 
 /// How many previews each asking endpoint was answered in its current
@@ -921,7 +1069,7 @@ impl PreviewLimiter {
     fn allow(&mut self, peer: IrohEndpointId, now: Instant) -> bool {
         let ended =
             |started: &Instant| now.saturating_duration_since(*started) >= PREVIEW_PEER_WINDOW;
-        if !self.windows.contains_key(&peer) && self.windows.len() >= PREVIEW_PEERS_TRACKED {
+        if !self.windows.contains_key(&peer) {
             self.windows.retain(|_, (started, _)| !ended(started));
             if self.windows.len() >= PREVIEW_PEERS_TRACKED
                 && let Some(oldest) = self
@@ -1038,6 +1186,8 @@ enum PreviewExchangeError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("timed out reading the preview request")]
+    ReadTimedOut,
 }
 
 #[cfg(test)]

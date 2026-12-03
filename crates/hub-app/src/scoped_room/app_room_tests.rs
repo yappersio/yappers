@@ -691,11 +691,37 @@ async fn carried_app(
             .unwrap()
             .waiting_for_state
     );
+    // Rank 61: the files a host fetches before the load reads them (the load reads only
+    // local blobs).
+    match scoped
+        .channel_app_carry_files(&account.device, &record)
+        .unwrap()
+    {
+        crate::ChannelAppCarryFiles::Files {
+            room_id: room,
+            channel_id: channel,
+            message,
+            files,
+        } => {
+            assert_eq!(
+                (room, channel, message),
+                (room_id, channel_id, carried.message)
+            );
+            assert_eq!(files.len(), 1, "the carry message holds its one state file");
+        }
+        other => panic!("the pending carry names no file: {other:?}"),
+    }
     assert!(
         scoped
             .load_channel_app_carry(&account.device, &carried.blobs, &record, 9_100)
             .await
             .expect("the carried state loads")
+    );
+    assert_eq!(
+        scoped
+            .channel_app_carry_files(&account.device, &record)
+            .unwrap(),
+        crate::ChannelAppCarryFiles::Ready
     );
     scoped.sync_channel_app(&account.device, &record).unwrap();
     record
@@ -776,7 +802,7 @@ async fn an_update_signed_in_the_old_epoch_has_no_effect_after_a_carry() {
     assert_eq!(held[1].3, br#"{"after":true}"#.to_vec());
 }
 
-/// Fills `record`'s materialized store on `account` to its byte quota with stand-in rows.
+/// Fills one stand-in author device's share of `record`'s materialized store on `account`.
 fn fill_to_quota(account: &TestAccount, record: &hub_store::WebxdcInstance) {
     let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
     let mut serial = 0_u64;
@@ -825,10 +851,11 @@ fn fill_with(
     }
 }
 
-/// Review 5.1 / 6.1: a full instance leaves later updates queued (never refused, never lost);
-/// a compaction gives the room a new epoch, where writes apply again after the carry.
+/// Hostile audit YI-2: one author device past its share fills the app for nobody else --
+/// another member's update still applies; a compaction then gives the room a new epoch, where
+/// writes apply after the carry.
 #[tokio::test]
-async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_carry() {
+async fn a_full_share_never_blocks_another_member_and_writes_apply_after_a_carry() {
     let owner = TestAccount::create("yd-full-owner").await;
     let bob = TestAccount::create("yd-full-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
@@ -853,18 +880,11 @@ async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_car
         .scoped_rooms()
         .sync_channel_app(&owner.device, &owner_app)
         .unwrap();
-    assert!(sync.full);
-    assert_eq!((sync.applied, sync.refused), (0, 0));
-    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = owner_app.place else {
-        unreachable!("an app room's instance");
-    };
-    assert_eq!(
-        crate::scoped_room::index::queued_app_updates(owner.app.store(), lane_id, None, usize::MAX)
-            .unwrap()
-            .len(),
-        1,
-        "the update past the quota stays queued"
+    assert!(
+        !sync.full,
+        "another device's full share fills nothing for Bob"
     );
+    assert_eq!((sync.applied, sync.refused), (1, 0));
     let state = br#"{"compacted":true}"#;
     let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
     share_room(&owner, &bob, room_id, channel_id);
@@ -880,4 +900,241 @@ async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_car
     assert_eq!(sync.applied, 1);
     assert!(!sync.full);
     assert_eq!(held_updates(&owner, &owner_new).len(), 2);
+}
+
+/// Fills `author_device` of `author_account`'s share of `record` on `account` with stand-in
+/// rows, serials from 1; returns the serial that was first refused.
+fn fill_share_as(
+    account: &TestAccount,
+    record: &hub_store::WebxdcInstance,
+    author_account: AccountId,
+    author_device: hub_core::ids::DeviceId,
+) -> u64 {
+    let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
+    let filler = format!("\"{}\"", "x".repeat(15_000));
+    let mut serial = 0_u64;
+    loop {
+        serial += 1;
+        let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+            record.instance,
+            serial,
+            filler.as_bytes(),
+            "",
+            Vec::new(),
+        )
+        .unwrap();
+        let outcomes = account
+            .app
+            .store()
+            .webxdc_state()
+            .apply_lane_updates(
+                &key,
+                record.account,
+                &record.instance,
+                &[hub_store::WebxdcLaneUpdate {
+                    author_account,
+                    author_device,
+                    update: hub_core::codec::decode_canonical_body(&body).unwrap(),
+                    signed_at_ms: 2_150,
+                }],
+            )
+            .unwrap();
+        if outcomes == [hub_store::WebxdcUpdateOutcome::Full] {
+            return serial;
+        }
+    }
+}
+
+/// YI-2: an update past its author device's share is final for the instance, so it leaves
+/// the queue (counted as full, not refused) instead of being judged again on every pass.
+#[tokio::test]
+async fn an_update_past_its_share_leaves_the_queue() {
+    let owner = TestAccount::create("yi2-dequeue-owner").await;
+    let bob = TestAccount::create("yi2-dequeue-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    // Bob's device already filled its share on the owner's device, at serials below the one
+    // its next real update takes.
+    let edge = fill_share_as(&owner, &owner_app, bob.account_id(), bob.device.device_id());
+    for _ in 0..edge {
+        bob.app
+            .store()
+            .webxdc_state()
+            .take_lane_sequence(bob_app.account, &bob_app.instance, bob.device.device_id())
+            .unwrap();
+    }
+    write(&bob, &bob_app, r#"{"past":true}"#, 2_200);
+    share_room(&bob, &owner, room_id, channel_id);
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert!(sync.full);
+    assert_eq!((sync.applied, sync.refused), (0, 0));
+    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = owner_app.place else {
+        unreachable!("an app room's instance");
+    };
+    assert!(
+        crate::scoped_room::index::queued_app_updates(owner.app.store(), lane_id, None, usize::MAX)
+            .unwrap()
+            .is_empty(),
+        "the update past the share left the queue"
+    );
+}
+
+/// YI-2 moderation: a Space member purge removes the purged author's app updates signed within
+/// its window, and a re-delivery of them is refused; the author's newer update is admitted;
+/// the owner's void of the purge brings the removed updates back.
+#[tokio::test]
+async fn a_member_purge_removes_its_app_updates_until_the_owner_voids_it() {
+    let owner = TestAccount::create("yi2-purge-owner").await;
+    let bob = TestAccount::create("yi2-purge-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    write(&bob, &bob_app, r#"{"one":1}"#, 2_200);
+    write(&bob, &bob_app, r#"{"two":2}"#, 2_210);
+    share_room(&bob, &owner, room_id, channel_id);
+    // Honest devices keep a purge's content for the grace, so a void restores it from what
+    // is held (GV-1); the test build's grace is 0 unless set.
+    crate::scoped_room::purge::DELETION_GRACE_LIMIT
+        .with(|grace| grace.set(crate::scoped_room::purge::DELETION_GRACE_MS));
+    let rooms = owner.app.scoped_rooms();
+    let sync = rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(sync.applied, 2);
+    let bobs = |held: Vec<(AccountId, u64, bool, Vec<u8>)>| {
+        held.into_iter()
+            .filter(|update| update.0 == bob.account_id())
+            .count()
+    };
+    assert_eq!(bobs(held_updates(&owner, &owner_app)), 2);
+
+    let purge = rooms
+        .purge_member_messages(
+            &owner.device,
+            room_id,
+            bob.account_id(),
+            crate::scoped_room::ScopedPurgeWindow::LastWeek,
+            2_300,
+        )
+        .expect("purge bob");
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        0,
+        "the purge removes them"
+    );
+    // Delivered again (a rescan queues the whole log): refused, not re-admitted.
+    let again = rooms
+        .rebuild_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!(again.applied, 0);
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        0,
+        "a re-delivery stays out"
+    );
+
+    write(&bob, &bob_app, r#"{"three":3}"#, 2_400);
+    share_room(&bob, &owner, room_id, channel_id);
+    let sync = rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        sync.applied, 1,
+        "an update signed after the purge is admitted"
+    );
+    assert_eq!(bobs(held_updates(&owner, &owner_app)), 1);
+
+    rooms
+        .void_loss(&owner.device, room_id, purge, 2_500)
+        .expect("the owner voids the purge");
+    // The void settles the permission index before the log can be read again.
+    crate::scoped_room::test_support::finish_deferred_index(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        3,
+        "the void brings the purged updates back"
+    );
+    crate::scoped_room::purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
+}
+
+/// Hostile review of YI-2: two short purges of one member far apart remove the app updates
+/// each covers and nothing between them. One window from the earliest purge's start to the
+/// latest purge's signed time removed the update written between the two.
+#[tokio::test]
+async fn two_purges_far_apart_keep_the_app_updates_between_them() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("yi2-windows-owner").await;
+    let bob = TestAccount::create("yi2-windows-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    let rooms = owner.app.scoped_rooms();
+    let start = 10 * DAY_MS;
+    let purge_last_hour = |now_ms: u64| {
+        rooms
+            .purge_member_messages(
+                &owner.device,
+                room_id,
+                bob.account_id(),
+                crate::scoped_room::ScopedPurgeWindow::LastHour,
+                now_ms,
+            )
+            .expect("purge bob's last hour")
+    };
+
+    write(&bob, &bob_app, r#"{"one":1}"#, start);
+    share_room(&bob, &owner, room_id, channel_id);
+    purge_last_hour(start + 10 * 60 * 1_000);
+    write(&bob, &bob_app, r#"{"two":2}"#, start + 2 * DAY_MS);
+    write(&bob, &bob_app, r#"{"three":3}"#, start + 4 * DAY_MS);
+    share_room(&bob, &owner, room_id, channel_id);
+    purge_last_hour(start + 4 * DAY_MS + 10 * 60 * 1_000);
+    crate::scoped_room::test_support::finish_deferred_index(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    let bobs: Vec<Vec<u8>> = held_updates(&owner, &owner_app)
+        .into_iter()
+        .filter(|update| update.0 == bob.account_id())
+        .map(|update| update.3)
+        .collect();
+    assert_eq!(
+        bobs,
+        vec![br#"{"two":2}"#.to_vec()],
+        "each purge removes its own hour, not the days between"
+    );
 }

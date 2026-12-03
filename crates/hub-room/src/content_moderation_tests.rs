@@ -8,6 +8,7 @@ use hub_core::{
 use super::*;
 
 const SUBJECT: AccountId = AccountId::from_bytes([7; 32]);
+const SPARED: AccountId = AccountId::from_bytes([6; 32]);
 const CHANNEL: RoomChannelId = RoomChannelId::from_bytes([8; 32]);
 const OTHER_CHANNEL: RoomChannelId = RoomChannelId::from_bytes([9; 32]);
 
@@ -97,15 +98,27 @@ fn prune_covers_content_before_the_cutoff_and_keeps_pins() {
             created_at_ms: 9_000,
             before_ms: 5_000,
             kept: vec![id(20), id(30)],
+            spared: vec![SPARED],
         },
     }]);
     assert_eq!(
-        moderation.prune_covering(CHANNEL, id(21), 4_999),
+        moderation.prune_covering(CHANNEL, id(21), SUBJECT, 4_999),
         Some(id(5))
     );
-    assert_eq!(moderation.prune_covering(CHANNEL, id(21), 5_000), None);
-    assert_eq!(moderation.prune_covering(CHANNEL, id(30), 10), None);
-    assert_eq!(moderation.prune_covering(OTHER_CHANNEL, id(21), 10), None);
+    assert_eq!(
+        moderation.prune_covering(CHANNEL, id(21), SUBJECT, 5_000),
+        None
+    );
+    assert_eq!(
+        moderation.prune_covering(CHANNEL, id(30), SUBJECT, 10),
+        None
+    );
+    assert_eq!(
+        moderation.prune_covering(OTHER_CHANNEL, id(21), SUBJECT, 10),
+        None
+    );
+    // Hostile audit GV-1: a spared author's create stays, whatever its time.
+    assert_eq!(moderation.prune_covering(CHANNEL, id(22), SPARED, 10), None);
     assert_eq!(moderation.prune_floor(CHANNEL), Some(5_000));
     assert_eq!(moderation.prune_floor(OTHER_CHANNEL), None);
 }
@@ -219,6 +232,7 @@ fn two_arrival_orders_give_the_same_verdicts() {
                 created_at_ms: 60_000,
                 before_ms: 20_000,
                 kept: Vec::new(),
+                spared: Vec::new(),
             },
         },
         ModerationRecord::SlowMode {

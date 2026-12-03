@@ -92,8 +92,9 @@ pub enum WebxdcError {
     /// same way: nothing was stored or sent, and a write from `retry_at_ms` on goes through.
     #[error("the mini app sends updates faster than its friends accept them")]
     TooFast { retry_at_ms: u64 },
-    /// The instance holds its whole byte quota
-    /// ([`hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_INSTANCE`]): nothing was stored or sent.
+    /// This device holds its whole share of the instance
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]): nothing was stored or
+    /// sent. Other members' devices write on their own shares.
     #[error("the Yapp's stored updates are full")]
     Full,
 }

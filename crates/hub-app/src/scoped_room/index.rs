@@ -1845,8 +1845,9 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 
 /// The channels whose shown messages a moderation record among `operations`
 /// changes (P-MODERATION-SCALE): a prune's or slow mode's own, and every
-/// channel `state` holds for a purge, the new-member wait, a timeout or the
-/// onboarding gate.
+/// channel `state` holds for a purge, the new-member wait, a timeout, the
+/// onboarding gate or a void (hostile audit GV-1: a voided purge or prune
+/// shows its content again).
 fn moderated_channels(
     state: &GovernanceState,
     operations: &[SignedRoomScopedOperation],
@@ -1858,6 +1859,7 @@ fn moderated_channels(
                 DecodedRoomScopedControlAction::MemberPurged(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
                 | DecodedRoomScopedControlAction::MemberTimedOut(_)
+                | DecodedRoomScopedControlAction::LossVoided(_)
                 | DecodedRoomScopedControlAction::OnboardingSet(_)
                 | DecodedRoomScopedControlAction::OnboardingAccepted(_),
             ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
@@ -4749,6 +4751,14 @@ impl<'a> IndexBatch<'a> {
             // One that gains effect waits again for its app, which may have judged it
             // without effect and let it go.
             ContentKind::AppUpdate => {
+                tracing::debug!(
+                    target: super::diag::APPS,
+                    op = %crate::latency_trace::Short(operation_id.as_bytes()),
+                    was_effective,
+                    standing = ?standing,
+                    requeue = !was_effective && standing == ContentStanding::Effective,
+                    "app queue: standing moved"
+                );
                 if !was_effective && standing == ContentStanding::Effective {
                     let operation = self
                         .operation(row.chain.lane_scope, operation_id)?
@@ -4786,12 +4796,15 @@ impl<'a> IndexBatch<'a> {
                 .get(Table::Messages, &messages_key(instance_create))?
             && MessageRow::decode(&raw, &create)?.tombstones > 0
         {
+            app_queue_note(instance_create, operation, row, "skip_instance_deleted");
             return Ok(());
         }
         // Contract 4.5: past its author's pace an update has no effect on any reader.
         if self.app_paced(row)? {
+            app_queue_note(instance_create, operation, row, "skip_paced");
             return Ok(());
         }
+        app_queue_note(instance_create, operation, row, "queued");
         let key = app_update_queue_key(
             instance_create,
             row.created_at_ms,
@@ -9292,6 +9305,25 @@ pub(crate) fn app_pace_free_at(
     Ok(pace.free_at(&previous))
 }
 
+/// Rank 69 diagnostics: what storing the app update `operation`, stored as
+/// `row`, did with the queue of `instance`.
+fn app_queue_note(
+    instance: RoomOperationId,
+    operation: &SignedRoomScopedOperation,
+    row: &ContentRow,
+    what: &'static str,
+) {
+    tracing::debug!(
+        target: super::diag::APPS,
+        instance = %crate::latency_trace::Short(instance.as_bytes()),
+        op = %crate::latency_trace::Short(operation.unsigned.operation_id.as_bytes()),
+        seq = row.seq,
+        standing = ?row.standing,
+        what,
+        "app queue: stored"
+    );
+}
+
 /// What the reader of a channel mini app makes of one queued update.
 pub(crate) enum AppUpdateRead {
     /// Stored with effect in the app's channel: apply it.
@@ -9313,7 +9345,16 @@ pub(crate) fn indexed_app_update(
     channel_id: RoomChannelId,
     operation_id: RoomOperationId,
 ) -> Result<AppUpdateRead, ScopedRoomError> {
+    let why = |reason: &str| {
+        tracing::debug!(
+            target: super::diag::APPS,
+            op = %crate::latency_trace::Short(operation_id.as_bytes()),
+            reason,
+            "app queue: index read"
+        );
+    };
     let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
+        why("later_no_content_row");
         return Ok(AppUpdateRead::Later);
     };
     let row = ContentRow::decode(&raw)?;
@@ -9321,14 +9362,24 @@ pub(crate) fn indexed_app_update(
         || row.standing != ContentStanding::Effective
         || row.chain.lane.channel_id != channel_id
     {
+        tracing::debug!(
+            target: super::diag::APPS,
+            op = %crate::latency_trace::Short(operation_id.as_bytes()),
+            kind = ?row.kind,
+            standing = ?row.standing,
+            other_channel = row.chain.lane.channel_id != channel_id,
+            "app queue: index read gone"
+        );
         return Ok(AppUpdateRead::Gone);
     }
     let Some(operation) =
         store.room_scoped_durable_operation(row.chain.lane_scope, operation_id)?
     else {
+        why("later_no_operation");
         return Ok(AppUpdateRead::Later);
     };
     if permission_scope_dirty(store, operation.unsigned.id_body.scope.room_id, channel_id)? {
+        why("later_permissions_dirty");
         return Ok(AppUpdateRead::Later);
     }
     Ok(AppUpdateRead::Shown(Box::new(operation)))

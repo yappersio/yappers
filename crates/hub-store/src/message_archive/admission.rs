@@ -436,6 +436,7 @@ pub(crate) fn prepare_direct_message(
             edit_delivery_id: envelope.delivery_id,
             edit_packet_id: envelope.packet_id,
             edited_at_ms: envelope.created_at_ms,
+            revision: edit.ext.revision.unwrap_or(0),
             text: edit.text.as_str(),
         };
         return prepare_edit(device, account_id, change, admitted_at_ms, entropy)

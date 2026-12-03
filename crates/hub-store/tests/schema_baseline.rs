@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 290] = [
+const EXPECTED_TABLES: [&str; 293] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -359,6 +359,8 @@ const EXPECTED_TABLES: [&str; 290] = [
     "webxdc_pending_updates",
     "webxdc_removed_instances",
     "webxdc_opened_app_rooms",
+    "webxdc_author_purges",
+    "storage_unshare",
 ];
 
 fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
@@ -461,7 +463,8 @@ fn store_at_stamp(data_dir: &std::path::Path, version: u64, min_reader: u64) -> 
 /// rows. Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
 fn pre_baseline_and_pre_release_stores_are_refused_without_touching_the_store() {
-    for version in [0, 139] {
+    // 1: the store before the DM edit row held its revision (CLK-A17).
+    for version in [0, 1, 139] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());

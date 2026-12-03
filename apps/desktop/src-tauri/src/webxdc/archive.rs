@@ -188,6 +188,9 @@ pub(crate) struct ManifestMetadata {
     /// Only an `https` URL with no credentials, whole (a cut URL would be another address).
     pub(crate) homepage: Option<String>,
     pub(crate) categories: Vec<String>,
+    /// `[yappers] storage_quota` in compressed bytes. The host applies
+    /// `min(declared, host maximum)`; a raise asks the person on open.
+    pub(crate) storage_quota_bytes: Option<u64>,
     /// The bundle entry of the icon: the declared path when it exists, else
     /// the root `icon.png` or `icon.jpg`. It feeds the icon hash; the trust card
     /// does not receive it.
@@ -273,6 +276,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
             .and_then(toml::Value::as_str)
             .and_then(https_homepage),
         categories: manifest_categories(table.get("categories")),
+        storage_quota_bytes: manifest_storage_quota(table.get("storage_quota")),
         icon: None,
         l10n: BTreeMap::new(),
         permissions: manifest_permissions(table.get("permissions")),
@@ -328,6 +332,18 @@ fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
         }
     }
     categories
+}
+
+/// `[yappers] storage_quota` in compressed bytes. Only a positive integer up
+/// to the per-author-device update share is a declaration; anything else is none,
+/// never a reason to refuse the Yapp.
+fn manifest_storage_quota(value: Option<&toml::Value>) -> Option<u64> {
+    value
+        .and_then(toml::Value::as_integer)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .filter(|bytes| {
+            (1..=hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE).contains(bytes)
+        })
 }
 
 /// `[yappers] permissions = ["notifications", ...]`: the known ids, each once. Anything else (an
@@ -457,11 +473,84 @@ fn plain_manifest_name(name: String) -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
+const EOCD_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+const EOCD64_LOCATOR_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+const EOCD64_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+const EOCD_BYTES: usize = 22;
+const EOCD64_LOCATOR_BYTES: usize = 20;
+const EOCD64_BYTES: usize = 56;
+
+fn read_u16(bytes: &[u8], at: usize) -> u64 {
+    bytes
+        .get(at..at + 2)
+        .map_or(0, |b| u64::from(u16::from_le_bytes([b[0], b[1]])))
+}
+
+fn read_u64(bytes: &[u8], at: usize) -> u64 {
+    bytes
+        .get(at..at + 8)
+        .and_then(|b| <[u8; 8]>::try_from(b).ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
+/// The largest entry count any end-of-central-directory record of `bytes` claims, read
+/// before the reader walks the directory (hostile audit YI-4). Every candidate the reader may
+/// pick counts: each end record in the trailing comment window, and for one preceded by a
+/// ZIP64 locator, each ZIP64 end record between the offset a locator names and the last
+/// locator, as the reader searches them. One pass over the window and at most one pass over the
+/// archive, which is already bounded; an unrelated record only refuses a hostile archive.
+fn claimed_entries(bytes: &[u8]) -> u64 {
+    let Some(last) = bytes.len().checked_sub(EOCD_BYTES) else {
+        return 0;
+    };
+    let window_start = bytes
+        .len()
+        .saturating_sub(EOCD_BYTES + usize::from(u16::MAX));
+    let mut claimed = 0_u64;
+    let mut zip64_range: Option<(usize, usize)> = None;
+    for eocd in window_start..=last {
+        if bytes[eocd..eocd + 4] != EOCD_SIGNATURE {
+            continue;
+        }
+        claimed = claimed
+            .max(read_u16(bytes, eocd + 8))
+            .max(read_u16(bytes, eocd + 10));
+        let Some(locator) = eocd.checked_sub(EOCD64_LOCATOR_BYTES) else {
+            continue;
+        };
+        if bytes[locator..locator + 4] != EOCD64_LOCATOR_SIGNATURE {
+            continue;
+        }
+        let named = usize::try_from(read_u64(bytes, locator + 8))
+            .unwrap_or(usize::MAX)
+            .min(locator);
+        zip64_range = Some(zip64_range.map_or((named, locator), |(start, end)| {
+            (start.min(named), end.max(locator))
+        }));
+    }
+    if let Some((start, end)) = zip64_range {
+        for record in start..end {
+            if record + EOCD64_BYTES <= bytes.len() && bytes[record..record + 4] == EOCD64_SIGNATURE
+            {
+                claimed = claimed
+                    .max(read_u64(bytes, record + 24))
+                    .max(read_u64(bytes, record + 32));
+            }
+        }
+    }
+    claimed
+}
+
 /// Verify and read every entry of a bundle, checking the directory completely
 /// before any entry is inflated.
 fn parse_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, XdcError> {
     if bytes.len() > MAX_ARCHIVE_BYTES {
         return Err(XdcError::ArchiveTooLarge);
+    }
+    // Hostile audit YI-4: the reader builds a record per directory entry before its count can
+    // be checked, so the count the end records claim is checked first.
+    if claimed_entries(bytes) > MAX_ENTRIES as u64 {
+        return Err(XdcError::TooManyEntries);
     }
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| XdcError::Zip(error.to_string()))?;
@@ -1356,6 +1445,57 @@ mod tests {
         ));
     }
 
+    /// Hostile audit YI-4: the entry count is judged from the end record
+    /// before the central directory is parsed. The end record here claims
+    /// 60,000 entries over a two-entry directory: parsing first would walk
+    /// into garbage (a zip error), refusing first answers `TooManyEntries`.
+    #[test]
+    fn an_end_record_claiming_too_many_entries_is_refused_before_parsing() {
+        let mut bytes = zip_with(&[("index.html", b"ok", None), ("a.js", b"x", None)]);
+        let end = bytes.len() - 22;
+        assert_eq!(bytes[end..end + 4], [0x50, 0x4b, 0x05, 0x06]);
+        bytes[end + 8..end + 10].copy_from_slice(&60_000_u16.to_le_bytes());
+        bytes[end + 10..end + 12].copy_from_slice(&60_000_u16.to_le_bytes());
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::TooManyEntries)
+        ));
+    }
+
+    /// YI-4: the same holds for a ZIP64 end record reached through its locator.
+    #[test]
+    fn a_zip64_end_record_claiming_too_many_entries_is_refused_before_parsing() {
+        let mut bytes = zip_with(&[("index.html", b"ok", None), ("a.js", b"x", None)]);
+        let end = bytes.len() - 22;
+        let eocd = bytes.split_off(end);
+        let record_at = bytes.len() as u64;
+        let mut record = Vec::new();
+        record.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+        record.extend_from_slice(&44_u64.to_le_bytes());
+        record.extend_from_slice(&45_u16.to_le_bytes());
+        record.extend_from_slice(&45_u16.to_le_bytes());
+        record.extend_from_slice(&0_u32.to_le_bytes());
+        record.extend_from_slice(&0_u32.to_le_bytes());
+        record.extend_from_slice(&200_000_u64.to_le_bytes());
+        record.extend_from_slice(&200_000_u64.to_le_bytes());
+        record.extend_from_slice(&eocd[12..16]);
+        record.extend_from_slice(&[0, 0, 0, 0]);
+        record.extend_from_slice(&eocd[16..20]);
+        record.extend_from_slice(&[0, 0, 0, 0]);
+        bytes.extend_from_slice(&record);
+        bytes.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&record_at.to_le_bytes());
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        // The plain end record keeps its honest count of two; the reader
+        // trusts the ZIP64 record's count once the locator is present.
+        bytes.extend_from_slice(&eocd);
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::TooManyEntries)
+        ));
+    }
+
     #[test]
     fn an_oversized_entry_is_rejected_on_load() {
         let big = vec![0_u8; (MAX_ENTRY_BYTES + 1) as usize];
@@ -1549,6 +1689,7 @@ author = "Yappers"
 homepage = "https://yappers.io/yapps/checklist"
 categories = ["games", "tools", "unknown"]
 icon = "assets/icon.svg"
+storage_quota = 1048576
 
 [yappers.l10n.tr]
 name = "Satranç"
@@ -1573,6 +1714,7 @@ name = "Schach"
             Some("https://yappers.io/yapps/checklist")
         );
         assert_eq!(metadata.categories, ["games", "tools"]);
+        assert_eq!(metadata.storage_quota_bytes, Some(1_048_576));
         assert_eq!(metadata.icon.as_deref(), Some("assets/icon.svg"));
         assert_eq!(
             metadata.l10n["tr"],

@@ -12,6 +12,7 @@ import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import type { ChatKey } from "../groups/chatModel";
 import {
   answerWebxdcPermission,
+  answerYappStorageQuota,
   webxdcAppRoom,
   webxdcChannelInstance,
   webxdcInstances,
@@ -25,7 +26,12 @@ import {
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 import { catalogSourceOf } from "./catalogSources";
-import { decideWebxdcGate, permissionsToAsk } from "./webxdcGate";
+import {
+  decideWebxdcGate,
+  decideWebxdcQuota,
+  permissionsToAsk,
+  WEBXDC_STORAGE_HOST_MAX_BYTES,
+} from "./webxdcGate";
 import { webxdcTrust } from "./webxdcTrust";
 
 /**
@@ -76,18 +82,21 @@ export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=c
 export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "attempt">;
 
 /**
- * An open the safety gate stopped: the introduction, then the trust card for one bundle, then the
- * permissions the Yapp declares and was never asked about on this device.
+ * An open the safety gate stopped: the introduction, then the trust card for one bundle, then a raise
+ * of the storage quota the Yapp declares, then the permissions it declares and was never asked about
+ * on this device.
  */
 export interface WebxdcGate {
   request: WebxdcOpenRequest;
-  step: "intro" | "trust" | "permission";
+  step: "intro" | "trust" | "storage" | "permission";
   /** The permissions the permission step asks about. */
   permissions?: readonly YappPermission[];
   /** The bundle's hash differs from the one trusted under the same app name. */
   changed: boolean;
   /** The app's instance is one this device added from the signed catalog. */
   official: boolean;
+  /** The storage raise the storage step asks about. */
+  quota?: { previousBytes: number; nowBytes: number };
 }
 
 /** The name the gate shows for an app: the manifest's, else the file's. */
@@ -483,11 +492,42 @@ export function confirmWebxdcIntro(): void {
   });
 }
 
-/** The trust card's "I trust this app": remember this bundle's hash, then open it. */
-export function trustWebxdcApp(): void {
+/** The trust card's "I trust this app": remember this bundle's hash, then ask a
+ * storage raise, the permissions or open it. */
+export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "trust") return;
-  webxdcTrust.trust(gate.request.instance.bundleHash, gateAppName(gate.request));
+  const hash = gate.request.instance.bundleHash;
+  if (declaredQuotaBytes !== null) {
+    const effective = Math.min(declaredQuotaBytes, WEBXDC_STORAGE_HOST_MAX_BYTES);
+    const quota = decideWebxdcQuota(declaredQuotaBytes, webxdcTrust.quota(hash));
+    if (quota !== null) {
+      // Trust is recorded only with the storage answer, so Cancel asks both
+      // again on the next open.
+      webxdcStore.setState({ gate: { ...gate, step: "storage", quota } });
+      return;
+    }
+    // A lower declaration applies without a question; the host keeps the
+    // lower cap for the next open.
+    void answerYappStorageQuota(hash, effective).catch(() => undefined);
+  }
+  webxdcTrust.trust(hash, gateAppName(gate.request));
+  webxdcStore.setState({ gate: null });
+  void openAfterPermissions(gate.request);
+}
+
+/** The storage card's OK: remember the quota, then ask about permissions or open the app. */
+export async function acceptWebxdcQuota(): Promise<void> {
+  const gate = webxdcStore.getState().gate;
+  if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
+  const hash = gate.request.instance.bundleHash;
+  webxdcTrust.trust(hash, gateAppName(gate.request));
+  webxdcTrust.grantQuota(hash, gate.quota.nowBytes);
+  try {
+    await answerYappStorageQuota(hash, gate.quota.nowBytes);
+  } catch {
+    // The UI remembers it too; a failed host write asks again next open.
+  }
   webxdcStore.setState({ gate: null });
   void openAfterPermissions(gate.request);
 }

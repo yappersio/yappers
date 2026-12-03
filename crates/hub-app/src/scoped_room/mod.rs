@@ -25,6 +25,8 @@
 //! admission pipeline itself; `index` the content index every writer-lane
 //! operation is judged and stored by (ADR 0055 plan slice S46d).
 
+// Debug log targets of the rank 59 / rank 69 swarm diagnostics.
+mod diag;
 mod group_calls;
 #[cfg(feature = "swarm-hooks")]
 mod swarm_coverage;
@@ -61,6 +63,7 @@ pub use app_realtime::{
 mod app_realtime_tests;
 mod app_room;
 mod app_room_unmirror;
+pub use app_carry::ChannelAppCarryFiles;
 pub use app_room::{AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;
@@ -844,7 +847,8 @@ pub enum ScopedRoomError {
     /// message that does not name exactly one bundle.
     #[error("mini app update or app message is invalid")]
     InvalidAppUpdate,
-    /// The channel Yapp holds its whole byte quota: nothing is signed or sent.
+    /// This device holds its whole share of the channel Yapp (hostile audit YI-2,
+    /// `WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`): nothing is signed or sent.
     #[error("the Yapp's stored updates are full")]
     AppStorageFull,
     /// Webxdc S5: the mini app bundle is not downloaded on this device yet.

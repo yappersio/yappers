@@ -21,6 +21,7 @@ pub(super) async fn received(
             &peer.blobs,
             target,
             &expected,
+            true,
             || false
         )
         .await,
@@ -35,6 +36,7 @@ pub(super) async fn received(
             &peer.blobs,
             target,
             &changed,
+            true,
             || true
         )
         .await
@@ -62,6 +64,7 @@ pub(super) async fn received(
             &peer.blobs,
             target,
             &expected,
+            true,
             || true
         )
         .await,
@@ -89,6 +92,7 @@ pub(super) async fn received(
             &peer.blobs,
             target,
             &expected,
+            true,
             || true
         )
         .await,
@@ -112,6 +116,7 @@ pub(super) async fn received(
         &peer.blobs,
         target,
         &expected,
+        true,
         || true,
     )
     .await
@@ -133,6 +138,7 @@ pub(super) async fn received(
         &peer.blobs,
         target,
         &expected,
+        true,
         || true,
     )
     .await
@@ -160,6 +166,7 @@ pub(super) async fn own(
         &holder.blobs,
         DownloadTarget::Dm(peer, delivery, file.content_id),
         &intent(file),
+        false,
         || true,
     )
     .await;
@@ -180,6 +187,7 @@ pub(super) async fn remove_before_restart(
         &holder.blobs,
         DownloadTarget::Dm(peer, delivery, file.content_id),
         &intent(file),
+        true,
         || true,
     )
     .await

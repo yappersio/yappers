@@ -80,6 +80,8 @@ export interface WebxdcManifest {
   homepage: string | null;
   categories: string[];
   l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
+  /** `[yappers] storage_quota` in compressed bytes; null when undeclared. */
+  storageQuotaBytes: number | null;
   /** The `[yappers] permissions` this build knows; an unknown one is dropped and shown nowhere. */
   permissions: YappPermission[];
 }
@@ -88,7 +90,9 @@ export interface WebxdcManifest {
 export type YappPermission = "notifications";
 const YAPP_PERMISSIONS: ReadonlySet<string> = new Set<YappPermission>(["notifications"]);
 
-const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n", "permissions"] as const;
+const MANIFEST_KEYS = [
+  "description", "author", "homepage", "categories", "l10n", "storageQuotaBytes", "permissions",
+] as const;
 const LOCALIZED_KEYS = ["name", "description"] as const;
 const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
 
@@ -134,9 +138,18 @@ export function parseWebxdcManifest(value: unknown): WebxdcManifest {
     homepage: httpsText(optionalText(dto.homepage, "Yapp manifest homepage")),
     categories: categories as string[],
     l10n: localized,
+    storageQuotaBytes: quotaBytes(dto.storageQuotaBytes),
     permissions: [...new Set(array(dto.permissions, "Yapp manifest permissions")
       .filter((id): id is YappPermission => typeof id === "string" && YAPP_PERMISSIONS.has(id)))],
   };
+}
+
+function quotaBytes(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 33_554_432) {
+    throw new BridgeValidationError("Yapp manifest storage quota is invalid");
+  }
+  return value;
 }
 
 /**
@@ -400,6 +413,13 @@ export async function webxdcManifest(instance: string, expectedBundleHash: strin
   return parseWebxdcManifest(await invoke<unknown>("webxdc_manifest", {
     request: { instance, expectedBundleHash },
   }));
+}
+
+/** Record the effective storage quota the person accepted for this bundle. */
+export async function answerYappStorageQuota(bundleHash: string, bytes: number): Promise<void> {
+  if (!SHA256.test(bundleHash)) throw new BridgeValidationError("Yapp bundle hash is invalid");
+  assertSafeCount(bytes, "Yapp storage quota");
+  await invoke("answer_yapp_storage_quota", { bundleHash, bytes });
 }
 
 /** Send one verified `.xdc` into a DM as a new instance. */

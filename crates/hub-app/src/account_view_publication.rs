@@ -199,6 +199,9 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
     /// The reducer's checkpoint diagnostics, so a rotation can stop on an unreadable one.
     pub(crate) rotation_diagnostics: Vec<hub_viewbase::checkpoint::RotationDiagnostic>,
+    /// H22: the device generations the account's complete governance revoked, with the lowest
+    /// sequence a removal froze each at: what a rotation may retire.
+    pub(crate) revoked: hub_viewbase::checkpoint::RevokedSelectors,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
 }
@@ -1099,6 +1102,7 @@ fn prepare_account_view_from_evidence(
         sources: source_reductions,
         applied_checkpoint,
         rotation_diagnostics,
+        revoked: hub_viewbase::checkpoint::revoked_selectors(local_governance),
         #[cfg(test)]
         used_cached_authority,
     })

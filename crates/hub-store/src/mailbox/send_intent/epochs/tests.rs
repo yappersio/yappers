@@ -258,40 +258,20 @@ fn old_uncertain_id_is_retained_and_its_later_commit_wins_without_counting_new_t
     );
 }
 
+/// Never-brick R11: ticket epoch changes before any custody never run a message out of prior
+/// variants: priors no store can hold make room, past twice the old bound of four.
 #[test]
-fn fourth_prior_variant_is_retained_and_fifth_is_capacity_without_ordinary_mutation() {
+fn epoch_changes_before_custody_never_run_out_of_prior_variants() {
     let f = Fixture::new();
     let (key, _) = frozen(&f);
-    for epoch in 2..=5 {
+    for epoch in 2..=(2 * MAX_PRIOR_SEND_VARIANTS as u32 + 2) {
         let prepared = changed(&f, key, epoch, false);
         f.store.mailbox().install_epoch_variant(prepared).unwrap();
+        let row = f.store.mailbox().load_send(key).unwrap().unwrap().row;
+        let prior = row.destinations.as_slice()[0].decode().unwrap().prior;
+        assert!(prior.len() <= MAX_PRIOR_SEND_VARIANTS);
     }
     let before = f.store.mailbox().load_send(key).unwrap().unwrap().row;
-    assert_eq!(
-        before.destinations.as_slice()[0]
-            .decode()
-            .unwrap()
-            .prior
-            .len(),
-        4
-    );
-    signed::install_ticket_epoch(&f, 6, 6, [95; 16], [97; 32]);
-    let ticket = f
-        .store
-        .mailbox()
-        .load_ticket(key.account, f.peer.account())
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        f.store.mailbox().prepare_contact_epoch_variant(
-            key,
-            before.generation,
-            &ticket,
-            Fixture::stores()[0],
-            172_800_001
-        ),
-        Err(MailboxError::Capacity(MailboxPool::Metadata))
-    ));
     let mut forged = before.clone();
     let mut destinations = forged.destinations.as_slice().to_vec();
     let mut destination = destinations[0].decode().unwrap();

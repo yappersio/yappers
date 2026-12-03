@@ -359,6 +359,60 @@ fn a_timeout_hides_what_is_signed_while_it_lasts_in_every_arrival_order() {
     );
 }
 
+/// External B8 (CLK-A3): a timed-out member cannot keep talking by editing a message it sent
+/// before the timeout. An edit signed while the timeout lasts has no effect -- the message shows
+/// its earlier text -- in either arrival order, judged as a create is: by the edit's signed time
+/// and by its lane's anchor holding the timeout.
+#[test]
+fn a_timed_out_member_cannot_talk_through_edits() {
+    let owner = TestAccount::create("mp-edit-owner");
+    let member = TestAccount::create("mp-edit-member");
+    let reader = TestAccount::create("mp-edit-reader");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member, &reader], 1_000);
+    let create = member
+        .app
+        .scoped_rooms()
+        .send_text(member.device(), room_id, channel_id, "before", 10_000)
+        .expect("send a message")
+        .operation_id;
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            Some(HOUR),
+            TIMEOUT_AT,
+        )
+        .expect("owner times the member out");
+    sync_governance(&owner, &member, room_id, channel_id);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    member
+        .app
+        .scoped_rooms()
+        .edit_text(
+            member.device(),
+            room_id,
+            channel_id,
+            create,
+            "talking anyway",
+            &[],
+            1_500_000,
+        )
+        .expect("a modified client edits anyway");
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    // The owner holds the timeout before the edit.
+    import_scope(&member, &owner, room_id, lane);
+    assert_eq!(owner.texts(room_id, channel_id), texts(&["before"]));
+    // The reader holds the edit before the timeout.
+    import_scope(&member, &reader, room_id, lane);
+    sync_governance(&owner, &reader, room_id, channel_id);
+    assert_eq!(reader.texts(room_id, channel_id), texts(&["before"]));
+    assert_eq!(member.texts(room_id, channel_id), texts(&["before"]));
+}
+
 /// A timed-out member plays no soundboard clip -- neither its own device
 /// signs one nor does any device take one -- while it lasts; a lift
 /// restores it.

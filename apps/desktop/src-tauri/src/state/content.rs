@@ -150,6 +150,7 @@ impl DesktopState {
         binding: LocalDeviceBinding,
         target: hub_app::downloads::DownloadTarget,
         expected: super::attachment_safety::ReceivedAttachmentExpectedMetadata,
+        allow_last_copy: bool,
     ) -> Result<(), &'static str> {
         let context = self
             .capture_network_operation_context(DesktopStateError::StateUnavailable)
@@ -180,6 +181,7 @@ impl DesktopState {
             &blobs,
             target,
             &intent,
+            allow_last_copy,
             current,
         )
         .await;

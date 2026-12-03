@@ -106,6 +106,13 @@ impl DmSource {
             Self::Pending(entry) => entry.peer,
         }
     }
+
+    fn content(&self) -> ContentId {
+        match self {
+            Self::Archived { content, .. } => *content,
+            Self::Pending(entry) => entry.content,
+        }
+    }
 }
 
 pub(crate) struct DmServeContext {
@@ -593,6 +600,15 @@ impl DmServeContext {
                 confirmed: Mutex::new(confirmed),
             }));
         }
+        if self
+            .app
+            .store()
+            .storage_unshare()
+            .is_content(record.content_id)
+            .map_err(|_| ())?
+        {
+            return Err(());
+        }
         let pending = self
             .pending_lock()
             .sources
@@ -617,6 +633,15 @@ impl DmServeContext {
                             || entry.fingerprint != stale.fingerprint
                     });
                 }
+                continue;
+            }
+            if self
+                .app
+                .store()
+                .storage_unshare()
+                .is_direct_message(source.peer())
+                .map_err(|_| ())?
+            {
                 continue;
             }
             if let Ok(confirmed) = self.confirm_participant(source.peer(), endpoint) {
@@ -644,6 +669,20 @@ impl DmTransferAuthority {
     }
     pub(crate) fn revalidate(&self, app: &Arc<HubApp>) -> bool {
         if !Arc::ptr_eq(app, &self.context.app) || !self.source_live() {
+            return false;
+        }
+        if let AuthoritySource::Dm(source) = &self.source
+            && app
+                .store()
+                .storage_unshare()
+                .blocks(
+                    source.content(),
+                    Some(hub_store::StorageUnshareTarget::DirectMessage(
+                        source.peer(),
+                    )),
+                )
+                .unwrap_or(true)
+        {
             return false;
         }
         let Ok(confirmed) = self
