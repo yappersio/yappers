@@ -16,7 +16,7 @@ use crate::state::DesktopShutdownOutcome;
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
-const TRAY_ID: &str = "hub-main";
+pub(crate) const TRAY_ID: &str = "hub-main";
 const TRAY_TOOLTIP: &str = "Yappers";
 /// How long the network shutdown at exit may take before the app exits without it.
 #[cfg(not(target_os = "ios"))]
