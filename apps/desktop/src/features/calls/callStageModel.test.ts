@@ -374,3 +374,29 @@ describe("a watched screen's control bar over the picture", () => {
     expect(bar).toBeGreaterThan(layerOf(".call-tile-control"));
   });
 });
+
+describe("the avatar of a camera-off tile beside a focused picture", () => {
+  it("is sized to its 16:9 strip tile, never the fixed 120 px stage avatar", async () => {
+    const { readFileSync } = await vi.importActual<{
+      readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync(new URL("../../styles/skins/voice.css", import.meta.url), "utf8");
+    const sizeOf = (selector: string) => {
+      const start = css.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf("}", start));
+      const match = /inline-size: clamp\((\d+)px, (\d+)cqi, (\d+)px\)/.exec(rule);
+      expect(match, selector).not.toBeNull();
+      return { min: Number(match![1]), scale: Number(match![2]), max: Number(match![3]) };
+    };
+    const strip = sizeOf(".call-strip-list > .call-tile .call-tile-avatar > " +
+      ".hub-scope-avatar.hub-part-root");
+    // The smallest strip tile (`stripColumnCount`: 110 px wide, 62 px tall) still holds it.
+    expect(strip.min).toBeLessThanOrEqual(110 * 9 / 16 - 24);
+    // The avatar scales with the tile below the tile's height (56.25cqi) with room for the name.
+    expect(strip.scale).toBeLessThan(56.25 - 16);
+    expect(strip.max).toBeLessThan(120);
+    const focus = sizeOf(".call-focus-frame > .call-tile .call-tile-avatar > " +
+      ".hub-scope-avatar.hub-part-root");
+    expect(focus.scale).toBeLessThan(56.25 - 16);
+  });
+});
