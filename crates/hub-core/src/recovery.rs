@@ -294,6 +294,17 @@ pub fn is_claimant_operation(op: &GovernanceEnvelope, device: DeviceId, generati
             decode_canonical_body::<DeviceRevokedWithLanesPayload>(payload)
                 .is_ok_and(|p| p.device_id == device && p.device_generation == generation)
         }
+        // Once the claimant's operations were pruned, the checkpoint part that states its
+        // generation stands for them.
+        GovernanceActionKind::CHECKPOINT => {
+            decode_canonical_body::<GovernanceCheckpointPayload>(payload).is_ok_and(|p| {
+                p.devices.as_slice().iter().any(|entry| {
+                    entry.device_id == device
+                        && (entry.generations.len() >= generation as usize
+                            || entry.removed_generations.as_slice().contains(&generation))
+                })
+            })
+        }
         _ => false,
     }
 }

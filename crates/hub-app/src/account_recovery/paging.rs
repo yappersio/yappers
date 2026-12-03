@@ -326,7 +326,11 @@ fn missing(
     Ok(fragment
         .operations
         .iter()
-        .flat_map(|op| op.unsigned.id_body.parents.as_slice().iter().copied())
+        .flat_map(|op| {
+            op.closure_parents(|parent| known.contains(parent))
+                .iter()
+                .copied()
+        })
         .chain(fragment.authority_heads.iter().copied())
         .filter(|id| !known.contains(id))
         .collect::<BTreeSet<_>>()
@@ -453,7 +457,7 @@ pub(super) async fn serve_ancestry(
                 continue;
             }
             let op = records.get(&id).ok_or(AccountRecoveryError::InvalidClaim)?;
-            needed.extend(op.unsigned.id_body.parents.as_slice());
+            needed.extend(op.closure_parents(|parent| records.contains_key(parent)));
             selected.insert(id, (*op).clone());
             if selected.len() > MAX_RECOVERY_CHAIN_OPERATIONS {
                 return Err(AccountRecoveryError::InvalidClaim);
