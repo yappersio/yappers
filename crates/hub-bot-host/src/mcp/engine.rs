@@ -908,6 +908,78 @@ fn names_command(text: &str, name: &str) -> bool {
         .any(|word| word == name)
 }
 
+/// The lower-case words of `text` (letters, digits, `_` and `-`).
+fn words(text: &str) -> std::collections::BTreeSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A member id token (64 hex, an `@` in front is fine), lower-cased.
+fn member_token(token: &str) -> Option<String> {
+    let id = token.trim_start_matches('@');
+    (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+/// Whether every argument of `command` (after its name) is the member's own: a member id the
+/// asking message mentions (`mentioned`, the bot left out), or words of its `text`. A `user`
+/// option must be one of the mentioned members too. The agent chooses the line, so it may only
+/// pick from what the member wrote.
+fn arguments_asked(
+    text: &str,
+    mentioned: &[&str],
+    registered: &crate::protocol::SlashCommand,
+    command: &str,
+) -> Result<(), String> {
+    let said = words(text);
+    let args = command
+        .trim()
+        .trim_start_matches('/')
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest.trim());
+    let not_mentioned =
+        || "an argument names a member the asking message does not mention".to_owned();
+    for token in args.split_whitespace() {
+        let value = match token.split_once(':') {
+            Some((name, value)) if registered.options.iter().any(|o| o.name == name) => value,
+            _ => token,
+        };
+        if let Some(id) = member_token(value) {
+            if !mentioned.contains(&id.as_str()) {
+                return Err(not_mentioned());
+            }
+            continue;
+        }
+        let pieces = words(value);
+        let written = if pieces.is_empty() {
+            text.contains(value)
+        } else {
+            pieces.iter().all(|piece| said.contains(piece))
+        };
+        if !written {
+            return Err("an argument is not in the asking message".to_owned());
+        }
+    }
+    if let Ok(options) = crate::protocol::parse_invocation(registered, args) {
+        for option in registered
+            .options
+            .iter()
+            .filter(|option| option.kind == crate::protocol::OptionKind::User)
+        {
+            if options
+                .get(&option.name)
+                .and_then(Value::as_str)
+                .is_some_and(|id| !mentioned.contains(&id))
+            {
+                return Err(not_mentioned());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The script's commands for `run_command`'s description: names, options and descriptions
 /// (the bot's own code wrote them), cut short.
 fn command_catalogue(commands: &[crate::protocol::SlashCommand]) -> String {
@@ -2116,10 +2188,16 @@ impl McpEngine {
         if row["automated"] == true {
             return Err(Fail::new("forbidden", "a bot cannot ask for a command"));
         }
-        let addressed = dto["references"].as_array().into_iter().flatten().any(|r| {
-            r["kind"].as_str() == Some("member") && r["id"].as_str() == Some(own.as_str())
-        }) || dto["roleMention"] == true;
-        if !addressed {
+        // The members the message mentions; the bot must be one of them (a role mention, even
+        // of a role the bot has, does not address it).
+        let mentioned: Vec<&str> = dto["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["kind"].as_str() == Some("member"))
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        if !mentioned.contains(&own.as_str()) {
             return Err(Fail::new(
                 "forbidden",
                 "the asking message does not mention the bot",
@@ -2133,6 +2211,18 @@ impl McpEngine {
                 "forbidden",
                 format!("the asking message does not name /{}", registered.name),
             ));
+        }
+        let others: Vec<&str> = mentioned
+            .into_iter()
+            .filter(|id| *id != own.as_str())
+            .collect();
+        if let Err(reason) = arguments_asked(
+            dto["content"]["text"].as_str().unwrap_or_default(),
+            &others,
+            &registered,
+            command,
+        ) {
+            return Err(Fail::new("forbidden", reason));
         }
         if !approved {
             self.reserve_run(asked)?;

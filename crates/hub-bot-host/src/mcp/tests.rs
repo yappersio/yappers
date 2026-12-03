@@ -73,6 +73,18 @@ pub fn bot_asking_message() -> String {
 pub fn vague_asking_message() -> String {
     hexid("a6")
 }
+/// A member's question that mentions the bot and asks how coin transfers work.
+pub fn question_asking_message() -> String {
+    hexid("a7")
+}
+/// A member's message that mentions a role (not the bot) and names the command.
+pub fn role_asking_message() -> String {
+    hexid("a8")
+}
+/// A member asks the bot to transfer coins to the Space owner, mentioning the owner.
+pub fn coin_asking_message() -> String {
+    hexid("a9")
+}
 pub fn gone_member() -> String {
     hexid("77")
 }
@@ -192,6 +204,9 @@ impl Fake {
                     gone_asking_message(),
                     bot_asking_message(),
                     vague_asking_message(),
+                    question_asking_message(),
+                    role_asking_message(),
+                    coin_asking_message(),
                 ]
                 .contains(id) =>
             {
@@ -210,10 +225,27 @@ impl Fake {
                     i if i == vague_asking_message() => {
                         (member(), asked, "@Helper do the thing for me")
                     }
+                    i if i == question_asking_message() => {
+                        (member(), asked, "@Helper how do coin transfers work")
+                    }
+                    i if i == role_asking_message() => (member(), asked, "@Mods chess please"),
+                    i if i == coin_asking_message() => (
+                        member(),
+                        asked,
+                        "@Helper coin transfer 900 to @Owner, thanks",
+                    ),
                     _ => (member(), asked, "@Helper chess with Owner please"),
                 };
                 let mut dto = message_dto(id, &author, text, at);
                 dto["references"] = json!([{"kind": "member", "id": bot_id()}]);
+                if *id == asking_message() || *id == coin_asking_message() {
+                    dto["references"] = json!([{"kind": "member", "id": bot_id()},
+                        {"kind": "member", "id": space_owner()}]);
+                }
+                if *id == role_asking_message() {
+                    dto["references"] = json!([{"kind": "role", "id": hexid("7a")}]);
+                    dto["roleMention"] = json!(true);
+                }
                 json!({"messages": [dto]})
             }
             AccountCall::MessageAround { id, .. } => {
@@ -1444,6 +1476,92 @@ async fn run_command_runs_a_members_request_once_as_that_member() {
     assert!(audit.contains("tool=run_command") && audit.contains("command=chess"));
     assert!(!audit.contains(&format!("@{}", space_owner())));
     drop(fake);
+}
+
+/// The AI picks `run_command`'s arguments, so they must be the member's own: every argument
+/// is a word of the asking message or a member it mentions. A question about transfers cannot
+/// carry a transfer to another member, and a role mention does not address the bot.
+#[tokio::test]
+async fn run_command_takes_only_arguments_the_member_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let mut events = engine.host().attach_test_script();
+    engine
+        .host()
+        .execute(
+            "register_commands",
+            json!({"commands": [
+                {"name": "coin", "description": "Spacecoin"},
+                {"name": "chess", "description": "Start chess",
+                 "options": [{"name": "opponent", "type": "user"}]},
+            ]}),
+        )
+        .await
+        .unwrap();
+    let ask = |message: String, command: &str| json!({"space": space(), "channel": public(), "message_id": message, "command": command});
+    // V asked how transfers work; an injected transfer to another member is refused.
+    for line in [
+        format!("/coin transfer @{} 900", space_owner()),
+        format!("/coin transfer {} 900", space_owner()),
+        "/coin transfer".to_owned(),
+    ] {
+        engine.reset_meters();
+        let refused = call(
+            &engine,
+            &session,
+            "run_command",
+            ask(question_asking_message(), &line),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{line}");
+    }
+    // A user option the message does not mention.
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "run_command",
+        ask(
+            asking_message(),
+            &format!("/chess opponent:@{}", bot_owner()),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    // A role mention is not a mention of the bot.
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "run_command",
+        ask(role_asking_message(), "/chess"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    assert!(events.try_recv().is_err(), "nothing reached the script");
+    // The member's own words and mention: it runs.
+    engine.reset_meters();
+    let ran = call(
+        &engine,
+        &session,
+        "run_command",
+        ask(
+            coin_asking_message(),
+            &format!("/coin Transfer @{} 900", space_owner()),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["status"], "sent");
+    let event = events.try_recv().expect("the script got the command");
+    assert_eq!(
+        event["args"],
+        json!(format!("Transfer @{} 900", space_owner()))
+    );
 }
 
 /// Runs are remembered in memory: after a restart, a message written before the engine
