@@ -90,6 +90,17 @@ impl FriendRequestAuthoring<'_> {
             .lock()
             .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
         let (view, _) = self.app.friend_view(account, crate::SettleWait::Wait)?;
+        if view
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED)
+        {
+            return Err(AcceptFriendRequestError::AlreadyFriends);
+        }
         let existing = view
             .checkpoint()
             .snapshot
