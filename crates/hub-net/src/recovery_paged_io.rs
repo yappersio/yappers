@@ -1,8 +1,9 @@
 //! Fixed-start byte/work deadlines for the additive recovery v2 exchange.
 use crate::{
-    AuthorityExchangeDeadline, AuthorityExchangeFrameBudget, AuthorityExchangePolicy,
-    AuthorityTransferPermit, FrameIoError, HubConnection, ProtocolResourceError,
-    read_frame_with_authority_exchange_admission, write_frame_until,
+    AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthorityExchangeDeadline,
+    AuthorityExchangeFrameBudget, AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError,
+    HubConnection, ProtocolResourceError, read_frame_with_authority_exchange_admission,
+    write_frame_until,
 };
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
@@ -12,9 +13,13 @@ use hub_core::{
 use iroh::endpoint::{RecvStream, SendStream};
 use tokio::time::Instant;
 
-pub const ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES: usize =
-    hub_core::recovery::MAX_RECOVERY_CHAIN_BYTES;
-const EXCHANGE_BYTES: u64 = 2 * ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES as u64;
+/// One paged recovery exchange is sized by what the authority exchange admits, not by
+/// [`hub_core::recovery::MAX_RECOVERY_CHAIN_BYTES`] (the governance reachability ceiling): a
+/// deadline sized for that ceiling at the minimum rate lies past the hard maximum and would
+/// refuse every exchange at start. A governance history larger than one exchange is an open
+/// design gap that belongs to the governance checkpoint work.
+const EXCHANGE_BYTES: u64 = AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
+pub const ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES: usize = (EXCHANGE_BYTES / 2) as usize;
 
 /// Holds shared retained-byte admission until the caller has validated/adopted
 /// the exchange. One fixed start covers claims and separately requested ancestry.
