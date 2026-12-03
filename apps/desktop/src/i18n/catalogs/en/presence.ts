@@ -53,7 +53,7 @@ export const presenceMessages = {
     addApp: "Add app",
     removeApp: (name: string) => `Remove ${name}`,
     preview: "Live preview",
-    previewDescription: "What other people see right now.",
+    previewCardLabel: "What others see now",
     previewNothing: "Nothing right now.",
     previewOff: "Activity sharing is off.",
     checkNow: "Check now",

@@ -77,7 +77,7 @@ export function SettingsRoute({
         {section === "chat" && <SettingsChatSection />}
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}
           onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
-        {section === "activity" && <SettingsActivitySection accountId={account.accountId} />}
+        {section === "activity" && <SettingsActivitySection accountId={account.accountId} profile={account.profile} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "storage" && <StorageSection />}
         {section === "voice" && <SettingsVoiceSection />}

@@ -62,7 +62,8 @@
 }
 
 .hub-scope-people-context.hub-part-root > .hub-scope-person-card.hub-part-root,
-.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root {
+.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root,
+.hub-scope-activity-settings.hub-part-preview > .hub-scope-person-card.hub-part-root {
   --profile-banner-bleed: var(--hub-space-4);
   --profile-banner-radius: 0;
 }
