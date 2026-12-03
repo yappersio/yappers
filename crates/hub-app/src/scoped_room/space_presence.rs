@@ -319,6 +319,10 @@ struct PresenceBook {
     activity_rooms: ActivityRooms,
 }
 
+/// The least time between two states this device signs early because an account came online
+/// in a Space ([`ScopedSpacePresence::admit`]): a crowd arriving costs one state a minute.
+const EARLY_RENEWAL_MIN_INTERVAL_MS: u64 = 60_000;
+
 /// Which Spaces may carry this device's activity (see [`PresenceBook::activity`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ActivityRooms {
@@ -587,6 +591,9 @@ struct RoomBook {
     local_member: bool,
     /// When this device last answered each peer's first page.
     answered: BTreeMap<AccountId, u64>,
+    /// When this device last signed its state early for an account that came online
+    /// ([`EARLY_RENEWAL_MIN_INTERVAL_MS`]).
+    early_renewal_ms: Option<u64>,
     /// The account each peer's next page starts after, as this device's
     /// last answer named it.
     next_page: BTreeMap<AccountId, AccountId>,
@@ -2348,7 +2355,16 @@ impl ScopedSpacePresence {
     ) -> Effects {
         let mut effects = Effects::default();
         let mut book = self.state();
-        let room = book.rooms.entry(room_id).or_default();
+        let PresenceBook {
+            rooms,
+            sharing,
+            local,
+            activity,
+            activity_rooms,
+            offline,
+            ..
+        } = &mut *book;
+        let room = rooms.entry(room_id).or_default();
         let mut change = RoomChange::default();
         for state in states {
             match room.admit(state, now_ms, &mut change) {
@@ -2359,6 +2375,44 @@ impl ScopedSpacePresence {
         }
         for state in evidence {
             room.take_evidence(state, now_ms, &mut change);
+        }
+        // A snapshot from someone else never carries this device's activity (see `answer`), so
+        // an account that came online learns it from this device's own next state: signed now,
+        // at most once per interval, instead of at the next renewal (up to ten minutes).
+        let carries_activity = room
+            .own
+            .as_ref()
+            .is_some_and(|own| own.unsigned.ext.activity.is_some());
+        if carries_activity
+            && !change.came_online.is_empty()
+            && sharing.is_on()
+            && !*offline
+            && room
+                .early_renewal_ms
+                .is_none_or(|at| now_ms >= at.saturating_add(EARLY_RENEWAL_MIN_INTERVAL_MS))
+            && let Some(signer) = local.as_ref()
+        {
+            room.early_renewal_ms = Some(now_ms);
+            match signer.next(
+                room_id,
+                room.own.as_ref(),
+                PresenceFlags::NONE,
+                room.mirror,
+                room.waker,
+                room.renewal_ms(),
+                now_ms,
+                activity_for(activity, activity_rooms, room_id).cloned(),
+            ) {
+                Ok(next) => {
+                    room.set_own(next.clone());
+                    effects.announce.push((room_id, next));
+                }
+                Err(error) => tracing::debug!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped space presence: an early state did not sign"
+                ),
+            }
         }
         let publish = change.changed && room.note_change(now_ms);
         effects.merge(room_id, change, publish);
@@ -5373,6 +5427,50 @@ mod tests {
         assert!(!voice_presence::header_changes_membership(&header(
             Vec::new()
         )));
+    }
+
+    /// Round-2 review: since others no longer hand on this device's activity, an account
+    /// that comes online gets this device's state early -- signed at once, at most once a
+    /// minute -- instead of waiting for the next renewal.
+    #[test]
+    fn an_account_coming_online_gets_this_devices_activity_early() {
+        let presence = ScopedSpacePresence::default();
+        let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        presence.state().local = Some(LocalPresence {
+            device: Arc::new(device),
+            account_id: account(7),
+            incarnation: PresenceIncarnation::from_bytes([3; 16]),
+        });
+        presence.session_started(room(), account(8), NOW, &mut Effects::default());
+        presence
+            .set_activity(
+                Some(activity("Counter-Strike 2")),
+                ActivityRooms::Only(BTreeSet::from([room()])),
+                NOW + 1,
+            )
+            .unwrap();
+        let newcomer = state(9, 1, 1, 1, PresenceFlags::NONE, NOW + 2);
+        let effects = presence.admit(room(), vec![newcomer], Vec::new(), NOW + 2);
+        assert_eq!(effects.announce.len(), 1, "signed early for the newcomer");
+        assert!(effects.announce[0].1.unsigned.ext.activity.is_some());
+        let another = state(10, 1, 1, 1, PresenceFlags::NONE, NOW + 3);
+        let effects = presence.admit(room(), vec![another], Vec::new(), NOW + 3);
+        assert!(effects.announce.is_empty(), "at most once a minute");
+        let later = state(
+            11,
+            1,
+            1,
+            1,
+            PresenceFlags::NONE,
+            NOW + 2 + EARLY_RENEWAL_MIN_INTERVAL_MS,
+        );
+        let effects = presence.admit(
+            room(),
+            vec![later],
+            Vec::new(),
+            NOW + 2 + EARLY_RENEWAL_MIN_INTERVAL_MS,
+        );
+        assert_eq!(effects.announce.len(), 1);
     }
 
     /// Round-1 review of B2: a member's held state that carries its activity
