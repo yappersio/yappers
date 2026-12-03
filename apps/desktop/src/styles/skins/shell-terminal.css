@@ -78,14 +78,11 @@
       :hover, :active) {
     color: var(--hub-bg-window); background: var(--hub-text-primary); }
 
-  /* The header decor and the nav's own buttons share one grid cell, so Invite and the Space menu
-     sit inside the column at the panel inset at any nav width (232 px and up) and the name
-     under them truncates instead of running beneath them. */
-  .hub-scope-space-nav.hub-part-header { grid-template-columns: minmax(0, 1fr); }
+  .hub-scope-space-nav.hub-part-header { display: block; }
   .hub-scope-space-header.hub-part-root {
-    position: relative; display: grid; grid-area: 1 / 1;
+    position: relative; display: grid;
     grid-template-columns: minmax(0, 1fr) auto; gap: var(--hub-space-1);
-    padding: var(--hub-space-4) var(--hub-inset-panel) var(--hub-space-4) var(--hub-space-6); }
+    padding: var(--hub-space-4) var(--hub-space-6); }
   .hub-scope-space-header.hub-part-code {
     grid-column: 1; inline-size: var(--hub-space-16); block-size: var(--hub-space-16);
     padding: 0; background: none;
@@ -93,12 +90,11 @@
   .hub-scope-space-header.hub-part-name { grid-column: 1 / -1; }
   .hub-scope-space-header.hub-part-facts { grid-column: 1 / -1; margin: 0; }
   .hub-scope-space-header.hub-part-root > button { grid-column: 2; grid-row: 1; align-self: start; }
+  /* Invite and the Space menu end at the panel inset inside the nav at every width (232 px and
+     up); the name sits on its own line under them and truncates. */
   .hub-scope-space-nav.hub-part-actions {
-    grid-area: 1 / 1; justify-self: end; align-self: start; position: relative;
-    z-index: var(--hub-layer-local-raised);
-    margin-block-start: var(--hub-space-4);
-    margin-inline-end: calc(var(--hub-inset-panel) + var(--hub-control-md) + var(--hub-space-1));
-    padding: 0; }
+    position: absolute; inset-block-start: var(--hub-space-4);
+    inset-inline-end: var(--hub-inset-panel); padding: 0; }
   .hub-scope-channel-list.hub-part-root { padding: 0 var(--hub-space-4) var(--hub-space-4); }
   .hub-scope-channel-list.hub-part-category { margin-block-start: var(--hub-list-group-gap); }
   .hub-scope-channel-list .hub-scope-disclosure.hub-part-trigger { block-size: var(--hub-space-6); }
@@ -319,7 +315,8 @@
 /* The channel list's ink insets, which the join-requests notice over it shares (#87). */
 .hub-exp-terminal {
   --hub-channel-list-ink-start: 21px;
-  --hub-space-nav-end-offset: 12px;
+  /* The header keys sit at the panel inset inside the cover; a 12 px push ran them past it. */
+  --hub-space-nav-end-offset: 0px;
   --hub-channel-list-ink-end: 23px;
 }
 
