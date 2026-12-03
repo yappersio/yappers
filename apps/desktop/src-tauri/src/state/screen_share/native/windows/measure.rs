@@ -176,7 +176,7 @@ fn native_measure_region() {
             .map(|polled| polled.fresh)
             .unwrap_or(false);
         fresh_count += u32::from(fresh);
-        let step = pump.step(now_us, fresh, true);
+        let step = pump.step(now_us, fresh, true, false);
         if !matches!(step, Step::Idle)
             && let Ok(Some(texture)) = duplicator.picture(&gpu)
         {

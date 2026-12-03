@@ -287,6 +287,11 @@ impl HubHandle {
         }
     }
 
+    /// How many more encoded frames the hub's queue takes now.
+    pub(super) fn push_room(&self) -> usize {
+        self.pushes.capacity()
+    }
+
     /// Hands a captured sound frame to the hub at once, or drops it.
     pub(super) fn push_audio(&self, frame: StreamAudioFrame) -> PushOutcome {
         match self.audio_pushes.try_send(frame) {

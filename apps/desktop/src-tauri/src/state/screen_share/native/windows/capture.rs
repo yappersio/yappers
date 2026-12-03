@@ -309,7 +309,6 @@ impl Setup {
             epoch_unix_us,
             window: Counts::default(),
             asked: VecDeque::new(),
-            cause: Some(KeyframeCause::Start),
             last_timestamp_us: None,
         };
         let mut ring = ReadbackRing::new(READBACK_SLOTS);
@@ -331,8 +330,7 @@ impl Setup {
                 self.encoder.set_rate(rate);
             }
             if control.keyframe.swap(false, Ordering::AcqRel) {
-                pump.request_keyframe();
-                out.cause.get_or_insert(KeyframeCause::Share);
+                pump.request_keyframe(KeyframeCause::Share);
             }
             let now = Instant::now();
             let now_us = u64::try_from(now.duration_since(epoch).as_micros()).unwrap_or(u64::MAX);
@@ -372,10 +370,16 @@ impl Setup {
                 return Some(CaptureEnd::Failed);
             }
             let have_last = self.sources.has_picture();
-            let step = pump.step(now_us, fresh, have_last);
+            let step = pump.step(now_us, fresh, have_last, sink.pressured());
             let (keyframe, repeat) = match step {
                 Step::Fresh { keyframe } => (keyframe, false),
                 Step::Repeat { keyframe } => (keyframe, true),
+                Step::Drop { pressure } => {
+                    report.counters.dropped(pressure);
+                    self.finish_step(&mut steps, started, &mut window_at, sink, report, &mut out);
+                    sleep_until_next(&mut deadline, pump.interval_us());
+                    continue;
+                }
                 Step::Idle => {
                     self.finish_step(&mut steps, started, &mut window_at, sink, report, &mut out);
                     sleep_until_next(&mut deadline, pump.interval_us());
@@ -400,7 +404,7 @@ impl Setup {
                     let encoded = self.encoder.encode(
                         Input::Texture(self.converter.output()),
                         tag.timestamp_us,
-                        tag.keyframe,
+                        tag.keyframe.is_some(),
                     );
                     report.counters.time(Stage::Encode, micros_since(at));
                     match encoded {
@@ -475,9 +479,11 @@ impl Setup {
             return Ok(());
         };
         let at = Instant::now();
-        let frames = self
-            .encoder
-            .encode(Input::Memory(picture), tag.timestamp_us, tag.keyframe)?;
+        let frames = self.encoder.encode(
+            Input::Memory(picture),
+            tag.timestamp_us,
+            tag.keyframe.is_some(),
+        )?;
         report.counters.time(Stage::Encode, micros_since(at));
         out.deliver(tag, frames, control, sink, pump, report);
         Ok(())
@@ -516,7 +522,7 @@ impl Setup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tag {
     timestamp_us: u64,
-    keyframe: bool,
+    keyframe: Option<KeyframeCause>,
     repeat: bool,
 }
 
@@ -557,8 +563,6 @@ struct Out {
     /// Why each keyframe handed to the encoder was asked for, oldest first:
     /// an asynchronous encoder hands it back a step or two later.
     asked: VecDeque<KeyframeCause>,
-    /// Why the next keyframe is asked for.
-    cause: Option<KeyframeCause>,
     last_timestamp_us: Option<u64>,
 }
 
@@ -583,9 +587,8 @@ impl Out {
         pump: &mut Pump,
         report: &mut Report,
     ) {
-        if tag.keyframe {
-            self.asked
-                .push_back(self.cause.take().unwrap_or(KeyframeCause::Share));
+        if let Some(cause) = tag.keyframe {
+            self.asked.push_back(cause);
         }
         // Counted as encoded when handed in: an asynchronous encoder hands
         // its frame back a step or two later.
@@ -611,8 +614,7 @@ impl Out {
                 }
                 FrameVerdict::KeyframeNext => {
                     report.counters.refused();
-                    pump.request_keyframe();
-                    self.cause.get_or_insert(KeyframeCause::Refusal);
+                    pump.refused();
                 }
             }
         }
@@ -1025,7 +1027,6 @@ mod tests {
             epoch_unix_us: 0,
             window: Counts::default(),
             asked: VecDeque::new(),
-            cause: None,
             last_timestamp_us: None,
         };
         assert_eq!(out.next_timestamp(1_000), 1_000);

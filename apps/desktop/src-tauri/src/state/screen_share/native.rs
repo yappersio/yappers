@@ -283,6 +283,12 @@ pub(super) trait CaptureSink: Send + Sync {
     /// The capture's numbers of the last stats window.
     #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
+    /// Whether the share's queue is under pressure: the capture drops
+    /// pictures before encoding them.
+    #[cfg(target_os = "windows")]
+    fn pressured(&self) -> bool {
+        false
+    }
 }
 
 /// A running capture. Dropping it stops it, without waiting for its threads.
@@ -322,6 +328,23 @@ pub(super) trait ShareLink: Send + Sync {
     /// The capture's numbers: the webview's Stats show them.
     #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
+    /// Whether the share's queue is under pressure ([`pressured`]).
+    #[cfg(target_os = "windows")]
+    fn pressured(&self) -> bool {
+        false
+    }
+}
+
+/// The share's queue room at or below which a capture drops pictures before
+/// encoding them: the queue holds 8, so at most 6 encoded frames wait.
+#[cfg(any(target_os = "windows", test))]
+pub(super) const PUSH_ROOM_LOW: usize = 2;
+
+/// Whether a share queue with `room` left is under pressure; `None` (no
+/// call) is not.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn pressured(room: Option<usize>) -> bool {
+    room.is_some_and(|room| room <= PUSH_ROOM_LOW)
 }
 
 /// What a capture is asked for, apart from its source.
@@ -401,6 +424,11 @@ impl CaptureSink for SerialSink {
         if let Some(share) = self.current() {
             share.link.stats(stats);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn pressured(&self) -> bool {
+        self.current().is_some_and(|share| share.link.pressured())
     }
 }
 
@@ -903,6 +931,11 @@ impl ShareLink for DesktopLink {
         if self.with_slot(|_| ()).is_some() {
             let _ = (self.sink)(SharerEventDto::native_stats(stats));
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn pressured(&self) -> bool {
+        pressured(self.app.screen_share().push_room())
     }
 
     fn capture_ended(&self, end: CaptureEnd) {

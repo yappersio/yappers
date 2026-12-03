@@ -3,9 +3,14 @@
 //! (`src/features/screenShare/screenSharePresets.ts`, `plan.rs`):
 //!
 //! - High profile at the plan's level, the plan's size and frame rate;
-//! - peak-constrained variable bitrate at the share's target, never past 1.6
-//!   times it, low latency, no B-frames, no periodic keyframes (the GOP is as
-//!   long as the encoder allows): a keyframe only on demand;
+//! - the rate control the content wants ([`rate_control`]): constant bitrate
+//!   with a short buffer for motion, so a keyframe never bursts past a
+//!   quarter second of bitrate; peak-constrained variable bitrate (at most
+//!   1.6 times the target) with a quantizer ceiling for sharp text, so text
+//!   never blurs; low latency, no B-frames, no periodic keyframes (the GOP is
+//!   as long as the encoder allows): a keyframe only on demand;
+//! - BT.709 at studio range signalled in the stream ([`COLOR`]), as the
+//!   converter makes it, so no decoder guesses another matrix;
 //! - Annex B, with the parameter sets in front of every keyframe, so a viewer
 //!   who joins needs nothing else.
 //!
@@ -25,25 +30,30 @@
 use windows::{
     Win32::{
         Media::MediaFoundation::{
-            CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
-            CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
-            CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-            ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator,
-            IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
-            MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-            MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-            MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_LEVEL,
-            MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+            CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
+            CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
+            CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+            CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
+            CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager,
+            IMFMediaEventGenerator, IMFSample, IMFTransform, MEError, METransformHaveOutput,
+            METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+            MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE,
+            MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+            MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+            MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
             MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
             MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-            MFMediaType_Video, MFSTARTUP_LITE, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
-            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
-            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
-            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-            MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-            MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-            eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
+            MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE, MFSampleExtension_CleanPoint,
+            MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
+            MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+            MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
+            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+            MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+            MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
+            eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+            eAVEncH264VProfile_High,
         },
         System::{Com::CoTaskMemFree, Variant::VARIANT},
     },
@@ -56,6 +66,8 @@ use windows::{
     Win32::Foundation::{E_FAIL, E_INVALIDARG},
     core::HRESULT,
 };
+
+use hub_app::ShareBestFor;
 
 use super::super::{CaptureConfig, NativeFrame, RateTargets, plan::AvcLevel};
 use super::capture::Encode;
@@ -318,6 +330,82 @@ fn share_device(transform: &IMFTransform, device: &ID3D11Device) -> Option<IMFDX
     }
 }
 
+/// The colour the converter makes, as the stream signals it (its VUI):
+/// BT.709 primaries, transfer and matrix, studio range.
+pub(crate) const COLOR: [(GUID, u32); 4] = [
+    (MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32),
+    (MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32),
+    (MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32),
+    (MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32),
+];
+
+/// How much a motion share's encoder may run ahead of its bitrate: a
+/// quarter second, so one keyframe never fills the share's lanes.
+pub(crate) const MOTION_BUFFER_MS: u32 = 250;
+/// A sharp-text share's buffer: a second of its ceiling, so a keyframe of
+/// text stays sharp.
+pub(crate) const TEXT_BUFFER_MS: u32 = 1_000;
+/// The coarsest quantizer a sharp-text share may use: text stays readable;
+/// the bitrate goes over the target instead, up to its ceiling.
+pub(crate) const TEXT_MAX_QP: u32 = 34;
+/// The finest quantizer a sharp-text share spends bits on (libwebrtc's
+/// screenshare floor): a still page does not eat the bitrate.
+pub(crate) const TEXT_MIN_QP: u32 = 15;
+
+/// The encoder's rate control for one share (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RateControl {
+    pub(crate) mode: i32,
+    pub(crate) mean_bps: u32,
+    pub(crate) max_bps: u32,
+    /// The buffer (VBV) in bits.
+    pub(crate) buffer_bits: u32,
+    /// Quantizer bounds; `None` leaves the encoder's.
+    pub(crate) qp: Option<(u32, u32)>,
+}
+
+/// The rate control of a share of `best_for` content at `rate`.
+pub(crate) fn rate_control(best_for: ShareBestFor, rate: RateTargets) -> RateControl {
+    let bits_in = |bps: u32, ms: u32| {
+        u32::try_from(u64::from(bps) * u64::from(ms) / 1_000).unwrap_or(u32::MAX)
+    };
+    match best_for {
+        ShareBestFor::Motion => RateControl {
+            mode: eAVEncCommonRateControlMode_CBR.0,
+            mean_bps: rate.bitrate_bps,
+            max_bps: rate.bitrate_bps,
+            buffer_bits: bits_in(rate.bitrate_bps, MOTION_BUFFER_MS),
+            qp: None,
+        },
+        ShareBestFor::Text => RateControl {
+            mode: eAVEncCommonRateControlMode_PeakConstrainedVBR.0,
+            mean_bps: rate.bitrate_bps,
+            max_bps: rate.ceiling_bps(),
+            buffer_bits: bits_in(rate.ceiling_bps(), TEXT_BUFFER_MS),
+            qp: Some((TEXT_MIN_QP, TEXT_MAX_QP)),
+        },
+    }
+}
+
+/// Sets `control` on `codec`; each value best effort (an encoder without one
+/// keeps its default).
+fn apply_rate(codec: &ICodecAPI, control: RateControl, with_mode: bool) {
+    if with_mode {
+        let _ = set_u32(
+            codec,
+            &CODECAPI_AVEncCommonRateControlMode,
+            control.mode as u32,
+        );
+    }
+    let _ = set_u32(codec, &CODECAPI_AVEncCommonMeanBitRate, control.mean_bps);
+    let _ = set_u32(codec, &CODECAPI_AVEncCommonMaxBitRate, control.max_bps);
+    let _ = set_u32(codec, &CODECAPI_AVEncCommonBufferSize, control.buffer_bits);
+    if let Some((min, max)) = control.qp {
+        let _ = set_u32(codec, &CODECAPI_AVEncVideoMinQP, min);
+        let _ = set_u32(codec, &CODECAPI_AVEncVideoMaxQP, max);
+    }
+}
+
 fn set_u32(codec: &ICodecAPI, api: &GUID, value: u32) -> windows::core::Result<()> {
     let value = VARIANT::from(value);
     // SAFETY: a codec property and a VARIANT that outlives the call.
@@ -376,21 +464,7 @@ impl Mft {
             if let Some(codec) = codec.as_ref() {
                 // Each is best effort: an encoder without one keeps its default.
                 let _ = set_u32(codec, &CODECAPI_AVLowLatencyMode, 1);
-                let _ = set_u32(
-                    codec,
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
-                );
-                let _ = set_u32(
-                    codec,
-                    &CODECAPI_AVEncCommonMeanBitRate,
-                    config.rate.bitrate_bps,
-                );
-                let _ = set_u32(
-                    codec,
-                    &CODECAPI_AVEncCommonMaxBitRate,
-                    config.rate.ceiling_bps(),
-                );
+                apply_rate(codec, rate_control(config.best_for, config.rate), true);
                 let _ = set_u32(codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
                 for gop in LONG_GOPS {
                     if set_u32(codec, &CODECAPI_AVEncMPVGOPSize, gop).is_ok() {
@@ -409,6 +483,9 @@ impl Mft {
             output.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
             output.SetUINT32(&MF_MT_MPEG2_LEVEL, level_number(config.level))?;
+            for (key, value) in COLOR {
+                output.SetUINT32(&key, value)?;
+            }
             // No periodic keyframes; an encoder without the attribute ignores it.
             let _ = output.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, LONG_GOPS[1]);
             transform.SetOutputType(0, &output, 0)?;
@@ -420,6 +497,9 @@ impl Mft {
             input.SetUINT64(&MF_MT_FRAME_RATE, packed(fps, 1))?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed(1, 1))?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            for (key, value) in COLOR {
+                input.SetUINT32(&key, value)?;
+            }
             transform.SetInputType(0, &input, 0)?;
 
             let info = transform.GetOutputStreamInfo(0)?;
@@ -443,10 +523,10 @@ impl Mft {
         }
     }
 
-    fn set_rate(&self, rate: RateTargets) {
+    fn set_rate(&self, best_for: ShareBestFor, rate: RateTargets) {
         if let Some(codec) = self.codec.as_ref() {
-            let _ = set_u32(codec, &CODECAPI_AVEncCommonMeanBitRate, rate.bitrate_bps);
-            let _ = set_u32(codec, &CODECAPI_AVEncCommonMaxBitRate, rate.ceiling_bps());
+            // The mode is fixed once streaming: only the amounts move.
+            apply_rate(codec, rate_control(best_for, rate), false);
         }
     }
 
@@ -722,7 +802,7 @@ impl Encode for MfEncoder {
 
     fn set_rate(&mut self, rate: RateTargets) {
         self.rate = rate;
-        self.mft.set_rate(rate);
+        self.mft.set_rate(self.config.best_for, rate);
     }
 
     fn hardware(&self) -> bool {
@@ -855,6 +935,50 @@ mod tests {
         .unwrap();
         assert_eq!(outputs, 2);
         assert!(started.elapsed() >= OUTPUT_WAIT);
+    }
+
+    #[test]
+    fn motion_runs_at_a_constant_rate_with_a_short_buffer_and_text_keeps_its_quantizer() {
+        let rate = RateTargets {
+            bitrate_bps: 7_000_000,
+            fps: 60,
+        };
+        let motion = rate_control(ShareBestFor::Motion, rate);
+        assert_eq!(motion.mode, eAVEncCommonRateControlMode_CBR.0);
+        assert_eq!((motion.mean_bps, motion.max_bps), (7_000_000, 7_000_000));
+        assert_eq!(motion.buffer_bits, 1_750_000);
+        assert_eq!(motion.qp, None);
+        let text = rate_control(ShareBestFor::Text, rate);
+        assert_eq!(text.mode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0);
+        assert_eq!(text.max_bps, rate.ceiling_bps());
+        assert_eq!(text.buffer_bits, rate.ceiling_bps());
+        assert_eq!(text.qp, Some((TEXT_MIN_QP, TEXT_MAX_QP)));
+    }
+
+    #[test]
+    fn the_stream_signals_the_converters_bt709_studio_range() {
+        let value = |key: GUID| {
+            COLOR
+                .iter()
+                .find(|(each, _)| *each == key)
+                .map(|(_, value)| *value)
+        };
+        assert_eq!(
+            value(MF_MT_YUV_MATRIX),
+            Some(MFVideoTransferMatrix_BT709.0 as u32)
+        );
+        assert_eq!(
+            value(MF_MT_VIDEO_PRIMARIES),
+            Some(MFVideoPrimaries_BT709.0 as u32)
+        );
+        assert_eq!(
+            value(MF_MT_TRANSFER_FUNCTION),
+            Some(MFVideoTransFunc_709.0 as u32)
+        );
+        assert_eq!(
+            value(MF_MT_VIDEO_NOMINAL_RANGE),
+            Some(MFNominalRange_16_235.0 as u32)
+        );
     }
 
     #[test]

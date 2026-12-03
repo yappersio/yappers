@@ -455,6 +455,7 @@ mod tests {
                 fps: 30,
             },
             level: AvcLevel::L3_0,
+            best_for: hub_app::ShareBestFor::Motion,
         };
         Arc::new(CaptureShared {
             sink,
@@ -608,6 +609,7 @@ mod tests {
                 fps: 60,
             },
             level: AvcLevel::L3_2,
+            best_for: hub_app::ShareBestFor::Motion,
         };
         let configuration = stream_configuration(config);
         // SAFETY: reads a configuration object's properties.

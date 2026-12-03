@@ -884,6 +884,10 @@ impl ScreenShareRuntime {
         Ok(hub.push(frame))
     }
 
+    fn push_room(&self) -> Option<usize> {
+        lock(&self.current).as_ref().map(HubHandle::push_room)
+    }
+
     fn push_audio(&self, frame: StreamAudioFrame) -> Result<PushOutcome, ScreenShareError> {
         let current = lock(&self.current);
         let hub = current.as_ref().ok_or(ScreenShareError::NotInCall)?;
@@ -1120,6 +1124,14 @@ impl ScreenShareUseCases {
     /// Hands one encoded frame to the share, at once (see the module doc).
     pub fn push_frame(&self, frame: EncodedVideoFrame) -> Result<PushOutcome, ScreenShareError> {
         self.runtime().push_frame(frame)
+    }
+
+    /// How many more encoded frames the share takes at once now; `None`
+    /// outside a call. A capture that sees it run low drops pictures before
+    /// encoding them rather than have encoded frames turned back.
+    #[must_use]
+    pub fn push_room(&self) -> Option<usize> {
+        self.runtime().push_room()
     }
 
     /// Hands one captured sound frame to the share, at once: taken while the

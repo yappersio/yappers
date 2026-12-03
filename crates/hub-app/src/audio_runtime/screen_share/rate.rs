@@ -9,15 +9,19 @@
 //! one, could not keep up that second -- its queue filled or dropped frames,
 //! it reported skipped frames, or its link lost packets or saw its round
 //! trip grow past its quickest (a queue building on the path, see
-//! [`LinkSample`]). Down, in order: the bitrate a step at a time to 40% of
-//! the preset's target (its floor: a 720p30 camera never goes below 600
-//! kbit/s), at most one change every five seconds; then one size preset
-//! down, at most once every ten seconds; then half the frame rate, never
-//! below 15 fps. After ten healthy seconds it climbs back one step, the last
+//! [`LinkSample`]). Down, in order: the bitrate a step at a time to half the
+//! preset's target (its floor), at most one change every two seconds; then
+//! what the content gives up first ([`ShareBestFor`], as WebRTC's
+//! degradation preference): smooth motion keeps its frame rate and goes one
+//! size preset down at most once every ten seconds, then halves its frame
+//! rate (never below 15 fps); sharp text keeps its resolution and halves its
+//! frame rate first (never below 5 fps), then goes down a size but never
+//! below 1080p. After two healthy seconds it climbs back one step, the last
 //! one down first, unless the relay tree would no longer fit at the higher
 //! bitrate or a child's congestion window would not carry it. A watch the
-//! tree has no place for lowers the bitrate a step at once, which gives
-//! every node more places, before it is refused as full.
+//! tree has no place for lowers the bitrate a step at once (to 40% of the
+//! target at most), which gives every node more places, before it is
+//! refused as full.
 
 use std::time::Duration;
 
@@ -101,8 +105,13 @@ const SIZE_CHANGE_INTERVAL: Duration = Duration::from_secs(10);
 const HEALTHY_CLIMB: Duration = Duration::from_secs(2);
 /// The least time between two keyframes the share asks for.
 pub(crate) const KEYFRAME_INTERVAL: Duration = Duration::from_secs(1);
-/// The least frame rate adaptation leaves a share at.
+/// The least frame rate adaptation leaves a motion share at.
 const MIN_FPS: u8 = 15;
+/// The least frame rate adaptation leaves a sharp-text share at: a page
+/// changes rarely, its letters must stay sharp.
+const MIN_TEXT_FPS: u8 = 5;
+/// The smallest size adaptation takes a sharp-text share to.
+const MIN_TEXT_RESOLUTION: ShareResolution = ShareResolution::P1080;
 /// Packets lost past this share of what a link sent since its last reading, in percent, mean
 /// congestion.
 const LOSS_PERCENT: u64 = 2;
@@ -283,6 +292,13 @@ pub(super) struct RateControl {
     healthy_since: Option<Instant>,
 }
 
+/// What a share gives up at its bitrate floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Degrade {
+    Size,
+    FrameRate,
+}
+
 /// What one second's check changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RateChange {
@@ -407,18 +423,52 @@ impl RateControl {
         Some(RateChange::Up)
     }
 
-    /// A healthy share takes back the last step down first: the halved frame
-    /// rate, then one size at most every [`SIZE_CHANGE_INTERVAL`]. `true`
-    /// when a step came back; the bitrate climbs only once none is left.
-    fn restore_step(&mut self, now: Instant) -> bool {
-        if self.fps_halved {
-            self.fps_halved = false;
-            return true;
+    /// What the content gives up first, then second (see the module doc).
+    fn degradation_order(&self) -> [Degrade; 2] {
+        match self.quality.best_for {
+            ShareBestFor::Motion => [Degrade::Size, Degrade::FrameRate],
+            ShareBestFor::Text => [Degrade::FrameRate, Degrade::Size],
         }
-        if self.size_drops > 0 && elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
-            self.size_drops -= 1;
-            self.last_size_change = Some(now);
-            return true;
+    }
+
+    /// Whether the frame rate may still be halved.
+    fn may_halve_fps(&self) -> bool {
+        let least = match self.quality.best_for {
+            ShareBestFor::Motion => MIN_FPS,
+            ShareBestFor::Text => MIN_TEXT_FPS,
+        };
+        !self.fps_halved && self.quality.frame_rate.fps() / 2 >= least
+    }
+
+    /// Whether the size may still go one preset down.
+    fn may_shrink(&self) -> bool {
+        self.targets().resolution.smaller().is_some_and(|smaller| {
+            self.quality.best_for == ShareBestFor::Motion || smaller >= MIN_TEXT_RESOLUTION
+        })
+    }
+
+    /// A healthy share takes back the last step down first (the content's
+    /// second sacrifice before its first), a size at most every
+    /// [`SIZE_CHANGE_INTERVAL`]. `true` when a step came back; the bitrate
+    /// climbs only once none is left.
+    fn restore_step(&mut self, now: Instant) -> bool {
+        let [first, second] = self.degradation_order();
+        for step in [second, first] {
+            match step {
+                Degrade::FrameRate if self.fps_halved => {
+                    self.fps_halved = false;
+                    return true;
+                }
+                Degrade::Size if self.size_drops > 0 => {
+                    if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
+                        self.size_drops -= 1;
+                        self.last_size_change = Some(now);
+                        return true;
+                    }
+                    return false;
+                }
+                _ => {}
+            }
         }
         false
     }
@@ -440,17 +490,22 @@ impl RateControl {
             }
         }
         if self.bitrate_bps <= self.floor_bps() {
-            if self.targets().resolution.smaller().is_some() {
-                if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
-                    self.size_drops += 1;
-                    self.last_size_change = Some(now);
-                    return true;
+            for step in self.degradation_order() {
+                match step {
+                    Degrade::Size if self.may_shrink() => {
+                        if elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
+                            self.size_drops += 1;
+                            self.last_size_change = Some(now);
+                            return true;
+                        }
+                        return false;
+                    }
+                    Degrade::FrameRate if self.may_halve_fps() => {
+                        self.fps_halved = true;
+                        return true;
+                    }
+                    _ => {}
                 }
-                return false;
-            }
-            if !self.fps_halved && self.quality.frame_rate.fps() / 2 >= MIN_FPS {
-                self.fps_halved = true;
-                return true;
             }
         }
         false
@@ -803,6 +858,53 @@ mod tests {
         // Only then the bitrate climbs.
         assert_eq!(rate.tick(false, true, at(17), None), Some(RateChange::Up));
         assert_eq!(rate.bitrate_bps(), 2_610_000);
+    }
+
+    #[test]
+    fn sharp_text_keeps_its_resolution_first_and_never_goes_below_1080p() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut rate = RateControl::new(ShareQuality {
+            resolution: ShareResolution::P1440,
+            frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Text,
+        });
+        // At the floor: half the frame rate first, then one size down.
+        assert_eq!(
+            rate.tick(true, true, at(0), Some(500_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(rate.targets().fps, 15);
+        assert_eq!(rate.targets().resolution, ShareResolution::P1440);
+        assert_eq!(
+            rate.tick(true, true, at(10), Some(500_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
+        // Never below 1080p.
+        assert_eq!(rate.tick(true, true, at(20), Some(500_000)), None);
+        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
+
+        // Healthy again: the size comes back first, then the frame rate.
+        assert_eq!(rate.tick(false, true, at(21), None), None);
+        assert_eq!(rate.tick(false, true, at(23), None), Some(RateChange::Up));
+        assert_eq!(rate.targets().resolution, ShareResolution::P1440);
+        assert_eq!(rate.targets().fps, 15);
+        assert_eq!(rate.tick(false, true, at(25), None), Some(RateChange::Up));
+        assert_eq!(rate.targets().fps, 30);
+
+        // A 15 fps page still halves, down to 7 fps.
+        let mut slow = RateControl::new(ShareQuality {
+            resolution: ShareResolution::P1080,
+            frame_rate: ShareFrameRate::Fps15,
+            best_for: ShareBestFor::Text,
+        });
+        assert_eq!(
+            slow.tick(true, true, at(0), Some(500_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(slow.targets().fps, 7);
+        assert_eq!(slow.targets().resolution, ShareResolution::P1080);
     }
 
     const P720_30: ShareQuality = ShareQuality {

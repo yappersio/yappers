@@ -12,7 +12,7 @@
 //!   for less ([`hub_app::SharerEvent::Targets`]), which skips captured frames
 //!   ([`FramePacer`]).
 
-use hub_app::{ShareQuality, ShareResolution};
+use hub_app::{ShareBestFor, ShareQuality, ShareResolution};
 
 /// The H.264 levels a share uses (Table A-1 of the standard), smallest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,6 +111,8 @@ pub(crate) struct CaptureConfig {
     pub(crate) capture_fps: u8,
     pub(crate) rate: RateTargets,
     pub(crate) level: AvcLevel,
+    /// "Best for": the encoder's rate control follows it (Windows).
+    pub(crate) best_for: ShareBestFor,
 }
 
 impl CaptureConfig {
@@ -135,6 +137,7 @@ impl CaptureConfig {
                 fps: rate.fps.clamp(1, capture_fps),
             },
             level: AvcLevel::of(width, height, capture_fps)?,
+            best_for: quality.best_for,
         })
     }
 }
