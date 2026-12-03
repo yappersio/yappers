@@ -157,20 +157,21 @@ pub(super) async fn burst(
                 }
                 // The receiver's work level rises as the pending window
                 // fills; every batch resolves the current code ticket again.
-                let resolved = if index % 64 == 0 || code.lock().map_or(true, |c| c.is_empty()) {
-                    call_within(
-                        &exec,
-                        &code_device,
-                        "friend_code",
-                        json!({"kind":"permanent"}),
-                        Duration::from_secs(60),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|value| value["code"].as_str().map(str::to_owned))
-                } else {
-                    None
-                };
+                let resolved =
+                    if index.is_multiple_of(64) || code.lock().map_or(true, |c| c.is_empty()) {
+                        call_within(
+                            &exec,
+                            &code_device,
+                            "friend_code",
+                            json!({"kind":"permanent"}),
+                            Duration::from_secs(60),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|value| value["code"].as_str().map(str::to_owned))
+                    } else {
+                        None
+                    };
                 if let Some(resolved) = resolved {
                     *code
                         .lock()

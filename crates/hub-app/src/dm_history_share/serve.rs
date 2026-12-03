@@ -118,6 +118,8 @@ impl HubProtocolHandler for DmHistoryShareHandler {
 pub(super) enum DmHistoryShareServeError {
     #[error("DM history share grant is not servable here")]
     Gone,
+    #[error("DM history share peer opened no stream in time")]
+    Timeout,
     #[error(transparent)]
     Stream(#[from] hub_net::HubStreamError),
     #[error(transparent)]
@@ -144,12 +146,14 @@ async fn serve(
     #[cfg(test)] max_pages: Option<usize>,
 ) -> Result<(), DmHistoryShareServeError> {
     let peer = hub_net::AuthenticatedTransportPeer::from_connection(&connection);
-    let stream = connection.accept_bi().await?;
-    let (mut send, mut recv) = stream.into_parts();
-
-    // One deadline covers the whole handshake: an optional frame this build skips never
-    // restarts it, so an endpoint cannot hold a handler open frame by frame.
+    // One deadline covers the whole handshake, the first stream included (NET-2): a
+    // connection that opens nothing, or an optional frame this build skips, never restarts
+    // it, so an endpoint cannot hold a handler open frame by frame.
     let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let stream = tokio::time::timeout_at(deadline, connection.accept_bi())
+        .await
+        .map_err(|_| DmHistoryShareServeError::Timeout)??;
+    let (mut send, mut recv) = stream.into_parts();
     let hello_frame = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let raw = read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], remaining).await?;

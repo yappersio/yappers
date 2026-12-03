@@ -839,3 +839,33 @@ fn an_unanswered_direct_send_asks_for_the_friends_restore_locator() {
     }));
     assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport::default()));
 }
+
+/// Owner 2026-11-29: a full friend list with a full window of strangers' pending requests --
+/// the strangers queued first -- still queues a retry for every friend.
+#[test]
+fn pending_strangers_never_push_a_friend_out_of_the_retry_queue() {
+    let key = |index: usize, stranger: bool| {
+        let bytes = (index as u64).to_le_bytes();
+        let local = AccountId::from_bytes([7; 32]);
+        let mut peer = [u8::from(stranger) + 1; 32];
+        peer[..8].copy_from_slice(&bytes);
+        (local, AccountId::from_bytes(peer))
+    };
+    let strangers =
+        (0..hub_core::limits::MAX_PENDING_INBOUND_REQUESTS).map(|index| key(index, true));
+    let friends = (0..hub_core::limits::MAX_RELATIONSHIP_PEERS)
+        .map(|index| key(index, false))
+        .collect::<Vec<_>>();
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue(strangers, DeliveryRetryTrigger::RecoveryCoalesced);
+    owners.queue(
+        friends.iter().copied(),
+        DeliveryRetryTrigger::RecoveryCoalesced,
+    );
+    assert!(
+        friends
+            .iter()
+            .all(|friend| owners.pending.contains_key(friend)),
+        "every friend keeps its retry"
+    );
+}

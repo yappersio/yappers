@@ -28,6 +28,8 @@ use hub_core::{
         ops::{FrameKind, MailboxFrame},
     },
 };
+mod established;
+use established::Established;
 use n0_future::{FuturesUnordered, StreamExt};
 use std::{fmt, future::Future, sync::Arc};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -37,7 +39,9 @@ pub struct MailboxHandler<S> {
     service: Arc<S>,
     receive: ReceiveBudget,
     response: ResponseBudget,
+    established: Established,
 }
+
 impl<S: MailboxService> fmt::Debug for MailboxHandler<S> {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         output
@@ -51,6 +55,7 @@ impl<S: MailboxService> Clone for MailboxHandler<S> {
             service: Arc::clone(&self.service),
             receive: self.receive.clone(),
             response: self.response.clone(),
+            established: self.established.clone(),
         }
     }
 }
@@ -61,7 +66,15 @@ impl<S: MailboxService> MailboxHandler<S> {
             service: Arc::new(service),
             receive: ReceiveBudget::default(),
             response: ResponseBudget::default(),
+            established: Established::default(),
         }
+    }
+    /// MB-7: names every endpoint that authenticates an allocation here in `known` (the
+    /// router's known peers), so its later connections use the established lane.
+    #[must_use]
+    pub fn with_known_peers(mut self, known: crate::KnownPeerEndpoints) -> Self {
+        self.established = self.established.with_known(known);
+        self
     }
     #[cfg(test)]
     pub(super) fn receive_available_bytes(&self) -> usize {
@@ -79,8 +92,37 @@ impl<S: MailboxService> MailboxHandler<S> {
         link: Arc<dyn ScopedLink>,
     ) -> Result<(), ClientError> {
         let binding = SessionBinding::for_server(store_endpoint, link.as_ref())?;
-        let receive = self.receive.for_connection(&binding)?;
-        let response = self.response.connection(&binding);
+        let remote = *binding.remote_endpoint();
+        // An established allocation's endpoint (checked against the store again now) uses
+        // the reserves no stranger touches, up to its allocation's connection cap.
+        let admission = self
+            .established
+            .admit(remote, |account| self.service.is_established(account));
+        let (receive, response, _guard) = match admission {
+            established::Admission::Full => {
+                link.close(0, b"mailbox established connections full");
+                return Ok(());
+            }
+            established::Admission::Established(guard) => {
+                let service = Arc::clone(&self.service);
+                let account = guard.account;
+                let standing = framing::StandingCheck::new(move || service.is_established(account));
+                (
+                    self.receive
+                        .for_connection(&binding)?
+                        .for_established(account, standing.clone())?,
+                    self.response
+                        .established_connection(&binding, account, standing),
+                    Some(guard),
+                )
+            }
+            established::Admission::Ordinary => (
+                self.receive.for_connection(&binding)?,
+                self.response.connection(&binding),
+                None,
+            ),
+        };
+        let noted = std::sync::atomic::AtomicBool::new(false);
         let session = self.service.session(binding);
         let active = ActiveRequests::default();
         let mut streams = FuturesUnordered::new();
@@ -100,11 +142,18 @@ impl<S: MailboxService> MailboxHandler<S> {
                             return Ok(());
                         }
                     };
-                streams.push(self.serve(&session, &active, &receive, &response, stream));
+                streams.push(self.serve(
+                    &session,
+                    &active,
+                    &receive,
+                    &response,
+                    stream,
+                    (remote, &noted),
+                ));
             } else {
                 tokio::select! {
                     next = link.accept_bi_controlled() => match next {
-                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream)),
+                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream, (remote, &noted))),
                         Err(crate::ScopedLinkError::StreamRefused) => continue,
                         Err(error) => return finish_accept_error(error, &mut streams).await,
                     },
@@ -121,6 +170,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         receive: &ReceiveBudget,
         response_budget: &ConnectionBudget,
         (mut send, mut recv): (ScopedControlledSendStream, ScopedControlledRecvStream),
+        (remote, noted): ([u8; 32], &std::sync::atomic::AtomicBool),
     ) -> Result<(), ClientError> {
         let result = self
             .serve_inner(
@@ -132,6 +182,16 @@ impl<S: MailboxService> MailboxHandler<S> {
                 &mut recv,
             )
             .await;
+        // Once per connection, after it authenticated: named only while the store counts
+        // the allocation as established.
+        if !noted.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(account) = self.service.response_account(session)
+        {
+            noted.store(true, std::sync::atomic::Ordering::Release);
+            self.established.note(account, remote, |candidate| {
+                self.service.is_established(candidate)
+            });
+        }
         if matches!(result, Err(ClientError::Capacity)) {
             let _ = send.as_mut().get_mut().reset(super::BACKPRESSURE_CODE);
             let _ = recv.as_mut().get_mut().stop(super::BACKPRESSURE_CODE);

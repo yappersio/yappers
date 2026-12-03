@@ -9,7 +9,7 @@ const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
 /// Bound class: live-state sanity bound on the accounts holding trusted manifests (rows of the
 /// state table). Trusted manifests follow the accounts this device holds now: local accounts,
-/// relationship peers (live, at most `MAX_RELATIONSHIP_PEERS` each) and cached room peers (at
+/// relationship peers (live, at most `MAX_RELATIONSHIP_ROWS` each) and cached room peers (at
 /// most one per room-budget record); a peer's manifests go with its last closure.
 pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 1_000_000;
 /// Bound class: flood bound on strangers. While the store holds this many trusted manifests in

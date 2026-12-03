@@ -16,7 +16,7 @@ use crate::{
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
     limits::{
-        ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS, CONTROL_PAYLOAD_BYTES, MAX_RELATIONSHIP_PEERS,
+        ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS, CONTROL_PAYLOAD_BYTES, MAX_RELATIONSHIP_ROWS,
     },
     manifest::DeviceManifest,
     manifest_authority::{
@@ -30,7 +30,7 @@ use crate::{
 // Retained retired evidence is separately bounded in the account frontier.
 // Catalog admission retains its finite live-sized transport boundary.
 pub const MAX_CATALOG_ENTRIES: usize =
-    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_PEERS;
+    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_ROWS;
 /// Retained catalog evidence has its own representation ceiling, independent
 /// of the live relationship reservation bound.
 pub const MAX_CATALOG_PEERS: usize = MAX_CATALOG_ENTRIES;
