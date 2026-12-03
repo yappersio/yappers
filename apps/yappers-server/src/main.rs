@@ -2629,9 +2629,16 @@ mod tests {
             } if older_than == "90d"
         ));
         assert!(matches!(
-            parse(&["storage", "prune", "dice", "--target-bytes", "0", "--dry-run"])
-                .unwrap()
-                .command,
+            parse(&[
+                "storage",
+                "prune",
+                "dice",
+                "--target-bytes",
+                "0",
+                "--dry-run"
+            ])
+            .unwrap()
+            .command,
             Command::Storage {
                 command: StorageCommand::Prune {
                     target_bytes: Some(0),

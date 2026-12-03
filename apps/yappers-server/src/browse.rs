@@ -630,7 +630,12 @@ mod tests {
     fn prune_and_clear_wait_for_a_yes() {
         let mut browser = browser();
         assert_eq!(browser.key(KeyCode::Char('p')), None);
-        assert!(browser.view().footer.starts_with("Remove local copies in Book Club"));
+        assert!(
+            browser
+                .view()
+                .footer
+                .starts_with("Remove local copies in Book Club")
+        );
         assert_eq!(browser.key(KeyCode::Char('n')), None);
         assert_eq!(browser.view().footer, "Cancelled.");
         browser.key(KeyCode::Char('p'));

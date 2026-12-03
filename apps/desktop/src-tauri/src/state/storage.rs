@@ -707,9 +707,10 @@ mod tests {
 
     #[test]
     fn the_dry_run_flag_is_optional_on_the_wire() {
-        let input: StoragePruneInput =
-            serde_json::from_str(r#"{"olderThanAgeMs":1,"targetBytes":null,"scopeKey":null,"kind":null}"#)
-                .unwrap();
+        let input: StoragePruneInput = serde_json::from_str(
+            r#"{"olderThanAgeMs":1,"targetBytes":null,"scopeKey":null,"kind":null}"#,
+        )
+        .unwrap();
         assert!(!input.dry_run);
         let input: StoragePruneInput = serde_json::from_str(
             r#"{"olderThanAgeMs":null,"targetBytes":0,"scopeKey":null,"kind":null,"dryRun":true}"#,

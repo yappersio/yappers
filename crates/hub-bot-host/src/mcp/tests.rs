@@ -165,7 +165,9 @@ impl Fake {
             AccountCall::StoragePrune { dry_run: true, .. } => {
                 json!({"dryRun": true, "wouldRemove": 2, "wouldFreeBytes": 30})
             }
-            AccountCall::StoragePrune { .. } => json!({"removed": 1, "failed": 0, "freedBytes": 10}),
+            AccountCall::StoragePrune { .. } => {
+                json!({"removed": 1, "failed": 0, "freedBytes": 10})
+            }
             _ => json!({}),
         })
     }
@@ -944,10 +946,17 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
     let usage = call(&engine, &session, "storage_usage", json!({}))
         .await
         .unwrap();
-    assert_eq!(usage["spaces"].as_array().unwrap().len(), 1, "no DM, no other Space");
+    assert_eq!(
+        usage["spaces"].as_array().unwrap().len(),
+        1,
+        "no DM, no other Space"
+    );
     let row = &usage["spaces"][0];
     assert_eq!(row["space"], space());
-    assert_eq!((row["files"].as_u64(), row["bytes"].as_u64()), (Some(2), Some(30)));
+    assert_eq!(
+        (row["files"].as_u64(), row["bytes"].as_u64()),
+        (Some(2), Some(30))
+    );
     assert_eq!(row["by_kind"]["stickers"], json!({"files": 1, "bytes": 20}));
     assert_eq!(row["name"]["untrusted"]["nonce"], session.nonce.as_str());
 
@@ -960,10 +969,18 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
     .await
     .unwrap();
     let files = listed["files"].as_array().unwrap();
-    assert_eq!((files.len(), listed["more"].as_bool()), (1, Some(false)));
+    assert_eq!(
+        (files.len(), listed["more"].as_bool()),
+        (1, Some(false))
+    );
     // A file name is member text.
-    assert_eq!(files[0]["name"]["untrusted"]["nonce"], session.nonce.as_str());
-    assert!(!listed.to_string().contains("private.pdf") && !listed.to_string().contains("other.png"));
+    assert_eq!(
+        files[0]["name"]["untrusted"]["nonce"],
+        session.nonce.as_str()
+    );
+    assert!(
+        !listed.to_string().contains("private.pdf") && !listed.to_string().contains("other.png")
+    );
     let one = call(
         &engine,
         &session,
@@ -1056,10 +1073,7 @@ async fn a_storage_dry_run_needs_no_approval_and_removes_nothing() {
     );
     assert!(engine.approvals().is_empty(), "a dry run waits for nobody");
     assert_eq!(
-        fake.called(|c| matches!(
-            c,
-            AccountCall::StoragePrune { dry_run: false, .. }
-        )),
+        fake.called(|c| matches!(c, AccountCall::StoragePrune { dry_run: false, .. })),
         0
     );
     assert_eq!(

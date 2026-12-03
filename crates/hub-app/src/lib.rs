@@ -280,13 +280,13 @@ pub use sticker_pack_net::{
     PACK_MANIFEST_DIRECTORY, PACK_MANIFEST_FILE_PURPOSE, STICKER_DIRECTORY, STICKER_FILE_PURPOSE,
     StickerPackFolders, StickerPackPeerDialer,
 };
+pub use sticker_store::{local_sticker_bytes, store_local_sticker};
 pub use storage::{
     DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES, MAX_STORAGE_FILES, StorageFile, StorageKind,
     StorageKindUsage, StoragePrune, StorageScanError, StorageScope, StorageSnapshot, StorageTarget,
     StorageUsageRow, StorageYapp, YappQuotaDecision, evict_to_limit, eviction_order,
     prune_candidates, storage_snapshot, yapp_storage_quota,
 };
-pub use sticker_store::{local_sticker_bytes, store_local_sticker};
 /// The token that stops a sticker pack copy, the request in flight included.
 pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 
