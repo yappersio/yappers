@@ -147,6 +147,32 @@ impl SourceReduction {
         &self.rejected
     }
 
+    /// H22: the same selector with nothing accepted: every operation it held, accepted or
+    /// waiting, is rejected as a retired selector's.
+    #[must_use]
+    pub(crate) fn into_retired(mut self) -> Self {
+        let retired = self
+            .accepted
+            .drain(..)
+            .map(|accepted| accepted.operation.unsigned.operation_id)
+            .chain(
+                self.buffered
+                    .drain(..)
+                    .map(|buffered| buffered.operation_id),
+            );
+        let mut rejected: Vec<_> = retired
+            .map(|operation_id| RejectedSourceOperation {
+                operation_id,
+                reason: SourceRejectionReason::RetiredSelector,
+            })
+            .collect();
+        rejected.append(&mut self.rejected);
+        rejected.sort_by_key(|rejected| rejected.operation_id);
+        self.rejected = rejected;
+        self.covered = None;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_evidence(
         account_id: AccountId,
@@ -212,6 +238,10 @@ pub enum SourceRejectionReason {
         frozen_head: OperationId,
     },
     FreezeExcluded,
+    /// H22: the applied account checkpoint retired this revoked selector, or leaves it uncovered
+    /// although the manifest that signed the checkpoint had already removed it. Its history is
+    /// folded or gone; none of its operations is accepted again.
+    RetiredSelector,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

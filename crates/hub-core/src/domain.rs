@@ -13,12 +13,12 @@ use crate::{
     },
     ids::{AccountId, DeviceId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
-        ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
-        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, ACCOUNT_OPERATION_BODY_BYTES,
-        ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES,
-        PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-        SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES,
-        SPACE_DIRECTORY_LEFT_BYTES,
+        ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BODY_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
+        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, ACCOUNT_CHECKPOINT_RETIRED_HEADS,
+        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES,
+        PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
+        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
     profile_avatar::ProfileAvatarBlobRef,
     wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
@@ -32,6 +32,10 @@ pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
 /// The source selectors one account checkpoint covers, strictly sorted by selector.
 pub type AccountCheckpointCoveredHeads =
     BoundedVec<AccountCheckpointCoveredHead, ACCOUNT_CHECKPOINT_COVERED_HEADS>;
+/// H22: the revoked source selectors one account checkpoint retires, each with the head it was
+/// retired at, strictly sorted by selector and disjoint from the covered ones.
+pub type AccountCheckpointRetiredHeads =
+    BoundedVec<AccountCheckpointCoveredHead, ACCOUNT_CHECKPOINT_RETIRED_HEADS>;
 
 /// Rule H (AP-5): the covered-head indexes whose head operation a checkpoint carries as proof
 /// only. Bit `index % 8` of byte `index / 8` marks covered head `index`, least-significant bit
@@ -152,12 +156,16 @@ extensions! {
         /// proof only. Such an operation proves the head but is never a current operation.
         /// Critical: a reader that does not know the field would pin the wrong current set.
         1 => proof_only: AccountCheckpointProofOnlyHeads,
+        /// H22: revoked selectors this checkpoint retires instead of covering, each at the head
+        /// whose whole history the checkpoint folds. A retired selector accepts no operation under
+        /// the checkpoint, and Rule M no longer asks a later checkpoint to cover it. Critical: a
+        /// reader that does not know the field would accept the retired selector's operations.
+        3 => retired: AccountCheckpointRetiredHeads,
     }
 }
 
-/// Reserved: field 3 of an account checkpoint's extension region. Odd, so critical: a build that
-/// does not know it refuses the checkpoint as unknown. A later build lists retired selectors here
-/// (ap5-covered-lifetime.md). This build never writes it.
+/// Field 3 of an account checkpoint's extension region: the retired selectors (H22). Odd, so
+/// critical: a build that does not know it refuses the checkpoint as unknown.
 pub const ACCOUNT_CHECKPOINT_EXT_RETIRED: u16 = 3;
 
 /// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
@@ -366,6 +374,31 @@ impl AccountCheckpoint {
             .ok()
             .map(|index| &self.covered.as_slice()[index])
     }
+
+    /// H22: the head `(device_id, device_generation)` was retired at, if this checkpoint retires it.
+    #[must_use]
+    pub fn retired_head(
+        &self,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Option<&AccountCheckpointCoveredHead> {
+        let retired = self.retired();
+        retired
+            .binary_search_by_key(&(device_id, device_generation), |head| {
+                (head.device_id, head.device_generation)
+            })
+            .ok()
+            .map(|index| &retired[index])
+    }
+
+    /// H22: the retired heads, empty when the checkpoint retires nothing.
+    #[must_use]
+    pub fn retired(&self) -> &[AccountCheckpointCoveredHead] {
+        self.ext
+            .retired
+            .as_ref()
+            .map_or(&[], |retired| retired.as_slice())
+    }
 }
 
 /// The digest an account checkpoint pins its current operations by: BLAKE3 over their ids in
@@ -563,8 +596,10 @@ impl CanonicalBody for SpaceDirectoryLeft {
 impl private::Sealed for AccountCheckpoint {}
 impl CanonicalBody for AccountCheckpoint {
     const BODY_NAME: &'static str = "account-checkpoint-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES;
-    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    const MAX_BODY_BYTES: usize = ACCOUNT_CHECKPOINT_BODY_BYTES;
+    // H22: the region may fill what the core leaves of the body bound, so covered and retired
+    // heads share it; `MAX_BODY_BYTES` still bounds the whole body.
+    const MAX_EXTENSION_BYTES: usize = ACCOUNT_CHECKPOINT_BODY_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -601,8 +636,52 @@ impl CanonicalBody for AccountCheckpoint {
             }
             proof_only.validate_against(covered.len())?;
         }
+        if let Some(retired) = &self.ext.retired {
+            validate_retired_heads(covered, retired.as_slice())?;
+        }
         Ok(())
     }
+}
+
+/// H22: a present retired list names at least one selector, strictly sorted and unique, with
+/// nonzero generation and sequence, and none of them covered by the same checkpoint.
+fn validate_retired_heads(
+    covered: &[AccountCheckpointCoveredHead],
+    retired: &[AccountCheckpointCoveredHead],
+) -> Result<(), CanonicalShapeError> {
+    if retired.is_empty() {
+        return Err(CanonicalShapeError::new(
+            "a present retired list names at least one selector",
+        ));
+    }
+    let key = |head: &AccountCheckpointCoveredHead| (head.device_id, head.device_generation);
+    if !retired.windows(2).all(|pair| key(&pair[0]) < key(&pair[1])) {
+        return Err(CanonicalShapeError::new(
+            "retired heads must be strictly sorted and unique by selector",
+        ));
+    }
+    if retired
+        .iter()
+        .any(|head| head.device_generation == 0 || head.source_seq == 0)
+    {
+        return Err(CanonicalShapeError::new(
+            "retired head generation and sequence must be nonzero",
+        ));
+    }
+    // Both lists are sorted: one merge walk finds a selector in both.
+    let (mut left, mut right) = (0, 0);
+    while left < covered.len() && right < retired.len() {
+        match key(&covered[left]).cmp(&key(&retired[right])) {
+            std::cmp::Ordering::Less => left += 1,
+            std::cmp::Ordering::Greater => right += 1,
+            std::cmp::Ordering::Equal => {
+                return Err(CanonicalShapeError::new(
+                    "a selector is either covered or retired, never both",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A bootstrap hint list is strictly sorted, unique and free of zero
