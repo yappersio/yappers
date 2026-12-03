@@ -1425,7 +1425,7 @@ async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is
                     Ok(DecodedRoomScopedControlAction::SpaceUpdated(_))
                 )
         })
-        .last()
+        .next_back()
         .expect("the rogue's rename");
     let known = RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
         version: WireVersion::new(),
