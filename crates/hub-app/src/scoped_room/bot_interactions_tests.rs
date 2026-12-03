@@ -1711,6 +1711,50 @@ async fn held_calls_for_one_bot_ask_for_one_introduction() {
     assert!(bots.hold_send_for_test(room, AccountId::from_bytes([3; 32]), frame));
 }
 
+/// A bot stays a bot right after its own profile moves on (the AI badge, its command list):
+/// the kept local profile names the previous revision until the publication runtime's next
+/// pass, and the check must not read that as "not automated" (rank 77: `scoped_not_a_bot`
+/// right after `bot mcp enable`).
+#[tokio::test(start_paused = true)]
+async fn a_bot_sends_components_right_after_its_profile_moves() {
+    let owner = TestAccount::create("bi-badge-owner", "Owner").await;
+    let room_id = space_with_members(&owner, &[], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .unwrap();
+    owner.become_bot();
+    let send = |text: &str| {
+        owner.app.scoped_rooms().send_bot_message(
+            &owner.device,
+            room_id,
+            channel_id,
+            None,
+            None,
+            text,
+            poll_rich(text),
+            now_ms(),
+        )
+    };
+    assert!(send("before").is_ok(), "the kept profile is read here");
+    // A new profile revision, with no announce pass yet.
+    owner
+        .app
+        .profile_authoring()
+        .set_ai_operated(&owner.device, true, 2_000)
+        .expect("show the AI badge");
+    // Any reader of the account view (a sync, the UI) publishes the new revision's view.
+    owner
+        .app
+        .current_view(owner.account_id())
+        .expect("the account view after the write");
+    assert!(
+        send("after").is_ok(),
+        "a bot whose profile just moved is still a bot"
+    );
+}
+
 /// Only an automated account sends or edits embeds and components.
 #[tokio::test(start_paused = true)]
 async fn only_a_bot_sends_embeds_and_components() {
