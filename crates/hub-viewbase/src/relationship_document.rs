@@ -991,20 +991,20 @@ fn standalone_change(
     Ok((change, applied))
 }
 
+/// A loaded revision's shared heads, records and metrics: the base a load validates past.
+type SharedBase = (
+    Vec<[u8; 32]>,
+    Arc<ValidatedRecordMap>,
+    RelationshipDocumentMetrics,
+);
+
 /// The part of `loaded` that a revision at `heads` (sorted) also holds: the heads both share,
 /// and `loaded`'s records and metrics without the records of its changes `heads` lacks. Each
 /// change is one standalone record, so a change missing from `heads` removes exactly its record.
 fn shared_base(
     loaded: &mut LoadedDocument,
     heads: &[[u8; 32]],
-) -> Result<
-    (
-        Vec<[u8; 32]>,
-        Arc<ValidatedRecordMap>,
-        RelationshipDocumentMetrics,
-    ),
-    RelationshipDocumentError,
-> {
+) -> Result<SharedBase, RelationshipDocumentError> {
     let (shared, removed): (Vec<_>, Vec<_>) = loaded
         .heads
         .iter()
