@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { readState } from "./yapp/ledger.js";
+import { readInfo } from "./yapp/ledger.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "spacecoin-bot.mjs");
@@ -20,6 +20,7 @@ const MEMBERS = {
   [EMRE]: { account: EMRE, name: "Emre", owner: false, admin: false, roles: [], bot: false },
 };
 const addrOf = (account) => `addr-${account.slice(0, 4)}`.padEnd(64, "0");
+const codeOf = (account) => addrOf(account).slice(0, 8);
 
 class FakeServer {
   constructor({ kv = new Map() } = {}) {
@@ -136,7 +137,7 @@ class FakeServer {
     return answer.result ?? { error: answer.error };
   }
   lastState() {
-    return readState(this.updates[this.updates.length - 1]?.payload);
+    return readInfo(this.updates[this.updates.length - 1]?.payload);
   }
   async close() {
     if (this.closed) return;
@@ -167,7 +168,7 @@ async function started(t, kv) {
   return server;
 }
 
-test("the card's claim grants once per cooldown and the bot publishes the state", async (t) => {
+test("the card's claim grants once per cooldown; the card update carries no balance", async (t) => {
   const server = await started(t);
   const posted = await server.next("send_yapp");
   assert.equal(posted.yapp, "package:spacecoin.xdc");
@@ -181,10 +182,14 @@ test("the card's claim grants once per cooldown and the bot publishes the state"
   assert.equal(second.code, "cooldown");
   assert.ok(second.wait_ms > 4 * 60_000 && second.wait_ms <= 5 * 60_000);
   const state = server.lastState();
-  assert.equal(state.authority, "bot");
-  assert.deepEqual(state.rows.map((row) => [row.a, row.b]), [[addrOf(ADA), 10]]);
+  assert.equal(state.config.claim_amount, 10);
+  for (const update of server.updates) {
+    assert.deepEqual(Object.keys(update.payload).sort(), ["config", "feed", "kind", "seq", "type", "v"]);
+    assert.ok(Buffer.byteLength(JSON.stringify(update.payload)) < 2_000, "a small, fixed-size update");
+  }
   const published = JSON.stringify(server.updates.map((update) => update.payload));
   assert.equal(published.includes(ADA), false, "no account id is published");
+  assert.equal(/"(balance|b|rows)"/.test(published), false, "no balance is published");
 });
 
 test("shop, transfers and admin commands share the one ledger", async (t) => {
@@ -210,11 +215,16 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
   assert.match(await server.coin(ADA, `transfer @${EMRE} -1`), /^Usage/);
   await server.coin(EMRE, `transfer @${ADA} 1`);
   assert.match(await server.coin(ADA, `transfer @${EMRE} 999`), /Not enough coins/);
-  // Emre opens the card: the card pays by address.
+  // Emre opens the card; Ada pays by Emre's wallet code, after confirming his name.
   await server.call(EMRE, "info");
   await server.call(EMRE, "claim");
-  const paid = await server.call(ADA, "transfer", { to: addrOf(EMRE), amount: 5 });
-  assert.deepEqual([paid.ok, paid.balance], [true, 15]);
+  const asked = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 5 });
+  assert.deepEqual([asked.ok, asked.to_name, asked.amount, asked.balance], [true, "Emre", 5, undefined]);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 20, "nothing moves before Confirm");
+  const paid = await server.call(ADA, "confirm", { token: asked.token });
+  assert.deepEqual([paid.ok, paid.balance, paid.to_name], [true, 15, "Emre"]);
+  assert.equal((await server.call(ADA, "confirm", { token: asked.token })).code, "expired", "one confirm");
+  assert.equal((await server.call(ADA, "transfer", { to: "zzzzzzzz", amount: 5 })).code, "unknown_member");
 
   assert.match(await server.admin(EMRE, "price elma 5"), /Only the Space owner/);
   assert.match(await server.admin(OWNER, "price elma 5"), /Elma now costs 5/);
@@ -233,11 +243,14 @@ test("concurrent spends never double-spend", async (t) => {
   await server.admin(OWNER, `grant @${ADA} 20`);
   await server.call(EMRE, "info");
   await server.call(EMRE, "claim");
+  const first = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 10 });
+  const second = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 10 });
   const spends = await Promise.all([
-    server.call(ADA, "transfer", { to: addrOf(EMRE), amount: 10 }),
+    server.call(ADA, "confirm", { token: first.token }),
     server.call(ADA, "buy", { item: "elma", n: 1 }),
     server.coin(ADA, `transfer @${OWNER} 10`),
-    server.call(ADA, "transfer", { to: addrOf(EMRE), amount: 10 }),
+    server.call(ADA, "confirm", { token: second.token }),
+    server.call(ADA, "confirm", { token: first.token }),
   ]);
   const succeeded = spends.filter((answer) =>
     typeof answer === "string" ? answer.startsWith("Sent") : answer.ok
@@ -275,7 +288,7 @@ test("a transfer the AI ran waits for the invoker's own Confirm", async (t) => {
   // The AI's command line names Emre by id; nothing moves yet.
   const card = await server.command(ADA, `transfer @${EMRE} 30`, [], { via: "ai" });
   const buttons = card.components[0].buttons;
-  assert.match(card.text, /Nothing moves until you confirm/);
+  assert.match(card.text, /send 30 coins to Emre for you. Nothing moves until you confirm/);
   assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 50);
   // Someone else cannot press it; the invoker can, once.
   assert.match(await server.press(EMRE, buttons[0].custom_id), /Only the member/);
@@ -315,4 +328,51 @@ test("a transfer interrupted between its writes is finished from its journal", a
   // A finished transfer leaves no journal behind.
   assert.match(await server.coin(EMRE, `transfer @${ADA} 5`), /you have 10/);
   assert.equal(kv.has("scj:s"), false);
+});
+
+test("two presses at once spend once, and a non-member recipient gets no card", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 50`);
+  const card = await server.command(ADA, `transfer @${EMRE} 30`, [], { via: "ai" });
+  const confirm = card.components[0].buttons[0].custom_id;
+  const answers = await Promise.all([server.press(ADA, confirm), server.press(ADA, confirm), server.press(ADA, confirm)]);
+  assert.equal(answers.filter((text) => /Sent 30 coins/.test(text)).length, 1, answers.join(" | "));
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 20);
+  assert.equal(server.kv.get(`sc:s:a:${EMRE}`).balance, 30);
+  const stranger = "5a".repeat(32);
+  assert.match(await server.coin(ADA, `transfer @${stranger} 5`, [], { via: "ai" }), /not a member/);
+});
+
+test("expired confirmations are swept at a restart", async (t) => {
+  const kv = new Map();
+  kv.set(`scp:${"1".repeat(24)}`, { v: 1, space: "s", invoker: ADA, expires_ms: 1 });
+  kv.set(`scpi:s:${ADA}`, { v: 1, nonce: "1".repeat(24) });
+  kv.set(`scp:${"2".repeat(24)}`, { v: 1, space: "s", invoker: EMRE, expires_ms: Date.now() + 60_000 });
+  const server = new FakeServer({ kv });
+  t.after(() => server.close());
+  await boot(server);
+  await server.coin(ADA, "balance");
+  assert.equal(kv.has(`scp:${"1".repeat(24)}`), false);
+  assert.equal(kv.has(`scpi:s:${ADA}`), false);
+  assert.equal(kv.has(`scp:${"2".repeat(24)}`), true, "a live one stays");
+});
+
+test("a member's answers carry only that member's own balance", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 77`);
+  await server.call(EMRE, "info");
+  const emre = await server.call(EMRE, "claim");
+  assert.equal(emre.balance, 10);
+  const ada = await server.call(ADA, "info");
+  assert.equal(ada.balance, 77);
+  const asked = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 7 });
+  assert.deepEqual(Object.keys(asked).sort(), ["amount", "ok", "to_name", "token"], "the payee's balance is not in it");
+  const paid = await server.call(ADA, "confirm", { token: asked.token });
+  assert.equal(paid.balance, 70);
+  assert.deepEqual(
+    Object.keys(paid).sort(),
+    ["amount", "balance", "config", "elma", "ok", "to_name", "wait_ms"],
+    "the payer's own figures only"
+  );
+  assert.equal((await server.call(EMRE, "info")).balance, 17);
 });

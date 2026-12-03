@@ -1,24 +1,23 @@
 // MIT License. Copyright (c) 2026 Yappers contributors.
 //
-// Which referee a Spacecoin card has, from what the page can see:
-// - the page's own address is the deployer's: a person deployed it, this page is the host;
-// - the deployer published a state: its `authority` says `bot` or `page`;
+// Which holder a Spacecoin card has, from what the page can see:
+// - the page's own address is the deployer's: a person deployed it, this is one of their devices;
+// - the deployer published a card update (`info`): a bot holds the ledger;
 // - nothing yet: ask the deployer with `webxdc.host.call("info")`. A bot that declared the
-//   Spacecoin methods answers; anything else refuses `unknown_method` (a person's card, or a bot
-//   that is not Spacecoin's), so the card waits for its human host.
+//   Spacecoin methods answers; anything else refuses `unknown_method` (a person's card), so the
+//   card waits for its human host.
 
 export const MODE = Object.freeze({
-  HOST: "host", // this page is the human deployer's: it applies requests
-  BOT: "bot", // a bot referees; actions are host calls
-  PAGE: "page", // a person hosts; actions are request updates
+  HOST: "host", // a device of the person who posted it: it may hold the ledger
+  BOT: "bot", // a bot holds the ledger; actions are host calls
+  PAGE: "page", // a person holds it; actions are request updates
   UNKNOWN: "unknown", // not known yet: waiting for the host
 });
 
-/** The mode from the deployer, this page's address and the deployer's latest state. */
-export function modeFrom({ deployer, selfAddr, state }) {
+/** The mode from the deployer, this page's address and whether a bot card update was seen. */
+export function modeFrom({ deployer, selfAddr, botInfo }) {
+  if (botInfo) return MODE.BOT;
   if (deployer && selfAddr && deployer === selfAddr) return MODE.HOST;
-  if (state?.authority === "bot") return MODE.BOT;
-  if (state?.authority === "page") return MODE.PAGE;
   return MODE.UNKNOWN;
 }
 

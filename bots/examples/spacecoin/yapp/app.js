@@ -1,14 +1,17 @@
 // MIT License. Copyright (c) 2026 Yappers contributors.
 //
-// Spacecoin: claim coins, buy elma, pay other members. One page for two referees:
-// - a bot deployed it: the bot keeps the ledger; actions are `webxdc.host.call`s;
-// - a person deployed it: that person's page is the host (host.js); members send request
-//   updates and wait for the host's next state.
-// Every page renders only the elected host's (or the bot's) published state (host.js `StateFold`).
+// Spacecoin: claim coins, buy elma, pay other members. It works like an API: one holder keeps
+// the ledger and every member sees only its own answers.
+// - A bot deployed it: the page calls the bot's methods (`info`, `claim`, `buy`, `transfer`,
+//   `confirm`); the bot answers the caller alone. Its card update carries prices, the cooldown
+//   and a few recent lines, never balances.
+// - A person deployed it: the deployer's holding device keeps the ledger (host.js); members send
+//   request updates and read the answers sealed to them.
 
-import { formatWait } from "./ledger.js";
-import { PageHost, StateFold, newHostKey, requestUpdate, senderOf } from "./host.js";
+import { formatWait, readInfo, walletCode } from "./ledger.js";
+import { MemberSide, PageHost, newHostKey } from "./host.js";
 import { MODE, modeFrom, modeFromProbe } from "./mode.js";
+import { newKeyPair } from "./seal.js";
 
 const live = Boolean(window.webxdc);
 const api = window.webxdc ?? previewHost();
@@ -16,157 +19,99 @@ const deployer = typeof api.yappers?.deployer === "string" ? api.yappers.deploye
 const selfAddr = api.selfAddr || "local";
 const selfName = api.selfName || "You";
 const canWrite = api.yappers ? api.yappers.canWrite !== false : true;
+const storage = pageStorage();
 
-let state = null; // the elected host's (or the bot's) latest state, as read
-const fold = new StateFold();
-let probed = MODE.UNKNOWN;
-let answer = ""; // the last answer shown to this member
-let ready = false; // the stored updates were replayed
-const host = deployer && deployer === selfAddr ? new PageHost(deployer, hostKey()) : null;
-const ownSeq = {}; // kind -> {device, sequence} of this member's newest request (page mode)
-const sentLocally = {}; // kind -> true from send until its echo arrives
-
-/**
- * This device's host key for the card, kept in this device's own storage (the bridge does not
- * say which device a page runs on). Made on first use; a device whose key lost the election
- * only reads. Null on a device that cannot keep one (it never hosts).
- */
-function hostKey() {
-  const name = "spacecoin.hostKey";
-  try {
-    const held = window.localStorage.getItem(name);
-    if (held && /^[0-9a-f]{1,32}$/.test(held)) return held;
-    const made = newHostKey();
-    window.localStorage.setItem(name, made);
-    return made;
-  } catch (_) {
-    return null;
-  }
-}
-
-/** The deployer's page on a device that is not the card's host only reads. */
-function hostHere() {
-  return Boolean(host && host.hostKey && host.hosting());
-}
+const isDeployer = Boolean(deployer) && deployer === selfAddr;
+let probed = MODE.UNKNOWN; // a bot or a person-held card, once known
+let info = null; // the bot's card update
+let mine = null; // this member's own latest answer
+let answer = ""; // the text shown for the latest answer
+let confirmToken = null; // a bot transfer waiting for this member's Confirm
+let ready = false;
+let host = null; // this deployer device's holder side
+let member = null; // this device's member side (person-held card)
 
 const $ = (id) => document.getElementById(id);
 
+function pageStorage() {
+  try {
+    window.localStorage.setItem("spacecoin.probe", "1");
+    return window.localStorage;
+  } catch (_) {
+    const held = new Map();
+    return { getItem: (key) => held.get(key) ?? null, setItem: (key, value) => held.set(key, String(value)) };
+  }
+}
+
 function mode() {
-  const seen = modeFrom({ deployer, selfAddr, state });
+  const seen = modeFrom({ deployer, selfAddr, botInfo: info });
   return seen === MODE.UNKNOWN ? probed : seen;
-}
-
-function myRow() {
-  return state?.rows.find((row) => row.a === selfAddr) ?? null;
-}
-
-function pending(kind) {
-  if (mode() !== MODE.PAGE) return false;
-  if (sentLocally[kind]) return true;
-  const own = ownSeq[kind];
-  return Boolean(own) && own.sequence > (myRow()?.s[own.device] ?? 0);
-}
-
-function isAdmin() {
-  const current = mode();
-  if (current === MODE.HOST) return hostHere();
-  return current === MODE.PAGE && Boolean(state?.admins.includes(selfAddr));
 }
 
 function describe(result, kind) {
   if (!result) return "";
   if (result.ok) {
     switch (kind) {
-      case "claim": return `+${result.amount ?? ""} coins claimed.`;
+      case "claim": return "Coins claimed.";
       case "buy": return "Bought elma.";
-      case "transfer": return "Sent.";
+      case "transfer": return result.to_name ? `Sent to ${result.to_name}.` : "Sent.";
+      case "balance": return "";
       default: return "Done.";
     }
   }
-  const code = result.code ?? result.c ?? "invalid";
-  const wait = result.wait_ms ?? result.w ?? 0;
-  switch (code) {
-    case "cooldown": return `Too soon: claim again in ${formatWait(wait)}.`;
+  switch (result.code) {
+    case "cooldown": return `Too soon: claim again in ${formatWait(result.wait_ms)}.`;
     case "insufficient": return "Not enough coins.";
     case "forbidden": return "Only an admin can do that.";
-    case "unknown_member": return "That member is not in the ledger yet.";
-    case "full": return "The ledger is full.";
-    default: return `Refused (${code}).`;
+    case "unknown_member": return "No member has that code.";
+    default: return `Refused (${result.code}).`;
   }
 }
 
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function fillMembers(select, includeSelf) {
-  const keep = select.value;
-  const options = (state?.rows ?? [])
-    .filter((row) => includeSelf || row.a !== selfAddr)
-    .map((row) => {
-      const option = element("option", "", `${row.n || row.a.slice(0, 8)} · ${row.b}`);
-      option.value = row.a;
-      return option;
-    });
-  select.replaceChildren(...options);
-  if (options.some((option) => option.value === keep)) select.value = keep;
+function show(result, kind) {
+  if (!result) return;
+  if (Number.isSafeInteger(result.balance)) mine = { ...(mine ?? {}), ...result };
+  answer = describe(result, kind);
 }
 
 function render() {
   const current = mode();
-  const row = myRow();
-  const price = state?.config.prices.elma ?? 25;
-  $("balance").textContent = row ? String(row.b) : "–";
-  $("elma").textContent = row ? String(row.e) : "–";
-  $("price").textContent = String(price);
+  const role = host ? host.role() : null;
+  $("balance").textContent = mine && Number.isSafeInteger(mine.balance) ? String(mine.balance) : "–";
+  $("elma").textContent = mine && Number.isSafeInteger(mine.elma) ? String(mine.elma) : "–";
+  $("code").textContent = walletCode(selfAddr);
+  $("price").textContent = String((info?.config ?? mine?.config)?.prices?.elma ?? 25);
   let status;
-  if (!state && current !== MODE.HOST) status = "Waiting for the host…";
-  else if (current === MODE.PAGE && Object.keys(ownSeq).some(pending)) status = "Waiting for the host…";
-  else if (current === MODE.HOST && !hostHere()) status = "Open Spacecoin on the device that posted it to run the ledger; here you can only read it.";
-  else if (current === MODE.HOST) status = host.pending() ? "Applying requests…" : "You host this ledger.";
-  else if (current === MODE.BOT) status = "The bot keeps this ledger.";
-  else status = "Hosted by the member who posted it.";
+  if (current === MODE.BOT) status = "The bot keeps this ledger; you see only your own coins.";
+  else if (role === "reader") status = "Open Spacecoin on the device that posted it to run the ledger (or import its file here).";
+  else if (role === "host") status = host.pending() ? "Answering requests…" : "This device holds the ledger.";
+  else if (member && member.waiting().length > 0) status = "Waiting for the host…";
+  else if (current === MODE.PAGE) status = "Hosted by the member who posted it.";
+  else status = "Waiting for the host…";
+  if (mine && mine.wait_ms > 0 && current !== MODE.BOT) status += ` Next claim in ${formatWait(mine.wait_ms)}.`;
   $("status").textContent = status;
   $("answer").textContent = answer;
   $("answer").hidden = !answer;
-  const enabled = canWrite && ready && current !== MODE.UNKNOWN && (current !== MODE.HOST || hostHere());
-  $("claim").disabled = !enabled || pending("claim");
-  $("buy").disabled = !enabled || pending("buy");
-  $("send").disabled = !enabled || pending("transfer");
-  fillMembers($("to"), false);
-  $("admin").hidden = !isAdmin();
-  if (isAdmin()) {
-    fillMembers($("admin-to"), true);
-    $("make-admin").hidden = current !== MODE.HOST;
+  const waiting = new Set(member ? member.waiting() : []);
+  const enabled = canWrite && ready && current !== MODE.UNKNOWN && role !== "reader";
+  for (const [id, kind] of [["claim", "claim"], ["buy", "buy"], ["send", "transfer"]]) {
+    $(id).disabled = !enabled || waiting.has(kind);
   }
-  const rows = [...(state?.rows ?? [])].sort((a, b) => b.b - a.b || (a.a < b.a ? -1 : 1)).slice(0, 10);
-  $("ledger").replaceChildren(
-    ...rows.map((entry) =>
-      element("li", entry.a === selfAddr ? "row me" : "row", `${entry.n || entry.a.slice(0, 8)} · ${entry.b} · ${entry.e} elma`)
-    )
-  );
+  $("confirm").hidden = !confirmToken;
+  $("admin").hidden = !(role === "host");
+  $("ledger-file").hidden = !isDeployer || current === MODE.BOT;
   $("feed").replaceChildren(
-    ...[...(state?.feed ?? [])].reverse().map((entry) =>
-      element("li", "", `${entry.n || entry.a.slice(0, 8)} ${entry.k} ${entry.x}`)
-    )
+    ...[...(info?.feed ?? [])].reverse().map((entry) => {
+      const line = document.createElement("li");
+      line.textContent = `${entry.n || entry.a.slice(0, 8)} ${entry.k} ${entry.x}`;
+      return line;
+    })
   );
-}
-
-// Page mode answers arrive in the state: the member's row says how its last request went.
-function noteAnswer() {
-  const row = myRow();
-  const own = row?.r ? ownSeq[row.r.k] : null;
-  if (mode() === MODE.PAGE && own && row.r.q === own.sequence && row.r.d === own.device) {
-    answer = describe(row.r, row.r.k);
-  }
 }
 
 function publish(update) {
   try {
-    api.sendUpdate(update, `${selfName} · Spacecoin`);
+    api.sendUpdate(update, "Spacecoin");
     return true;
   } catch (_) {
     answer = "That could not be sent. Try again.";
@@ -174,10 +119,13 @@ function publish(update) {
   }
 }
 
-function hostPass() {
-  if (!hostHere() || !ready) return;
-  const next = host.process(Date.now());
-  if (next) publish(next);
+async function hostPass() {
+  if (!host || !ready) return;
+  if (host.role() === "fresh") host.start();
+  const updates = await host.process(Date.now());
+  let sent = true;
+  for (const update of updates) sent = publish(update) && sent;
+  if (sent) host.sent();
 }
 
 let passQueued = false;
@@ -186,66 +134,87 @@ function schedulePass() {
   passQueued = true;
   setTimeout(() => {
     passQueued = false;
-    hostPass();
-    render();
+    hostPass().finally(render);
   }, 100);
 }
 
 async function act(kind, params) {
-  const current = mode();
-  if (current === MODE.HOST) {
-    if (!hostHere()) return;
-    const { result, state: next } = host.act({ kind, name: selfName, ...params }, Date.now());
-    if (!next) return;
-    publish(next);
-    answer = describe(result, kind);
-    if (fold.add(next)) state = fold.current();
-  } else if (current === MODE.BOT) {
+  if (mode() === MODE.BOT) {
     try {
       const result = await api.host.call(kind, params);
-      answer = describe(result, kind);
+      if (kind === "transfer" && result?.ok && result.token) {
+        confirmToken = result.token;
+        $("confirm-text").textContent = `Send ${result.amount} coins to ${result.to_name}?`;
+        answer = "";
+      } else {
+        show(result, kind);
+      }
     } catch (error) {
       answer = `The bot could not answer (${error?.code ?? "internal"}).`;
     }
-  } else if (current === MODE.PAGE) {
-    if (pending(kind)) return;
-    if (publish(requestUpdate(kind, params, selfName))) {
-      sentLocally[kind] = true;
-      answer = "Sent. Waiting for the host…";
-    }
+  } else if (member) {
+    if (member.waiting().includes(kind)) return;
+    if (publish(member.request(kind, params, selfName))) answer = "Sent. Waiting for the host…";
+  }
+  render();
+}
+
+async function confirm(ok) {
+  const token = confirmToken;
+  confirmToken = null;
+  if (!token) return render();
+  if (!ok) {
+    answer = "Cancelled. Nothing moved.";
+    return render();
+  }
+  try {
+    show(await api.host.call("confirm", { token }), "transfer");
+  } catch (error) {
+    answer = `The bot could not answer (${error?.code ?? "internal"}).`;
   }
   render();
 }
 
 $("claim").addEventListener("click", () => act("claim", {}));
 $("buy").addEventListener("click", () => act("buy", { item: "elma", n: Number($("count").value) || 1 }));
-$("send").addEventListener("click", () =>
-  act("transfer", { to: $("to").value, amount: Number($("amount").value) || 0 })
-);
-$("grant").addEventListener("click", () =>
-  act("grant", { to: $("admin-to").value, amount: Number($("admin-amount").value) || 0 })
-);
-$("reset").addEventListener("click", () => act("reset", { to: $("admin-to").value }));
-$("set-price").addEventListener("click", () =>
-  act("price", { item: "elma", n: Number($("admin-price").value) })
-);
-$("set-cooldown").addEventListener("click", () =>
-  act("cooldown", { minutes: Number($("admin-cooldown").value) })
-);
-$("make-admin").addEventListener("click", () => act("admin", { to: $("admin-to").value, on: true }));
+$("send").addEventListener("click", () => act("transfer", { to: $("to").value.trim(), amount: Number($("amount").value) || 0 }));
+$("confirm-ok").addEventListener("click", () => confirm(true));
+$("confirm-no").addEventListener("click", () => confirm(false));
+$("grant").addEventListener("click", () => act("grant", { to: $("admin-to").value.trim(), amount: Number($("admin-amount").value) || 0 }));
+$("reset").addEventListener("click", () => act("reset", { to: $("admin-to").value.trim() }));
+$("set-price").addEventListener("click", () => act("price", { item: "elma", n: Number($("admin-price").value) }));
+$("set-cooldown").addEventListener("click", () => act("cooldown", { minutes: Number($("admin-cooldown").value) }));
+$("make-admin").addEventListener("click", () => act("admin", { to: $("admin-to").value.trim(), on: true }));
+$("export").addEventListener("click", () => {
+  if (!host?.ledger) return;
+  Promise.resolve(api.sendToChat?.({ file: { name: "spacecoin-ledger.json", plainText: host.exportLedger() } })).catch(() => {});
+});
+$("import").addEventListener("click", async () => {
+  try {
+    const [file] = await api.importFiles({ extensions: [".json"] });
+    if (file && host?.importLedger(await file.text())) {
+      answer = "Ledger imported: this device holds it now.";
+      schedulePass();
+    }
+  } catch (_) {
+    answer = "That file could not be imported.";
+  }
+  render();
+});
 
 function onUpdate(update) {
-  const { addr, device, sequence } = senderOf(update);
-  if (host) host.receive(update);
-  if (addr && addr === deployer) {
-    // Only the elected host's states (or the bot's) are the ledger.
-    if (fold.add(update.payload)) state = fold.current();
-  } else if (addr === selfAddr && update?.payload?.type === "req") {
-    const kind = update.payload.kind;
-    if (!ownSeq[kind] || sequence > ownSeq[kind].sequence) ownSeq[kind] = { device, sequence };
-    delete sentLocally[kind];
+  const sender = update?.yappers?.sender?.addr;
+  if (sender && sender === deployer) {
+    const next = readInfo(update.payload);
+    if (next && (!info || next.seq >= info.seq)) info = next;
   }
-  noteAnswer();
+  if (host) host.receive(update);
+  if (member) {
+    member.receive(update).then((opened) => {
+      for (const one of opened) show(one, one.kind);
+      if (opened.length) scheduleRender();
+    });
+  }
   if (host) schedulePass();
   scheduleRender();
 }
@@ -259,27 +228,65 @@ function scheduleRender() {
   });
 }
 
-Promise.resolve(api.setUpdateListener(onUpdate, 0)).then(() => {
+async function deviceKey() {
+  try {
+    const held = JSON.parse(storage.getItem("spacecoin.key") ?? "null");
+    if (held?.pk && held?.jwk) return held;
+  } catch (_) {}
+  const made = await newKeyPair();
+  storage.setItem("spacecoin.key", JSON.stringify(made));
+  return made;
+}
+
+async function main() {
+  const keyPair = await deviceKey();
+  member = new MemberSide({ selfAddr, deployer, storage, keyPair });
+  mine = member.last;
+  if (isDeployer) {
+    let hostKey = storage.getItem("spacecoin.hostKey");
+    if (!hostKey || !/^[0-9a-f]{1,32}$/.test(hostKey)) {
+      hostKey = newHostKey();
+      storage.setItem("spacecoin.hostKey", hostKey);
+    }
+    host = new PageHost({ deployer, storage, hostKey });
+  }
+  await api.setUpdateListener(onUpdate, 0);
   ready = true;
   if (host) {
-    hostPass();
-  } else if (!state && api.host?.call) {
-    Promise.resolve(api.host.call("info", {}))
-      .then((info) => { probed = modeFromProbe(info, null); })
-      .catch((error) => { probed = modeFromProbe(null, error?.code); })
-      .finally(render);
+    host.ready();
+    await hostPass();
+  } else if (!info && api.host?.call) {
+    try {
+      probed = modeFromProbe(await api.host.call("info", {}), null);
+    } catch (error) {
+      probed = modeFromProbe(null, error?.code);
+    }
+  }
+  if (mode() === MODE.BOT) {
+    try {
+      show(await api.host.call("info", {}), "balance");
+    } catch (_) {}
+  } else if (!host && member && !mine) {
+    publish(member.request("balance", {}, selfName));
   }
   render();
-});
+}
+
+main().catch(() => render());
 render();
 
 function previewHost() {
+  let serial = 0;
   return {
-    selfAddr: "preview-you",
+    selfAddr: "preview-you-0000000000000000",
     selfName: "You",
-    yappers: { api: 1, context: "space", canWrite: true, deployer: "preview-you" },
+    yappers: { api: 1, context: "space", canWrite: true, deployer: "preview-you-0000000000000000" },
     host: { call: () => Promise.reject(Object.assign(new Error("preview"), { code: "unknown_method" })) },
-    sendUpdate(update) { setTimeout(() => onUpdate({ payload: update, yappers: { sender: { addr: "preview-you", device: "preview" }, sequence: Date.now() } })); },
+    sendUpdate(update) {
+      serial += 1;
+      const stored = { serial, payload: update, yappers: { sender: { addr: "preview-you-0000000000000000", device: "preview" }, sequence: serial } };
+      setTimeout(() => onUpdate(stored));
+    },
     setUpdateListener() { return Promise.resolve(); },
   };
 }

@@ -19,12 +19,10 @@ export const LIMITS = Object.freeze({
   MAX_PRICE: 1_000_000,
   /** Longest claim cooldown, in minutes (one day). */
   MAX_COOLDOWN_MIN: 1_440,
-  /** Rows a published state carries (the bot's; a page host is bound by STATE_BUDGET). */
-  MAX_PAGE_ACCOUNTS: 60,
-  /** The page host's whole state, at its largest, stays within this many bytes (16 KB updates). */
-  STATE_BUDGET: 15_000,
-  /** Devices of one member whose requests a page host tracks. */
-  MAX_DEVICES: 4,
+  /** One update stays within this many bytes (the bridge takes 16,000). */
+  UPDATE_BUDGET: 15_000,
+  /** Requests a page host answers in one pass. */
+  MAX_PER_PASS: 32,
   /** Feed entries the state keeps. */
   MAX_FEED: 8,
   /** A display name is cut to this many characters. */
@@ -40,7 +38,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 });
 
 /** The request kinds a member may send; admin kinds need the admin right. */
-export const MEMBER_KINDS = Object.freeze(["claim", "buy", "transfer"]);
+export const MEMBER_KINDS = Object.freeze(["balance", "claim", "buy", "transfer"]);
 export const ADMIN_KINDS = Object.freeze(["grant", "reset", "price", "cooldown", "admin"]);
 
 export function isCount(value, min, max) {
@@ -190,83 +188,62 @@ export function formatWait(ms) {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** The published state both referees write: `authority` says which one. */
-export function stateUpdate({ authority, config, rows, feed, admins = [], seq, hk }) {
+/** A wallet code: the first 8 characters of a member's card address, which they show others. */
+export function walletCode(addr) {
+  return typeof addr === "string" ? addr.slice(0, 8) : "";
+}
+
+/** Whether `code` is a well-formed wallet code. */
+export function isWalletCode(code) {
+  return typeof code === "string" && /^[0-9a-zA-Z_-]{8}$/.test(code);
+}
+
+/**
+ * The bot's public card update: prices, the cooldown and a few recent lines, fixed in size.
+ * No balance and no per-member table is ever published; members ask for their own.
+ */
+export function infoUpdate({ config, feed, seq }) {
   return {
     v: VERSION,
-    type: "state",
-    kind: "state",
-    authority,
-    ...(hk ? { hk } : {}),
+    type: "info",
+    kind: "info",
     seq,
     config: { claim_amount: config.claim_amount, cooldown_ms: config.cooldown_ms, prices: { ...config.prices } },
-    rows,
-    feed,
-    admins,
+    feed: feed.slice(-LIMITS.MAX_FEED),
   };
 }
 
-/** A published state read by a page, every field bounded; null when it is no state. */
-export function readState(payload) {
-  if (!payload || payload.v !== VERSION || payload.type !== "state") return null;
-  if (payload.authority !== "bot" && payload.authority !== "page") return null;
-  const rows = [];
-  for (const row of Array.isArray(payload.rows) ? payload.rows : []) {
-    if (rows.length >= LIMITS.MAX_PAGE_ACCOUNTS) break;
-    if (!row || typeof row.a !== "string" || !row.a || row.a.length > 128) continue;
-    const account = readAccount({ balance: row.b, elma: row.e, last_claim_ms: row.c });
-    rows.push({
-      a: row.a,
-      n: cleanName(row.n),
-      b: account.balance,
-      e: account.elma,
-      c: account.last_claim_ms,
-      s: readSeen(row.s),
-      r: readResult(row.r),
-    });
-  }
+/** A card update read by a page, bounded; null when it is no info update. */
+export function readInfo(payload) {
+  if (!payload || payload.v !== VERSION || payload.type !== "info") return null;
   const feed = [];
   for (const entry of Array.isArray(payload.feed) ? payload.feed : []) {
     if (feed.length >= LIMITS.MAX_FEED) break;
     if (!entry || typeof entry.k !== "string") continue;
     feed.push(feedEntry(entry.k.slice(0, 16), entry.a, entry.n, entry.x, entry.at));
   }
-  const admins = (Array.isArray(payload.admins) ? payload.admins : [])
-    .filter((addr) => typeof addr === "string" && addr.length > 0 && addr.length <= 128)
-    .slice(0, 16);
   return {
-    authority: payload.authority,
-    hk: typeof payload.hk === "string" && /^[0-9a-f]{1,32}$/.test(payload.hk) ? payload.hk : null,
     seq: isCount(payload.seq, 0, Number.MAX_SAFE_INTEGER) ? payload.seq : 0,
     config: readConfig(payload.config),
-    rows,
     feed,
-    admins,
   };
 }
 
-/** Per device of a member, the sequence of the last request applied: `{device: sequence}`. */
-export function readSeen(value) {
-  const seen = {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) return seen;
-  for (const [device, sequence] of Object.entries(value)) {
-    if (Object.keys(seen).length >= LIMITS.MAX_DEVICES) break;
-    if (/^[0-9a-zA-Z_-]{1,16}$/.test(device) && isCount(sequence, 0, Number.MAX_SAFE_INTEGER)) {
-      seen[device] = sequence;
-    }
-  }
-  return seen;
-}
-
-/** The last answer the page host gave one member: kind, outcome, the request's sequence. */
-export function readResult(value) {
-  if (!value || typeof value !== "object" || typeof value.k !== "string") return null;
-  return {
-    k: value.k.slice(0, 16),
+/** One member's answer: what concerns them only (never anyone else's balance). */
+export function readAnswer(value) {
+  if (!value || typeof value !== "object") return null;
+  const answer = {
+    id: typeof value.id === "string" ? value.id.slice(0, 32) : "",
+    kind: typeof value.kind === "string" ? value.kind.slice(0, 16) : "",
     ok: value.ok === true,
-    c: typeof value.c === "string" ? value.c.slice(0, 32) : "",
-    w: isCount(value.w, 0, Number.MAX_SAFE_INTEGER) ? value.w : 0,
-    q: isCount(value.q, 0, Number.MAX_SAFE_INTEGER) ? value.q : 0,
-    d: typeof value.d === "string" ? value.d.slice(0, 16) : "",
+    code: typeof value.code === "string" ? value.code.slice(0, 32) : "",
+    wait_ms: isCount(value.wait_ms, 0, Number.MAX_SAFE_INTEGER) ? value.wait_ms : 0,
   };
+  for (const field of ["balance", "elma", "amount", "need"]) {
+    if (isCount(value[field], 0, Number.MAX_SAFE_INTEGER)) answer[field] = value[field];
+  }
+  if (typeof value.to_name === "string") answer.to_name = cleanName(value.to_name);
+  if (typeof value.token === "string") answer.token = value.token.slice(0, 32);
+  if (value.config) answer.config = readConfig(value.config);
+  return answer;
 }

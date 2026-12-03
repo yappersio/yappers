@@ -5,37 +5,38 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { requestUpdate } from "../yapp/host.js";
-import { readState } from "../yapp/ledger.js";
 import { McpHttp, plain } from "./mcp-run-command.mjs";
-import { pass } from "./page-host-pass.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { hostPass, memberAnswers, memberRequest } from "./spacecoin-cli.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HOST = "h".repeat(64);
 const ADA = "a".repeat(64);
 
-test("a pass over a device log applies each request once and the deployer's own action", () => {
-  const updates = [
-    { serial: 1, sender_addr: ADA, payload: requestUpdate("claim", {}, "Ada") },
-  ];
-  const first = pass({ deployer: HOST, updates, now: 1_000 });
-  assert.equal(first.pending, 1);
-  updates.push({ serial: 2, sender_addr: HOST, payload: first.state });
-  updates.push({ serial: 3, sender_addr: ADA, payload: requestUpdate("claim", {}, "Ada") });
-  const second = pass({ deployer: HOST, updates, now: 2_000, act: { kind: "grant", to: ADA, amount: 50 } });
-  assert.equal(second.pending, 1, "only the new claim waits");
-  const ada = readState(second.state).rows.find((row) => row.a === ADA);
-  assert.equal(ada.b, 60);
-  assert.equal(ada.r.c, "cooldown");
-  assert.deepEqual(second.result, { ok: true, amount: 50, balance: 60 });
-
+test("the CLI plays the holder and a member over a device log", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spacecoin-e2e-"));
+  const ledger = join(dir, "ledger.json");
+  const key = join(dir, "ada.key");
+  const updates = [];
+  const push = (sender, payload) => updates.push({ serial: updates.length + 1, sender_addr: sender, payload });
+  push(ADA, (await memberRequest({ key_file: key, kind: "claim", name: "Ada" })).payload);
+  const first = await hostPass({ deployer: HOST, updates, ledger_file: ledger, now: 1_000 });
+  assert.deepEqual([first.pending, first.role], [1, "host"]);
+  for (const update of first.updates) push(HOST, update);
+  push(ADA, (await memberRequest({ key_file: key, kind: "claim", name: "Ada" })).payload);
+  const second = await hostPass({ deployer: HOST, updates, ledger_file: ledger, now: 2_000 });
+  assert.equal(second.pending, 1, "the first claim is not applied again");
+  for (const update of second.updates) push(HOST, update);
+  const { answers } = await memberAnswers({ key_file: key, self_addr: ADA, deployer: HOST, updates });
+  assert.deepEqual(answers.map((answer) => [answer.ok, answer.code, answer.balance]), [[true, "", 10], [false, "cooldown", 10]]);
   // The command line form the scenario uses.
-  const run = spawnSync(process.execPath, [join(here, "page-host-pass.mjs")], {
-    input: JSON.stringify({ deployer: HOST, updates: updates.slice(0, 1), now: 5 }),
+  const run = spawnSync(process.execPath, [join(here, "spacecoin-cli.mjs"), "answers"], {
+    input: JSON.stringify({ key_file: key, self_addr: ADA, deployer: HOST, updates }),
     encoding: "utf8",
   });
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(readState(JSON.parse(run.stdout).state).rows[0].b, 10);
+  assert.equal(JSON.parse(run.stdout).answers.length, 2);
 });
 
 test("the MCP client reads JSON and SSE answers with the bearer token and a session", async (t) => {
