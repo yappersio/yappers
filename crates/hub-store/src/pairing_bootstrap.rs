@@ -378,6 +378,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         // Rule G (AP-5): the joiner takes the approver's sticky anchor with the bootstrap, before
         // its first rebuild judges any checkpoint.
         crate::account_view::raise_core_anchor_in_write(
+            self.store,
             &write,
             account_id,
             bundle.ext.anchor_core_generation.unwrap_or(1),

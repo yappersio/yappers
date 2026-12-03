@@ -901,6 +901,11 @@ impl<'store> AccountViewRepository<'store> {
         Self { store }
     }
 
+    /// The store's elapsed queue clock, which the catch-up allowance counts (H22).
+    fn clock_ms(&self) -> u64 {
+        self.store.queue_clock().total_ms()
+    }
+
     /// One point read of the durable evidence revision. Derived checkpoint
     /// publication does not move it; source, authority and document writes do.
     pub fn evidence_revision(&self, account_id: AccountId) -> Result<u64, StoreError> {
@@ -933,7 +938,11 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
     ) -> Result<u32, AccountViewCheckpointStoreError> {
         let read = self.store.database().begin_read()?;
-        Ok(reduction_anchor_in_read(&read, account_id)?)
+        Ok(reduction_anchor_in_read(
+            &read,
+            account_id,
+            self.store.queue_clock().total_ms(),
+        )?)
     }
 
     /// Rule G (AP-5): records a generation this device applied or was seeded with. The anchor
@@ -944,7 +953,7 @@ impl<'store> AccountViewRepository<'store> {
         generation: u32,
     ) -> Result<(), AccountViewCheckpointStoreError> {
         let write = crate::durable_write(&self.store.database())?;
-        raise_core_anchor_in_write(&write, account_id, generation)?;
+        raise_core_anchor_in_write(self.store, &write, account_id, generation)?;
         write.commit()?;
         Ok(())
     }
@@ -1039,7 +1048,7 @@ impl<'store> AccountViewRepository<'store> {
             return Err(AccountViewEvidenceStoreError::InvalidPublication);
         }
 
-        load_evidence_in_read(&read, account_id, Some(publication))
+        load_evidence_in_read(&read, account_id, Some(publication), self.clock_ms())
     }
 
     pub fn load_checkpoint_candidate(
@@ -1047,7 +1056,7 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
-        load_evidence_in_read(&read, account_id, None)
+        load_evidence_in_read(&read, account_id, None, self.clock_ms())
     }
 
     /// A read-only candidate: the complete evidence for a fold that publishes nothing, so a
@@ -1058,7 +1067,15 @@ impl<'store> AccountViewRepository<'store> {
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
         note_evidence_load();
-        load_evidence_in_read_inner(&read, account_id, None, None, true, EvidenceScope::Full)
+        load_evidence_in_read_inner(
+            &read,
+            account_id,
+            None,
+            None,
+            true,
+            EvidenceScope::Full,
+            self.clock_ms(),
+        )
     }
 
     /// The checkpoint candidate a sibling's relationship document with `peer_account` is
@@ -1080,6 +1097,7 @@ impl<'store> AccountViewRepository<'store> {
             Some(peer_account),
             false,
             EvidenceScope::Full,
+            self.clock_ms(),
         )
     }
 
@@ -1475,7 +1493,15 @@ impl<'store> AccountViewRepository<'store> {
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
         note_evidence_load();
-        load_evidence_in_read_inner(&read, account_id, None, None, false, EvidenceScope::Account)
+        load_evidence_in_read_inner(
+            &read,
+            account_id,
+            None,
+            None,
+            false,
+            EvidenceScope::Account,
+            self.clock_ms(),
+        )
     }
 
     /// P-2: one peer's view evidence -- its reservation, relationship document, governance pair
@@ -1793,7 +1819,7 @@ impl<'store> AccountViewRepository<'store> {
                 .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
         )?;
         if let Some(generation) = validated.anchor_generation() {
-            raise_core_anchor_in_write(&write, candidate.account_id, generation)?;
+            raise_core_anchor_in_write(self.store, &write, candidate.account_id, generation)?;
         }
         let published = self.write_view_rows_in_write(&write, candidate, validated)?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
@@ -2024,10 +2050,17 @@ fn record_evidence_oracle(store: &Store, account_id: AccountId) {
     let Ok(revision) = crate::account_evidence::revision_in_read(&read, account_id) else {
         return;
     };
-    let token =
-        load_evidence_in_read_inner(&read, account_id, None, None, false, EvidenceScope::Full)
-            .ok()
-            .and_then(|evidence| derive_evidence_token(&evidence).ok());
+    let token = load_evidence_in_read_inner(
+        &read,
+        account_id,
+        None,
+        None,
+        false,
+        EvidenceScope::Full,
+        store.queue_clock().total_ms(),
+    )
+    .ok()
+    .and_then(|evidence| derive_evidence_token(&evidence).ok());
     let mut oracle = store
         .account_evidence_oracle
         .lock()
@@ -2056,11 +2089,17 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     if crate::account_evidence::revision_in_read(read, account_id).ok() != Some(revision) {
         return;
     }
-    let Some(current) =
-        load_evidence_in_read_inner(read, account_id, None, None, false, EvidenceScope::Full)
-            .ok()
-            .and_then(|evidence| derive_evidence_token(&evidence).ok())
-    else {
+    let Some(current) = load_evidence_in_read_inner(
+        read,
+        account_id,
+        None,
+        None,
+        false,
+        EvidenceScope::Full,
+        store.queue_clock().total_ms(),
+    )
+    .ok()
+    .and_then(|evidence| derive_evidence_token(&evidence).ok()) else {
         return;
     };
     assert_eq!(
@@ -2069,9 +2108,13 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     );
 }
 
-/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed. A raise also
-/// records when it happened, from which the catch-up allowance counts (L17).
+/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed. Every applied
+/// generation, at or below the anchor too, also records when it applied, from which the
+/// catch-up allowance counts (L17): on the store's elapsed queue clock
+/// ([`crate::Store::queue_clock`], hostile audit of land/c2 H22), never the raw wall clock, so
+/// a clock pushed forward never widens it.
 pub(crate) fn raise_core_anchor_in_write(
+    store: &crate::Store,
     write: &redb::WriteTransaction,
     account_id: AccountId,
     generation: u32,
@@ -2080,7 +2123,7 @@ pub(crate) fn raise_core_anchor_in_write(
         write,
         account_id,
         generation,
-        hub_core::time::unix_now_ms_saturating(),
+        store.queue_clock().total_ms(),
     )
 }
 
@@ -2096,7 +2139,7 @@ pub(crate) fn raise_core_anchor_at_in_write(
         .get(account_id.as_bytes().as_slice())?
         .and_then(|value| decode_core_anchor(value.value()));
     let raised = stored.map_or(1, |(stored, _)| stored).max(generation);
-    if stored.is_none_or(|(stored, _)| raised > stored) {
+    if stored != Some((raised, now_ms)) {
         table.insert(
             account_id.as_bytes().as_slice(),
             encode_core_anchor(raised, now_ms).as_slice(),
@@ -2105,7 +2148,7 @@ pub(crate) fn raise_core_anchor_at_in_write(
     Ok(())
 }
 
-/// An anchor row: the generation, then when it last rose.
+/// An anchor row: the generation, then when a generation last applied, on the elapsed clock.
 fn encode_core_anchor(generation: u32, raised_at_ms: u64) -> [u8; 12] {
     let mut value = [0_u8; 12];
     value[..4].copy_from_slice(&generation.to_be_bytes());
@@ -2125,25 +2168,24 @@ fn decode_core_anchor(value: &[u8]) -> Option<(u32, u64)> {
 fn anchors_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
+    clock_ms: u64,
 ) -> Result<(u32, u32), StoreError> {
     let stored = read
         .open_table(schema::ACCOUNT_CORE_ANCHORS)?
         .get(account_id.as_bytes().as_slice())?
         .and_then(|value| decode_core_anchor(value.value()));
     let anchor = stored.map_or(1, |(generation, _)| generation).max(1);
-    let reduction = hub_viewbase::checkpoint::reduction_anchor(
-        anchor,
-        stored.map(|(_, at)| at),
-        hub_core::time::unix_now_ms_saturating(),
-    );
+    let reduction =
+        hub_viewbase::checkpoint::reduction_anchor(anchor, stored.map(|(_, at)| at), clock_ms);
     Ok((anchor, reduction))
 }
 
 pub(crate) fn reduction_anchor_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
+    clock_ms: u64,
 ) -> Result<u32, StoreError> {
-    Ok(anchors_in_read(read, account_id)?.1)
+    Ok(anchors_in_read(read, account_id, clock_ms)?.1)
 }
 
 /// How much of an account's evidence a load reads (P-2).
@@ -2159,6 +2201,7 @@ fn load_evidence_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
+    clock_ms: u64,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     note_evidence_load();
     load_evidence_in_read_inner(
@@ -2168,6 +2211,7 @@ fn load_evidence_in_read(
         None,
         false,
         EvidenceScope::Full,
+        clock_ms,
     )
 }
 
@@ -2302,8 +2346,9 @@ fn load_evidence_in_read_inner(
     sync_peer: Option<AccountId>,
     growth_only: bool,
     scope: EvidenceScope,
+    clock_ms: u64,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    let (anchor_generation, reduction_anchor) = anchors_in_read(read, account_id)?;
+    let (anchor_generation, reduction_anchor) = anchors_in_read(read, account_id, clock_ms)?;
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
