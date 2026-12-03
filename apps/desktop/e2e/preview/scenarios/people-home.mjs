@@ -252,4 +252,16 @@ export const PEOPLE_HOME_SCENARIOS = [
       { kind: "wait", ms: 900 },
     ],
   },
+  // The friend code's QR dialog (typography pass, 2026-12-04): the yapp.contact link as one
+  // middle-truncated field with its copy button inline, under the QR.
+  {
+    id: "friend-code-qr",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "shortCodes.showQr" },
+      { kind: "wait-for", selector: '[data-scope="short-code"][data-part="qr-dialog"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
 ];
