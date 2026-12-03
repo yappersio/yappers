@@ -3880,8 +3880,17 @@ async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
 /// epochs. Both projections agree after every delivery, and again after Bob's app restarts
 /// from disk.
 async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
-    let alice = local_account(ALICE_WORDS, "m19-alice", 11).await;
-    let bob = local_account(BOB_WORDS, "m19-bob", 41).await;
+    // Accounts of their own: the loaded and decoded relationship caches are process-wide and
+    // keyed by the pair, so a test running beside this one with the shared Alice and Bob would
+    // replace their entries with another history and make this one's work counts cold.
+    let words = |marker| {
+        AccountMnemonic::generate(&mut PatternEntropy(marker))
+            .unwrap()
+            .expose_words()
+            .to_string()
+    };
+    let alice = local_account(&words(231), "m19-alice", 11).await;
+    let bob = local_account(&words(232), "m19-bob", 41).await;
     // The signatures each cycle verifies: new events only, never the history (flat per action).
     let mut verified_per_cycle = Vec::new();
     // M19 3.1: the pairs each cycle reduces from their evidence: each new revision of the one
