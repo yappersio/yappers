@@ -1,8 +1,10 @@
 //! 2026-12-02 covers: this device's own uploads of replaced Space images that
-//! wait for the record that replaced them to settle. Latest-state: one row per
-//! Space image slot -- the avatar, the banner or one channel's cover -- holding
-//! the replaced image and when it may go; a newer replacement in the same slot
-//! overwrites it and the release removes it. Durable, so a restart inside the
+//! wait for the record that replaced them to settle. One row per replaced upload,
+//! keyed by its Space image slot -- the avatar, the banner or one channel's cover
+//! -- and its content, holding when it may go: a slot replaced again inside the
+//! wait keeps each earlier upload until its own due time (review: A, B, C in one
+//! window keeps A until A's time), and the release removes the row. Rows exist
+//! only for this device's own uploads, so they follow its own image changes. Durable, so a restart inside the
 //! wait still finishes the release. Local bookkeeping only: nothing here is
 //! signed or synced.
 
@@ -33,8 +35,14 @@ pub struct SpaceImageRelease {
     pub due_at_ms: u64,
 }
 
-fn key(room_id: RoomId, slot: SpaceImageSlot) -> Vec<u8> {
-    let mut key = Vec::with_capacity(32 + 1 + 32);
+fn key(room_id: RoomId, slot: SpaceImageSlot, content_id: ContentId) -> Vec<u8> {
+    let mut key = slot_key(room_id, slot);
+    key.extend_from_slice(content_id.as_bytes());
+    key
+}
+
+fn slot_key(room_id: RoomId, slot: SpaceImageSlot) -> Vec<u8> {
+    let mut key = Vec::with_capacity(32 + 1 + 32 + 32);
     key.extend_from_slice(room_id.as_bytes());
     match slot {
         SpaceImageSlot::Avatar => key.push(AVATAR),
@@ -50,10 +58,10 @@ fn key(room_id: RoomId, slot: SpaceImageSlot) -> Vec<u8> {
 fn decode_key(key: &[u8]) -> Option<(RoomId, SpaceImageSlot)> {
     let room_id = RoomId::from_bytes(key.get(..32)?.try_into().ok()?);
     let slot = match (key.get(32)?, key.len()) {
-        (&AVATAR, 33) => SpaceImageSlot::Avatar,
-        (&BANNER, 33) => SpaceImageSlot::Banner,
-        (&CHANNEL, 65) => {
-            SpaceImageSlot::Channel(RoomChannelId::from_bytes(key.get(33..)?.try_into().ok()?))
+        (&AVATAR, 65) => SpaceImageSlot::Avatar,
+        (&BANNER, 65) => SpaceImageSlot::Banner,
+        (&CHANNEL, 97) => {
+            SpaceImageSlot::Channel(RoomChannelId::from_bytes(key.get(33..65)?.try_into().ok()?))
         }
         _ => return None,
     };
@@ -80,29 +88,25 @@ fn decode_value(value: &[u8]) -> Option<SpaceImageRelease> {
 }
 
 impl Store {
-    /// Keeps `release` as `slot`'s waiting upload, in place of the one it
-    /// held, which is returned: that one is no longer waited for.
+    /// Keeps `release` as a waiting upload of `slot`, beside the slot's other
+    /// waiting uploads; each goes at its own due time.
     pub fn put_space_image_release(
         &self,
         room_id: RoomId,
         slot: SpaceImageSlot,
         release: &SpaceImageRelease,
-    ) -> Result<Option<SpaceImageRelease>, StoreError> {
+    ) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
-        let mut table = write.open_table(schema::SPACE_IMAGE_RELEASES)?;
-        let replaced = table
-            .insert(
-                key(room_id, slot).as_slice(),
-                encode_value(release).as_slice(),
-            )?
-            .and_then(|value| decode_value(value.value()));
-        drop(table);
+        write.open_table(schema::SPACE_IMAGE_RELEASES)?.insert(
+            key(room_id, slot, release.content_id).as_slice(),
+            encode_value(release).as_slice(),
+        )?;
         write.commit()?;
-        Ok(replaced.filter(|previous| previous.content_id != release.content_id))
+        Ok(())
     }
 
-    /// Every waiting upload, in key order. One row per Space image slot that
-    /// was replaced inside the wait, so the table stays small.
+    /// Every waiting upload, in key order: this device's own replaced uploads
+    /// inside their wait, so the table stays small.
     pub fn space_image_releases(
         &self,
     ) -> Result<Vec<(RoomId, SpaceImageSlot, SpaceImageRelease)>, StoreError> {
@@ -120,8 +124,8 @@ impl Store {
         Ok(releases)
     }
 
-    /// Removes `slot`'s row if it still holds the upload of `content_id`; a
-    /// newer replacement written since stays.
+    /// Removes the row of `slot`'s upload of `content_id`; the slot's other
+    /// waiting uploads stay.
     pub fn remove_space_image_release(
         &self,
         room_id: RoomId,
@@ -129,16 +133,9 @@ impl Store {
         content_id: ContentId,
     ) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
-        {
-            let mut table = write.open_table(schema::SPACE_IMAGE_RELEASES)?;
-            let key = key(room_id, slot);
-            let held = table
-                .get(key.as_slice())?
-                .and_then(|value| decode_value(value.value()));
-            if held.is_some_and(|held| held.content_id == content_id) {
-                table.remove(key.as_slice())?;
-            }
-        }
+        write
+            .open_table(schema::SPACE_IMAGE_RELEASES)?
+            .remove(key(room_id, slot, content_id).as_slice())?;
         write.commit()?;
         Ok(())
     }
@@ -157,40 +154,26 @@ mod tests {
         }
     }
 
+    /// Review (covers rows): a slot replaced A -> B -> C inside the wait keeps each replaced
+    /// upload in its own row until its own due time, across a reopen; removing one row leaves
+    /// the slot's others.
     #[test]
-    fn space_image_releases_keep_one_row_per_slot_across_a_reopen() {
+    fn each_replaced_upload_keeps_its_own_row_until_removed() {
         let dir = tempfile::tempdir().unwrap();
         let room_id = RoomId::from_bytes([7; 32]);
         let channel = SpaceImageSlot::Channel(RoomChannelId::from_bytes([9; 32]));
         {
             let store = Store::open(Some(dir.path())).unwrap();
-            assert_eq!(
+            for (marker, due) in [(1, 10), (2, 20)] {
                 store
-                    .put_space_image_release(room_id, SpaceImageSlot::Banner, &release(1, 10))
-                    .unwrap(),
-                None
-            );
-            // A newer replacement in the slot overwrites the row and hands
-            // back the one it held.
-            assert_eq!(
-                store
-                    .put_space_image_release(room_id, SpaceImageSlot::Banner, &release(2, 20))
-                    .unwrap(),
-                Some(release(1, 10))
-            );
+                    .put_space_image_release(room_id, SpaceImageSlot::Banner, &release(marker, due))
+                    .unwrap();
+            }
             store
                 .put_space_image_release(room_id, channel, &release(3, 30))
                 .unwrap();
             store
                 .put_space_image_release(room_id, SpaceImageSlot::Avatar, &release(4, 40))
-                .unwrap();
-            // A stale removal leaves the newer row.
-            store
-                .remove_space_image_release(
-                    room_id,
-                    SpaceImageSlot::Banner,
-                    ContentId::from_bytes([1; 32]),
-                )
                 .unwrap();
         }
         let store = Store::open(Some(dir.path())).unwrap();
@@ -198,13 +181,27 @@ mod tests {
             store.space_image_releases().unwrap(),
             vec![
                 (room_id, SpaceImageSlot::Avatar, release(4, 40)),
+                (room_id, SpaceImageSlot::Banner, release(1, 10)),
                 (room_id, SpaceImageSlot::Banner, release(2, 20)),
                 (room_id, channel, release(3, 30)),
             ]
         );
         store
+            .remove_space_image_release(
+                room_id,
+                SpaceImageSlot::Banner,
+                ContentId::from_bytes([1; 32]),
+            )
+            .unwrap();
+        store
             .remove_space_image_release(room_id, channel, ContentId::from_bytes([3; 32]))
             .unwrap();
-        assert_eq!(store.space_image_releases().unwrap().len(), 2);
+        assert_eq!(
+            store.space_image_releases().unwrap(),
+            vec![
+                (room_id, SpaceImageSlot::Avatar, release(4, 40)),
+                (room_id, SpaceImageSlot::Banner, release(2, 20)),
+            ]
+        );
     }
 }

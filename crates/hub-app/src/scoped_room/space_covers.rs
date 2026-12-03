@@ -768,18 +768,26 @@ fn release_replaced_images_at(
             ciphertext_bytes: old.ciphertext_bytes,
             due_at_ms: replaced_at.saturating_add(ALLOWED_CLOCK_SKEW_MS),
         };
+        // Review: a row only for this device's own upload; a fetched copy has gone above.
+        let own = store
+            .physical_blobs()
+            .has_exact_owner(
+                PhysicalBlobKey::from_bytes(*old.ciphertext_blob_hash.as_bytes()),
+                old.ciphertext_bytes,
+                &PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                },
+            )
+            .unwrap_or(false);
+        if !own {
+            continue;
+        }
+        // Each replaced upload waits for its own due time, however often the slot changes.
         match store.put_space_image_release(room_id, slot, &release) {
-            Ok(overwritten) => {
+            Ok(()) => {
                 app.scoped_room_runtime
                     .next_image_release_ms
                     .fetch_min(release.due_at_ms, Ordering::AcqRel);
-                // A slot waits for one upload: the one a newer replacement
-                // pushes out goes now, unless the slot shows it again.
-                if let Some(previous) = overwritten
-                    && !shows(after, slot, previous.ciphertext_blob_hash)
-                {
-                    removals.push(upload_removal(&previous, now_ms));
-                }
             }
             Err(error) => {
                 // Not waited for, so not kept for good either.
@@ -808,6 +816,9 @@ fn release_replaced_images_at(
 /// start) has come; the table holds one row per slot replaced inside the
 /// wait. A row whose Space cannot be read, or whose release fails, stays for
 /// a later pass.
+/// How long past its due time a waiting upload of a Space that does not read stays.
+const UNREADABLE_SPACE_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
+
 pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
     let next_release = &app.scoped_room_runtime.next_image_release_ms;
     if next_release.load(Ordering::Acquire) > now_ms {
@@ -841,6 +852,12 @@ pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
                 if !shows(&state, slot, release.ciphertext_blob_hash) {
                     removals.push(upload_removal(&release, now_ms));
                 }
+                done.push((room_id, slot, release.content_id));
+            }
+            // Review: a Space this device left or can no longer read shows nothing of it, so
+            // its waiting uploads go once a day past their time rather than wait for good.
+            Err(_) if release.due_at_ms.saturating_add(UNREADABLE_SPACE_GRACE_MS) <= now_ms => {
+                removals.push(upload_removal(&release, now_ms));
                 done.push((room_id, slot, release.content_id));
             }
             Err(_) => next = next.min(retry_at),
