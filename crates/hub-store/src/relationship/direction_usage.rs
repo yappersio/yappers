@@ -163,6 +163,11 @@ pub(crate) fn add_events(
 }
 
 /// Releases `count` lane events of `author` (`bytes` stored bytes) that pruning removed.
+///
+/// This is not the drift check: the startup audit (`audit::audit`, which compares
+/// [`stored`] with [`expected`] for every direction and repairs the store when they differ) is.
+/// A counter that would go below zero here is recounted from the direction's rows only so the
+/// user's write never fails on it.
 pub(crate) fn remove_events(
     write: &redb::WriteTransaction,
     local: AccountId,

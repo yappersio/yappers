@@ -59,9 +59,9 @@ pub(crate) fn prune_pair_in_write(
     let mut loaded = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
     let previous_change_count = loaded.metrics().change_count;
     let records = loaded.records()?;
-    // A retired pair's frozen lanes stay: its retirement names the pair's lane heads, so they
-    // go with the pair, never on their own.
-    let plan = plan(&records, !reservation.is_retired())?;
+    // Review MAJOR 2 (548b534fc): the plan reads the held records alone, never local state such
+    // as the retired flag, so every holder of the same records keeps the same ones.
+    let plan = plan(&records)?;
     if plan.pruned_events.is_empty()
         && plan.pruned_nodes.is_empty()
         && plan.pruned_openings.is_empty()
@@ -211,14 +211,13 @@ struct Plan {
 
 /// What the rule keeps of `records` and what it prunes.
 ///
-/// With `prune_frozen`, a frozen lane -- one a held freeze opening names, a removed device
-/// generation's -- that holds no event a live request pins goes whole, its openings included:
-/// a removed generation writes nothing more, so its lane is history (ADR 0065). An opening
-/// whose lane holds no event here goes too.
-fn plan(
-    records: &[RelationshipDocumentRecord],
-    prune_frozen: bool,
-) -> Result<Plan, RelationshipStoreError> {
+/// A frozen lane -- one a held freeze opening names, a removed device generation's -- goes
+/// whole, its openings included, unless it holds an event something kept needs (a pin, or an
+/// event a kept event names) or its account has a kept request node (the reduction restores a
+/// removed device's node from its freeze openings): a removed generation writes nothing more,
+/// so its lane is history (ADR 0065). An opening whose lane holds no event here goes too,
+/// under the same rule. The plan is a function of `records` alone.
+fn plan(records: &[RelationshipDocumentRecord]) -> Result<Plan, RelationshipStoreError> {
     let mut events = BTreeMap::new();
     // node id -> (requester, what it names)
     let mut nodes =
@@ -276,41 +275,39 @@ fn plan(
             ended_by.push((ended, *named));
         }
     }
-    // The nodes a node renews, itself first.
-    let chain = |start: RelationshipEventId| {
-        let mut chain = vec![start];
-        let mut at = start;
-        while let Some(older) = renews.get(&at).copied() {
-            if chain.contains(&older) {
-                break;
+    // Review M2: every walk below follows `renews` (each node renews at most one) with a
+    // visited set shared by all of its starts, so the rule costs one pass over the nodes, never
+    // a chain per node (a stranger's long renewal chain stays linear).
+    let walk = |starts: &mut dyn Iterator<Item = RelationshipEventId>,
+                visited: &mut BTreeSet<RelationshipEventId>| {
+        for start in starts {
+            let mut at = Some(start);
+            while let Some(node) = at {
+                if !visited.insert(node) {
+                    break;
+                }
+                at = renews.get(&node).copied();
             }
-            chain.push(older);
-            at = older;
         }
-        chain
     };
-    // Each superseded node, with the closures that ended its request (none for a renewed node
-    // of a request that is still open).
-    let mut superseded = BTreeMap::<RelationshipEventId, BTreeSet<RelationshipEventId>>::new();
-    for node in renewed_by.keys() {
-        superseded.entry(*node).or_default();
-    }
-    for (ended, closure) in &ended_by {
-        for member in chain(*ended) {
-            superseded.entry(member).or_default().insert(*closure);
-        }
-    }
+    // Superseded nodes: every renewed node, and every node of a request a closure ended (the
+    // ended node and the nodes it renews). `ended` holds the latter.
+    let mut ended = BTreeSet::new();
+    walk(&mut ended_by.iter().map(|(node, _)| *node), &mut ended);
+    let superseded: BTreeSet<_> = renewed_by
+        .keys()
+        .copied()
+        .chain(ended.iter().copied())
+        .collect();
     let live: BTreeSet<_> = nodes
         .keys()
-        .filter(|node| !superseded.contains_key(node))
+        .filter(|node| !superseded.contains(node))
         .copied()
         .collect();
     // The nodes of live requests: each live node and the nodes it renews, unless ended.
-    let live_requests: BTreeSet<_> = live
-        .iter()
-        .flat_map(|node| chain(*node))
-        .filter(|node| superseded.get(node).is_none_or(BTreeSet::is_empty))
-        .collect();
+    let mut live_requests = BTreeSet::new();
+    walk(&mut live.iter().copied(), &mut live_requests);
+    live_requests.retain(|node| !ended.contains(node));
 
     // Pins: per node of a live request, the first acceptance and the first closure per author
     // device, and the first removal per author device of a pinned acceptance.
@@ -363,32 +360,38 @@ fn plan(
     // superseded node stays while a kept event names it (and with it every node renewing it, so
     // it stays renewed, and the closures that ended it, so it stays closed); pinning those
     // closures may keep more events, so this runs to a fixed point (pins only grow).
+    // Review MAJOR 2 (548b534fc): every event a kept event names -- a causal parent, or the
+    // acceptance a removal ends -- is kept too, and a frozen lane keeps its openings while its
+    // account has a kept node; both only grow, so this also runs to a fixed point.
     let lanes = lanes_of(&events);
+    let mut kept_senders: BTreeSet<AccountId> = live
+        .iter()
+        .filter_map(|node| nodes.get(node))
+        .map(|(sender, _)| *sender)
+        .collect();
     loop {
         let mut pruned_events =
             prune_epochs(&lanes, &pinned.union(&freeze_heads).copied().collect());
         let mut pruned_openings = BTreeSet::new();
-        if prune_frozen {
-            for (lane, evidence) in &openings {
-                let members = lanes.get(lane);
-                let pinned_here = members.is_some_and(|epochs| {
-                    epochs
-                        .values()
-                        .flatten()
-                        .any(|event| pinned.contains(&event.unsigned.event_id))
-                });
-                if pinned_here {
-                    continue;
-                }
-                pruned_openings.extend(evidence.iter().copied());
-                pruned_events.extend(
-                    members
-                        .into_iter()
-                        .flat_map(BTreeMap::values)
-                        .flatten()
-                        .map(|event| event.unsigned.event_id),
-                );
+        for (lane, evidence) in &openings {
+            let members = lanes.get(lane);
+            let pinned_here = members.is_some_and(|epochs| {
+                epochs
+                    .values()
+                    .flatten()
+                    .any(|event| pinned.contains(&event.unsigned.event_id))
+            });
+            if pinned_here || kept_senders.contains(&lane.0) {
+                continue;
             }
+            pruned_openings.extend(evidence.iter().copied());
+            pruned_events.extend(
+                members
+                    .into_iter()
+                    .flat_map(BTreeMap::values)
+                    .flatten()
+                    .map(|event| event.unsigned.event_id),
+            );
         }
         let mut kept_nodes = live.clone();
         for (event_id, _) in events.iter().filter(|(id, _)| !pruned_events.contains(id)) {
@@ -415,16 +418,63 @@ fn plan(
             }
         }
         // A kept node's ending closure stays, with the acceptance a removal ends, so the node
-        // is still known ended on the next pass.
-        let closures: BTreeSet<_> = kept_nodes
-            .iter()
-            .filter_map(|node| superseded.get(node))
-            .flatten()
-            .flat_map(|closure| [Some(*closure), references.removes.get(closure).copied()])
+        // is still known ended on the next pass. A closure ended its node and every node that
+        // one renews: it stays when any of them is kept (one memoized walk per pass).
+        let mut reaches_kept = BTreeMap::<RelationshipEventId, bool>::new();
+        let mut closures = BTreeSet::new();
+        for (ended_node, closure) in &ended_by {
+            let mut path = Vec::new();
+            let mut on_path = BTreeSet::new();
+            let mut at = Some(*ended_node);
+            let found = loop {
+                let Some(node) = at else { break false };
+                if let Some(known) = reaches_kept.get(&node) {
+                    break *known;
+                }
+                if kept_nodes.contains(&node) {
+                    break true;
+                }
+                if !on_path.insert(node) {
+                    break false;
+                }
+                path.push(node);
+                at = renews.get(&node).copied();
+            };
+            for node in path {
+                reaches_kept.insert(node, found);
+            }
+            if found {
+                closures.insert(*closure);
+            }
+        }
+        let closures: BTreeSet<_> = closures
+            .into_iter()
+            .flat_map(|closure| [Some(closure), references.removes.get(&closure).copied()])
             .flatten()
             .filter(|closure| events.contains_key(closure) && !pinned.contains(closure))
             .collect();
-        if closures.is_empty() {
+        let depends: BTreeSet<_> = events
+            .iter()
+            .filter(|(id, _)| !pruned_events.contains(id))
+            .flat_map(|(id, event)| {
+                event
+                    .unsigned
+                    .id_body
+                    .causal_parents
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .chain(references.removes.get(id).copied())
+            })
+            .filter(|named| pruned_events.contains(named) && !pinned.contains(named))
+            .collect();
+        let senders: BTreeSet<_> = kept_nodes
+            .iter()
+            .filter_map(|node| nodes.get(node))
+            .map(|(sender, _)| *sender)
+            .filter(|sender| !kept_senders.contains(sender))
+            .collect();
+        if closures.is_empty() && depends.is_empty() && senders.is_empty() {
             return Ok(Plan {
                 pruned_nodes: nodes
                     .keys()
@@ -437,6 +487,8 @@ fn plan(
             });
         }
         pinned.extend(closures);
+        pinned.extend(depends);
+        kept_senders.extend(senders);
     }
 }
 
@@ -940,7 +992,7 @@ mod tests {
         let mut author = Author::new();
         let events = chain(&mut author, 300);
         let newest = events.last().unwrap().unsigned.id_body.lane_epoch();
-        let plan = super::plan(&records(&events), true).unwrap();
+        let plan = super::plan(&records(&events)).unwrap();
         for event in &events {
             let body = &event.unsigned.id_body;
             let kept = body.lane_epoch() + 1 >= newest
@@ -970,7 +1022,7 @@ mod tests {
         let fork = author.sign(1, 11, Some(fork_at.unsigned.event_id), None, false);
         let _ = body;
         events.push(fork.clone());
-        let plan = super::plan(&records(&events), true).unwrap();
+        let plan = super::plan(&records(&events)).unwrap();
         for event in &events {
             if event.unsigned.id_body.lane_epoch() == 1 {
                 assert!(!plan.pruned_events.contains(&event.unsigned.event_id));
@@ -1100,7 +1152,7 @@ mod tests {
             records.extend([first_record.clone(), second_record.clone()]);
             records
         };
-        let plan = super::plan(&with_nodes(&held), true).unwrap();
+        let plan = super::plan(&with_nodes(&held)).unwrap();
         assert!(!plan.pruned_events.contains(&accepting.unsigned.event_id));
         assert!(!plan.pruned_events.contains(&withdrawal.unsigned.event_id));
         assert!(!plan.pruned_nodes.contains(&first) && !plan.pruned_nodes.contains(&second));
@@ -1108,7 +1160,7 @@ mod tests {
         // and the withdrawal only that node needed.
         let last = held.last().unwrap().clone();
         held.extend(chain_after(&mut author, &last, 300));
-        let plan = super::plan(&with_nodes(&held), true).unwrap();
+        let plan = super::plan(&with_nodes(&held)).unwrap();
         assert!(plan.pruned_events.contains(&accepting.unsigned.event_id));
         assert!(plan.pruned_events.contains(&withdrawal.unsigned.event_id));
         assert!(plan.pruned_nodes.contains(&first));
@@ -1129,7 +1181,7 @@ mod tests {
         held.extend(chain_after(&mut author, &accepting, 300));
         let mut records = records(&held);
         records.extend([first_record, renewal_record]);
-        let plan = super::plan(&records, true).unwrap();
+        let plan = super::plan(&records).unwrap();
         assert!(!plan.pruned_events.contains(&accepting.unsigned.event_id));
         assert!(!plan.pruned_nodes.contains(&first) && !plan.pruned_nodes.contains(&renewal));
     }
@@ -1248,8 +1300,7 @@ mod tests {
 
     /// M19 L2/L15/L10 (never brick): frozen lanes of removed device generations never pile up
     /// in a pair. Past twice the old candidate-lane bound (512) of removed generations, each
-    /// frozen lane goes whole with its opening, the live lane keeps its window, and a retired
-    /// pair (whose retirement names the heads) keeps them until it goes itself.
+    /// frozen lane goes whole with its opening and the live lane keeps its window.
     #[test]
     fn frozen_lanes_of_removed_generations_are_pruned_whole() {
         let mut author = Author::new();
@@ -1264,7 +1315,7 @@ mod tests {
             records.push(opening);
             frozen.push(event.unsigned.event_id);
         }
-        let plan = super::plan(&records, true).unwrap();
+        let plan = super::plan(&records).unwrap();
         assert!(frozen.iter().all(|id| plan.pruned_events.contains(id)));
         assert_eq!(plan.pruned_openings.len(), 1_100);
         let newest = live.last().unwrap();
@@ -1274,10 +1325,6 @@ mod tests {
             .filter(|event| !plan.pruned_events.contains(&event.unsigned.event_id))
             .count();
         assert!(kept_live <= 2 * 64 + 1, "{kept_live}");
-
-        let retired = super::plan(&records, false).unwrap();
-        assert!(retired.pruned_openings.is_empty());
-        assert!(frozen.iter().all(|id| !retired.pruned_events.contains(id)));
     }
 
     /// A frozen lane holding an event a live request pins (the removed device accepted the
@@ -1320,7 +1367,202 @@ mod tests {
             RelationshipDocumentRecord::freeze_opening(&descriptor.id_body, &opening).unwrap(),
             first_record,
         ];
-        let plan = super::plan(&records, true).unwrap();
+        let plan = super::plan(&records).unwrap();
         assert!(plan.pruned_events.is_empty() && plan.pruned_openings.is_empty());
+    }
+
+    /// The freeze opening of `event`'s lane at `event` (a removal of its device generation).
+    fn opening_at(event: &SignedRelationshipEvent) -> RelationshipDocumentRecord {
+        let body = &event.unsigned.id_body;
+        let head = hub_core::relationship_smt::RelationshipLaneHead {
+            version: WireVersion::new(),
+            account_id: body.account_id,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            peer_account: body.peer_account,
+            lane_seq: body.lane_seq,
+            event_id: event.unsigned.event_id,
+        };
+        let map = hub_core::relationship_smt::RelationshipLaneMap::from_heads(
+            std::slice::from_ref(&head),
+        )
+        .unwrap();
+        let key =
+            hub_core::relationship_smt::derive_relationship_lane_map_key(&head.key_body()).unwrap();
+        let opening = hub_core::relationship_smt::RelationshipLaneFreezeOpening {
+            version: WireVersion::new(),
+            revoke_governance_op_id: hub_core::ids::GovernanceOpId::from_bytes([7; 32]),
+            map_key: key,
+            proof: map.opening(key).unwrap(),
+            lane_head: head,
+        };
+        let descriptor =
+            super::request_nodes::descriptor(body.account_id, body.peer_account).unwrap();
+        RelationshipDocumentRecord::freeze_opening(&descriptor.id_body, &opening).unwrap()
+    }
+
+    /// A removal by `author` of `accepted` at lane sequence one.
+    fn removal(author: &Author, accepted: RelationshipEventId) -> SignedRelationshipEvent {
+        let body = encode_canonical_body(&RelationshipContactRemoved {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            request_id: FriendRequestId::from_bytes([1; 16]),
+            peer_account: author.peer,
+            accepted_event_id: accepted,
+        })
+        .unwrap();
+        let id_body = RelationshipEventIdBody {
+            ext: RelationshipEventIdExtensions::at(0, None),
+            version: WireVersion::new(),
+            account_id: author.account,
+            peer_account: author.peer,
+            author_device_id: author.device.device_id(),
+            author_device_generation: author.device.generation(),
+            author_manifest_id: author.manifest,
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: RelationshipCausalParents::new(vec![accepted]).unwrap(),
+            created_at_ms: 1,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
+            event_body: BoundedBytes::new(body).unwrap(),
+        };
+        author
+            .device
+            .sign_relationship_event(RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id: derive_relationship_event_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    }
+
+    /// Every event a kept event names (a held causal parent, or the acceptance a removal ends)
+    /// is kept: a pruned holder judges every kept event as an unpruned one does.
+    fn assert_closed(plan: &super::Plan) {
+        for (id, event) in &plan.events {
+            if plan.pruned_events.contains(id) {
+                continue;
+            }
+            for parent in event.unsigned.id_body.causal_parents.as_slice() {
+                assert!(
+                    !plan.pruned_events.contains(parent),
+                    "a kept event names a pruned one"
+                );
+            }
+        }
+    }
+
+    /// Review MAJOR 2 (548b534fc): the acceptance a kept removal ends stays even in a frozen
+    /// lane of a removed generation, with the lane's opening, though no live request pins it:
+    /// the plan reads the records alone, so a retired holder and an unretired one keep the same
+    /// records and give every event the same status.
+    #[test]
+    fn a_frozen_lanes_event_a_kept_removal_names_stays_with_its_opening() {
+        let author = Author::new();
+        let removed = Author {
+            device: DeviceKeyBundle::generate(5, &mut PatternEntropy(63)).unwrap(),
+            ..Author::new()
+        };
+        let (ended, ended_record) = node(author.peer, author.account, 201, None);
+        let accepting = acceptance(&removed, ended, 1, None, false);
+        let removing = removal(&author, accepting.unsigned.event_id);
+        let (renewed, renewed_record) = node(
+            author.peer,
+            author.account,
+            202,
+            Some(removing.unsigned.event_id),
+        );
+        let records = vec![
+            RelationshipDocumentRecord::relationship_event(&accepting).unwrap(),
+            opening_at(&accepting),
+            RelationshipDocumentRecord::relationship_event(&removing).unwrap(),
+            ended_record,
+            renewed_record,
+        ];
+        let plan = super::plan(&records).unwrap();
+        assert!(!plan.pruned_events.contains(&removing.unsigned.event_id));
+        assert!(!plan.pruned_events.contains(&accepting.unsigned.event_id));
+        assert!(plan.pruned_openings.is_empty());
+        assert!(!plan.pruned_nodes.contains(&ended) && !plan.pruned_nodes.contains(&renewed));
+        assert_closed(&plan);
+    }
+
+    /// Review MAJOR 2: a frozen lane's openings stay while its account has a kept request node,
+    /// since the pair reduction restores a removed device's node from them (`history::restore`):
+    /// every holder sees the same openings.
+    #[test]
+    fn a_frozen_lanes_openings_stay_while_its_account_has_a_kept_node() {
+        let author = Author::new();
+        let removed = DeviceKeyBundle::generate(6, &mut PatternEntropy(64)).unwrap();
+        let (event, opening) = frozen_lane(&author, &removed);
+        let (_, own_node) = node(author.account, author.peer, 203, None);
+        let records = vec![
+            RelationshipDocumentRecord::relationship_event(&event).unwrap(),
+            opening,
+            own_node,
+        ];
+        let plan = super::plan(&records).unwrap();
+        assert!(plan.pruned_openings.is_empty());
+        assert!(!plan.pruned_events.contains(&event.unsigned.event_id));
+        // Without the node the lane goes whole, opening included.
+        let plan = super::plan(&records[..2]).unwrap();
+        assert_eq!(plan.pruned_openings.len(), 1);
+        assert!(plan.pruned_events.contains(&event.unsigned.event_id));
+    }
+
+    /// Review M2: a stranger's share of the document in request nodes (2,048: a renewal chain of
+    /// 1,024 and 1,024 concurrent nodes renewing its newest) is planned in one pass over the
+    /// nodes; the old walk of the whole chain per live node took about 10^9 steps here.
+    #[test]
+    fn a_long_renewal_chain_is_planned_in_one_pass() {
+        let author = Author::new();
+        let mut records = Vec::new();
+        let mut previous: Option<RelationshipEventId> = None;
+        let mut tip: Option<RelationshipEventId> = None;
+        let mut leaves = Vec::new();
+        for index in 0_u32..2_048 {
+            let mut plain = canonical::request(
+                author.peer,
+                author.account,
+                hub_core::ids::ManifestId::from_bytes([3; 32]),
+            );
+            plain.request_id[..4].copy_from_slice(&index.to_be_bytes());
+            plain.created_at = u64::from(index) + 1;
+            if index < 1_025 {
+                plain.ext.supersedes = previous.map(RelationshipEventId::into_bytes);
+            } else {
+                plain.ext.supersedes = Some(tip.unwrap().into_bytes());
+            }
+            let mut id = [0_u8; 32];
+            id[..4].copy_from_slice(&(index + 1).to_be_bytes());
+            let id = RelationshipEventId::from_bytes(id);
+            records.push(RelationshipDocumentRecord {
+                version: WireVersion::new(),
+                record_kind:
+                    hub_core::relationship_publication::RelationshipDocumentRecordKind::MAILBOX_REQUEST,
+                event_id: Some(id),
+                freeze_evidence_id: None,
+                value: hub_core::relationship_publication::RelationshipDocumentRecordBytes::new(
+                    encode_canonical_body(&plain).unwrap(),
+                )
+                .unwrap(),
+            });
+            if index < 1_024 {
+                previous = Some(id);
+                tip = Some(id);
+            } else {
+                leaves.push(id);
+            }
+        }
+        let started = std::time::Instant::now();
+        let plan = super::plan(&records).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        // The concurrent nodes are live; nothing names the chain they renew, so it goes.
+        assert!(leaves.iter().all(|leaf| !plan.pruned_nodes.contains(leaf)));
+        assert!(plan.pruned_nodes.contains(&tip.unwrap()));
     }
 }
