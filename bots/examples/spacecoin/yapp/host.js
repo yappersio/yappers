@@ -6,20 +6,25 @@
 //
 // - The ledger lives only in the holder device's own storage (and in the files the deployer
 //   exports to move or back it up). No update ever carries it.
-// - Members send request updates (`req`: an id, the action, the device's public key). The
-//   holder applies them with the shared rules (ledger.js) in the order its device stored them,
-//   at its own clock, at most MAX_PER_PASS a pass, and answers each with an entry sealed to the
-//   asking device (seal.js): that member's own balance, cooldown and result, nothing else.
-//   Answers ride `res` updates of at most UPDATE_BUDGET bytes, many per update.
-// - A request is applied once: the ledger keeps the last storage serial the holder processed
-//   (saved with the ledger, before the answers go out, which wait in an outbox until sent), and
-//   a request whose id already has an answer in the log is never applied again (after an
-//   import on another device too).
-// - The holder announces itself (`host`: its key and a number). The best announcement (highest
-//   number, then lowest key) is the holder; the deployer's other devices only read and say
-//   "open it on the device that posted it". Importing a ledger file announces a higher number:
-//   the importing device takes over. A holder that lost its storage cannot rebuild the
-//   balances from the answers (they are sealed): restore an exported file.
+// - The holder announces itself (`host`: its key, a number and the ledger's public key). The
+//   best announcement (highest number, then lowest key) is the holder; the deployer's other
+//   devices only read and say "open it on the device that posted it". Importing a ledger file
+//   announces a higher number: the importing device takes over.
+// - Members send request updates: an id, the asking device's public key and the request body
+//   (the action and its parameters) sealed to the ledger's public key (seal.js), padded to a
+//   fixed size. Other members learn who asked, never what.
+// - The holder applies requests with the shared rules (ledger.js) in the order its device stored
+//   them, at its own clock, at most MAX_PER_PASS a pass and MAX_PER_SENDER of one sender
+//   (round-robin across senders), and answers each with an entry sealed to the asking device:
+//   that member's own balance, cooldown and result, nothing else. Answers ride `res` updates of
+//   at most UPDATE_BUDGET bytes, many per update.
+// - A request is applied once: the ledger keeps the ids it applied (per sender) and the outbox of
+//   answers not yet sent, and the exported file keeps both. Importing a file re-reads the log and
+//   applies, in order, every logged request the file has not applied: restoring an older file
+//   replays the later requests instead of rolling them back. `last_serial` (every request at or
+//   below it is done on this device) lets the holder forget requests it finished.
+// - A holder that lost its storage cannot rebuild the balances from the answers (they are
+//   sealed): restore an exported file.
 
 import {
   ADMIN_KINDS,
@@ -44,13 +49,16 @@ import {
   transfer,
   walletCode,
 } from "./ledger.js";
-import { isPublicKey, seal, unseal } from "./seal.js";
+import { isKeyPair, isPublicKey, newKeyPair, seal, unseal } from "./seal.js";
 
 export const KINDS = Object.freeze([...MEMBER_KINDS, ...ADMIN_KINDS]);
 export const LEDGER_KEY = "spacecoin.ledger";
+/** The longest back-off after a failed publish. */
+export const MAX_BACKOFF_MS = 60_000;
 
 const encoder = new TextEncoder();
 const bytes = (value) => encoder.encode(JSON.stringify(value)).length;
+const SEALED = /^[A-Za-z0-9_-]{1,16000}$/;
 
 function randomHex(count) {
   const held = new Uint8Array(count);
@@ -71,37 +79,51 @@ export function senderOf(update) {
   };
 }
 
-/** A request update a page sends. */
-export function requestUpdate(kind, params, { id, pk, name }) {
-  return { v: VERSION, type: "req", id, kind, pk, name: cleanName(name), ...params };
+/** A request update a page sends: its id, its device key and the sealed body. */
+export function requestUpdate(id, pk, sealed) {
+  return { v: VERSION, type: "req", id, pk, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct };
 }
 
-/** A request, bounded; null when the payload is no request. */
+/** A request update, bounded: `{id, pk, sealed}`; null when the payload is no request. */
 export function readRequest(payload) {
   if (!payload || payload.v !== VERSION || payload.type !== "req") return null;
-  if (!KINDS.includes(payload.kind)) return null;
   if (typeof payload.id !== "string" || !/^[0-9a-f]{8,32}$/.test(payload.id)) return null;
-  if (!isPublicKey(payload.pk)) return null;
-  const request = { id: payload.id, kind: payload.kind, pk: payload.pk, name: cleanName(payload.name) };
-  if (typeof payload.item === "string" && ITEMS.includes(payload.item)) request.item = payload.item;
-  if (isCount(payload.n, 0, LIMITS.MAX_PRICE)) request.n = payload.n;
-  if (isCount(payload.amount, 0, LIMITS.MAX_AMOUNT)) request.amount = payload.amount;
-  if (isCount(payload.minutes, 0, LIMITS.MAX_COOLDOWN_MIN)) request.minutes = payload.minutes;
-  if (isWalletCode(payload.to)) request.to = payload.to;
-  if (typeof payload.on === "boolean") request.on = payload.on;
-  return request;
+  if (!isPublicKey(payload.pk) || !isPublicKey(payload.epk)) return null;
+  if (typeof payload.iv !== "string" || !/^[A-Za-z0-9_-]{16}$/.test(payload.iv)) return null;
+  if (typeof payload.ct !== "string" || !SEALED.test(payload.ct)) return null;
+  return { id: payload.id, pk: payload.pk, sealed: { epk: payload.epk, iv: payload.iv, ct: payload.ct } };
 }
 
-/** The holder's announcement. */
-export function hostUpdate(hk, n) {
-  return { v: VERSION, type: "host", hk, n };
+/** The body a member seals: the action and its parameters. */
+export function requestBody(kind, params, name) {
+  return { kind, name: cleanName(name), ...params };
+}
+
+/** A request body the holder opened, bounded; null when it is none. */
+export function readRequestBody(value) {
+  if (!value || typeof value !== "object" || !KINDS.includes(value.kind)) return null;
+  const body = { kind: value.kind, name: cleanName(value.name) };
+  if (typeof value.item === "string" && ITEMS.includes(value.item)) body.item = value.item;
+  if (isCount(value.n, 0, LIMITS.MAX_PRICE)) body.n = value.n;
+  if (isCount(value.amount, 0, LIMITS.MAX_AMOUNT)) body.amount = value.amount;
+  if (isCount(value.minutes, 0, LIMITS.MAX_COOLDOWN_MIN)) body.minutes = value.minutes;
+  if (isCount(value.max_cost, 0, Number.MAX_SAFE_INTEGER)) body.max_cost = value.max_cost;
+  if (isWalletCode(value.to)) body.to = value.to;
+  if (typeof value.on === "boolean") body.on = value.on;
+  return body;
+}
+
+/** The holder's announcement: its key, its number and the public key requests are sealed to. */
+export function hostUpdate(hk, n, pk) {
+  return { v: VERSION, type: "host", hk, n, pk };
 }
 
 export function readHost(payload) {
   if (!payload || payload.v !== VERSION || payload.type !== "host") return null;
   if (typeof payload.hk !== "string" || !/^[0-9a-f]{1,32}$/.test(payload.hk)) return null;
   if (!isCount(payload.n, 1, Number.MAX_SAFE_INTEGER)) return null;
-  return { hk: payload.hk, n: payload.n };
+  if (!isPublicKey(payload.pk)) return null;
+  return { hk: payload.hk, n: payload.n, pk: payload.pk };
 }
 
 /** Whether announcement `candidate` beats `held`: the higher number, then the lower key. */
@@ -142,9 +164,31 @@ export function readAnswers(payload) {
   );
 }
 
-/** A fresh ledger for the holder key `hk`, announced as number `n`. */
-export function newLedger(deployer, hk, n) {
-  return { v: VERSION, deployer, hk, n, config: newConfig(), accounts: {}, admins: [], last_serial: 0, outbox: [] };
+/** A fresh ledger for the holder key `hk`, announced as number `n`, with its own key pair. */
+export async function newLedger(deployer, hk, n) {
+  return {
+    v: VERSION,
+    deployer,
+    hk,
+    n,
+    key: await newKeyPair(),
+    config: newConfig(),
+    accounts: {},
+    admins: [],
+    last_serial: 0,
+    applied: {},
+    outbox: [],
+  };
+}
+
+function readApplied(value) {
+  const applied = {};
+  if (!value || typeof value !== "object") return applied;
+  for (const [addr, ids] of Object.entries(value)) {
+    if (!addr || addr.length > 128 || !Array.isArray(ids)) continue;
+    applied[addr] = ids.filter((id) => typeof id === "string" && /^[0-9a-f]{8,32}$/.test(id));
+  }
+  return applied;
 }
 
 /** A ledger read from storage or an imported file, every field bounded; null when it is none. */
@@ -155,7 +199,7 @@ export function readLedger(text, deployer) {
   } catch {
     return null;
   }
-  if (!value || value.v !== VERSION || value.deployer !== deployer) return null;
+  if (!value || value.v !== VERSION || value.deployer !== deployer || !isKeyPair(value.key)) return null;
   const accounts = {};
   for (const [addr, held] of Object.entries(value.accounts ?? {})) {
     if (typeof addr !== "string" || !addr || addr.length > 128) continue;
@@ -166,12 +210,33 @@ export function readLedger(text, deployer) {
     deployer,
     hk: typeof value.hk === "string" && /^[0-9a-f]{1,32}$/.test(value.hk) ? value.hk : newHostKey(),
     n: isCount(value.n, 1, Number.MAX_SAFE_INTEGER) ? value.n : 1,
+    key: { pk: value.key.pk, jwk: value.key.jwk },
     config: readConfig(value.config),
     accounts,
     admins: (Array.isArray(value.admins) ? value.admins : []).filter((addr) => typeof addr === "string").slice(0, 16),
     last_serial: isCount(value.last_serial, 0, Number.MAX_SAFE_INTEGER) ? value.last_serial : 0,
-    outbox: Array.isArray(value.outbox) ? value.outbox.filter((entry) => entry && typeof entry.id === "string") : [],
+    applied: readApplied(value.applied),
+    outbox: Array.isArray(value.outbox)
+      ? value.outbox.filter((entry) => entry && typeof entry.id === "string" && typeof entry.to === "string")
+      : [],
   };
+}
+
+/** Up to `total` requests, at most `perSender` of one sender, round-robin across senders. */
+export function roundRobin(requests, total, perSender) {
+  const bySender = new Map();
+  for (const request of requests) {
+    if (!bySender.has(request.addr)) bySender.set(request.addr, []);
+    bySender.get(request.addr).push(request);
+  }
+  const picked = [];
+  for (let round = 0; round < perSender && picked.length < total; round += 1) {
+    for (const queue of bySender.values()) {
+      if (picked.length >= total) break;
+      if (queue[round]) picked.push(queue[round]);
+    }
+  }
+  return picked.sort((a, b) => a.serial - b.serial);
 }
 
 /**
@@ -185,9 +250,28 @@ export class PageHost {
     this.hostKey = hostKey;
     this.ledger = readLedger(storage.getItem(LEDGER_KEY), deployer);
     this.best = null; // the best announcement seen
-    this.answered = new Set(); // request ids with an answer in the log
-    this.requests = []; // {addr, serial, request}, in stored order
+    this.answered = new Set(); // `addr:id` of the answers in the log
+    this.requests = []; // {addr, serial, request}, in stored order, not yet done
     this.replayed = false;
+    this.queue = Promise.resolve(); // one start, pass or import at a time
+    this.failures = 0; // publishes failed in a row
+    this.retryAt = 0; // no pass before this time after a failed publish
+  }
+
+  /** Runs `work` after every earlier start, pass and import. */
+  serial(work) {
+    const run = this.queue.then(work);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  applied(addr, id) {
+    return Boolean(this.ledger?.applied[addr]?.includes(id));
+  }
+
+  /** Whether a request is done on this device: at or below `last_serial`, or applied. */
+  done(addr, serial, id) {
+    return Boolean(this.ledger) && (serial <= this.ledger.last_serial || this.applied(addr, id));
   }
 
   /** Every update, in the order this device stored it. */
@@ -202,12 +286,13 @@ export class PageHost {
       }
       const answers = readAnswers(update?.payload);
       if (answers) {
-        for (const entry of answers) this.answered.add(entry.id);
+        for (const entry of answers) this.answered.add(`${entry.to}:${entry.id}`);
         return;
       }
     }
     const request = readRequest(update?.payload);
-    if (request) this.requests.push({ addr, serial, request });
+    if (!request || this.done(addr, serial, request.id)) return;
+    this.requests.push({ addr, serial, request });
   }
 
   /** The stored updates have replayed. */
@@ -232,34 +317,47 @@ export class PageHost {
 
   /** Starts a ledger on a card nobody holds yet. */
   start() {
-    if (this.role() !== "fresh") return false;
-    this.ledger = newLedger(this.deployer, this.hostKey, 1);
-    this.save();
-    return true;
+    return this.serial(async () => {
+      if (this.role() !== "fresh") return false;
+      this.ledger = await newLedger(this.deployer, this.hostKey, 1);
+      this.save();
+      return true;
+    });
   }
 
   save() {
     this.storage.setItem(LEDGER_KEY, JSON.stringify(this.ledger));
   }
 
-  /** The ledger as a file the deployer keeps, to move or restore the card's holder. */
+  /**
+   * The ledger as a file the deployer keeps, to move or restore the card's holder: balances,
+   * the ids it applied, the answers not yet sent and its private key (keep the file private).
+   */
   exportLedger() {
-    const { outbox: _outbox, ...kept } = this.ledger;
-    return JSON.stringify(kept);
+    return JSON.stringify(this.ledger);
   }
 
-  /** Takes over with an exported file: this device becomes the holder. */
+  /**
+   * Takes over with an exported file: this device becomes the holder. The log must be read
+   * again (`receive` every stored update, then `ready`; a page reloads): every logged request
+   * the file has not applied is applied then, in order.
+   */
   importLedger(text) {
-    const ledger = readLedger(text, this.deployer);
-    if (!ledger) return false;
-    ledger.hk = this.hostKey;
-    ledger.n = Math.max(ledger.n, this.best?.n ?? 0) + 1;
-    // This device's serials are not the exporter's: answered ids keep requests from repeating.
-    ledger.last_serial = 0;
-    ledger.outbox = [];
-    this.ledger = ledger;
-    this.save();
-    return true;
+    return this.serial(async () => {
+      const ledger = readLedger(text, this.deployer);
+      if (!ledger) return false;
+      ledger.hk = this.hostKey;
+      ledger.n = Math.max(ledger.n, this.best?.n ?? 0) + 1;
+      // This device's serials are not the exporter's: the applied ids decide.
+      ledger.last_serial = 0;
+      this.ledger = ledger;
+      this.save();
+      this.requests = [];
+      this.answered = new Set();
+      this.best = null;
+      this.replayed = false;
+      return true;
+    });
   }
 
   isAdmin(addr) {
@@ -274,10 +372,8 @@ export class PageHost {
 
   /** Requests the holder has yet to answer. */
   pending() {
-    if (!this.ledger) return this.requests.filter(({ request }) => !this.answered.has(request.id)).length;
-    return this.requests.filter(
-      ({ serial, request }) => serial > this.ledger.last_serial && !this.answered.has(request.id)
-    ).length;
+    if (!this.ledger) return this.requests.filter(({ addr, request }) => !this.answered.has(`${addr}:${request.id}`)).length;
+    return this.requests.filter(({ addr, serial, request }) => !this.done(addr, serial, request.id)).length;
   }
 
   /** One action of `addr`, the shared rules at `now`, answered with what concerns `addr`. */
@@ -289,28 +385,28 @@ export class PageHost {
     const actor = (accounts[addr] ??= { ...newAccount(), name: "" });
     if (request.name) actor.name = request.name;
     const target = () => (request.to ? this.byCode(request.to) : null);
+    const named = (to, result) => ({ ...result, to_name: accounts[to].name, to_code: walletCode(to) });
     switch (kind) {
       case "balance":
         return { ok: true };
       case "claim":
         return claim(actor, config, now);
       case "buy":
-        return buy(actor, config, request.item ?? "elma", request.n ?? 1);
+        return buy(actor, config, request.item ?? "elma", request.n ?? 1, request.max_cost);
       case "transfer": {
         const to = target();
         if (!to) return { ok: false, code: "unknown_member" };
-        const result = transfer(actor, accounts[to], request.amount ?? 0);
-        return { ...result, to_name: accounts[to].name };
+        return named(to, transfer(actor, accounts[to], request.amount ?? 0));
       }
       case "grant": {
         const to = target();
         if (!to) return { ok: false, code: "unknown_member" };
-        return { ...grant(accounts[to], request.amount ?? 0), to_name: accounts[to].name };
+        return named(to, grant(accounts[to], request.amount ?? 0));
       }
       case "reset": {
         const to = target();
         if (!to) return { ok: false, code: "unknown_member" };
-        return { ...reset(accounts[to]), to_name: accounts[to].name };
+        return named(to, reset(accounts[to]));
       }
       case "price":
         return setPrice(config, request.item ?? "elma", request.n ?? -1);
@@ -327,50 +423,65 @@ export class PageHost {
           if (this.ledger.admins.length >= 16) return { ok: false, code: "full" };
           this.ledger.admins = [...without, to];
         }
-        return { ok: true, to_name: accounts[to].name };
+        return named(to, { ok: true });
       }
       default:
         return { ok: false, code: "invalid" };
     }
   }
 
+  /** Applies one stored request and puts its sealed answer in the outbox. */
+  async answer({ addr, request }, now) {
+    const body = readRequestBody(await unseal(this.ledger.key.jwk, request.sealed));
+    const result = body ? this.apply(addr, body, now) : { ok: false, code: "invalid" };
+    const account = this.ledger.accounts[addr] ?? newAccount();
+    const answer = {
+      id: request.id,
+      kind: body?.kind ?? "",
+      ok: result.ok === true,
+      code: result.ok ? "" : String(result.code ?? "invalid"),
+      wait_ms: result.wait_ms ?? claimWait(account, this.ledger.config, now),
+      balance: account.balance,
+      elma: account.elma,
+      config: this.ledger.config,
+    };
+    for (const field of ["amount", "need", "cost", "to_name", "to_code"]) {
+      if (result[field] !== undefined) answer[field] = result[field];
+    }
+    this.ledger.outbox.push({ id: request.id, to: addr, ...(await seal(request.pk, answer)) });
+    (this.ledger.applied[addr] ??= []).push(request.id);
+  }
+
   /**
    * One pass at `now`: the updates to publish (an announcement when this device's is not the
    * best yet, then the sealed answers of up to MAX_PER_PASS requests). Nothing while replaying
-   * or on a device that does not hold the ledger. Call `sent()` once they went out.
+   * or on a device that does not hold the ledger. Call `sent()` once they went out; while the
+   * outbox waits, no new request is applied.
    */
-  async process(now) {
+  process(now) {
+    return this.serial(() => this.processNow(now));
+  }
+
+  async processNow(now) {
     if (this.role() !== "host") return [];
     const updates = [];
-    if (!this.best || this.best.hk !== this.ledger.hk || this.best.n !== this.ledger.n) {
-      updates.push(hostUpdate(this.ledger.hk, this.ledger.n));
+    const ledger = this.ledger;
+    if (!this.best || this.best.hk !== ledger.hk || this.best.n !== ledger.n || this.best.pk !== ledger.key.pk) {
+      updates.push(hostUpdate(ledger.hk, ledger.n, ledger.key.pk));
     }
-    if (this.ledger.outbox.length === 0) {
-      const batch = this.requests
-        .filter(({ serial, request }) => serial > this.ledger.last_serial && !this.answered.has(request.id))
-        .slice(0, LIMITS.MAX_PER_PASS);
-      for (const { addr, serial, request } of batch) {
-        const result = this.apply(addr, request, now);
-        const account = this.ledger.accounts[addr];
-        const answer = {
-          id: request.id,
-          kind: request.kind,
-          ok: result.ok === true,
-          code: result.ok ? "" : String(result.code ?? "invalid"),
-          wait_ms: result.wait_ms ?? claimWait(account, this.ledger.config, now),
-          balance: account.balance,
-          elma: account.elma,
-          config: this.ledger.config,
-        };
-        for (const field of ["amount", "need", "to_name"]) if (result[field] !== undefined) answer[field] = result[field];
-        this.ledger.outbox.push({ id: request.id, to: addr, ...(await seal(request.pk, answer)) });
-        this.answered.add(request.id);
-        this.ledger.last_serial = Math.max(this.ledger.last_serial, serial);
-      }
+    if (ledger.outbox.length === 0) {
+      const open = this.requests.filter(({ addr, serial, request }) => !this.done(addr, serial, request.id));
+      const batch = roundRobin(open, LIMITS.MAX_PER_PASS, LIMITS.MAX_PER_SENDER);
+      for (const one of batch) await this.answer(one, now);
+      const left = open.filter(({ addr, request }) => !this.applied(addr, request.id));
+      const highest = open.reduce((most, { serial }) => Math.max(most, serial), ledger.last_serial);
+      ledger.last_serial = left.length ? Math.max(ledger.last_serial, left[0].serial - 1) : highest;
+      // Finished requests leave memory; the applied ids keep them from coming back.
+      this.requests = left;
       // Applied and answered as one: a crash before `sent()` sends the same answers again.
       this.save();
     }
-    updates.push(...answerUpdates(this.ledger.hk, this.ledger.outbox));
+    updates.push(...answerUpdates(ledger.hk, ledger.outbox));
     return updates.filter((update) => update.type !== "res" || update.answers.length > 0);
   }
 
@@ -379,6 +490,37 @@ export class PageHost {
     if (!this.ledger || this.ledger.outbox.length === 0) return;
     this.ledger.outbox = [];
     this.save();
+  }
+
+  /**
+   * One whole pass at `now`, after every earlier one: process, `publish(update)` each update
+   * (false or a throw is a failure), then `sent()`. After a failure the outbox stays and the
+   * next pass waits a back-off (1 s, doubling, at most MAX_BACKOFF_MS). Answers
+   * `{sent, retry_ms}`: retry after `retry_ms` when it is not 0.
+   */
+  pass(now, publish) {
+    return this.serial(async () => {
+      if (now < this.retryAt) return { sent: false, retry_ms: this.retryAt - now };
+      const updates = await this.processNow(now);
+      for (const update of updates) {
+        let ok;
+        try {
+          ok = (await publish(update)) !== false;
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          this.failures += 1;
+          const wait = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(this.failures - 1, 16));
+          this.retryAt = now + wait;
+          return { sent: false, retry_ms: wait };
+        }
+      }
+      this.failures = 0;
+      this.retryAt = 0;
+      this.sent();
+      return { sent: true, retry_ms: 0 };
+    });
   }
 }
 
@@ -392,7 +534,8 @@ export class MemberSide {
     this.deployer = deployer;
     this.storage = storage;
     this.keyPair = keyPair;
-    this.sentIds = new Map(); // id -> kind, of this member's requests
+    this.best = null; // the holder's best announcement: its public key seals requests
+    this.sentIds = new Map(); // id -> kind ("" when only the log showed it), of this member's requests
     this.answers = new Map(); // id -> answer
     let last = null;
     try {
@@ -403,10 +546,18 @@ export class MemberSide {
     this.last = last;
   }
 
-  request(kind, params, name) {
+  /** Whether a holder announced itself: requests can be sealed to it. */
+  hostKnown() {
+    return Boolean(this.best);
+  }
+
+  /** A request update sealed to the holder; null while no holder announced itself. */
+  async request(kind, params, name) {
+    if (!this.best) return null;
+    const sealed = await seal(this.best.pk, requestBody(kind, params, name));
     const id = newRequestId();
     this.sentIds.set(id, kind);
-    return requestUpdate(kind, params, { id, pk: this.keyPair.pk, name });
+    return requestUpdate(id, this.keyPair.pk, sealed);
   }
 
   /** One update; resolves with the answers it brought this member. */
@@ -414,10 +565,15 @@ export class MemberSide {
     const { addr } = senderOf(update);
     const request = readRequest(update?.payload);
     if (addr === this.selfAddr && request && request.pk === this.keyPair.pk) {
-      this.sentIds.set(request.id, request.kind);
+      if (!this.sentIds.has(request.id)) this.sentIds.set(request.id, "");
       return [];
     }
     if (addr !== this.deployer) return [];
+    const announced = readHost(update?.payload);
+    if (announced) {
+      if (beats(announced, this.best)) this.best = announced;
+      return [];
+    }
     const entries = readAnswers(update?.payload) ?? [];
     const opened = [];
     for (const entry of entries) {

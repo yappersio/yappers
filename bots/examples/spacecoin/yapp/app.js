@@ -6,7 +6,7 @@
 //   `confirm`); the bot answers the caller alone. Its card update carries prices, the cooldown
 //   and a few recent lines, never balances.
 // - A person deployed it: the deployer's holding device keeps the ledger (host.js); members send
-//   request updates and read the answers sealed to them.
+//   request updates sealed to the holder and read the answers sealed to them.
 
 import { formatWait, readInfo, walletCode } from "./ledger.js";
 import { MemberSide, PageHost, newHostKey } from "./host.js";
@@ -30,6 +30,7 @@ let confirmToken = null; // a bot transfer waiting for this member's Confirm
 let ready = false;
 let host = null; // this deployer device's holder side
 let member = null; // this device's member side (person-held card)
+let balanceAsked = false; // this member's first look at its own balance went out
 
 const $ = (id) => document.getElementById(id);
 
@@ -54,7 +55,7 @@ function describe(result, kind) {
     switch (kind) {
       case "claim": return "Coins claimed.";
       case "buy": return "Bought elma.";
-      case "transfer": return result.to_name ? `Sent to ${result.to_name}.` : "Sent.";
+      case "transfer": return result.to_name ? `Sent to ${result.to_name}${result.to_code ? ` (${result.to_code})` : ""}.` : "Sent.";
       case "balance": return "";
       default: return "Done.";
     }
@@ -64,6 +65,7 @@ function describe(result, kind) {
     case "insufficient": return "Not enough coins.";
     case "forbidden": return "Only an admin can do that.";
     case "unknown_member": return "No member has that code.";
+    case "price_changed": return `The price changed (${result.cost} now): nothing was bought.`;
     default: return `Refused (${result.code}).`;
   }
 }
@@ -103,7 +105,7 @@ function render() {
   $("feed").replaceChildren(
     ...[...(info?.feed ?? [])].reverse().map((entry) => {
       const line = document.createElement("li");
-      line.textContent = `${entry.n || entry.a.slice(0, 8)} ${entry.k} ${entry.x}`;
+      line.textContent = `${entry.k} ${entry.x}`;
       return line;
     })
   );
@@ -119,13 +121,12 @@ function publish(update) {
   }
 }
 
+// One pass at a time (host.pass queues them); a failed publish keeps the outbox and backs off.
 async function hostPass() {
   if (!host || !ready) return;
-  if (host.role() === "fresh") host.start();
-  const updates = await host.process(Date.now());
-  let sent = true;
-  for (const update of updates) sent = publish(update) && sent;
-  if (sent) host.sent();
+  if (host.role() === "fresh") await host.start();
+  const { retry_ms: retry } = await host.pass(Date.now(), publish);
+  if (retry > 0) setTimeout(schedulePass, retry);
 }
 
 let passQueued = false;
@@ -144,7 +145,7 @@ async function act(kind, params) {
       const result = await api.host.call(kind, params);
       if (kind === "transfer" && result?.ok && result.token) {
         confirmToken = result.token;
-        $("confirm-text").textContent = `Send ${result.amount} coins to ${result.to_name}?`;
+        $("confirm-text").textContent = `Send ${result.amount} coins to ${result.to_name} (${result.to_code})?`;
         answer = "";
       } else {
         show(result, kind);
@@ -154,7 +155,9 @@ async function act(kind, params) {
     }
   } else if (member) {
     if (member.waiting().includes(kind)) return;
-    if (publish(member.request(kind, params, selfName))) answer = "Sent. Waiting for the host…";
+    const request = await member.request(kind, params, selfName);
+    if (!request) answer = "Waiting for the host…";
+    else if (publish(request)) answer = "Sent. Waiting for the host…";
   }
   render();
 }
@@ -176,15 +179,22 @@ async function confirm(ok) {
 }
 
 $("claim").addEventListener("click", () => act("claim", {}));
-$("buy").addEventListener("click", () => act("buy", { item: "elma", n: Number($("count").value) || 1 }));
-$("send").addEventListener("click", () => act("transfer", { to: $("to").value.trim(), amount: Number($("amount").value) || 0 }));
+// A purchase names the most it pays: the price the member saw. A higher price refuses it.
+function buyNow() {
+  const n = Number($("count").value) || 1;
+  const price = (info?.config ?? mine?.config)?.prices?.elma ?? 25;
+  act("buy", { item: "elma", n, max_cost: price * n });
+}
+const code = (id) => $(id).value.trim().toLowerCase();
+$("buy").addEventListener("click", buyNow);
+$("send").addEventListener("click", () => act("transfer", { to: code("to"), amount: Number($("amount").value) || 0 }));
 $("confirm-ok").addEventListener("click", () => confirm(true));
 $("confirm-no").addEventListener("click", () => confirm(false));
-$("grant").addEventListener("click", () => act("grant", { to: $("admin-to").value.trim(), amount: Number($("admin-amount").value) || 0 }));
-$("reset").addEventListener("click", () => act("reset", { to: $("admin-to").value.trim() }));
+$("grant").addEventListener("click", () => act("grant", { to: code("admin-to"), amount: Number($("admin-amount").value) || 0 }));
+$("reset").addEventListener("click", () => act("reset", { to: code("admin-to") }));
 $("set-price").addEventListener("click", () => act("price", { item: "elma", n: Number($("admin-price").value) }));
 $("set-cooldown").addEventListener("click", () => act("cooldown", { minutes: Number($("admin-cooldown").value) }));
-$("make-admin").addEventListener("click", () => act("admin", { to: $("admin-to").value.trim(), on: true }));
+$("make-admin").addEventListener("click", () => act("admin", { to: code("admin-to"), on: true }));
 $("export").addEventListener("click", () => {
   if (!host?.ledger) return;
   Promise.resolve(api.sendToChat?.({ file: { name: "spacecoin-ledger.json", plainText: host.exportLedger() } })).catch(() => {});
@@ -192,9 +202,10 @@ $("export").addEventListener("click", () => {
 $("import").addEventListener("click", async () => {
   try {
     const [file] = await api.importFiles({ extensions: [".json"] });
-    if (file && host?.importLedger(await file.text())) {
-      answer = "Ledger imported: this device holds it now.";
-      schedulePass();
+    if (file && host && (await host.importLedger(await file.text()))) {
+      // The log is read again with the imported ledger: every request it has not applied is.
+      window.location.reload();
+      return;
     }
   } catch (_) {
     answer = "That file could not be imported.";
@@ -213,6 +224,7 @@ function onUpdate(update) {
     member.receive(update).then((opened) => {
       for (const one of opened) show(one, one.kind);
       if (opened.length) scheduleRender();
+      if (ready) askBalance();
     });
   }
   if (host) schedulePass();
@@ -226,6 +238,14 @@ function scheduleRender() {
     frame = null;
     render();
   });
+}
+
+// A member's first look at its own balance, once a holder announced the key to seal it to.
+async function askBalance() {
+  if (balanceAsked || host || mine || !member?.hostKnown() || mode() === MODE.BOT) return;
+  balanceAsked = true;
+  const request = await member.request("balance", {}, selfName);
+  if (request) publish(request);
 }
 
 async function deviceKey() {
@@ -266,8 +286,8 @@ async function main() {
     try {
       show(await api.host.call("info", {}), "balance");
     } catch (_) {}
-  } else if (!host && member && !mine) {
-    publish(member.request("balance", {}, selfName));
+  } else {
+    await askBalance();
   }
   render();
 }

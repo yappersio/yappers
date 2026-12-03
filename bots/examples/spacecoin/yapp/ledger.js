@@ -21,8 +21,9 @@ export const LIMITS = Object.freeze({
   MAX_COOLDOWN_MIN: 1_440,
   /** One update stays within this many bytes (the bridge takes 16,000). */
   UPDATE_BUDGET: 15_000,
-  /** Requests a page host answers in one pass. */
+  /** Requests a page host answers in one pass, and at most this many of one sender's. */
   MAX_PER_PASS: 32,
+  MAX_PER_SENDER: 4,
   /** Feed entries the state keeps. */
   MAX_FEED: 8,
   /** A display name is cut to this many characters. */
@@ -114,10 +115,17 @@ export function claim(account, config, now) {
   return { ok: true, amount: config.claim_amount, balance: account.balance };
 }
 
-export function buy(account, config, item, count = 1) {
+/**
+ * `count` of `item` at the current price; `maxCost`, when given, is what the member agreed to
+ * pay: a higher price refuses (`price_changed`), nothing is bought.
+ */
+export function buy(account, config, item, count = 1, maxCost = undefined) {
   if (!ITEMS.includes(item)) return refuse("unknown_item");
   if (!isCount(count, 1, LIMITS.MAX_ITEMS)) return refuse("invalid");
   const cost = config.prices[item] * count;
+  if (maxCost !== undefined && !(isCount(maxCost, 0, Number.MAX_SAFE_INTEGER) && cost <= maxCost)) {
+    return refuse("price_changed", { cost });
+  }
   if (account.balance < cost) {
     return refuse("insufficient", { need: cost, balance: account.balance });
   }
@@ -165,12 +173,10 @@ export function setCooldown(config, minutes) {
   return { ok: true, minutes };
 }
 
-/** One feed line: kind, the actor's address and name, an amount; no account id. */
-export function feedEntry(kind, addr, name, amount, at) {
+/** One feed line: kind, an amount, when. Anonymous: no address, name or account id. */
+export function feedEntry(kind, amount, at) {
   return {
-    k: kind,
-    a: typeof addr === "string" ? addr.slice(0, 128) : "",
-    n: cleanName(name),
+    k: typeof kind === "string" ? kind.slice(0, 16) : "",
     x: isCount(amount, 0, LIMITS.MAX_BALANCE) ? amount : 0,
     at: isCount(at, 0, Number.MAX_SAFE_INTEGER) ? at : 0,
   };
@@ -188,14 +194,16 @@ export function formatWait(ms) {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** A wallet code: the first 8 characters of a member's card address, which they show others. */
+/** A wallet code: the first 12 characters of a member's card address, which they show others. */
 export function walletCode(addr) {
-  return typeof addr === "string" ? addr.slice(0, 8) : "";
+  return typeof addr === "string" ? addr.slice(0, WALLET_CODE_LENGTH) : "";
 }
 
-/** Whether `code` is a well-formed wallet code. */
+export const WALLET_CODE_LENGTH = 12;
+
+/** Whether `code` is a well-formed wallet code (12 hex characters). */
 export function isWalletCode(code) {
-  return typeof code === "string" && /^[0-9a-zA-Z_-]{8}$/.test(code);
+  return typeof code === "string" && /^[0-9a-f]{12}$/.test(code);
 }
 
 /**
@@ -220,7 +228,7 @@ export function readInfo(payload) {
   for (const entry of Array.isArray(payload.feed) ? payload.feed : []) {
     if (feed.length >= LIMITS.MAX_FEED) break;
     if (!entry || typeof entry.k !== "string") continue;
-    feed.push(feedEntry(entry.k.slice(0, 16), entry.a, entry.n, entry.x, entry.at));
+    feed.push(feedEntry(entry.k, entry.x, entry.at));
   }
   return {
     seq: isCount(payload.seq, 0, Number.MAX_SAFE_INTEGER) ? payload.seq : 0,
@@ -239,10 +247,11 @@ export function readAnswer(value) {
     code: typeof value.code === "string" ? value.code.slice(0, 32) : "",
     wait_ms: isCount(value.wait_ms, 0, Number.MAX_SAFE_INTEGER) ? value.wait_ms : 0,
   };
-  for (const field of ["balance", "elma", "amount", "need"]) {
+  for (const field of ["balance", "elma", "amount", "need", "cost"]) {
     if (isCount(value[field], 0, Number.MAX_SAFE_INTEGER)) answer[field] = value[field];
   }
   if (typeof value.to_name === "string") answer.to_name = cleanName(value.to_name);
+  if (isWalletCode(value.to_code)) answer.to_code = value.to_code;
   if (typeof value.token === "string") answer.token = value.token.slice(0, 32);
   if (value.config) answer.config = readConfig(value.config);
   return answer;
