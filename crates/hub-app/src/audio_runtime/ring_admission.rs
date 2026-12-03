@@ -1043,7 +1043,7 @@ fn ring_parameters(
             participant: answerer_participant,
             endpoint_id: answerer.1.iroh_endpoint_id,
         },
-        selected_bitrate_bps: hub_audio::INITIAL_BITRATE_BPS,
+        selected_bitrate_bps: hub_audio::DIRECT_INITIAL_BITRATE_BPS,
         transport_epoch: terms.transport_epoch,
         accepted_at_ms: terms.accepted_at_ms,
         absolute_deadline_ms: terms.accepted_at_ms.checked_add(terms.max_duration_ms)?,
