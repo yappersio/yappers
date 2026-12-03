@@ -335,13 +335,15 @@ fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
 }
 
 /// `[yappers] storage_quota` in compressed bytes. Only a positive integer up
-/// to the per-instance update bound is a declaration; anything else is none,
+/// to the per-author-device update share is a declaration; anything else is none,
 /// never a reason to refuse the Yapp.
 fn manifest_storage_quota(value: Option<&toml::Value>) -> Option<u64> {
     value
         .and_then(toml::Value::as_integer)
         .and_then(|bytes| u64::try_from(bytes).ok())
-        .filter(|bytes| (1..=hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_INSTANCE).contains(bytes))
+        .filter(|bytes| {
+            (1..=hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE).contains(bytes)
+        })
 }
 
 /// `[yappers] permissions = ["notifications", ...]`: the known ids, each once. Anything else (an
