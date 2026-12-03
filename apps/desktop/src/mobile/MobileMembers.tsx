@@ -155,7 +155,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
     </span>
     {activity !== null ? (
       <span className="mobile-member-sub">
-        <HubTooltip kind="truncation" content={activity}><span className="mobile-member-status mobile-member-activity">{activity}</span></HubTooltip>
+        <HubTooltip kind="truncation" content={activity} revealOnPress><span className="mobile-member-status mobile-member-activity">{activity}</span></HubTooltip>
         {pills.length > 0 && <RolePills pills={pills} moreLabel={messages.scopedSpaces.moreRoles} tabIndex={0} />}
       </span>
     ) : pills.length > 0

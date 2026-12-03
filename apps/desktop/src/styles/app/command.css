@@ -67,8 +67,15 @@
   padding: var(--hub-space-2);
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* Keep the rounded row's insets symmetric when the result list scrolls. */
-  scrollbar-gutter: stable both-edges;
+  /* Only a list that scrolls gives up the scrollbar's width, on both sides (below), so a short
+     list keeps its full width and a long one keeps the rounded rows' insets symmetric. */
+  container-type: scroll-state;
+}
+
+@container scroll-state(scrollable: block) {
+  .hub-scope-command.hub-part-results > * {
+    margin-inline-start: var(--hub-scrollbar-size);
+  }
 }
 
 .hub-scope-command.hub-part-empty {

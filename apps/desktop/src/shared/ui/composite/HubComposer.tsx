@@ -51,7 +51,7 @@ import { HubMenu } from "../primitive/HubMenu";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import { dragHasFiles, dragHasText, droppedComposerText } from "./composerDropModel";
-import { estimateMayClip, wrappedLineCount } from "./composerAutosize";
+import { estimateMayClip, fitPlaceholder, wrappedLineCount } from "./composerAutosize";
 import {
   CONFIRMED_HOLD_MS,
   SENDING_ANNOUNCE_DELAY_MS,
@@ -274,8 +274,38 @@ export function HubComposer({
   const mobileWidth = useRef(-1);
   /** The visual viewport's height, read only on its events, never per keystroke. */
   const mobileViewport = useRef(0);
+  /** The placeholder cut to the field's one line with an ellipsis ([`fitPlaceholder`]). */
+  const [fittedPlaceholder, setFittedPlaceholder] = useState(placeholder);
+  const [placeholderField, setPlaceholderField] = useState<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    const element = placeholderField;
+    if (element === null || typeof ResizeObserver === "undefined") {
+      setFittedPlaceholder(placeholder);
+      return undefined;
+    }
+    const canvas = document.createElement("canvas").getContext("2d");
+    const fit = () => {
+      const style = getComputedStyle(element, "::placeholder");
+      const field = getComputedStyle(element);
+      const width = element.clientWidth - (Number.parseFloat(field.paddingLeft) || 0)
+        - (Number.parseFloat(field.paddingRight) || 0) - 1;
+      if (canvas === null || width <= 0) {
+        setFittedPlaceholder(placeholder);
+        return;
+      }
+      canvas.font = style.font || field.font;
+      const spacing = Number.parseFloat(style.letterSpacing) || 0;
+      const measure = (run: string) => canvas.measureText(run).width + spacing * run.length;
+      setFittedPlaceholder(fitPlaceholder(placeholder, measure, width));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [placeholder, placeholderField]);
   const attachInput = useCallback(
     (element: HTMLTextAreaElement | null) => {
+      setPlaceholderField(element);
       input.current = element;
       mobileMetrics.current = null;
       lastMobileHeight.current = 0;
@@ -648,7 +678,7 @@ export function HubComposer({
             rowsMax={8}
             rows={1}
             value={value}
-            placeholder={placeholder}
+            placeholder={fittedPlaceholder}
             aria-label={label}
             aria-describedby={describedBy.length > 0 ? describedBy : undefined}
             aria-readonly={readOnly || undefined}

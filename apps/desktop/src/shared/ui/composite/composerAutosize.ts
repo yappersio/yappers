@@ -63,3 +63,23 @@ export function estimateMayClip(text: string, height: number, maximum: number): 
   if (/\S{24,}/u.test(text)) return true;
   return false;
 }
+
+/**
+ * The composer's placeholder as it fits one line `width` wide: whole when it fits, else cut at
+ * a character boundary and ended with an ellipsis ("Message #welc…"). Chromium draws no
+ * ellipsis for a textarea's placeholder and clips it mid-glyph, so the composer hands the
+ * field this text. `measure` is the width of a run in the field's own font.
+ */
+export function fitPlaceholder(text: string, measure: (run: string) => number, width: number): string {
+  if (width <= 0 || measure(text) <= width) return text;
+  const characters = Array.from(text);
+  let low = 0;
+  let high = characters.length;
+  // The longest prefix whose text plus the ellipsis fits.
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (measure(`${characters.slice(0, middle).join("").trimEnd()}…`) <= width) low = middle;
+    else high = middle - 1;
+  }
+  return low === 0 ? "…" : `${characters.slice(0, low).join("").trimEnd()}…`;
+}

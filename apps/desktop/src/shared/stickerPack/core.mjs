@@ -144,7 +144,9 @@ function jpegSize(bytes) {
     if (marker === 0xda || at + 2 > bytes.length) break;
     const length = u16be(bytes, at);
     if (length < 2) break;
-    if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && at + 7 <= bytes.length) {
+    // Every start of frame (C0-CF but DHT C4, JPG C8 and DAC CC) declares the frame's size.
+    const startOfFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (startOfFrame && at + 7 <= bytes.length) {
       return { width: u16be(bytes, at + 5), height: u16be(bytes, at + 3) };
     }
     at += length;

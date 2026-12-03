@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   APEX_Y,
   BEACON_REACH,
+  arcActionLimit,
+  arcXRight,
   BEACON_SIZES,
   arcY,
   beaconPose,
@@ -37,5 +39,17 @@ describe("the globe's geometry", () => {
       expect(offsets[index]).toBeGreaterThanOrEqual(offsets[index - 1]);
     }
     expect(frames.at(-1)?.transform).toBe(frames.at(-2)?.transform);
+  });
+});
+
+describe("the add tile's limit on the arc", () => {
+  it("keeps the tile right of the apex, and sets no limit where the arc never comes up", () => {
+    // A panel top below the apex: the arc's point at that height, less half the tile.
+    const limit = arcActionLimit(APEX_Y + 40, 1440, 40);
+    expect(limit).toBe(Math.floor(arcXRight(APEX_Y + 40, 1440) - 20));
+    expect(limit).toBeGreaterThan(720);
+    // Above the apex the inverse collapses to the apex: no limit rather than a tile thrown back.
+    expect(arcActionLimit(APEX_Y - 1, 1440, 40)).toBeNull();
+    expect(arcActionLimit(Number.NaN, 1440, 40)).toBeNull();
   });
 });

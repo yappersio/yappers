@@ -24,7 +24,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { arcXRight, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
+import { arcActionLimit, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -388,7 +388,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       if (arc.length > 0) {
         const gutter = parseFloat(getComputedStyle(layout).gridTemplateRows.split(" ")[1] ?? "") || 0;
         const lowest = Math.ceil(bottom) + gutter - ACTION_GAP_PX - ACTION_PX / 2;
-        const limit = Math.floor(arcXRight(lowest, width) - ACTION_PX / 2);
+        const limit = arcActionLimit(lowest, width, ACTION_PX);
         setActionLimit((previous) => (previous === limit ? previous : limit));
       }
     };
