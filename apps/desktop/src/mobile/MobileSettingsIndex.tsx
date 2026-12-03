@@ -43,12 +43,14 @@ export function MobileSettingsIndex({ accountId }: { accountId: string }) {
                 <span>
                   {id === "contribution"
                     ? messages.settings.mobileDataStorage
-                    : sectionLabel(
-                        id,
-                        messages.settings,
-                        messages.mailbox.section,
-                        messages.notifications.section,
-                      )}
+                    : id === "storage"
+                      ? messages.settings.sectionStorage
+                      : sectionLabel(
+                          id as never,
+                          messages.settings,
+                          messages.mailbox.section,
+                          messages.notifications.section,
+                        )}
                 </span>
                 {id === "diagnostics" && attention > 0 && (
                   <HubBadge kind="attention" tone="danger" value={attention} />

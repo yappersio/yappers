@@ -1827,3 +1827,281 @@ async fn typing_never_reaches_a_member_outside_a_private_channel() {
         let _ = runtime.shutdown().await;
     }
 }
+
+/// Swarm rank 59 (app-mirror): the owner and a member that mirrors the Space
+/// hold a text channel with a channel Yapp's message and a plain message. The
+/// owner makes an invite for a fresh account and goes offline; the fresh
+/// account, choosing the last 7 days, redeems the invite at the mirror alone
+/// and reads both messages, the Yapp's among them, from the mirror alone.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_joiner_reads_a_channel_yapp_from_the_mirror_alone() {
+    init_test_logging();
+    let owner = TestAccount::create("r59-owner").await;
+    let mirror = TestAccount::create("r59-mirror").await;
+    let joiner = TestAccount::create("r59-joiner").await;
+    let writer = TestAccount::create("r59-writer").await;
+    let base = test_now_ms().saturating_sub(10_000);
+    let (room_id, _) = space_with_members(&owner, &[&mirror, &writer], base);
+    let rooms = owner.app.scoped_rooms();
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", base + 600)
+        .expect("create the text channel");
+    let role = rooms
+        .define_role(
+            &owner.device,
+            room_id,
+            "Keepers",
+            hub_core::room_permissions::RoomPermissions::MIRROR_SPACE,
+            super::ScopedRoleLook::default(),
+            base + 700,
+        )
+        .expect("define the mirror role");
+    rooms
+        .assign_role(
+            &owner.device,
+            room_id,
+            role,
+            mirror.account_id(),
+            base + 710,
+        )
+        .expect("give the mirror its role");
+    let mut scopes = vec![
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ];
+    scopes.extend(authoring::channel_writer_scopes(&owner.app, room_id, channel_id).unwrap());
+    for member in [&mirror, &writer] {
+        for scope in &scopes {
+            let operations = authoring::fetch_scope_operations(owner.app.store(), *scope).unwrap();
+            member
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, operations, Vec::new())
+                .unwrap();
+        }
+    }
+    mirror
+        .app
+        .scoped_rooms()
+        .set_mirrored_spaces(std::collections::BTreeSet::from([room_id]));
+    assert!(mirror.app.scoped_rooms().is_mirrored(room_id));
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&network, &owner);
+    let mirror_runtime = spawn_runtime(&network, &mirror);
+    let writer_runtime = spawn_runtime(&network, &writer);
+
+    // The channel Yapp's message, then a plain one.
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(dir.path().join("blobs"))
+        .await
+        .unwrap();
+    let source = dir.path().join("probe.xdc");
+    std::fs::write(&source, b"PK probe bundle").unwrap();
+    wait_until_ok(|| {
+        owner.app.scoped_rooms().ensure_writer_lane(
+            &owner.device,
+            room_id,
+            channel_id,
+            test_now_ms(),
+        )
+    })
+    .await;
+    let mut staged = owner
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            &owner.device,
+            &blobs,
+            room_id,
+            channel_id,
+            vec![super::ScopedOutgoingAttachment {
+                source_path: source,
+                file_name: hub_core::content::ContentFileName::new("probe.xdc".to_owned()).unwrap(),
+                media_type: hub_core::wire::ContentType::new("application/zip".to_owned()).unwrap(),
+            }],
+            test_now_ms(),
+            None,
+        )
+        .await
+        .unwrap();
+    staged.start_app("Probe", None, [0x31; 32]).unwrap();
+    let create = owner
+        .app
+        .scoped_rooms()
+        .commit_staged_attachments(&owner.device, &mut staged, "", &[], None, test_now_ms())
+        .unwrap()
+        .operation_id;
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "r59-hello",
+            test_now_ms(),
+        )
+        .unwrap();
+    let app_of = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .channel_app_instance(&account.device, room_id, channel_id, create)
+            .ok()
+            .flatten()
+    };
+    wait_for(|| has_message_text(&mirror, room_id, channel_id, "r59-hello")).await;
+    wait_for(|| app_of(&mirror).is_some()).await;
+    // Both the owner and the member write into the Yapp.
+    let held = |account: &TestAccount| -> Vec<String> {
+        let Some(record) = app_of(account) else {
+            return Vec::new();
+        };
+        let _ = account
+            .app
+            .scoped_rooms()
+            .sync_channel_app(&account.device, &record);
+        let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
+        let mut held: Vec<String> = account
+            .app
+            .store()
+            .webxdc_state()
+            .updates(&key, record.account, &record.instance, 0, 1_000)
+            .unwrap()
+            .into_iter()
+            .map(|update| String::from_utf8(update.payload).unwrap())
+            .collect();
+        held.sort();
+        held
+    };
+    wait_for(|| app_of(&writer).is_some()).await;
+    let mut wanted = Vec::new();
+    for (account, name) in [(&owner, "owner"), (&writer, "member")] {
+        let record = app_of(account).unwrap();
+        for n in 0..3 {
+            let payload = format!(r#"{{"from":"{name}","n":{n}}}"#);
+            wait_until_ok(|| {
+                account.app.scoped_rooms().send_channel_app_update(
+                    &account.device,
+                    &record,
+                    &payload,
+                    "",
+                    test_now_ms(),
+                )
+            })
+            .await;
+            wanted.push(payload);
+        }
+    }
+    wanted.sort();
+    wait_for(|| held(&mirror) == wanted).await;
+
+    // The invite is made while the owner is up; then only the mirror stays.
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, joiner.account_id(), test_now_ms())
+        .expect("invite the joiner");
+    let invite_id = ticket.invite_operation.unsigned.operation_id;
+    wait_for(|| {
+        governance::state(&mirror.app, room_id).is_ok_and(|state| state.invite(invite_id).is_some())
+    })
+    .await;
+    let _ = owner_runtime.shutdown().await;
+    let _ = writer_runtime.shutdown().await;
+
+    // The joiner, choosing the last 7 days, joins at the mirror: the mirror
+    // admits its acceptance and pays the join's seals, as its join exchange
+    // does for an invite it holds (`join::finish_ticket_join`).
+    joiner
+        .app
+        .scoped_rooms()
+        .choose_join_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            test_now_ms(),
+        )
+        .unwrap();
+    joiner.app.scoped_rooms().register_account_authority(
+        mirror
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    mirror.app.scoped_rooms().register_account_authority(
+        joiner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    // The mirror relays the owner's authority, as a session's authority pages do.
+    joiner.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    joiner.app.scoped_rooms().register_account_authority(
+        writer
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let mut space_ops =
+        authoring::fetch_scope_operations(mirror.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    space_ops.push(ticket.invite_operation.clone());
+    joiner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new())
+        .unwrap();
+    let request = joiner
+        .app
+        .scoped_rooms()
+        .request_join(&joiner.device, &ticket, test_now_ms())
+        .unwrap();
+    let accept = joiner
+        .app
+        .scoped_rooms()
+        .accept_join(&joiner.device, &ticket, request, test_now_ms())
+        .unwrap();
+    let report = mirror
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept.clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept.unsigned.operation_id));
+    mirror
+        .app
+        .scoped_rooms()
+        .seal_join(&mirror.device, room_id, joiner.account_id(), test_now_ms())
+        .expect("the mirror seals the join");
+    let joiner_runtime = spawn_runtime(&network, &joiner);
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        wait_for(|| has_message_text(&joiner, room_id, channel_id, "r59-hello")),
+    )
+    .await
+    .expect("the joiner reads the plain message from the mirror alone");
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        wait_for(|| app_of(&joiner).is_some()),
+    )
+    .await
+    .expect("the joiner opens the channel Yapp from the mirror alone");
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        wait_for(|| held(&joiner) == wanted),
+    )
+    .await
+    .expect("the joiner holds every update from the mirror alone");
+
+    let _ = mirror_runtime.shutdown().await;
+    let _ = joiner_runtime.shutdown().await;
+}

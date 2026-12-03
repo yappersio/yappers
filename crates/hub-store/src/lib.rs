@@ -259,6 +259,7 @@ mod schema;
 mod schema_init;
 mod source_log;
 mod startup_compaction;
+mod storage_unshare;
 mod store_health;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
@@ -477,6 +478,9 @@ pub use source_log::{
     SourcePruneProgress, SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use startup_compaction::{CompactionOutcome, CompactionStatus};
+pub use storage_unshare::{
+    StorageUnshareRepository, StorageUnshareStoreError, StorageUnshareTarget,
+};
 pub use store_health::{
     BlobDownloadReservation, CONTENT_STORAGE_FREE_RESERVE_BYTES,
     DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus, StoreHealthReport, StoreTableHealth,

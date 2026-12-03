@@ -72,6 +72,17 @@ export const SETTINGS_SCENARIOS = [
     steps: [{ kind: "scroll", role: "region", nameKey }],
   })),
   { id: "settings-contribution", world: "default", route: "/settings/contribution" },
+  { id: "settings-storage-screen", world: "default", route: "/settings/storage", steps: [
+    { kind: "wait", ms: 500 },
+    { kind: "scroll", role: "region", nameKey: "settings.storageFilesTitle" },
+  ] },
+  { id: "settings-storage-usage", world: "default", route: "/settings/storage", steps: [
+    { kind: "wait", ms: 500 },
+  ] },
+  { id: "settings-storage-yapps", world: "default", route: "/settings/storage", steps: [
+    { kind: "wait", ms: 500 },
+    { kind: "scroll", role: "region", nameKey: "settings.storageYappsTitle" },
+  ] },
   { id: "settings-storage", world: "default", route: "/settings/contribution", steps: [
     { kind: "wait", ms: 400 },
     { kind: "scroll", role: "region", nameKey: "settings.storageTitle" },

@@ -47,7 +47,9 @@ export function SettingsNavigator({
   const { width } = useShellMetrics();
   const wide = WIDE_WIDTHS.has(width);
   const label = (id: SettingsSectionId) =>
-    sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section);
+    id === "storage"
+      ? messages.settings.sectionStorage
+      : sectionLabel(id as never, messages.settings, messages.mailbox.section, messages.notifications.section);
 
   if (isMobileRuntime())
     return (

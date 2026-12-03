@@ -286,10 +286,18 @@ impl DesktopState {
                 self.space_relay_trust_of(room)?,
             ));
         }
+        let was_trusted = self.space_relay_trust.current().contains_key(&room);
         self.space_relay_trust.save(room, None)?;
         self.apply_space_relay_trust();
         // After leaving, the Space's relays are no longer readable: none, and no trust.
         let pinned = rooms.space_relays(room).unwrap_or_default();
+        drop(_operation);
+        // A privacy-mode endpoint keeps the relay path it holds to each peer for as long as it
+        // runs, and dials that peer over it again, whatever the trusted set says now (rank 56):
+        // the network starts again on a fresh endpoint, whose dials see only trusted relays.
+        if was_trusted {
+            let _ = self.rebind_privacy_network("space_relay_untrusted").await;
+        }
         Ok(ScopedSpaceRelaysResponse::new(
             pinned,
             ScopedSpaceRelayTrust::Off,

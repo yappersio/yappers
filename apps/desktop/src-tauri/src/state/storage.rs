@@ -1,0 +1,721 @@
+//! Settings > Storage: the device view of the one storage core, plus the
+//! commands that delete, unshare and prune exactly the rows it listed.
+
+use hub_app::{
+    StorageFile, StorageKind, StoragePrune, StorageScope, StorageSnapshot, StorageTarget,
+    prune_candidates,
+};
+use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
+use hub_store::StorageUnshareTarget;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    DesktopState, DesktopStateError, LocalDeviceBinding,
+    attachment_safety::ReceivedAttachmentExpectedMetadata, encode_id,
+};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSnapshotResponse {
+    captured_at_ms: u64,
+    total_bytes: u64,
+    partial: bool,
+    by_scope: Vec<StorageScopeUsageSnapshot>,
+    by_kind: Vec<StorageKindUsageSnapshot>,
+    files: Vec<StorageFileSnapshot>,
+    yapps: Vec<StorageYappSnapshot>,
+    unshared_scopes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageScopeUsageSnapshot {
+    key: String,
+    name: String,
+    files: u64,
+    bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageKindUsageSnapshot {
+    kind: &'static str,
+    files: u64,
+    bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageFileSnapshot {
+    key: String,
+    scope_key: String,
+    kind: &'static str,
+    chat: String,
+    name: String,
+    media_type: String,
+    bytes: u64,
+    date_ms: u64,
+    own_upload: bool,
+    last_known_holder: bool,
+    unshared: bool,
+    removable: bool,
+    can_delete: bool,
+    needs_confirmation: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageYappSnapshot {
+    instance: String,
+    name: String,
+    scope_key: String,
+    chat: String,
+    bytes: u64,
+    updated_at_ms: u64,
+    declared_quota_bytes: Option<u64>,
+    effective_quota_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageDeleteItem {
+    pub key: String,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageDeleteInput {
+    pub items: Vec<StorageDeleteItem>,
+    /// The person confirmed removing a last copy (their own upload, or a DM
+    /// file the peer may still need).
+    #[serde(default)]
+    pub confirm_last_copy: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageDeleteResponse {
+    pub removed: u64,
+    pub failed: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageUnshareInput {
+    /// `file` unshares one exact content id; `chat` unshares a DM or Space.
+    pub kind: String,
+    pub key: String,
+    pub unshared: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoragePruneInput {
+    /// Remove files unused for at least this long.
+    pub older_than_age_ms: Option<u64>,
+    /// Keep the matching files at or under this size, oldest first.
+    pub target_bytes: Option<u64>,
+    pub scope_key: Option<String>,
+    pub kind: Option<String>,
+    /// Only report what would go: `removed` and `freed_bytes` count the
+    /// matching files and nothing is deleted.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoragePruneResponse {
+    pub removed: u64,
+    pub failed: u64,
+    pub freed_bytes: u64,
+}
+
+impl DesktopState {
+    pub async fn storage_snapshot(&self) -> Result<StorageSnapshotResponse, DesktopStateError> {
+        let device = self
+            .bind_device_for_read(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::StateUnavailable
+            })
+            .await?;
+        let now_ms = super::now_ms();
+        let identity = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let snapshot = hub_app::run_store_work(|| {
+            hub_app::storage_snapshot(
+                &self.app,
+                device.signing_device(),
+                identity.account_id(),
+                now_ms,
+            )
+        })
+        .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let unshared = self
+            .app
+            .store()
+            .storage_unshare()
+            .list()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .into_iter()
+            .map(encode_unshare_target)
+            .collect();
+        Ok(storage_response(snapshot, now_ms, unshared))
+    }
+
+    /// Deletes the listed local copies. A DM file or an own upload is a last
+    /// copy; without `confirm_last_copy` nothing is removed and
+    /// `storage_last_copy` is answered.
+    pub async fn storage_delete(
+        &self,
+        binding: LocalDeviceBinding,
+        input: StorageDeleteInput,
+    ) -> Result<StorageDeleteResponse, &'static str> {
+        if input.items.is_empty() || input.items.len() > 1_000 {
+            return Err("storage_invalid_selection");
+        }
+        let mut targets = Vec::with_capacity(input.items.len());
+        for item in &input.items {
+            let key = parse_storage_key(&item.key)?;
+            if matches!(key, StorageKey::Dm { .. }) && !input.confirm_last_copy {
+                return Err("storage_last_copy");
+            }
+            targets.push((key, item));
+        }
+        let mut removed = 0_u64;
+        let mut failed = 0_u64;
+        for (key, item) in targets {
+            let (download, expected) = key.into_download(item)?;
+            match self
+                .remove_download(binding.clone(), download, expected, input.confirm_last_copy)
+                .await
+            {
+                Ok(()) => removed += 1,
+                Err("download_sent_by_you") if !input.confirm_last_copy => {
+                    return Err("storage_last_copy");
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        Ok(StorageDeleteResponse { removed, failed })
+    }
+
+    pub async fn storage_unshare(&self, input: StorageUnshareInput) -> Result<(), &'static str> {
+        let target = match input.kind.as_str() {
+            "file" => StorageUnshareTarget::Content(parse_target_content(&input.key)?),
+            "chat" => parse_scope_target(&input.key)?,
+            _ => return Err("storage_invalid_selection"),
+        };
+        self.app
+            .store()
+            .storage_unshare()
+            .set(target, input.unshared)
+            .map_err(|_| "storage_unavailable")?;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Removes what [`StoragePruneInput`] matches, oldest first, leaving every
+    /// last copy; a dry run only counts it.
+    pub async fn storage_prune(
+        &self,
+        binding: LocalDeviceBinding,
+        input: StoragePruneInput,
+    ) -> Result<StoragePruneResponse, &'static str> {
+        let snapshot = self
+            .storage_snapshot()
+            .await
+            .map_err(|_| "storage_unavailable")?;
+        let now = super::now_ms();
+        let filter = StoragePrune {
+            older_than_ms: input.older_than_age_ms.map(|age| now.saturating_sub(age)),
+            target_bytes: input.target_bytes,
+            scope: input
+                .scope_key
+                .as_deref()
+                .map(parse_storage_scope)
+                .transpose()?,
+            kind: input.kind.as_deref().map(parse_kind).transpose()?,
+        };
+        let source = snapshot_snapshot(snapshot);
+        let candidates = prune_candidates(&source, filter);
+        if input.dry_run {
+            return Ok(prune_preview(&source, &candidates));
+        }
+        let mut removed = 0_u64;
+        let mut failed = 0_u64;
+        let mut freed_bytes = 0_u64;
+        for index in candidates {
+            let file = &source.files[index];
+            let Ok(target) = parse_storage_key(&storage_key(file)) else {
+                failed += 1;
+                continue;
+            };
+            let item = StorageDeleteItem {
+                key: storage_key(file),
+                name: file.name.clone(),
+                media_type: file.media_type.clone(),
+                bytes: file.bytes,
+            };
+            let Ok((download, expected)) = target.into_download(&item) else {
+                failed += 1;
+                continue;
+            };
+            match self
+                .remove_download(binding.clone(), download, expected, false)
+                .await
+            {
+                Ok(()) => {
+                    removed += 1;
+                    freed_bytes = freed_bytes.saturating_add(file.bytes);
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        Ok(StoragePruneResponse {
+            removed,
+            failed,
+            freed_bytes,
+        })
+    }
+}
+
+/// What a prune of `candidates` would remove, without removing anything.
+fn prune_preview(source: &StorageSnapshot, candidates: &[usize]) -> StoragePruneResponse {
+    StoragePruneResponse {
+        removed: candidates.len() as u64,
+        failed: 0,
+        freed_bytes: candidates
+            .iter()
+            .map(|index| source.files[*index].bytes)
+            .fold(0, u64::saturating_add),
+    }
+}
+
+fn snapshot_snapshot(response: StorageSnapshotResponse) -> StorageSnapshot {
+    let files = response
+        .files
+        .into_iter()
+        .map(|file| StorageFile {
+            target: parse_storage_key(&file.key)
+                .ok()
+                .and_then(|key| key.into_target().ok())
+                .unwrap_or(StorageTarget::Local {
+                    relative_path: String::new(),
+                }),
+            kind: parse_kind(file.kind).unwrap_or(StorageKind::Caches),
+            scope: parse_storage_scope(&file.scope_key).unwrap_or(StorageScope::Device),
+            chat_name: file.chat,
+            name: file.name,
+            media_type: file.media_type,
+            bytes: file.bytes,
+            last_used_at_ms: file.date_ms,
+            own_upload: file.own_upload,
+            last_known_holder: file.last_known_holder,
+            unshared: file.unshared,
+            removable: file.removable,
+        })
+        .collect();
+    StorageSnapshot::from_parts(files, Vec::new(), response.partial)
+}
+
+fn storage_response(
+    snapshot: StorageSnapshot,
+    captured_at_ms: u64,
+    unshared_scopes: Vec<String>,
+) -> StorageSnapshotResponse {
+    let by_scope = snapshot
+        .by_scope
+        .iter()
+        .map(|row| StorageScopeUsageSnapshot {
+            key: scope_key(row.scope),
+            name: row.name.clone(),
+            files: row.files,
+            bytes: row.bytes,
+        })
+        .collect();
+    let by_kind = snapshot
+        .by_kind
+        .iter()
+        .map(|row| StorageKindUsageSnapshot {
+            kind: kind_name(row.kind),
+            files: row.files,
+            bytes: row.bytes,
+        })
+        .collect();
+    let files = snapshot
+        .files
+        .iter()
+        .map(|file| StorageFileSnapshot {
+            key: storage_key(file),
+            scope_key: scope_key(file.scope),
+            kind: kind_name(file.kind),
+            chat: file.chat_name.clone(),
+            name: file.name.clone(),
+            media_type: file.media_type.clone(),
+            bytes: file.bytes,
+            date_ms: file.last_used_at_ms,
+            own_upload: file.own_upload,
+            last_known_holder: file.last_known_holder,
+            unshared: file.unshared,
+            removable: file.removable,
+            can_delete: file.can_delete(false),
+            needs_confirmation: file.removable && file.last_known_holder,
+        })
+        .collect();
+    let yapps = snapshot
+        .yapps
+        .iter()
+        .map(|yapp| StorageYappSnapshot {
+            instance: data_encoding::HEXLOWER.encode(&yapp.instance),
+            name: yapp.name.clone(),
+            scope_key: scope_key(yapp.scope),
+            chat: yapp.chat_name.clone(),
+            bytes: yapp.bytes,
+            updated_at_ms: yapp.updated_at_ms,
+            declared_quota_bytes: yapp.declared_quota_bytes,
+            effective_quota_bytes: yapp.effective_quota_bytes,
+        })
+        .collect();
+    StorageSnapshotResponse {
+        captured_at_ms,
+        total_bytes: snapshot.total_bytes,
+        partial: snapshot.partial,
+        by_scope,
+        by_kind,
+        files,
+        yapps,
+        unshared_scopes,
+    }
+}
+
+fn storage_key(file: &StorageFile) -> String {
+    match &file.target {
+        StorageTarget::Dm {
+            peer_account_id,
+            delivery_id,
+            content_id,
+        } => format!(
+            "dm:{}:{}:{}",
+            encode_id(peer_account_id.as_bytes()),
+            encode_id(delivery_id.as_bytes()),
+            encode_id(content_id.as_bytes())
+        ),
+        StorageTarget::Space {
+            room_id,
+            channel_id,
+            message_operation_id,
+            origin_operation_id,
+            content_id,
+        } => format!(
+            "space:{}:{}:{}:{}:{}",
+            encode_id(room_id.as_bytes()),
+            encode_id(channel_id.as_bytes()),
+            encode_id(message_operation_id.as_bytes()),
+            encode_id(origin_operation_id.as_bytes()),
+            encode_id(content_id.as_bytes())
+        ),
+        StorageTarget::Local { relative_path } => format!("local:{relative_path}"),
+    }
+}
+
+fn scope_key(scope: StorageScope) -> String {
+    match scope {
+        StorageScope::Space { room_id } => format!("space:{}", encode_id(room_id.as_bytes())),
+        StorageScope::DirectMessage { peer_account_id } => {
+            format!("dm:{}", encode_id(peer_account_id.as_bytes()))
+        }
+        StorageScope::Device => "device".to_owned(),
+    }
+}
+
+fn encode_unshare_target(target: StorageUnshareTarget) -> String {
+    match target {
+        StorageUnshareTarget::Content(content_id) => {
+            format!("file:{}", encode_id(content_id.as_bytes()))
+        }
+        StorageUnshareTarget::DirectMessage(account_id) => {
+            format!("dm:{}", encode_id(account_id.as_bytes()))
+        }
+        StorageUnshareTarget::Space(room_id) => {
+            format!("space:{}", encode_id(room_id.as_bytes()))
+        }
+    }
+}
+
+enum StorageKey {
+    Dm {
+        peer: AccountId,
+        delivery: DeliveryId,
+        content: ContentId,
+    },
+    Space {
+        room: RoomId,
+        channel: RoomChannelId,
+        message: RoomOperationId,
+        origin: RoomOperationId,
+        content: ContentId,
+    },
+    Local,
+}
+
+impl StorageKey {
+    fn into_target(self) -> Result<StorageTarget, &'static str> {
+        match self {
+            Self::Dm {
+                peer,
+                delivery,
+                content,
+            } => Ok(StorageTarget::Dm {
+                peer_account_id: peer,
+                delivery_id: delivery,
+                content_id: content,
+            }),
+            Self::Space {
+                room,
+                channel,
+                message,
+                origin,
+                content,
+            } => Ok(StorageTarget::Space {
+                room_id: room,
+                channel_id: channel,
+                message_operation_id: message,
+                origin_operation_id: origin,
+                content_id: content,
+            }),
+            Self::Local => Err("storage_not_removable"),
+        }
+    }
+
+    fn into_download(
+        self,
+        item: &StorageDeleteItem,
+    ) -> Result<
+        (
+            hub_app::downloads::DownloadTarget,
+            ReceivedAttachmentExpectedMetadata,
+        ),
+        &'static str,
+    > {
+        let expected = ReceivedAttachmentExpectedMetadata {
+            file_name: item.name.clone(),
+            media_type: item.media_type.clone(),
+            plaintext_bytes: item.bytes,
+        };
+        match self {
+            Self::Dm {
+                peer,
+                delivery,
+                content,
+            } => Ok((
+                hub_app::downloads::DownloadTarget::Dm(peer, delivery, content),
+                expected,
+            )),
+            Self::Space {
+                room,
+                channel,
+                message,
+                origin,
+                content: _,
+            } => Ok((
+                hub_app::downloads::DownloadTarget::Space(room, channel, message, origin),
+                expected,
+            )),
+            Self::Local => Err("storage_not_removable"),
+        }
+    }
+}
+
+fn parse_storage_key(key: &str) -> Result<StorageKey, &'static str> {
+    let mut parts = key.split(':');
+    match parts.next() {
+        Some("dm") => {
+            let peer = decode_32(parts.next().ok_or("storage_changed")?)?;
+            let delivery = decode_16(parts.next().ok_or("storage_changed")?)?;
+            let content = decode_32(parts.next().ok_or("storage_changed")?)?;
+            if parts.next().is_some() {
+                return Err("storage_changed");
+            }
+            Ok(StorageKey::Dm {
+                peer: AccountId::from_bytes(peer),
+                delivery: DeliveryId::from_bytes(delivery),
+                content: ContentId::from_bytes(content),
+            })
+        }
+        Some("space") => {
+            let room = decode_32(parts.next().ok_or("storage_changed")?)?;
+            let channel = decode_32(parts.next().ok_or("storage_changed")?)?;
+            let message = decode_32(parts.next().ok_or("storage_changed")?)?;
+            let origin = decode_32(parts.next().ok_or("storage_changed")?)?;
+            let content = decode_32(parts.next().ok_or("storage_changed")?)?;
+            if parts.next().is_some() {
+                return Err("storage_changed");
+            }
+            Ok(StorageKey::Space {
+                room: RoomId::from_bytes(room),
+                channel: RoomChannelId::from_bytes(channel),
+                message: RoomOperationId::from_bytes(message),
+                origin: RoomOperationId::from_bytes(origin),
+                content: ContentId::from_bytes(content),
+            })
+        }
+        Some("local") => Ok(StorageKey::Local),
+        _ => Err("storage_invalid_selection"),
+    }
+}
+
+fn parse_target_content(key: &str) -> Result<ContentId, &'static str> {
+    match parse_storage_key(key)? {
+        StorageKey::Dm { content, .. } => Ok(content),
+        StorageKey::Space { content, .. } => Ok(content),
+        StorageKey::Local => Err("storage_invalid_selection"),
+    }
+}
+
+fn parse_scope_target(key: &str) -> Result<StorageUnshareTarget, &'static str> {
+    if let Some(id) = key.strip_prefix("dm:") {
+        return decode_32(id)
+            .map(|bytes| StorageUnshareTarget::DirectMessage(AccountId::from_bytes(bytes)));
+    }
+    if let Some(id) = key.strip_prefix("space:") {
+        return decode_32(id).map(|bytes| StorageUnshareTarget::Space(RoomId::from_bytes(bytes)));
+    }
+    if let Some(id) = key.strip_prefix("file:") {
+        return decode_32(id)
+            .map(|bytes| StorageUnshareTarget::Content(ContentId::from_bytes(bytes)));
+    }
+    Err("storage_invalid_selection")
+}
+
+fn parse_storage_scope(key: &str) -> Result<StorageScope, &'static str> {
+    if key == "device" {
+        return Ok(StorageScope::Device);
+    }
+    match parse_scope_target(key)? {
+        StorageUnshareTarget::DirectMessage(peer_account_id) => {
+            Ok(StorageScope::DirectMessage { peer_account_id })
+        }
+        StorageUnshareTarget::Space(room_id) => Ok(StorageScope::Space { room_id }),
+        StorageUnshareTarget::Content(_) => Err("storage_invalid_selection"),
+    }
+}
+
+fn parse_kind(kind: &str) -> Result<StorageKind, &'static str> {
+    match kind {
+        "attachments" => Ok(StorageKind::Attachments),
+        "stickers" => Ok(StorageKind::Stickers),
+        "avatars_covers" => Ok(StorageKind::AvatarsCovers),
+        "yapp_state" => Ok(StorageKind::YappState),
+        "caches" => Ok(StorageKind::Caches),
+        _ => Err("storage_invalid_selection"),
+    }
+}
+
+fn kind_name(kind: StorageKind) -> &'static str {
+    match kind {
+        StorageKind::Attachments => "attachments",
+        StorageKind::Stickers => "stickers",
+        StorageKind::AvatarsCovers => "avatars_covers",
+        StorageKind::YappState => "yapp_state",
+        StorageKind::Caches => "caches",
+    }
+}
+
+fn decode_16(text: &str) -> Result<[u8; 16], &'static str> {
+    data_encoding::HEXLOWER
+        .decode(text.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or("storage_changed")
+}
+
+fn decode_32(text: &str) -> Result<[u8; 32], &'static str> {
+    data_encoding::HEXLOWER
+        .decode(text.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or("storage_changed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, bytes: u64, last_used_at_ms: u64, last_known_holder: bool) -> StorageFile {
+        StorageFile {
+            target: StorageTarget::Local {
+                relative_path: name.to_owned(),
+            },
+            kind: StorageKind::Attachments,
+            scope: StorageScope::Device,
+            chat_name: String::new(),
+            name: name.to_owned(),
+            media_type: "application/octet-stream".to_owned(),
+            bytes,
+            last_used_at_ms,
+            own_upload: false,
+            last_known_holder,
+            unshared: false,
+            removable: true,
+        }
+    }
+
+    #[test]
+    fn a_dry_run_counts_what_a_prune_would_remove_and_never_a_last_copy() {
+        let source = StorageSnapshot::from_parts(
+            vec![
+                file("old", 100, 10, false),
+                file("mine", 1_000, 5, true),
+                file("new", 50, 30, false),
+            ],
+            Vec::new(),
+            false,
+        );
+        let candidates = prune_candidates(
+            &source,
+            StoragePrune {
+                older_than_ms: Some(20),
+                target_bytes: None,
+                scope: None,
+                kind: None,
+            },
+        );
+        let preview = prune_preview(&source, &candidates);
+        assert_eq!(
+            (preview.removed, preview.failed, preview.freed_bytes),
+            (1, 0, 100)
+        );
+        let everything = prune_candidates(
+            &source,
+            StoragePrune {
+                older_than_ms: None,
+                target_bytes: Some(0),
+                scope: None,
+                kind: None,
+            },
+        );
+        assert_eq!(prune_preview(&source, &everything).freed_bytes, 150);
+    }
+
+    #[test]
+    fn the_dry_run_flag_is_optional_on_the_wire() {
+        let input: StoragePruneInput = serde_json::from_str(
+            r#"{"olderThanAgeMs":1,"targetBytes":null,"scopeKey":null,"kind":null}"#,
+        )
+        .unwrap();
+        assert!(!input.dry_run);
+        let input: StoragePruneInput = serde_json::from_str(
+            r#"{"olderThanAgeMs":null,"targetBytes":0,"scopeKey":null,"kind":null,"dryRun":true}"#,
+        )
+        .unwrap();
+        assert!(input.dry_run);
+    }
+}

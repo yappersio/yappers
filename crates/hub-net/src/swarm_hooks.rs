@@ -24,6 +24,12 @@
 //!   address, are not held to the operator's relay's limit on writes from
 //!   one address. A bot takes them from [`PKARR_RELAYS_ENV`], the
 //!   orchestrator from [`set_pkarr_relays`].
+//! - No local network for privacy mode ([`set_private_lan_off`]): a
+//!   `RelayOnly` endpoint bound while it is on binds no private interface
+//!   socket, as on a device whose peers are all on other networks. Every bot
+//!   runs on one machine, so without it two privacy-mode bots always find
+//!   each other's LAN path (owner decision 2026-11-13) and a probe of the
+//!   relay route could never see one.
 
 use std::{
     collections::BTreeSet,
@@ -54,6 +60,7 @@ static DENIED: Mutex<BTreeSet<[u8; 32]>> = Mutex::new(BTreeSet::new());
 /// them, as without the hook).
 static LIVE: Mutex<Vec<([u8; 32], WeakConnectionHandle)>> = Mutex::new(Vec::new());
 static DUPLICATE_SENDS: AtomicBool = AtomicBool::new(false);
+static PRIVATE_LAN_OFF: AtomicBool = AtomicBool::new(false);
 static DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_DIALS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
@@ -70,6 +77,19 @@ static ATTACHMENT_THROTTLE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 pub fn set_attachment_throttle(step_bytes: u64, delay_ms: u64) {
     ATTACHMENT_THROTTLE_STEP_BYTES.store(step_bytes, Ordering::Release);
     ATTACHMENT_THROTTLE_DELAY_MS.store(delay_ms, Ordering::Release);
+}
+
+/// Test-only: with `off`, every privacy-mode endpoint bound from now on binds no
+/// private interface socket (see the module doc); `false` restores the LAN path
+/// for later binds.
+pub fn set_private_lan_off(off: bool) {
+    PRIVATE_LAN_OFF.store(off, Ordering::Release);
+}
+
+/// Whether privacy-mode binds skip the local network now.
+#[must_use]
+pub fn private_lan_off() -> bool {
+    PRIVATE_LAN_OFF.load(Ordering::Acquire)
 }
 
 /// The configured `(step_bytes, delay)` when a download should be paced.
