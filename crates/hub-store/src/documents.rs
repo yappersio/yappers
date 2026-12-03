@@ -36,7 +36,8 @@ const CHECKPOINT_VALUE_VERSION: u16 = 1;
 const DOCUMENT_KEY_BYTES: usize = AccountId::BYTE_LEN + DocumentId::BYTE_LEN;
 const DOCUMENT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 2 + 2 + 4;
 const CHECKPOINT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
-/// bound: object -- the size of one item; nothing accumulates.
+/// bound: live -- one stored document's bytes, which grow with its changes: an account-core
+/// generation rotates (D4) and a relationship document is pruned to live state (ADR 0065).
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;

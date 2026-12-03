@@ -44,12 +44,15 @@ pub const MAX_DM_REACTION_EMOJI: usize = 20;
 /// replaced it. A new emoji past this many rows is refused like one past
 /// [`MAX_DM_REACTION_EMOJI`].
 ///
-/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+/// bound: history-pending:unowned -- D1-01 (review of 671950835): a withdrawn emoji's row is
+/// never evicted, so the distinct emoji one reactor ever used on one DM message count; past it
+/// a new emoji there is refused. No lane removes withdrawn rows yet.
 pub const MAX_DM_REACTION_ROWS: usize = MAX_DM_REACTION_EMOJI * 2;
 const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
 const TARGET_BYTES: usize = 32 + 32 + 16;
 const KEY_BYTES: usize = GROUP_BYTES + 32;
-/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+/// bound: history-pending:unowned -- D1-01: the rows of every reactor group on one DM message,
+/// withdrawn emoji included, which are never evicted (see [`MAX_DM_REACTION_ROWS`]).
 const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
 /// bound: object -- the size of one item; nothing accumulates.
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES

@@ -147,11 +147,20 @@ fn is_max(name: &str) -> bool {
     name.starts_with("MAX_") || name.contains("_MAX_") || name.ends_with("_MAX")
 }
 
+/// A `*_CAP` or `*_LIMIT` name (review of 671950835), not a duration.
+fn is_cap(name: &str) -> bool {
+    (name.ends_with("_CAP")
+        || name.contains("_CAP_")
+        || name.ends_with("_LIMIT")
+        || name.contains("_LIMIT_"))
+        && !SHAPE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
 fn needs_label(rel: &str, name: &str, ty: &str) -> bool {
     if !NUMERIC_TYPES.contains(&ty) {
         return false;
     }
-    if is_max(name) {
+    if is_max(name) || is_cap(name) {
         return true;
     }
     if AGGREGATE_PARTS.iter().any(|part| name.contains(part))
@@ -307,6 +316,21 @@ fn label_checker_accepts_and_refuses_what_the_rule_says() {
         "u64"
     ));
     assert!(!needs_label("crates/hub-store/src/x.rs", "ROWS", "usize"));
+    assert!(needs_label(
+        "crates/hub-store/src/x.rs",
+        "REF_LOG_CAP",
+        "u16"
+    ));
+    assert!(needs_label(
+        "crates/hub-store/src/x.rs",
+        "ROW_LIMIT",
+        "usize"
+    ));
+    assert!(!needs_label(
+        "crates/hub-store/src/x.rs",
+        "RETRY_CAP_MS",
+        "u64"
+    ));
     assert!(!needs_label(
         "crates/hub-store/src/x.rs",
         "MAX_NAME",
