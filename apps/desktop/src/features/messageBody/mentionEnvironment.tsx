@@ -18,6 +18,12 @@ export interface MentionEnvironment {
   directory: MentionDirectory;
   /** The names the reader is mentioned by: the profile name and the Space's own. */
   selfNames: readonly string[];
+  /** A member's current name by account id, so a #220 member mention follows a rename. */
+  memberName?(accountId: string): string | undefined;
+  /** Opens a member's profile, as pressing the member anywhere else does. */
+  openMember?(accountId: string, anchor?: HTMLElement | null): void;
+  /** A role's current name by role id. */
+  roleName?(roleId: string): string | undefined;
 }
 
 const NO_NAMES: readonly string[] = [];
@@ -69,16 +75,28 @@ export function ChannelMentionProvider({
 export function MentionEnvironmentProvider({
   names,
   selfNames,
+  memberName,
+  onOpenMember,
+  roleName,
   children,
 }: {
   /** Everyone a "@name" can name. */
   names: readonly string[];
   selfNames: readonly string[];
+  memberName?(accountId: string): string | undefined;
+  onOpenMember?(accountId: string, anchor?: HTMLElement | null): void;
+  roleName?(roleId: string): string | undefined;
   children: ReactNode;
 }) {
   const value = useMemo<MentionEnvironment>(
-    () => ({ directory: buildMentionDirectory(names, selfNames), selfNames }),
-    [names, selfNames],
+    () => ({
+      directory: buildMentionDirectory(names, selfNames),
+      selfNames,
+      ...(memberName === undefined ? {} : { memberName }),
+      ...(onOpenMember === undefined ? {} : { openMember: onOpenMember }),
+      ...(roleName === undefined ? {} : { roleName }),
+    }),
+    [memberName, names, onOpenMember, roleName, selfNames],
   );
   return (
     <MentionEnvironmentContext.Provider value={value}>

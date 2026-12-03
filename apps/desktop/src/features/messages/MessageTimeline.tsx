@@ -483,9 +483,14 @@ export function MessageTimeline({
   // is tinted).
   const mentionNames = useMemo(() => [selfName, peer.name], [peer.name, selfName]);
   const mentionSelf = useMemo(() => [selfName], [selfName]);
+  const mentionMemberName = useCallback(
+    (id: string) => (id === accountId ? selfName : id === peer.accountId ? peer.name : undefined),
+    [accountId, peer.accountId, peer.name, selfName],
+  );
 
   return (
-    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
+    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}
+      memberName={mentionMemberName} onOpenMember={openAuthor}>
       <HubTimeline
         groups={timelineGroups}
         groupKey={groupKey}
