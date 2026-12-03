@@ -56,7 +56,10 @@ mod types;
 
 use ancestry::*;
 use checkpoint::*;
-pub use checkpoint::{GovernanceCheckpointError, governance_checkpoint_payloads};
+pub use checkpoint::{
+    GOVERNANCE_CHECKPOINT_CADENCE, GovernanceCheckpointError, governance_checkpoint_due,
+    governance_checkpoint_payloads, sign_governance_checkpoint,
+};
 use devices::*;
 use engine::*;
 use family::*;

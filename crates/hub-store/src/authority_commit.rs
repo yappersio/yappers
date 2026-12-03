@@ -67,6 +67,46 @@ impl Store {
             .commit()
     }
 
+    /// Appends a root-signed checkpoint's parts, in order, over exactly `expected_frontier`,
+    /// with the trusted manifest of the frontier they leave, in one write. The checkpoint prunes
+    /// what it covers in that same write.
+    pub fn append_governance_checkpoint_with_manifest(
+        &self,
+        parts: &[GovernanceEnvelope],
+        expected_frontier: &[GovernanceOpId],
+        manifest: &ValidatedManifest,
+    ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
+        let Some(last) = parts.last() else {
+            return Err(GovernanceManifestCommitError::AuthorityMismatch);
+        };
+        if parts.iter().any(|part| {
+            part.unsigned.id_body.action_kind != GovernanceActionKind::CHECKPOINT
+                || part.unsigned.id_body.account_id != manifest.manifest().id_body.account_id
+        }) {
+            return Err(GovernanceManifestCommitError::AuthorityMismatch);
+        }
+        let read = self.database().begin_read()?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        let prepared_writer =
+            prepare_governance_writer_manifest_transition_in_read(&read, manifest.manifest())?;
+        drop(read);
+        let write = crate::durable_write(&self.database())?;
+        let checked_writer =
+            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
+        let mut frontier = expected_frontier.to_vec();
+        for part in parts {
+            frontier = append_in_write(&write, part, &frontier)?;
+        }
+        validate_manifest_frontier(last, &frontier, manifest)?;
+        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
+        write.commit()?;
+        Ok(GovernanceManifestCommit {
+            frontier,
+            manifest: manifest_outcome,
+        })
+    }
+
     pub fn merge_governance_with_manifest(
         &self,
         operations: &[GovernanceEnvelope],

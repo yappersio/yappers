@@ -476,6 +476,8 @@ pub enum GovernanceCheckpointError {
     CountOverflow,
     #[error("the checkpoint's device table does not fit its bounds")]
     TableTooLarge,
+    #[error("the checkpoint could not be signed by this account's root")]
+    Signing,
 }
 
 /// The parts of a checkpoint over all of `complete`'s heads: what its operations reduce to,
@@ -527,3 +529,85 @@ pub fn governance_checkpoint_payloads(
 
 /// What one checkpoint part may encode to, leaving room in the action payload budget.
 const CHECKPOINT_PART_BYTES: usize = hub_core::limits::GOVERNANCE_ACTION_PAYLOAD_BYTES - 1_024;
+
+/// The fewest held governance operations at which a root holder writes a checkpoint.
+///
+/// A checkpoint restates every device generation the account ever had (its table), so writing
+/// one costs about the table's size. It is due once the held operations reach the larger of
+/// this floor and the table's size: each checkpoint is then paid for by at least as many
+/// operations as it restates, so the work over the account's life stays linear in its
+/// operations, never one table per event. Sixty-four is about twenty pairing cycles (authorize,
+/// activate, remove), so an account that pairs rarely is not checkpointed at every pairing, and
+/// what a device stores above its base stays small.
+///
+/// bound: object -- a write cadence; held operations above it are closed by the next pairing
+/// or restore, never refused.
+pub const GOVERNANCE_CHECKPOINT_CADENCE: usize = 64;
+
+/// Whether a holder of the root should close `complete` with a checkpoint now, holding
+/// `held_operations` stored operations of the account (after pruning: its base checkpoint's
+/// parts and what is above them).
+#[must_use]
+pub fn governance_checkpoint_due(complete: &CompleteGovernance, held_operations: usize) -> bool {
+    let reduction = complete.reduction();
+    if reduction.accepted_count == 0
+        || reduction.governance_heads.is_empty()
+        || !reduction.buffered.is_empty()
+        || reduction.needs_newer_app()
+    {
+        return false;
+    }
+    let table = reduction
+        .devices
+        .iter()
+        .map(|device| device.generations.len())
+        .sum::<usize>()
+        .saturating_add(
+            reduction
+                .removed_generations
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>(),
+        );
+    held_operations >= GOVERNANCE_CHECKPOINT_CADENCE.max(table)
+}
+
+/// The signed parts of a checkpoint over all of `complete`'s heads: the first over the heads at
+/// one above their highest logical height, each next part over the part before it. The last
+/// part is the checkpoint.
+pub fn sign_governance_checkpoint(
+    root: &hub_crypto::RootSigningKey,
+    complete: &CompleteGovernance,
+) -> Result<Vec<GovernanceEnvelope>, GovernanceCheckpointError> {
+    let reduction = complete.reduction();
+    if root.account_id() != reduction.account_id {
+        return Err(GovernanceCheckpointError::Signing);
+    }
+    let payloads = governance_checkpoint_payloads(complete)?;
+    let heads = reduction.governance_heads.clone();
+    let mut height = reduction
+        .accepted
+        .iter()
+        .filter(|node| heads.contains(&node.governance_op_id))
+        .map(|node| node.logical_height)
+        .max()
+        .ok_or(GovernanceCheckpointError::Empty)?;
+    let mut parents = heads;
+    let mut parts = Vec::with_capacity(payloads.len());
+    for payload in &payloads {
+        height = height
+            .checked_add(1)
+            .ok_or(GovernanceCheckpointError::Signing)?;
+        let part = root
+            .sign_governance_checkpoint(
+                payload,
+                hub_core::governance::GovernanceRefs::new(parents)
+                    .map_err(|_| GovernanceCheckpointError::Signing)?,
+                height,
+            )
+            .map_err(|_| GovernanceCheckpointError::Signing)?;
+        parents = vec![part.unsigned.governance_op_id];
+        parts.push(part);
+    }
+    Ok(parts)
+}
