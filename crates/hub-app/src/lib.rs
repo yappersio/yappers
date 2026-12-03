@@ -450,8 +450,8 @@ pub use dm_attachments::{
     DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
     direct_message_sticker_attachment, direct_message_sticker_bytes,
     direct_message_sticker_local_bytes, export_direct_message_attachment,
-    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    invalidate_dm_sticker_reuse, preflight_direct_message_attachment_fetch,
+    export_direct_message_attachment_with_protection, finish_direct_message_sticker_send,
+    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
     stage_direct_message_attachments, stage_direct_message_sticker,
 };

@@ -759,6 +759,162 @@ async fn a_loaded_sticker_index_does_not_rescan_after_incoming_messages() {
     );
 }
 
+/// A canonical sticker distinct per `shade`, for tests that need several.
+fn shaded_sticker(shade: u8) -> crate::ImportedSticker {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, 40, 90, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    crate::import_sticker(&png, "dot").unwrap()
+}
+
+async fn stage_sticker(
+    sending: &Device,
+    peer: AccountId,
+    sticker: &crate::ImportedSticker,
+) -> StagedDirectMessageSticker {
+    stage_direct_message_sticker(
+        &sending.app,
+        &sending.blobs,
+        &sending.device,
+        sending.account,
+        peer,
+        sticker.bytes.clone(),
+        now_ms(),
+    )
+    .await
+    .unwrap()
+}
+
+/// Stages `sticker`, sends it and finishes the send as delivered.
+async fn send_sticker(
+    sending: &Device,
+    peer: AccountId,
+    sticker: &crate::ImportedSticker,
+) -> StagedDirectMessageSticker {
+    let staged = stage_sticker(sending, peer, sticker).await;
+    let draft = sending
+        .app
+        .message_history()
+        .direct_message_sticker(
+            sending.account,
+            peer,
+            staged.attachment.clone(),
+            hub_core::sticker::StickerMarker {
+                title: sticker.title.clone(),
+                width: sticker.width,
+                height: sticker.height,
+                sticker_id: sticker.sticker_id,
+                pack_item: None,
+                ext: Default::default(),
+            },
+            None,
+        )
+        .unwrap();
+    let delivery = sending
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sending.device),
+            sending.authority(),
+            peer,
+            draft.content_type,
+            &draft.payload,
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    finish_direct_message_sticker_send(
+        &sending.app,
+        sending.account,
+        peer,
+        &staged,
+        Some(delivery.envelope.delivery_id),
+        now_ms(),
+    );
+    staged
+}
+
+/// A failed sticker send forgets only that sticker: the conversation's other
+/// delivered stickers stay indexed, with no archive rescan.
+#[tokio::test]
+async fn a_failed_sticker_send_keeps_the_other_stickers_indexed() {
+    let sending = account(SENDER_WORDS, &[0xa1]).await.pop().unwrap();
+    let peer = account(PEER_WORDS, &[0xa2]).await.pop().unwrap();
+    befriend(&peer, &[&sending]);
+    let first = shaded_sticker(10);
+    let second = shaded_sticker(200);
+    send_sticker(&sending, peer.account, &first).await;
+    send_sticker(&sending, peer.account, &second).await;
+
+    let failing = stage_sticker(&sending, peer.account, &first).await;
+    assert!(failing.reused);
+    finish_direct_message_sticker_send(
+        &sending.app,
+        sending.account,
+        peer.account,
+        &failing,
+        None,
+        now_ms(),
+    );
+    super::begin_reuse_index_page_count();
+    let again = stage_sticker(&sending, peer.account, &second).await;
+    assert!(again.reused, "the other sticker is still indexed");
+    assert_eq!(super::take_reuse_index_page_reads(), 0, "no rescan");
+    let resent = stage_sticker(&sending, peer.account, &first).await;
+    assert!(
+        resent.reused,
+        "a delivered sticker stays reusable after a failed resend"
+    );
+    assert!(direct_message_attachment_is_local(
+        &sending.app,
+        &resent.attachment
+    ));
+}
+
+/// A staged sticker's pin is one per file: a failed send does not release it
+/// while another send that reused the file is still live, and a staged file
+/// no live send holds is never reused.
+#[tokio::test]
+async fn a_failed_staging_send_keeps_the_pin_another_send_uses() {
+    let sending = account(SENDER_WORDS, &[0xa3]).await.pop().unwrap();
+    let peer = account(PEER_WORDS, &[0xa4]).await.pop().unwrap();
+    befriend(&peer, &[&sending]);
+    let sticker = shaded_sticker(77);
+
+    let staging = stage_sticker(&sending, peer.account, &sticker).await;
+    assert!(!staging.reused);
+    let reusing = stage_sticker(&sending, peer.account, &sticker).await;
+    assert!(reusing.reused, "a live staging send's file is reused");
+    finish_direct_message_sticker_send(
+        &sending.app,
+        sending.account,
+        peer.account,
+        &staging,
+        None,
+        now_ms(),
+    );
+    assert!(
+        direct_message_attachment_is_local(&sending.app, &reusing.attachment),
+        "the reusing send still holds the pin"
+    );
+    finish_direct_message_sticker_send(
+        &sending.app,
+        sending.account,
+        peer.account,
+        &reusing,
+        None,
+        now_ms(),
+    );
+    assert!(
+        !direct_message_attachment_is_local(&sending.app, &reusing.attachment),
+        "the last failed send releases a file no DM went out with"
+    );
+    let fresh = stage_sticker(&sending, peer.account, &sticker).await;
+    assert!(!fresh.reused, "a released staged file is never reused");
+    assert_ne!(fresh.attachment.content_id, staging.attachment.content_id);
+}
+
 #[path = "sibling_fetch_tests/downloads.rs"]
 mod downloads;
 

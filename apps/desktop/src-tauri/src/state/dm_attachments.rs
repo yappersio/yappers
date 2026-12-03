@@ -1022,16 +1022,20 @@ impl DesktopState {
             }
             Err(error) => Err(error),
         };
-        if sent.is_err() {
-            hub_app::invalidate_dm_sticker_reuse(&self.app, local_account, peer_account);
-            if !staged.reused {
-                release_direct_message_attachments(
-                    &self.app,
-                    std::slice::from_ref(&staged.attachment),
-                    now_ms(),
-                );
-            }
-        }
+        // A failed send forgets only this sticker's staged file, and drops its pin only when no
+        // other send holds it and no DM went out with it.
+        let delivered = sent
+            .as_ref()
+            .ok()
+            .and_then(|response| parse_delivery_id(&response.delivery_id).ok());
+        hub_app::finish_direct_message_sticker_send(
+            &self.app,
+            local_account,
+            peer_account,
+            &staged,
+            delivered,
+            now_ms(),
+        );
         sent
     }
 

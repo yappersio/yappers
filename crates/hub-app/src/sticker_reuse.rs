@@ -28,6 +28,12 @@ use hub_core::{
 pub(crate) struct ReusableDmSticker {
     pub(crate) delivery_id: Option<DeliveryId>,
     pub(crate) attachment: DirectMessageAttachment,
+    /// Sends that hold this file right now: its staging send and any send
+    /// that reused it before that one finished. A staged file
+    /// (`delivery_id` `None`) is reusable only while one of them is live,
+    /// and its outgoing pin is released only when the last one fails and no
+    /// send was delivered with it.
+    pub(crate) users: u32,
 }
 
 /// The most DM conversations whose sticker indexes are kept in memory.
@@ -56,6 +62,9 @@ impl DmIndexState {
             && let Some(oldest) = self
                 .conversations
                 .iter()
+                .filter(|(_, conversation)| {
+                    conversation.by_id.values().all(|entry| entry.users == 0)
+                })
                 .min_by_key(|(_, conversation)| conversation.last_used)
                 .map(|(key, _)| *key)
         {
@@ -102,17 +111,62 @@ impl DmStickerReuseIndex {
         conversation.loaded = true;
     }
 
-    pub(crate) fn get(
+    /// Takes the reusable file of `sticker_id` for one more send: a file a
+    /// delivered DM names, or a staged one whose staging send is still live.
+    /// A staged file no live send holds is forgotten. Every claim ends in
+    /// [`Self::finish`].
+    pub(crate) fn claim(
         &self,
         local: AccountId,
         peer: AccountId,
         sticker_id: &[u8; 32],
     ) -> Option<ReusableDmSticker> {
-        self.state()
-            .entry((local, peer))
+        let mut state = self.state();
+        let by_id = &mut state.entry((local, peer)).by_id;
+        let entry = by_id.get_mut(sticker_id)?;
+        if entry.delivery_id.is_none() && entry.users == 0 {
+            by_id.remove(sticker_id);
+            return None;
+        }
+        entry.users = entry.users.saturating_add(1);
+        Some(entry.clone())
+    }
+
+    /// Ends one send's hold on `sticker_id`'s file `content_id`: `delivered`
+    /// names the DM it went out in, `None` when the send failed or was
+    /// dropped. A delivered send makes a staged file a delivered one. Answers
+    /// whether the file's outgoing pin is to be released: only when the last
+    /// live send failed and no DM was ever delivered with the file, which is
+    /// then forgotten too. The conversation's other stickers stay indexed.
+    pub(crate) fn finish(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        sticker_id: &[u8; 32],
+        content_id: hub_core::ids::ContentId,
+        delivered: Option<DeliveryId>,
+    ) -> bool {
+        let mut state = self.state();
+        let Some(conversation) = state.conversations.get_mut(&(local, peer)) else {
+            return false;
+        };
+        let Some(entry) = conversation
             .by_id
-            .get(sticker_id)
-            .cloned()
+            .get_mut(sticker_id)
+            .filter(|entry| entry.attachment.content_id == content_id)
+        else {
+            return false;
+        };
+        entry.users = entry.users.saturating_sub(1);
+        if delivered.is_some() {
+            entry.delivery_id = entry.delivery_id.or(delivered);
+            return false;
+        }
+        if entry.users == 0 && entry.delivery_id.is_none() {
+            conversation.by_id.remove(sticker_id);
+            return true;
+        }
+        false
     }
 
     /// Remembers an attachment this call just staged for `sticker_id`.

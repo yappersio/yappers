@@ -161,11 +161,15 @@ enum DmStagingSource {
 
 /// One DM sticker ready to frame (review M4): its one file, staged now or
 /// reused from an earlier sticker DM this account sent in the same
-/// conversation. A reused file is not this send's to release.
+/// conversation. Every staged sticker ends in
+/// [`finish_direct_message_sticker_send`], which alone decides whether the
+/// file's outgoing pin is released.
 #[derive(Clone, Debug)]
 pub struct StagedDirectMessageSticker {
     pub attachment: DirectMessageAttachment,
     pub reused: bool,
+    /// The sticker's id (the BLAKE3 of its canonical bytes).
+    pub sticker_id: [u8; 32],
 }
 
 /// One file a DM is about to carry: the picked file, its name, and the media
@@ -529,6 +533,7 @@ pub async fn stage_direct_message_sticker(
         return Ok(StagedDirectMessageSticker {
             attachment,
             reused: true,
+            sticker_id,
         });
     }
     let attachment = stage_one(
@@ -551,23 +556,39 @@ pub async fn stage_direct_message_sticker(
         ReusableDmSticker {
             delivery_id: None,
             attachment: attachment.clone(),
+            users: 1,
         },
     );
     Ok(StagedDirectMessageSticker {
         attachment,
         reused: false,
+        sticker_id,
     })
 }
 
-/// Forgets a conversation's reusable DM stickers. A failed sticker send calls
-/// this so its staged attachment is not reused from memory.
-pub fn invalidate_dm_sticker_reuse(
+/// Ends one send of a sticker [`stage_direct_message_sticker`] staged or
+/// reused: `delivered` names the DM it went out in, `None` when the send
+/// failed. A failure forgets only this sticker's staged file, and releases
+/// its outgoing pin only when no other live send holds it and no DM was
+/// delivered with it -- the pin is one per file, shared by every DM that
+/// reuses it. The conversation's other stickers stay indexed.
+pub fn finish_direct_message_sticker_send(
     app: &HubApp,
     local_account: AccountId,
     peer_account_id: AccountId,
+    staged: &StagedDirectMessageSticker,
+    delivered: Option<DeliveryId>,
+    now_ms: u64,
 ) {
-    app.dm_sticker_reuse
-        .forget_conversation(local_account, peer_account_id);
+    if app.dm_sticker_reuse.finish(
+        local_account,
+        peer_account_id,
+        &staged.sticker_id,
+        staged.attachment.content_id,
+        delivered,
+    ) {
+        release_direct_message_attachments(app, std::slice::from_ref(&staged.attachment), now_ms);
+    }
 }
 
 /// The one file of this account's own sticker DM to `peer_account_id` that
@@ -592,13 +613,33 @@ async fn reusable_dm_sticker(
     }
     let Some(candidate) = app
         .dm_sticker_reuse
-        .get(local_account, peer_account_id, &sticker_id)
+        .claim(local_account, peer_account_id, &sticker_id)
     else {
         return Ok(None);
     };
-    if !direct_message_attachment_is_local(app, &candidate.attachment) {
+    // A claimed file this send cannot use is let go again and forgotten.
+    let refuse = || {
+        let release = app.dm_sticker_reuse.finish(
+            local_account,
+            peer_account_id,
+            &sticker_id,
+            candidate.attachment.content_id,
+            None,
+        );
         app.dm_sticker_reuse
             .remove(local_account, peer_account_id, &sticker_id);
+        if release {
+            release_direct_message_attachments(
+                app,
+                std::slice::from_ref(&candidate.attachment),
+                system_now_ms(),
+            );
+        }
+    };
+    // Its pin must still be held; a delivered file must also still be the
+    // one its DM names (the DM is still archived and decrypts to `bytes`).
+    if !direct_message_attachment_is_local(app, &candidate.attachment) {
+        refuse();
         return Ok(None);
     }
     if let Some(delivery_id) = candidate.delivery_id {
@@ -614,8 +655,7 @@ async fn reusable_dm_sticker(
         )
         .await;
         if !held.is_ok_and(|held| held == bytes) {
-            app.dm_sticker_reuse
-                .remove(local_account, peer_account_id, &sticker_id);
+            refuse();
             return Ok(None);
         }
     }
@@ -663,6 +703,7 @@ fn load_reusable_dm_stickers(
                 ReusableDmSticker {
                     delivery_id: Some(message.delivery_id()),
                     attachment: attachment.clone(),
+                    users: 0,
                 },
             );
         }
