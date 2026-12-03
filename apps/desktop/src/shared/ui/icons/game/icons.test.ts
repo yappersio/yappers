@@ -12,9 +12,9 @@ const BACKGROUND_SQUARE = "M0 0h512v512H0z";
 const PATH_DATA = /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9\s.,+\-eE]*$/u;
 
 describe("the fantasy icon registry", () => {
-  it("holds about 250 icons", () => {
-    expect(ICONS.length).toBeGreaterThanOrEqual(240);
-    expect(ICONS.length).toBeLessThanOrEqual(270);
+  it("holds about 290 icons", () => {
+    expect(ICONS.length).toBeGreaterThanOrEqual(280);
+    expect(ICONS.length).toBeLessThanOrEqual(300);
   });
 
   it("keys every icon by a unique kebab-case id", () => {

@@ -8,7 +8,7 @@ import { iconDisplayName } from "./displayName";
 describe("localized icon display names", () => {
   it("covers every curated stable ID in both catalogs without changing vendor names", () => {
     const ids = curated.icons.map((icon) => icon.id).sort();
-    expect(ids).toHaveLength(254);
+    expect(ids).toHaveLength(291);
     expect(Object.keys(en.names).sort()).toEqual(ids);
     expect(Object.keys(tr.names).sort()).toEqual(ids);
     for (const icon of curated.icons) {

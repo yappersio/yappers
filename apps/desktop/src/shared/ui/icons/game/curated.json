@@ -2654,6 +2654,448 @@
         "celebracao", "data", "anniversary", "dogum", "gunu", "yildonumu", "geburtstag", "jubilaum",
         "cumpleanos", "aniversario", "anniversaire"
       ]
+    },
+    {
+      "id": "soccer-ball",
+      "source": "delapouite/soccer-ball.svg",
+      "category": "play",
+      "name": "Soccer ball",
+      "tags": [
+        "soccer", "football", "sports", "sport", "ball", "match", "team", "goal", "futbol", "top",
+        "spor", "mac", "takim", "gol", "fussball", "spiel", "mannschaft", "tor", "balon", "deporte",
+        "partido", "equipo", "ballon", "equipe", "but", "bola", "esporte", "jogo", "time"
+      ]
+    },
+    {
+      "id": "basketball-ball",
+      "source": "delapouite/basketball-ball.svg",
+      "category": "play",
+      "name": "Basketball",
+      "tags": [
+        "basketball", "sports", "sport", "ball", "hoops", "team", "basketbol", "top", "spor",
+        "takim", "korb", "mannschaft", "baloncesto", "balon", "deporte", "equipo", "basket",
+        "ballon", "equipe", "basquete", "bola", "esporte", "time"
+      ]
+    },
+    {
+      "id": "tennis-ball",
+      "source": "delapouite/tennis-ball.svg",
+      "category": "play",
+      "name": "Tennis ball",
+      "tags": [
+        "tennis", "sports", "sport", "ball", "racket", "court", "tenis", "top", "spor", "raket",
+        "tennisball", "schlager", "pelota", "deporte", "raqueta", "balle", "terrain", "raquete",
+        "quadra", "esporte", "bola"
+      ]
+    },
+    {
+      "id": "volleyball-ball",
+      "source": "delapouite/volleyball-ball.svg",
+      "category": "play",
+      "name": "Volleyball",
+      "tags": [
+        "volleyball", "sports", "sport", "ball", "beach", "net", "team", "voleybol", "top", "spor",
+        "plaj", "file", "takim", "netz", "mannschaft", "voleibol", "balon", "deporte", "playa",
+        "red", "equipo", "volley", "ballon", "plage", "filet", "equipe", "volei", "bola", "esporte",
+        "praia", "rede", "time"
+      ]
+    },
+    {
+      "id": "american-football-ball",
+      "source": "delapouite/american-football-ball.svg",
+      "category": "play",
+      "name": "American football",
+      "tags": [
+        "american", "football", "rugby", "sports", "sport", "ball", "nfl", "amerikan", "futbolu",
+        "top", "spor", "balon", "deporte", "futbol", "americano", "ballon", "americain", "bola",
+        "futebol", "esporte"
+      ]
+    },
+    {
+      "id": "boxing-glove",
+      "source": "lorc/boxing-glove.svg",
+      "category": "play",
+      "name": "Boxing glove",
+      "tags": [
+        "boxing", "glove", "fight", "sports", "sport", "punch", "mma", "boks", "eldiven", "yumruk",
+        "spor", "dovus", "boxen", "handschuh", "kampf", "guante", "boxeo", "pelea", "deporte",
+        "puno", "boxe", "gant", "combat", "poing", "luva", "luta", "soco", "esporte"
+      ]
+    },
+    {
+      "id": "whistle",
+      "source": "delapouite/whistle.svg",
+      "category": "play",
+      "name": "Whistle",
+      "tags": [
+        "whistle", "referee", "coach", "sports", "sport", "rules", "duduk", "hakem", "antrenor",
+        "spor", "pfeife", "schiedsrichter", "trainer", "regeln", "silbato", "arbitro", "entrenador",
+        "deporte", "reglas", "sifflet", "arbitre", "entraineur", "regles", "apito", "juiz",
+        "treinador", "esporte", "regras"
+      ]
+    },
+    {
+      "id": "photo-camera",
+      "source": "delapouite/photo-camera.svg",
+      "category": "play",
+      "name": "Camera",
+      "tags": [
+        "camera", "photo", "photos", "photography", "picture", "pictures", "snapshot", "fotograf",
+        "foto", "resim", "makine", "kamera", "fotografie", "bild", "bilder", "camara", "fotos",
+        "fotografia", "imagen", "imagenes", "appareil", "photographie", "image", "images",
+        "fotografica", "imagem"
+      ]
+    },
+    {
+      "id": "video-camera",
+      "source": "delapouite/video-camera.svg",
+      "category": "play",
+      "name": "Video camera",
+      "tags": [
+        "video", "camera", "film", "movie", "recording", "stream", "cinema", "kamera", "kayit",
+        "sinema", "videokamera", "aufnahme", "kino", "camara", "grabacion", "pelicula",
+        "videocamara", "enregistrement", "gravacao", "filme"
+      ]
+    },
+    {
+      "id": "clapperboard",
+      "source": "delapouite/clapperboard.svg",
+      "category": "play",
+      "name": "Clapperboard",
+      "tags": [
+        "clapperboard", "clapper", "film", "movie", "cinema", "action", "take", "director",
+        "klaket", "sinema", "yonetmen", "filmklappe", "kino", "regie", "claqueta", "pelicula",
+        "cine", "clap", "realisateur", "claquete", "filme", "diretor"
+      ]
+    },
+    {
+      "id": "film-strip",
+      "source": "delapouite/film-strip.svg",
+      "category": "play",
+      "name": "Film strip",
+      "tags": [
+        "film", "strip", "movie", "reel", "cinema", "negative", "serit", "sinema", "filmstreifen",
+        "kino", "negativ", "tira", "pelicula", "cine", "pellicule", "negatif", "rolo", "filme"
+      ]
+    },
+    {
+      "id": "speaker",
+      "source": "delapouite/speaker.svg",
+      "category": "play",
+      "name": "Speaker",
+      "tags": [
+        "speaker", "loudspeaker", "audio", "sound", "volume", "voice", "hoparlor", "ses",
+        "lautsprecher", "ton", "stimme", "lautstarke", "altavoz", "sonido", "volumen", "voz",
+        "haut-parleur", "son", "voix", "alto-falante", "som"
+      ]
+    },
+    {
+      "id": "sound-waves",
+      "source": "skoll/sound-waves.svg",
+      "category": "play",
+      "name": "Sound waves",
+      "tags": [
+        "sound", "waves", "audio", "voice", "wave", "frequency", "signal", "ses", "dalga",
+        "frekans", "sinyal", "schallwellen", "ton", "stimme", "welle", "ondas", "sonido", "voz",
+        "onda", "frecuencia", "senal", "ondes", "son", "voix", "frequence", "som", "frequencia",
+        "sinal"
+      ]
+    },
+    {
+      "id": "megaphone",
+      "source": "delapouite/megaphone.svg",
+      "category": "play",
+      "name": "Megaphone",
+      "tags": [
+        "megaphone", "announcement", "announcements", "news", "broadcast", "shout", "loudhailer",
+        "duyuru", "haber", "megafon", "yayin", "bildirim", "ankundigung", "nachrichten",
+        "durchsage", "anuncio", "anuncios", "noticias", "difusion", "megafono", "annonce",
+        "annonces", "nouvelles", "diffusion", "megafone", "aviso", "avisos", "transmissao"
+      ]
+    },
+    {
+      "id": "laughing-face",
+      "source": "lorc/cheerful.svg",
+      "category": "play",
+      "name": "Laughing face",
+      "tags": [
+        "laughing", "laugh", "face", "smile", "funny", "meme", "memes", "joke", "lol", "happy",
+        "gulen", "gulmek", "yuz", "komik", "espri", "sasirtma", "mizah", "lachen", "gesicht",
+        "lustig", "witz", "spass", "freude", "reir", "cara", "risa", "gracioso", "broma", "humor",
+        "feliz", "rire", "visage", "drole", "blague", "heureux", "rir", "rosto", "riso",
+        "engracado", "piada"
+      ]
+    },
+    {
+      "id": "question-mark",
+      "source": "sbed/help.svg",
+      "category": "objects",
+      "name": "Question mark",
+      "tags": [
+        "question", "mark", "help", "support", "faq", "ask", "quiz", "soru", "isareti", "yardim",
+        "destek", "sss", "sor", "fragezeichen", "hilfe", "frage", "unterstutzung", "signo",
+        "interrogacion", "ayuda", "pregunta", "soporte", "point", "interrogation", "aide",
+        "assistance", "ponto", "interrogacao", "ajuda", "pergunta", "suporte"
+      ]
+    },
+    {
+      "id": "life-buoy",
+      "source": "delapouite/life-buoy.svg",
+      "category": "objects",
+      "name": "Life buoy",
+      "tags": [
+        "life", "buoy", "lifebuoy", "rescue", "help", "support", "safety", "can", "simidi",
+        "kurtarma", "yardim", "destek", "guvenlik", "rettungsring", "rettung", "hilfe",
+        "sicherheit", "salvavidas", "rescate", "ayuda", "soporte", "seguridad", "bouee",
+        "sauvetage", "aide", "securite", "boia", "salva-vidas", "resgate", "ajuda", "suporte",
+        "seguranca"
+      ]
+    },
+    {
+      "id": "calendar",
+      "source": "delapouite/calendar.svg",
+      "category": "objects",
+      "name": "Calendar",
+      "tags": [
+        "calendar", "date", "schedule", "event", "events", "agenda", "planner", "takvim", "tarih",
+        "program", "etkinlik", "kalender", "datum", "termin", "veranstaltung", "calendario",
+        "fecha", "horario", "evento", "eventos", "calendrier", "evenement", "planning", "data",
+        "cronograma"
+      ]
+    },
+    {
+      "id": "speech-bubble",
+      "source": "delapouite/chat-bubble.svg",
+      "category": "objects",
+      "name": "Speech bubble",
+      "tags": [
+        "speech", "bubble", "chat", "talk", "message", "comment", "general", "konusma", "balon",
+        "sohbet", "mesaj", "yorum", "sprechblase", "nachricht", "kommentar", "gesprach",
+        "bocadillo", "charla", "mensaje", "comentario", "bulle", "dialogue", "discussion",
+        "commentaire", "balao", "fala", "conversa", "mensagem"
+      ]
+    },
+    {
+      "id": "conversation",
+      "source": "lorc/conversation.svg",
+      "category": "objects",
+      "name": "Conversation",
+      "tags": [
+        "conversation", "chat", "talk", "discussion", "dialogue", "forum", "off-topic", "sohbet",
+        "konusma", "tartisma", "diyalog", "gesprach", "unterhaltung", "diskussion", "dialog",
+        "conversacion", "charla", "discusion", "dialogo", "conversa", "bate-papo", "discussao"
+      ]
+    },
+    {
+      "id": "graduate-cap",
+      "source": "delapouite/graduate-cap.svg",
+      "category": "objects",
+      "name": "Graduation cap",
+      "tags": [
+        "graduation", "cap", "graduate", "school", "study", "learn", "university", "education",
+        "mezuniyet", "sapka", "okul", "ders", "calisma", "ogrenme", "universite", "egitim",
+        "doktorhut", "abschluss", "schule", "studium", "lernen", "universitat", "bildung",
+        "birrete", "graduacion", "escuela", "estudio", "aprender", "universidad", "educacion",
+        "toque", "diplome", "ecole", "etude", "apprendre", "capelo", "formatura", "escola",
+        "estudo", "universidade", "educacao"
+      ]
+    },
+    {
+      "id": "diploma",
+      "source": "delapouite/diploma.svg",
+      "category": "objects",
+      "name": "Diploma",
+      "tags": [
+        "diploma", "certificate", "degree", "study", "school", "course", "graduation", "sertifika",
+        "belge", "okul", "ders", "mezuniyet", "diplom", "zeugnis", "zertifikat", "abschluss",
+        "schule", "kurs", "certificado", "titulo", "escuela", "curso", "graduacion", "certificat",
+        "ecole", "cours", "formatura", "escola"
+      ]
+    },
+    {
+      "id": "notebook",
+      "source": "delapouite/notebook.svg",
+      "category": "objects",
+      "name": "Notebook",
+      "tags": [
+        "notebook", "notes", "note", "journal", "diary", "study", "write", "defter", "not",
+        "notlar", "gunluk", "calisma", "yazmak", "notizbuch", "notizen", "tagebuch", "lernen",
+        "schreiben", "cuaderno", "notas", "diario", "estudio", "escribir", "carnet", "cahier",
+        "etude", "ecrire", "caderno", "anotacoes", "estudo", "escrever"
+      ]
+    },
+    {
+      "id": "banknote",
+      "source": "delapouite/banknote.svg",
+      "category": "objects",
+      "name": "Banknote",
+      "tags": [
+        "banknote", "money", "cash", "finance", "bill", "payment", "budget", "banknot", "para",
+        "nakit", "finans", "fatura", "odeme", "butce", "geld", "bargeld", "finanzen", "rechnung",
+        "zahlung", "billete", "dinero", "efectivo", "finanzas", "factura", "pago", "presupuesto",
+        "billet", "argent", "espece", "facture", "paiement", "cedula", "dinheiro", "financas",
+        "pagamento", "orcamento"
+      ]
+    },
+    {
+      "id": "money-stack",
+      "source": "delapouite/money-stack.svg",
+      "category": "objects",
+      "name": "Stack of money",
+      "tags": [
+        "money", "stack", "cash", "finance", "savings", "rich", "economy", "para", "deste",
+        "tasarruf", "zengin", "ekonomi", "finans", "geldstapel", "geld", "ersparnisse", "reich",
+        "wirtschaft", "fajo", "dinero", "ahorros", "rico", "economia", "finanzas", "liasse",
+        "billets", "argent", "epargne", "riche", "economie", "maco", "dinheiro", "poupanca",
+        "financas"
+      ]
+    },
+    {
+      "id": "bank",
+      "source": "delapouite/bank.svg",
+      "category": "places",
+      "name": "Bank",
+      "tags": [
+        "bank", "finance", "money", "treasury", "savings", "banka", "finans", "para", "hazine",
+        "tasarruf", "finanzen", "geld", "schatz", "ersparnisse", "banco", "finanzas", "dinero",
+        "tesoro", "ahorros", "banque", "argent", "tresor", "epargne", "financas", "dinheiro",
+        "tesouro", "poupanca"
+      ]
+    },
+    {
+      "id": "beer-stein",
+      "source": "lorc/beer-stein.svg",
+      "category": "food",
+      "name": "Beer stein",
+      "tags": [
+        "beer", "stein", "mug", "pub", "tavern", "bar", "drink", "drinks", "party", "bira", "kupa",
+        "meyhane", "icki", "icecek", "parti", "bierkrug", "bier", "kneipe", "getrank", "getranke",
+        "feier", "jarra", "cerveza", "taberna", "bebida", "bebidas", "fiesta", "chope", "biere",
+        "taverne", "boisson", "boissons", "fete", "caneca", "cerveja", "taverna", "festa"
+      ]
+    },
+    {
+      "id": "wine-glass",
+      "source": "lorc/wine-glass.svg",
+      "category": "food",
+      "name": "Wine glass",
+      "tags": [
+        "wine", "glass", "drink", "drinks", "toast", "cheers", "dinner", "sarap", "kadeh", "icki",
+        "icecek", "yemek", "weinglas", "wein", "getrank", "getranke", "prost", "abendessen", "copa",
+        "vino", "bebida", "bebidas", "brindis", "cena", "verre", "vin", "boisson", "boissons",
+        "sante", "diner", "taca", "vinho", "brinde", "jantar"
+      ]
+    },
+    {
+      "id": "martini",
+      "source": "lorc/martini.svg",
+      "category": "food",
+      "name": "Cocktail",
+      "tags": [
+        "cocktail", "martini", "drink", "drinks", "bar", "party", "kokteyl", "icki", "icecek",
+        "parti", "getrank", "getranke", "feier", "coctel", "bebida", "bebidas", "fiesta", "boisson",
+        "boissons", "fete", "coquetel", "festa"
+      ]
+    },
+    {
+      "id": "keyboard",
+      "source": "delapouite/keyboard.svg",
+      "category": "craft",
+      "name": "Keyboard",
+      "tags": [
+        "keyboard", "code", "coding", "programming", "dev", "developer", "typing", "klavye", "kod",
+        "kodlama", "yazilim", "programlama", "gelistirici", "tastatur", "programmieren",
+        "entwickler", "tippen", "teclado", "codigo", "programacion", "desarrollador", "escribir",
+        "clavier", "programmation", "developpeur", "taper", "programacao", "desenvolvedor",
+        "digitar"
+      ]
+    },
+    {
+      "id": "cpu",
+      "source": "delapouite/cpu.svg",
+      "category": "craft",
+      "name": "Processor",
+      "tags": [
+        "cpu", "processor", "chip", "code", "coding", "programming", "dev", "developer", "tech",
+        "islemci", "cip", "kod", "yazilim", "programlama", "gelistirici", "teknoloji", "prozessor",
+        "programmieren", "entwickler", "technik", "procesador", "codigo", "programacion",
+        "desarrollador", "tecnologia", "processeur", "puce", "programmation", "developpeur",
+        "technologie", "processador", "programacao", "desenvolvedor"
+      ]
+    },
+    {
+      "id": "chart",
+      "source": "delapouite/chart.svg",
+      "category": "craft",
+      "name": "Chart",
+      "tags": [
+        "chart", "graph", "stats", "statistics", "finance", "data", "trading", "grafik",
+        "istatistik", "finans", "veri", "diagramm", "statistik", "finanzen", "daten", "grafico",
+        "estadisticas", "finanzas", "datos", "graphique", "statistiques", "donnees", "estatisticas",
+        "financas", "dados"
+      ]
+    },
+    {
+      "id": "pie-chart",
+      "source": "delapouite/pie-chart.svg",
+      "category": "craft",
+      "name": "Pie chart",
+      "tags": [
+        "pie", "chart", "graph", "stats", "statistics", "finance", "data", "pasta", "grafik",
+        "istatistik", "finans", "veri", "kreisdiagramm", "tortendiagramm", "statistik", "finanzen",
+        "daten", "grafico", "circular", "estadisticas", "finanzas", "datos", "graphique",
+        "circulaire", "camembert", "statistiques", "donnees", "pizza", "estatisticas", "financas",
+        "dados"
+      ]
+    },
+    {
+      "id": "modern-city",
+      "source": "delapouite/modern-city.svg",
+      "category": "places",
+      "name": "City skyline",
+      "tags": [
+        "city", "skyline", "town", "downtown", "skyscrapers", "urban", "sehir", "silueti", "kent",
+        "merkez", "gokdelen", "kentsel", "stadt", "innenstadt", "hochhauser", "ciudad", "horizonte",
+        "centro", "rascacielos", "urbano", "ville", "panorama", "centre-ville", "gratte-ciel",
+        "cidade", "arranha-ceus"
+      ]
+    },
+    {
+      "id": "commercial-airplane",
+      "source": "delapouite/commercial-airplane.svg",
+      "category": "places",
+      "name": "Airplane",
+      "tags": [
+        "airplane", "plane", "flight", "travel", "trip", "airport", "vacation", "ucak", "ucus",
+        "seyahat", "gezi", "havalimani", "tatil", "flugzeug", "flug", "reise", "ausflug",
+        "flughafen", "urlaub", "avion", "vuelo", "viaje", "excursion", "aeropuerto", "vacaciones",
+        "vol", "voyage", "aeroport", "vacances", "aviao", "voo", "viagem", "passeio", "aeroporto",
+        "ferias"
+      ]
+    },
+    {
+      "id": "city-car",
+      "source": "delapouite/city-car.svg",
+      "category": "places",
+      "name": "Car",
+      "tags": [
+        "car", "vehicle", "drive", "driving", "road", "trip", "travel", "cars", "araba", "arac",
+        "surus", "yol", "yolculuk", "seyahat", "auto", "fahrzeug", "fahren", "strasse", "reise",
+        "coche", "vehiculo", "conducir", "carretera", "viaje", "voiture", "vehicule", "conduire",
+        "route", "voyage", "carro", "veiculo", "dirigir", "estrada", "viagem"
+      ]
+    },
+    {
+      "id": "subway-train",
+      "source": "caro-asercion/subway-train.svg",
+      "category": "places",
+      "name": "Train",
+      "tags": [
+        "train", "subway", "metro", "rail", "transit", "travel", "commute", "station", "tren",
+        "ray", "ulasim", "seyahat", "istasyon", "zug", "u-bahn", "bahn", "nahverkehr", "reise",
+        "bahnhof", "ferrocarril", "transporte", "viaje", "estacion", "transport", "voyage", "gare",
+        "trem", "ferrovia", "viagem", "estacao"
+      ]
     }
   ]
 }

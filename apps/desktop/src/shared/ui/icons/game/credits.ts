@@ -13,17 +13,17 @@ export const GAME_ICONS_CREDIT = {
 
 /** The artists of the icons in `icons.ts`, most icons first. */
 export const GAME_ICON_AUTHORS: readonly GameIconAuthor[] = [
-  { name: "Lorc", count: 114 },
-  { name: "Delapouite", count: 107 },
-  { name: "Skoll", count: 15 },
-  { name: "Caro Asercion", count: 7 },
+  { name: "Delapouite", count: 135 },
+  { name: "Lorc", count: 120 },
+  { name: "Skoll", count: 16 },
+  { name: "Caro Asercion", count: 8 },
   { name: "Kier Heyl", count: 2 },
+  { name: "Sbed", count: 2 },
   { name: "Aussiesim", count: 1 },
   { name: "Carl Olsen", count: 1 },
   { name: "Cathelineau", count: 1 },
   { name: "DarkZaitzev", count: 1 },
   { name: "Lord Berandas", count: 1 },
-  { name: "Sbed", count: 1 },
   { name: "SeregaCthtuf", count: 1 },
   { name: "Willdabeast", count: 1 },
   { name: "Zajkonur", count: 1 },
