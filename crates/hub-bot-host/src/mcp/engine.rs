@@ -2073,6 +2073,13 @@ impl McpEngine {
         let max_age = RUN_COMMAND_AGE_MS + if approved { APPROVAL_TTL_MS } else { 0 };
         // Runs are remembered in memory only: a message from before this engine started may
         // have run already, so it is too old for this run.
+        if created > now_ms().saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) {
+            // A date past the clock-skew bound would outlive every age check.
+            return Err(Fail::new(
+                "invalid",
+                "the asking message is dated in the future",
+            ));
+        }
         if created < Self::window_start(settings)
             || created < self.started_ms
             || now_ms().saturating_sub(created) > max_age

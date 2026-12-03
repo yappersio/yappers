@@ -1330,6 +1330,20 @@ async fn run_command_runs_a_members_request_once_as_that_member() {
     .unwrap_err();
     assert_eq!(again.code, "already_ran");
 
+    // A message dated past the clock-skew bound.
+    *fake.asked_at.lock().unwrap() =
+        Some(crate::events::now_ms() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 60_000);
+    let future = call(
+        &engine,
+        &session,
+        "run_command",
+        ask(owner_asking_message(), "/chess"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(future.code, "invalid");
+    *fake.asked_at.lock().unwrap() = None;
+
     // An old message, a message that does not mention the bot, another Space, a private
     // channel, a message that names no command, a former member, a bot.
     for (message, code) in [
