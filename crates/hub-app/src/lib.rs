@@ -423,6 +423,9 @@ pub use deadhand::{
     deadhand_start, deadhand_wipe_pending, is_moved_aside_name, remove_old_mobile_store,
     retry_pending_webview_profile, stage_webview_profile, wipe_closed_data_dir, wipe_pending,
 };
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use deadhand::{WIPE_GRACE_MS, set_deadhand_test_monotonic_ms};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
@@ -885,7 +888,7 @@ pub struct HubApp {
     /// M20: what this account's served sticker pack manifests name, kept between requests.
     sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
     /// Each DM conversation's reusable sticker attachments by sticker id.
-    pub(crate) dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex,
+    pub(crate) dm_sticker_reuse: Arc<sticker_reuse::DmStickerReuseIndex>,
     /// Each Space channel and key epoch's reusable sticker attachments.
     pub(crate) scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
@@ -1226,7 +1229,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             sticker_pack_index: Arc::default(),
-            dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex::default(),
+            dm_sticker_reuse: Arc::default(),
             scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),

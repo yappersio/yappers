@@ -365,6 +365,9 @@ hub-viewbase = { path = "../../../crates/hub-viewbase" }
 # Test fixtures revoke a device without relationship lanes through
 # `RootSigningKey::revoke_device`, which only this feature compiles.
 hub-crypto = { workspace = true, features = ["internal-test-hooks"] }
+# The deadhand tests drive a whole inactivity period and its grace within one run
+# (`hub_app::set_deadhand_test_monotonic_ms`), which only this feature compiles.
+hub-app = { workspace = true, features = ["test-hooks"] }
 tempfile = "=3.20.0"
 
 # The blob-store thread test (`state/light_tests.rs`) lists this process's threads by name:

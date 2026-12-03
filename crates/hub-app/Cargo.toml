@@ -16,6 +16,9 @@ scale-lab = ["hub-store/test-support"]
 # hub-store's) (`apps/yappers-swarm`). Off until a bot sets them; no shipped
 # crate enables the feature.
 swarm-hooks = ["hub-net/swarm-hooks", "hub-store/swarm-hooks"]
+# `set_deadhand_test_monotonic_ms`: a dependent crate's tests run the deadhand's monotonic clock
+# forward within one run (hub-desktop's dev-dependency). No shipped crate enables it.
+test-hooks = []
 
 [dependencies]
 aho-corasick.workspace = true
