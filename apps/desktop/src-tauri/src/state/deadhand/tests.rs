@@ -435,20 +435,30 @@ async fn the_running_timer_wipes_only_while_locked_and_counts_from_the_presence(
         state.deadhand_tick(locked_at + 3 * DAY_MS - 1),
         DeadhandTick::Idle
     );
-    // The first tick past the period arms the wipe; one a grace later wipes.
+    // The first tick past the period arms the wipe.
     assert_eq!(
         state.deadhand_tick(locked_at + 3 * DAY_MS),
         DeadhandTick::Idle
     );
+    // CLK-A7: within one run the grace passes on the monotonic clock only, so a wall clock a
+    // grace ahead alone never wipes (hub-app's deadhand tests drive the monotonic clock and
+    // show the running wipe a real grace later, suspended days included).
     assert_eq!(
         state.deadhand_tick(locked_at + 4 * DAY_MS),
-        DeadhandTick::Wipe
-    );
-    state.deadhand_wipe().await.unwrap();
-    assert_eq!(
-        state.deadhand_tick(locked_at + 5 * DAY_MS),
         DeadhandTick::Idle
     );
+    // Between runs the wall clock counts: the next start a grace past the arming wipes.
+    drop(state);
+    assert!(
+        prepare_deadhand_start(Some(directory.path()), locked_at + 5 * DAY_MS)
+            .await
+            .unwrap()
+    );
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Uninitialized
+    ));
 }
 
 #[tokio::test]
@@ -621,8 +631,10 @@ async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_r
         .last_unlocked_at_ms
         .unwrap();
     assert_eq!(state.deadhand_tick(start + 3 * DAY_MS), DeadhandTick::Idle);
-    let tick = state.deadhand_tick(start + 4 * DAY_MS);
-    assert_eq!(tick, DeadhandTick::Wipe);
+    // Armed. CLK-A7: the running timer answers Wipe only once a grace passed on the monotonic
+    // clock (hub-app's deadhand tests), which a test cannot fast-forward here, so the owner's
+    // step is handed that answer.
+    let tick = DeadhandTick::Wipe;
     let marker = directory.path().join("deadhand.wipe");
     std::fs::create_dir(&marker).unwrap();
     let stop = crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
@@ -652,16 +664,20 @@ async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_r
     // Reevaluate instead of blindly retrying an old wipe: a new presence defers it.
     state.record_deadhand_presence(start + 4 * DAY_MS);
     assert_eq!(state.deadhand_tick(start + 4 * DAY_MS), DeadhandTick::Idle);
+    assert_eq!(
+        state.deadhand_status().unwrap().wipe_due_at_ms,
+        Some(start + 8 * DAY_MS)
+    );
     assert_eq!(state.deadhand_tick(start + 7 * DAY_MS), DeadhandTick::Idle);
-    let tick = state.deadhand_tick(start + 8 * DAY_MS);
-    assert_eq!(tick, DeadhandTick::Wipe);
     assert!(
-        crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+        crate::deadhand_commands::inactivity_timer_step(&state, DeadhandTick::Wipe, async {
             state.deadhand_wipe().await.map_err(Into::into)
         })
         .await,
         "an actual wipe owns shutdown"
     );
+    // A begun wipe answers nothing more.
+    assert_eq!(state.deadhand_tick(start + 9 * DAY_MS), DeadhandTick::Idle);
 }
 
 #[tokio::test]
