@@ -6,9 +6,11 @@
 //! - A monitor is captured with Desktop Duplication, the pointer drawn in.
 //! - A window is captured the way [`WaySelector`] picks each step: its
 //!   monitor cropped to its client area while nothing covers it, else its own
-//!   Windows Graphics Capture. Only the way in use runs: a window capture
-//!   (whose yellow border Windows 10 always draws) is closed while the crop
-//!   is used. A minimized window keeps its last picture.
+//!   Windows Graphics Capture. A window capture that draws a yellow border
+//!   (always on Windows 10) is closed while the crop is used; one without a
+//!   border stands by, so a switch back is instant. A switch to a window
+//!   capture that has no picture yet shows the crop's last one until it has.
+//!   A minimized window keeps its last picture.
 //! - A duplication whose access is lost (a mode change, the secure desktop)
 //!   is made again at the next step; one that cannot be made for
 //!   [`LOST_FOR`] ends a monitor's capture as failed, and sends a window's to
@@ -40,9 +42,12 @@ use super::super::{
     NativeWay, RateTargets, RunningCapture,
     report::{KeyframeCause, PipelineCounters, PipelineShape, Stage, WayUsed},
 };
-use super::gpu::{self, Converter, Duplicator, Gpu, Nv12, WindowSource};
+use super::encoder::Input;
+use super::gpu::{
+    self, Converter, Duplicator, Gpu, Nv12, READBACK_SLOTS, ReadbackRing, WindowSource,
+};
 use super::pump::{Pump, Step};
-use super::select::{Monitor, Rect, Rotation, Way, WaySelector};
+use super::select::{Monitor, Rect, Rotation, Way, WaySelector, holds_crop};
 
 /// How often the capture's numbers go to the share's Stats.
 const STATS_EVERY: Duration = Duration::from_secs(10);
@@ -93,10 +98,10 @@ pub(crate) enum Target {
 /// The encoder a capture feeds (`encoder.rs`; a counter in the measurement).
 /// It lives on the capture's thread, where its factory makes it.
 pub(crate) trait Encode {
-    /// Encodes `picture`, captured at `timestamp_us`, as a keyframe if asked.
+    /// Encodes `input`, captured at `timestamp_us`, as a keyframe if asked.
     fn encode(
         &mut self,
-        picture: &Nv12,
+        input: Input<'_>,
         timestamp_us: u64,
         keyframe: bool,
     ) -> windows::core::Result<Vec<NativeFrame>>;
@@ -104,6 +109,11 @@ pub(crate) trait Encode {
     fn set_rate(&mut self, rate: RateTargets);
     /// Whether the GPU's encoder runs (else the software one).
     fn hardware(&self) -> bool {
+        false
+    }
+    /// Whether it takes textures on the capture's device (else pictures in
+    /// memory, read back).
+    fn takes_textures(&self) -> bool {
         false
     }
 }
@@ -287,6 +297,7 @@ impl Setup {
         report: &mut Report,
     ) -> Option<CaptureEnd> {
         let epoch = Instant::now();
+        let epoch_100ns = gpu::qpc_now_100ns();
         // The capture's clock in Unix time: a frame's capture time is this
         // plus its timestamp, on the clock the share signs frames with.
         let epoch_unix_us = hub_core::time::unix_now_ms()
@@ -294,15 +305,18 @@ impl Setup {
             .saturating_mul(1_000);
         let mut rate = self.config.rate;
         let mut pump = Pump::new(rate.fps);
+        let mut out = Out {
+            epoch_unix_us,
+            window: Counts::default(),
+            asked: VecDeque::new(),
+            cause: Some(KeyframeCause::Start),
+            last_timestamp_us: None,
+        };
+        let mut ring = ReadbackRing::new(READBACK_SLOTS);
         let mut picture = Nv12::default();
         let mut deadline = Instant::now();
-        let mut window = Counts::default();
         let mut steps = 0_u64;
         let mut window_at = Instant::now();
-        // Why each keyframe handed to the encoder was asked for, oldest
-        // first: an asynchronous encoder hands it back a step or two later.
-        let mut asked = VecDeque::new();
-        let mut cause = Some(KeyframeCause::Start);
         loop {
             if control.stopped.load(Ordering::Acquire) {
                 return None;
@@ -318,7 +332,7 @@ impl Setup {
             }
             if control.keyframe.swap(false, Ordering::AcqRel) {
                 pump.request_keyframe();
-                cause.get_or_insert(KeyframeCause::Share);
+                out.cause.get_or_insert(KeyframeCause::Share);
             }
             let now = Instant::now();
             let now_us = u64::try_from(now.duration_since(epoch).as_micros()).unwrap_or(u64::MAX);
@@ -332,110 +346,277 @@ impl Setup {
             }
             if fresh {
                 control.captured.fetch_add(1, Ordering::Relaxed);
-                window.captured += 1;
+                out.window.captured += 1;
                 report.counters.captured();
             }
             if self.sources.cropping() && matches!(self.target, Target::Window(_)) {
                 control.cropped.fetch_add(1, Ordering::Relaxed);
-                window.cropped += 1;
+                out.window.cropped += 1;
             }
             report.counters.step(self.sources.way_used(), late);
+            let textures = self.encoder.takes_textures();
+            // A picture read back (converted a step or two ago) is encoded
+            // first, so the ring never fills.
+            if !textures
+                && let Err(error) = self.read_back(
+                    &mut ring,
+                    &mut picture,
+                    control,
+                    sink,
+                    &mut pump,
+                    &mut out,
+                    report,
+                )
+            {
+                tracing::warn!(%error, "screen share: a native frame failed");
+                return Some(CaptureEnd::Failed);
+            }
             let have_last = self.sources.has_picture();
             let step = pump.step(now_us, fresh, have_last);
-            let keyframe = match step {
-                Step::Fresh { keyframe } | Step::Repeat { keyframe } => Some(keyframe),
-                Step::Idle => None,
+            let (keyframe, repeat) = match step {
+                Step::Fresh { keyframe } => (keyframe, false),
+                Step::Repeat { keyframe } => (keyframe, true),
+                Step::Idle => {
+                    self.finish_step(&mut steps, started, &mut window_at, sink, report, &mut out);
+                    sleep_until_next(&mut deadline, pump.interval_us());
+                    continue;
+                }
             };
-            if let Some(keyframe) = keyframe {
-                match self.encode(&mut picture, now_us, keyframe, &mut report.counters) {
-                    // No picture yet: a keyframe asked for waits for the next step.
-                    Ok(None) => pump.missed(keyframe),
-                    Ok(Some(frames)) => {
-                        if keyframe {
-                            asked.push_back(cause.take().unwrap_or(KeyframeCause::Share));
+            // A new picture carries the time it was presented; a repeat the step's.
+            let presented = fresh
+                .then(|| picture_time_us(now_us, epoch_100ns, self.sources.presented_100ns))
+                .flatten()
+                .unwrap_or(now_us);
+            let timestamp_us = out.next_timestamp(presented);
+            let tag = Tag {
+                timestamp_us,
+                keyframe,
+                repeat,
+            };
+            match self.convert(&mut report.counters) {
+                Ok(false) => pump.missed(keyframe),
+                Ok(true) if textures => {
+                    let at = Instant::now();
+                    let encoded = self.encoder.encode(
+                        Input::Texture(self.converter.output()),
+                        tag.timestamp_us,
+                        tag.keyframe,
+                    );
+                    report.counters.time(Stage::Encode, micros_since(at));
+                    match encoded {
+                        Ok(frames) => out.deliver(tag, frames, control, sink, &mut pump, report),
+                        Err(error) => {
+                            tracing::warn!(%error, "screen share: a native frame failed");
+                            return Some(CaptureEnd::Failed);
                         }
-                        // Counted as encoded when handed in: an asynchronous
-                        // encoder hands its frame back a step or two later.
-                        control.encoded.fetch_add(1, Ordering::Relaxed);
-                        window.encoded += 1;
-                        let repeat = matches!(step, Step::Repeat { .. });
-                        report.counters.encoded(repeat);
-                        if repeat {
-                            control.repeated.fetch_add(1, Ordering::Relaxed);
-                            window.repeated += 1;
-                        }
-                        let pushing = Instant::now();
-                        for mut frame in frames {
-                            frame.capture_unix_us =
-                                epoch_unix_us.saturating_add(frame.timestamp_us);
-                            let bytes = frame.payload.len();
-                            let made = frame
-                                .keyframe
-                                .then(|| asked.pop_front().unwrap_or(KeyframeCause::Encoder));
-                            match sink.video(frame) {
-                                FrameVerdict::Taken => {
-                                    control.sent.fetch_add(1, Ordering::Relaxed);
-                                    window.sent += 1;
-                                    report.counters.sent(bytes, made);
-                                }
-                                FrameVerdict::KeyframeNext => {
-                                    report.counters.refused();
-                                    pump.request_keyframe();
-                                    cause.get_or_insert(KeyframeCause::Refusal);
-                                }
-                            }
-                        }
-                        report.counters.time(Stage::Push, micros_since(pushing));
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "screen share: a native frame failed");
-                        return Some(CaptureEnd::Failed);
                     }
                 }
+                Ok(true) => {
+                    let (slot, dropped) = ring.submit(tag);
+                    if let Some(dropped) = dropped {
+                        // Never read: a keyframe asked for waits for the next step.
+                        pump.missed(dropped.keyframe);
+                    }
+                    self.converter.submit(&self.gpu, slot);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "screen share: a native frame failed");
+                    return Some(CaptureEnd::Failed);
+                }
             }
-            steps += 1;
-            report.counters.time(Stage::Step, micros_since(started));
-            if window_at.elapsed() >= STATS_EVERY {
-                sink.stats(self.stats(window, steps, window_at.elapsed()));
-                report.log(self, false);
-                window = Counts::default();
-                steps = 0;
-                window_at = Instant::now();
-            }
-            let interval = Duration::from_micros(pump.interval_us());
-            deadline += interval;
-            let now = Instant::now();
-            if deadline + interval < now {
-                // Late by more than a step: the schedule moves on, no catching up.
-                deadline = now + interval;
-            }
-            thread::sleep(deadline.saturating_duration_since(now));
+            self.finish_step(&mut steps, started, &mut window_at, sink, report, &mut out);
+            sleep_until_next(&mut deadline, pump.interval_us());
         }
     }
 
-    /// Converts the current picture and encodes it: what the encoder hands
-    /// back now; `None` when there is no picture yet.
-    fn encode(
+    /// Counts a step that is over and sends the stats of a window that ended.
+    fn finish_step(
+        &self,
+        steps: &mut u64,
+        started: Instant,
+        window_at: &mut Instant,
+        sink: &dyn CaptureSink,
+        report: &mut Report,
+        out: &mut Out,
+    ) {
+        *steps += 1;
+        report.counters.time(Stage::Step, micros_since(started));
+        if window_at.elapsed() >= STATS_EVERY {
+            sink.stats(self.stats(out.window, *steps, window_at.elapsed()));
+            report.log(self, false);
+            out.window = Counts::default();
+            *steps = 0;
+            *window_at = Instant::now();
+        }
+    }
+
+    /// Reads the oldest picture of `ring` back, if the GPU finished it (or
+    /// must, the ring being full), and encodes it.
+    #[allow(clippy::too_many_arguments)]
+    fn read_back(
         &mut self,
+        ring: &mut ReadbackRing<Tag>,
         picture: &mut Nv12,
-        timestamp_us: u64,
-        keyframe: bool,
-        counters: &mut PipelineCounters,
-    ) -> windows::core::Result<Option<Vec<NativeFrame>>> {
+        control: &Control,
+        sink: &dyn CaptureSink,
+        pump: &mut Pump,
+        out: &mut Out,
+        report: &mut Report,
+    ) -> windows::core::Result<()> {
+        let Some((slot, wait)) = ring.oldest() else {
+            return Ok(());
+        };
+        let at = Instant::now();
+        if !self.converter.read(&self.gpu, slot, wait, picture)? {
+            return Ok(());
+        }
+        report.counters.time(Stage::Read, micros_since(at));
+        let Some(tag) = ring.read() else {
+            return Ok(());
+        };
+        let at = Instant::now();
+        let frames = self
+            .encoder
+            .encode(Input::Memory(picture), tag.timestamp_us, tag.keyframe)?;
+        report.counters.time(Stage::Encode, micros_since(at));
+        out.deliver(tag, frames, control, sink, pump, report);
+        Ok(())
+    }
+
+    /// The numbers of a stats window of `steps` steps over `elapsed`.
+    fn stats(&self, window: Counts, steps: u64, elapsed: Duration) -> NativeStats {
+        let count = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+        NativeStats {
+            window_ms: u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX),
+            captured: count(window.captured),
+            encoded: count(window.encoded),
+            repeated: count(window.repeated),
+            sent: count(window.sent),
+            way: way_of(self.target, window.cropped, steps),
+            hardware: self.encoder.hardware(),
+        }
+    }
+
+    /// Crops, scales and converts the current picture on the GPU: `false`
+    /// when there is no picture yet.
+    fn convert(&mut self, counters: &mut PipelineCounters) -> windows::core::Result<bool> {
         let Some((texture, rect, rotation)) = self.sources.picture(&self.gpu)? else {
-            return Ok(None);
+            return Ok(false);
         };
         let at = Instant::now();
         self.converter
             .convert(&self.gpu, &texture, rect, rotation)?;
         counters.time(Stage::Convert, micros_since(at));
-        let at = Instant::now();
-        self.converter.read(&self.gpu, picture)?;
-        counters.time(Stage::Read, micros_since(at));
-        let at = Instant::now();
-        let frames = self.encoder.encode(picture, timestamp_us, keyframe)?;
-        counters.time(Stage::Encode, micros_since(at));
-        Ok(Some(frames))
+        Ok(true)
+    }
+}
+
+/// What a picture handed to the encoder was: its time, and whether it is a
+/// keyframe asked for or the last picture again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tag {
+    timestamp_us: u64,
+    keyframe: bool,
+    repeat: bool,
+}
+
+/// How long ago a new picture may have been presented and still carry its
+/// own time; older (a source that held it back) carries the step's.
+const MAX_PICTURE_AGE_US: u64 = 200_000;
+
+/// The capture-clock time of a picture presented at `presented_100ns` (on
+/// the performance counter), read at step `now_us`; the capture's clock
+/// started at `epoch_100ns` on the same counter. `None` without the times,
+/// or for a picture older than [`MAX_PICTURE_AGE_US`].
+fn picture_time_us(
+    now_us: u64,
+    epoch_100ns: Option<i64>,
+    presented_100ns: Option<i64>,
+) -> Option<u64> {
+    let since_epoch = presented_100ns?.checked_sub(epoch_100ns?)?;
+    let at_us = u64::try_from(since_epoch / 10).ok()?;
+    (at_us <= now_us && now_us - at_us <= MAX_PICTURE_AGE_US).then_some(at_us)
+}
+
+/// Sleeps until the next step: `interval_us` after the last one's time; a
+/// step late by more than one interval moves the schedule on, no catching up.
+fn sleep_until_next(deadline: &mut Instant, interval_us: u64) {
+    let interval = Duration::from_micros(interval_us);
+    *deadline += interval;
+    let now = Instant::now();
+    if *deadline + interval < now {
+        *deadline = now + interval;
+    }
+    thread::sleep(deadline.saturating_duration_since(now));
+}
+
+/// Where encoded frames go, and what the capture counts of them.
+struct Out {
+    epoch_unix_us: u64,
+    window: Counts,
+    /// Why each keyframe handed to the encoder was asked for, oldest first:
+    /// an asynchronous encoder hands it back a step or two later.
+    asked: VecDeque<KeyframeCause>,
+    /// Why the next keyframe is asked for.
+    cause: Option<KeyframeCause>,
+    last_timestamp_us: Option<u64>,
+}
+
+impl Out {
+    /// `at_us`, or just past the last timestamp: each picture's is later
+    /// than the one before.
+    fn next_timestamp(&mut self, at_us: u64) -> u64 {
+        let next = self
+            .last_timestamp_us
+            .map_or(at_us, |last| at_us.max(last + 1));
+        self.last_timestamp_us = Some(next);
+        next
+    }
+
+    /// Hands what the encoder made of the picture `tag` names to the share.
+    fn deliver(
+        &mut self,
+        tag: Tag,
+        frames: Vec<NativeFrame>,
+        control: &Control,
+        sink: &dyn CaptureSink,
+        pump: &mut Pump,
+        report: &mut Report,
+    ) {
+        if tag.keyframe {
+            self.asked
+                .push_back(self.cause.take().unwrap_or(KeyframeCause::Share));
+        }
+        // Counted as encoded when handed in: an asynchronous encoder hands
+        // its frame back a step or two later.
+        control.encoded.fetch_add(1, Ordering::Relaxed);
+        self.window.encoded += 1;
+        report.counters.encoded(tag.repeat);
+        if tag.repeat {
+            control.repeated.fetch_add(1, Ordering::Relaxed);
+            self.window.repeated += 1;
+        }
+        let pushing = Instant::now();
+        for mut frame in frames {
+            frame.capture_unix_us = self.epoch_unix_us.saturating_add(frame.timestamp_us);
+            let bytes = frame.payload.len();
+            let made = frame
+                .keyframe
+                .then(|| self.asked.pop_front().unwrap_or(KeyframeCause::Encoder));
+            match sink.video(frame) {
+                FrameVerdict::Taken => {
+                    control.sent.fetch_add(1, Ordering::Relaxed);
+                    self.window.sent += 1;
+                    report.counters.sent(bytes, made);
+                }
+                FrameVerdict::KeyframeNext => {
+                    report.counters.refused();
+                    pump.request_keyframe();
+                    self.cause.get_or_insert(KeyframeCause::Refusal);
+                }
+            }
+        }
+        report.counters.time(Stage::Push, micros_since(pushing));
     }
 }
 
@@ -500,6 +681,12 @@ struct Sources {
     /// Whether the shared window turned covered or clear since the report
     /// last read it.
     cover_changed: bool,
+    /// The step shows the crop's last picture while the window's own capture
+    /// starts.
+    holding: bool,
+    /// When this step's new picture was presented, on the performance
+    /// counter in 100 ns units, where the source said.
+    presented_100ns: Option<i64>,
 }
 
 impl Sources {
@@ -515,6 +702,8 @@ impl Sources {
             monitors_at: Instant::now(),
             coverer: None,
             cover_changed: false,
+            holding: false,
+            presented_100ns: None,
         }
     }
 
@@ -551,6 +740,7 @@ impl Sources {
     fn way_used(&self) -> WayUsed {
         match (self.target, self.way) {
             (_, None) => WayUsed::None,
+            (Target::Window(_), Some(_)) if self.holding => WayUsed::Held,
             (Target::Monitor(_), Some(_)) => WayUsed::Monitor,
             (Target::Window(_), Some(Way::Crop { .. })) => WayUsed::Crop,
             (Target::Window(_), Some(Way::Window { .. })) => WayUsed::Window,
@@ -590,6 +780,7 @@ impl Sources {
 
     /// Takes the step at `now_ms`: whether a new picture came.
     fn poll(&mut self, gpu: &Gpu, now_ms: u64) -> Result<bool, CaptureEnd> {
+        self.presented_100ns = None;
         if self.monitors_at.elapsed() >= MONITORS_EVERY {
             self.monitors = gpu.monitors();
             self.monitors_at = Instant::now();
@@ -617,9 +808,13 @@ impl Sources {
             .way
             .is_none_or(|before| std::mem::discriminant(&before) != std::mem::discriminant(&way));
         let window_target = matches!(self.target, Target::Window(_));
+        self.holding = false;
         match way {
             Way::Window { .. } => {
                 let fresh = self.poll_window(gpu)?;
+                if self.hold_crop() {
+                    return Ok(false);
+                }
                 self.way = Some(way);
                 Ok(fresh || switched)
             }
@@ -633,8 +828,13 @@ impl Sources {
                         .is_some_and(Duplicator::has_picture) =>
                 {
                     if window_target {
-                        // The crop runs alone: no window capture, no border.
-                        self.window = None;
+                        match self.window.as_mut() {
+                            // Without a border to show, the window's capture
+                            // stands by, so a switch back is instant.
+                            Some(window) if window.borderless() => window.stand_by(),
+                            // The crop runs alone: no window capture, no border.
+                            _ => self.window = None,
+                        }
                     }
                     self.way = Some(way);
                     Ok(fresh || switched)
@@ -647,6 +847,9 @@ impl Sources {
                         self.selector.crop_failed(now_ms);
                     }
                     let fresh = self.poll_window(gpu)?;
+                    if self.hold_crop() {
+                        return Ok(false);
+                    }
                     if let Some(window_way) = self.selector_window_rect(way) {
                         self.way = Some(window_way);
                     }
@@ -654,6 +857,21 @@ impl Sources {
                 }
             },
         }
+    }
+
+    /// Whether this step keeps the crop's last picture while the window's
+    /// own capture has none yet (`select::holds_crop`).
+    fn hold_crop(&mut self) -> bool {
+        let window_has_picture = self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.picture().is_some());
+        let crop_has_picture = self
+            .duplicator
+            .as_ref()
+            .is_some_and(Duplicator::has_picture);
+        self.holding = holds_crop(self.way, window_has_picture, crop_has_picture);
+        self.holding
     }
 
     /// The window way's crop for a step whose crop failed.
@@ -694,6 +912,7 @@ impl Sources {
         match duplicator.poll(gpu, rect) {
             Ok(polled) => {
                 self.lost_since = None;
+                self.presented_100ns = polled.presented_100ns.or(self.presented_100ns);
                 Some(polled.fresh)
             }
             Err(error) => {
@@ -733,7 +952,10 @@ impl Sources {
         };
         source
             .poll(gpu)
-            .map(|polled| polled.fresh)
+            .map(|polled| {
+                self.presented_100ns = polled.presented_100ns.or(self.presented_100ns);
+                polled.fresh
+            })
             .map_err(|error| {
                 tracing::warn!(%error, "screen share: a window frame failed");
                 CaptureEnd::Failed
@@ -774,6 +996,43 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_carries_its_presented_time_on_the_capture_clock() {
+        // Presented 5 ms before a step at 1 s, on a counter that read 2 s at the epoch.
+        let epoch = Some(20_000_000);
+        assert_eq!(
+            picture_time_us(1_000_000, epoch, Some(20_000_000 + 9_950_000)),
+            Some(995_000)
+        );
+        // No times, a time before the epoch, after the step or too old: none.
+        assert_eq!(picture_time_us(1_000_000, None, Some(1)), None);
+        assert_eq!(picture_time_us(1_000_000, epoch, None), None);
+        assert_eq!(picture_time_us(1_000_000, epoch, Some(1)), None);
+        assert_eq!(
+            picture_time_us(1_000_000, epoch, Some(20_000_000 + 10_000_010)),
+            None
+        );
+        assert_eq!(
+            picture_time_us(1_000_000, epoch, Some(20_000_000 + 7_990_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn timestamps_always_move_forward() {
+        let mut out = Out {
+            epoch_unix_us: 0,
+            window: Counts::default(),
+            asked: VecDeque::new(),
+            cause: None,
+            last_timestamp_us: None,
+        };
+        assert_eq!(out.next_timestamp(1_000), 1_000);
+        // A picture presented before the last repeat's step time still moves on.
+        assert_eq!(out.next_timestamp(900), 1_001);
+        assert_eq!(out.next_timestamp(2_000), 2_000);
+    }
 
     #[test]
     fn a_window_counts_as_cropped_when_most_steps_were() {

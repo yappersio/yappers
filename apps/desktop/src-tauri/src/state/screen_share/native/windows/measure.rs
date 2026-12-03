@@ -38,7 +38,7 @@ struct Counter;
 impl Encode for Counter {
     fn encode(
         &mut self,
-        _picture: &Nv12,
+        _input: super::encoder::Input<'_>,
         timestamp_us: u64,
         keyframe: bool,
     ) -> windows::core::Result<Vec<NativeFrame>> {
@@ -184,7 +184,9 @@ fn native_measure_region() {
             converter
                 .convert(&gpu, &texture, region, monitor.rotation)
                 .unwrap();
-            converter.read(&gpu, &mut picture).unwrap();
+            // The measurement reads at once: the cost of one whole read.
+            converter.submit(&gpu, 0);
+            converter.read(&gpu, 0, true, &mut picture).unwrap();
             busy += began.elapsed();
             encoded += 1;
             repeated += u32::from(matches!(step, Step::Repeat { .. }));

@@ -9,17 +9,25 @@
 //!   delivers no new one. The pointer is not in the duplicated image; it is
 //!   drawn into a copy of that image (`composed`), never into the kept one.
 //! - A captured window keeps its last picture the same way. The frame pool is
-//!   made again whenever the window's size changes.
+//!   made again whenever the window's size changes. Where Windows lets the
+//!   capture go without its yellow border (Windows 11), the window's capture
+//!   can stand by while the crop runs: it keeps only its newest frame, so a
+//!   switch back to it is instant and never shows an old picture.
 //! - The video processor keeps the picture's aspect inside the encoder's
 //!   size (black bars), so a window that changes size never stops the
 //!   encoder.
 
 use windows::{
+    Foundation::AsyncStatus,
     Graphics::{
-        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        Capture::{
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
+            GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
+        },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
+    Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
         Foundation::{HMODULE, HWND, RECT},
         Graphics::{
@@ -27,32 +35,34 @@ use windows::{
             Direct3D11::{
                 D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
                 D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAP_READ_WRITE,
-                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
-                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIDEO_COLOR,
-                D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_YCbCrA,
-                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
-                D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
-                D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_ROTATION_90,
-                D3D11_VIDEO_PROCESSOR_ROTATION_180, D3D11_VIDEO_PROCESSOR_ROTATION_270,
-                D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, D3D11_VIDEO_PROCESSOR_STREAM,
-                D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
-                D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device,
-                ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext,
-                ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-                ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
+                D3D11_MAP_READ_WRITE, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+                D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+                D3D11_USAGE_STAGING, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+                D3D11_VIDEO_COLOR_YCbCrA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+                D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+                D3D11_VIDEO_PROCESSOR_ROTATION_90, D3D11_VIDEO_PROCESSOR_ROTATION_180,
+                D3D11_VIDEO_PROCESSOR_ROTATION_270, D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
+                D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+                D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+                ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor,
+                ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
+                ID3D11VideoProcessorOutputView,
             },
             Dxgi::{
                 Common::{
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
-                DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-                IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
-                IDXGIResource,
+                DXGI_ERROR_WAS_STILL_DRAWING, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
+                DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+                IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
             },
         },
+        System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
             Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -61,6 +71,7 @@ use windows::{
     core::{Interface, Result},
 };
 
+use super::pointer::{PointerPainter, Shape, shows_in};
 use super::select::{Monitor, Rect, Rotation};
 
 /// The rectangle of `rect` as Win32 has it.
@@ -85,6 +96,36 @@ pub(crate) fn letterbox(source: (i32, i32), output: (i32, i32)) -> Rect {
     let left = ((output.0 - width) / 2) & !1;
     let top = ((output.1 - height) / 2) & !1;
     Rect::new(left, top, left + width, top + height)
+}
+
+/// The capture device's GPU scheduling priority: the highest DXGI allows.
+const GPU_THREAD_PRIORITY: i32 = 7;
+
+/// The performance counter now, in 100 ns units: the clock Desktop
+/// Duplication's and Windows Graphics Capture's frame times are on.
+pub(crate) fn qpc_now_100ns() -> Option<i64> {
+    let (mut counter, mut frequency) = (0_i64, 0_i64);
+    // SAFETY: out-values of two locals.
+    unsafe {
+        QueryPerformanceCounter(&mut counter).ok()?;
+        QueryPerformanceFrequency(&mut frequency).ok()?;
+    }
+    qpc_to_100ns(counter, frequency)
+}
+
+/// `ticks` of a `frequency` Hz performance counter in 100 ns units.
+pub(crate) fn qpc_to_100ns(ticks: i64, frequency: i64) -> Option<i64> {
+    (frequency > 0).then(|| {
+        i64::try_from(i128::from(ticks) * 10_000_000 / i128::from(frequency)).unwrap_or(i64::MAX)
+    })
+}
+
+/// The performance counter's frequency.
+fn qpc_frequency() -> i64 {
+    let mut frequency = 0_i64;
+    // SAFETY: an out-value of a local.
+    let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+    frequency
 }
 
 /// The D3D11 device a capture runs on, with its video interfaces.
@@ -123,6 +164,13 @@ impl Gpu {
             // threads of their own.
             if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
                 let _ = multithread.SetMultithreadProtected(true);
+            }
+            // A game that keeps the GPU busy must not starve the capture: its
+            // work goes ahead of normal-priority work, as OBS's does.
+            if let Ok(dxgi) = device.cast::<IDXGIDevice>()
+                && let Err(error) = dxgi.SetGPUThreadPriority(GPU_THREAD_PRIORITY)
+            {
+                tracing::debug!(%error, "screen share: the GPU priority stays normal");
             }
             Ok(Self {
                 video_device: device.cast()?,
@@ -212,6 +260,9 @@ pub(crate) fn texture_size(texture: &ID3D11Texture2D) -> (u32, u32) {
 pub(crate) struct Polled {
     /// A new picture (or a pointer that moved) inside the shared region.
     pub(crate) fresh: bool,
+    /// When the new picture was presented, on the performance counter in
+    /// 100 ns units; `None` when the source did not say.
+    pub(crate) presented_100ns: Option<i64>,
 }
 
 // -- Desktop Duplication --
@@ -223,6 +274,8 @@ struct Pointer {
     x: i32,
     y: i32,
     shape: Option<(DXGI_OUTDUPL_POINTER_SHAPE_INFO, Vec<u8>)>,
+    /// Counts the shapes, so the painter uploads a new one only.
+    serial: u64,
 }
 
 /// One monitor's Desktop Duplication.
@@ -234,8 +287,10 @@ pub(crate) struct Duplicator {
     /// The last image with the pointer drawn in.
     composed: Option<ID3D11Texture2D>,
     pointer: Pointer,
-    /// The pointer's patch, read, blended and written back.
-    patch: Option<ID3D11Texture2D>,
+    /// Draws the pointer on the GPU; `None` until first needed, and for good
+    /// on a device where it could not be made (the picture then goes
+    /// without it).
+    painter: Option<Result<PointerPainter>>,
 }
 
 impl Duplicator {
@@ -252,7 +307,7 @@ impl Duplicator {
             last: None,
             composed: None,
             pointer: Pointer::default(),
-            patch: None,
+            painter: None,
         })
     }
 
@@ -288,6 +343,7 @@ impl Duplicator {
         region: Rect,
     ) -> Result<Polled> {
         let mut fresh = false;
+        let mut presented_100ns = None;
         if info.LastPresentTime != 0
             && info.AccumulatedFrames > 0
             && let Some(resource) = resource
@@ -295,6 +351,7 @@ impl Duplicator {
             let texture: ID3D11Texture2D = resource.cast()?;
             gpu.keep(&texture, &mut self.last)?;
             fresh = self.changed_inside(info, region);
+            presented_100ns = qpc_to_100ns(info.LastPresentTime, qpc_frequency());
         }
         if info.LastMouseUpdateTime != 0 {
             let position = info.PointerPosition;
@@ -319,11 +376,15 @@ impl Duplicator {
                 };
                 if read.is_ok() {
                     self.pointer.shape = Some((shape, buffer));
+                    self.pointer.serial += 1;
                 }
             }
             fresh |= moved && region.overlaps(self.pointer_rect().unwrap_or_default());
         }
-        Ok(Polled { fresh })
+        Ok(Polled {
+            fresh,
+            presented_100ns,
+        })
     }
 
     /// Whether the frame's dirty or moved rectangles touch `region`; true
@@ -403,161 +464,74 @@ impl Duplicator {
         let Some(pointer) = self.pointer_rect() else {
             return Ok(Some(last));
         };
-        let (width, height) = texture_size(&last);
-        let bounds = Rect::new(0, 0, width as i32, height as i32);
-        let visible = pointer.clamped(bounds);
-        if visible.is_empty() {
+        if !shows_in(pointer, texture_size(&last)) {
             return Ok(Some(last));
         }
+        let painter = self.painter.get_or_insert_with(|| {
+            PointerPainter::new(gpu).inspect_err(|error| {
+                tracing::warn!(%error, "screen share: the pointer cannot be drawn");
+            })
+        });
+        let (Ok(painter), Some((shape, bits))) = (painter, self.pointer.shape.as_ref()) else {
+            return Ok(Some(last));
+        };
         gpu.keep(&last, &mut self.composed)?;
         let Some(composed) = self.composed.clone() else {
             return Ok(Some(last));
         };
-        self.draw_pointer(gpu, &composed, pointer, visible)?;
+        let shape = Shape {
+            kind: shape.Type,
+            width: shape.Width,
+            height: shape.Height,
+            pitch: shape.Pitch,
+            bits,
+        };
+        painter.draw(
+            gpu,
+            &composed,
+            (pointer.left, pointer.top),
+            self.pointer.serial,
+            shape,
+        )?;
         Ok(Some(composed))
-    }
-
-    /// Blends the pointer's shape into `target` at `pointer` (cut to `visible`).
-    fn draw_pointer(
-        &mut self,
-        gpu: &Gpu,
-        target: &ID3D11Texture2D,
-        pointer: Rect,
-        visible: Rect,
-    ) -> Result<()> {
-        let Some((shape, bits)) = self.pointer.shape.as_ref() else {
-            return Ok(());
-        };
-        let (patch_width, patch_height) = (visible.width() as u32, visible.height() as u32);
-        if self.patch.as_ref().map(texture_size) != Some((patch_width, patch_height)) {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: patch_width,
-                Height: patch_height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
-                ..Default::default()
-            };
-            let mut patch = None;
-            // SAFETY: a texture description and an out-pointer to a local.
-            unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut patch))? };
-            self.patch = patch;
-        }
-        let Some(patch) = self.patch.as_ref() else {
-            return Ok(());
-        };
-        let region = D3D11_BOX {
-            left: visible.left as u32,
-            top: visible.top as u32,
-            front: 0,
-            right: visible.right as u32,
-            bottom: visible.bottom as u32,
-            back: 1,
-        };
-        // SAFETY: copies between textures of this device inside their bounds;
-        // the mapped memory is used only between Map and Unmap.
-        unsafe {
-            gpu.context
-                .CopySubresourceRegion(patch, 0, 0, 0, 0, target, 0, Some(&region));
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            gpu.context
-                .Map(patch, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))?;
-            let pixels = std::slice::from_raw_parts_mut(
-                mapped.pData.cast::<u8>(),
-                mapped.RowPitch as usize * patch_height as usize,
-            );
-            blend_pointer(
-                pixels,
-                mapped.RowPitch as usize,
-                (visible.left - pointer.left, visible.top - pointer.top),
-                (patch_width, patch_height),
-                shape,
-                bits,
-            );
-            gpu.context.Unmap(patch, 0);
-            gpu.context.CopySubresourceRegion(
-                target,
-                0,
-                visible.left as u32,
-                visible.top as u32,
-                0,
-                patch,
-                0,
-                None,
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Blends a pointer `shape` (`bits` as Desktop Duplication hands it) into a
-/// BGRA patch of `size` whose top-left is `offset` inside the shape.
-pub(crate) fn blend_pointer(
-    pixels: &mut [u8],
-    pitch: usize,
-    offset: (i32, i32),
-    size: (u32, u32),
-    shape: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    bits: &[u8],
-) {
-    const MONOCHROME: u32 = 1;
-    const COLOR: u32 = 2;
-    let shape_pitch = shape.Pitch as usize;
-    let mono_height = shape.Height as usize / 2;
-    for row in 0..size.1 as usize {
-        let shape_row = row + offset.1 as usize;
-        for column in 0..size.0 as usize {
-            let shape_column = column + offset.0 as usize;
-            let at = row * pitch + column * 4;
-            let Some(pixel) = pixels.get_mut(at..at + 4) else {
-                continue;
-            };
-            if shape.Type == MONOCHROME {
-                let byte = shape_column / 8;
-                let bit = 0x80_u8 >> (shape_column % 8);
-                let and = bits
-                    .get(shape_row * shape_pitch + byte)
-                    .is_some_and(|value| value & bit != 0);
-                let xor = bits
-                    .get((shape_row + mono_height) * shape_pitch + byte)
-                    .is_some_and(|value| value & bit != 0);
-                for channel in &mut pixel[..3] {
-                    let kept = if and { *channel } else { 0 };
-                    *channel = if xor { kept ^ 0xFF } else { kept };
-                }
-                continue;
-            }
-            let source_at = shape_row * shape_pitch + shape_column * 4;
-            let Some(source) = bits.get(source_at..source_at + 4) else {
-                continue;
-            };
-            if shape.Type == COLOR {
-                let alpha = u32::from(source[3]);
-                for channel in 0..3 {
-                    let blended = (u32::from(source[channel]) * alpha
-                        + u32::from(pixel[channel]) * (255 - alpha))
-                        / 255;
-                    pixel[channel] = blended as u8;
-                }
-            } else if source[3] == 0 {
-                // Masked color: alpha 0 replaces, 0xFF inverts by XOR.
-                pixel[..3].copy_from_slice(&source[..3]);
-            } else {
-                for channel in 0..3 {
-                    pixel[channel] ^= source[channel];
-                }
-            }
-        }
     }
 }
 
 // -- Windows Graphics Capture of a window --
+
+/// How long the request to capture without the border may take.
+const BORDERLESS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether Windows lets this app capture without the yellow border: asked
+/// once per process (Windows 11; Windows 10 has no such access and always
+/// draws it). The answer is waited for at most [`BORDERLESS_WAIT`].
+fn borderless_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        let Ok(asked) =
+            GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+        else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + BORDERLESS_WAIT;
+        loop {
+            match asked.Status() {
+                Ok(AsyncStatus::Completed) => {
+                    return asked
+                        .GetResults()
+                        .is_ok_and(|status| status == AppCapabilityAccessStatus::Allowed);
+                }
+                Ok(AsyncStatus::Started) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => {
+                    let _ = asked.Cancel();
+                    return false;
+                }
+            }
+        }
+    })
+}
 
 /// One window's capture.
 pub(crate) struct WindowSource {
@@ -567,6 +541,10 @@ pub(crate) struct WindowSource {
     device: IDirect3DDevice,
     size: SizeInt32,
     last: Option<ID3D11Texture2D>,
+    /// It draws no border, so it may stand by while the crop runs.
+    borderless: bool,
+    /// The newest frame that came while it stood by, not read yet.
+    pending: Option<Direct3D11CaptureFrame>,
 }
 
 impl WindowSource {
@@ -591,6 +569,7 @@ impl WindowSource {
         let session = pool.CreateCaptureSession(&item)?;
         // Windows 10 2004 and later; older ones show the pointer anyway.
         let _ = session.SetIsCursorCaptureEnabled(true);
+        let borderless = borderless_allowed() && session.SetIsBorderRequired(false).is_ok();
         session.StartCapture()?;
         Ok(Self {
             _item: item,
@@ -599,19 +578,41 @@ impl WindowSource {
             device,
             size,
             last: None,
+            borderless,
+            pending: None,
         })
+    }
+
+    /// Whether it draws no border: it may stand by while the crop runs.
+    pub(crate) const fn borderless(&self) -> bool {
+        self.borderless
+    }
+
+    /// The newest frame in the pool, the older ones handed back to it.
+    fn newest(&mut self) -> Option<Direct3D11CaptureFrame> {
+        let mut newest = self.pending.take();
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(older) = newest.replace(frame) {
+                let _ = older.Close();
+            }
+        }
+        newest
+    }
+
+    /// While the crop runs: keeps only the newest frame, unread, and forgets
+    /// the last picture, so the first picture after a switch is a new one.
+    pub(crate) fn stand_by(&mut self) {
+        self.pending = self.newest();
+        self.last = None;
     }
 
     /// Takes the newest captured frame, if one came.
     pub(crate) fn poll(&mut self, gpu: &Gpu) -> Result<Polled> {
-        let mut newest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            newest = Some(frame);
-        }
-        let Some(frame) = newest else {
+        let Some(frame) = self.newest() else {
             return Ok(Polled::default());
         };
         let content = frame.ContentSize()?;
+        let presented_100ns = frame.SystemRelativeTime().ok().map(|time| time.Duration);
         // SAFETY: the frame's surface is a D3D11 texture of this device.
         let texture: ID3D11Texture2D = unsafe {
             frame
@@ -631,7 +632,10 @@ impl WindowSource {
                 content,
             )?;
         }
-        Ok(Polled { fresh: true })
+        Ok(Polled {
+            fresh: true,
+            presented_100ns,
+        })
     }
 
     /// The last captured picture; `None` before the first.
@@ -642,6 +646,9 @@ impl WindowSource {
 
 impl Drop for WindowSource {
     fn drop(&mut self) {
+        if let Some(frame) = self.pending.take() {
+            let _ = frame.Close();
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
@@ -658,12 +665,70 @@ pub(crate) struct Nv12 {
     pub(crate) data: Vec<u8>,
 }
 
-/// The video processor of one capture's output size.
+/// How many NV12 pictures the converter writes in turn: a hardware encoder
+/// that takes textures still reads the older ones.
+const OUTPUT_SLOTS: usize = 4;
+/// How many pictures may wait to be read back: one read 1-2 steps after its
+/// conversion has finished on the GPU, so the read never waits for it.
+pub(crate) const READBACK_SLOTS: usize = 3;
+
+/// The pictures waiting to be read back, oldest first, each in its own
+/// staging slot with what the capture tagged it with (pure bookkeeping).
+#[derive(Debug)]
+pub(crate) struct ReadbackRing<T> {
+    waiting: std::collections::VecDeque<(usize, T)>,
+    next: usize,
+    slots: usize,
+}
+
+impl<T> ReadbackRing<T> {
+    pub(crate) fn new(slots: usize) -> Self {
+        Self {
+            waiting: std::collections::VecDeque::new(),
+            next: 0,
+            slots: slots.max(1),
+        }
+    }
+
+    /// The slot a new picture goes to. A full ring gives its oldest picture
+    /// up first: it is never read, and a newer one takes its place.
+    pub(crate) fn submit(&mut self, tag: T) -> (usize, Option<T>) {
+        let dropped = (self.waiting.len() >= self.slots)
+            .then(|| self.waiting.pop_front().map(|(_, tag)| tag))
+            .flatten();
+        let slot = self.next;
+        self.next = (self.next + 1) % self.slots;
+        self.waiting.push_back((slot, tag));
+        (slot, dropped)
+    }
+
+    /// The oldest picture waiting, and whether a read must wait for it (the
+    /// ring is full, so the next submit would give it up).
+    pub(crate) fn oldest(&self) -> Option<(usize, bool)> {
+        self.waiting
+            .front()
+            .map(|(slot, _)| (*slot, self.waiting.len() >= self.slots))
+    }
+
+    /// The oldest picture was read: its tag.
+    pub(crate) fn read(&mut self) -> Option<T> {
+        self.waiting.pop_front().map(|(_, tag)| tag)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.waiting.clear();
+    }
+}
+
+/// The video processor of one capture's output size, the pictures it writes
+/// in turn, and their read back into memory for an encoder that takes none.
 pub(crate) struct Converter {
     width: u32,
     height: u32,
-    output: ID3D11Texture2D,
-    staging: ID3D11Texture2D,
+    outputs: Vec<ID3D11Texture2D>,
+    /// The output slot written last.
+    current: usize,
+    staging: Vec<ID3D11Texture2D>,
     /// The processor for the input size it was made for.
     processor: Option<Processor>,
 }
@@ -672,7 +737,8 @@ struct Processor {
     input: (u32, u32),
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    output_view: ID3D11VideoProcessorOutputView,
+    /// One view of each output slot.
+    output_views: Vec<ID3D11VideoProcessorOutputView>,
     /// The input view of the texture it was made for.
     input_view: Option<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
 }
@@ -681,6 +747,7 @@ struct Processor {
 const RGB_FULL: D3D11_VIDEO_PROCESSOR_COLOR_SPACE =
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
 /// BT.709 YCbCr at studio range (16-235) out: `YCbCr_Matrix` 1, `Nominal_Range` 1.
+/// The encoder signals the same in the stream (`encoder::COLOR`).
 const YCBCR_709_STUDIO: D3D11_VIDEO_PROCESSOR_COLOR_SPACE = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
     _bitfield: (1 << 2) | (1 << 4),
 };
@@ -712,11 +779,18 @@ impl Converter {
             };
             texture.ok_or_else(windows::core::Error::empty)
         };
+        let outputs = (0..OUTPUT_SLOTS)
+            .map(|_| texture(D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0))
+            .collect::<Result<Vec<_>>>()?;
+        let staging = (0..READBACK_SLOTS)
+            .map(|_| texture(D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             width,
             height,
-            output: texture(D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?,
-            staging: texture(D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?,
+            outputs,
+            current: 0,
+            staging,
             processor: None,
         })
     }
@@ -747,13 +821,17 @@ impl Converter {
                         Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
                     },
                 };
-                let mut output_view = None;
-                gpu.video_device.CreateVideoProcessorOutputView(
-                    &self.output,
-                    &enumerator,
-                    &desc,
-                    Some(&mut output_view),
-                )?;
+                let mut output_views = Vec::with_capacity(self.outputs.len());
+                for output in &self.outputs {
+                    let mut view = None;
+                    gpu.video_device.CreateVideoProcessorOutputView(
+                        output,
+                        &enumerator,
+                        &desc,
+                        Some(&mut view),
+                    )?;
+                    output_views.push(view.ok_or_else(windows::core::Error::empty)?);
+                }
                 let context = &gpu.video_context;
                 context.VideoProcessorSetStreamFrameFormat(
                     &processor,
@@ -778,7 +856,7 @@ impl Converter {
                     input,
                     enumerator,
                     processor,
-                    output_view: output_view.ok_or_else(windows::core::Error::empty)?,
+                    output_views,
                     input_view: None,
                 }
             };
@@ -790,8 +868,8 @@ impl Converter {
     }
 
     /// Crops `texture` to `rect`, turns it upright from `rotation` (a
-    /// rotated monitor's duplicated image), scales it into the output keeping
-    /// its aspect, and converts it to NV12 on the GPU.
+    /// rotated monitor's duplicated image), scales it into the next output
+    /// slot keeping its aspect, and converts it to NV12 on the GPU.
     pub(crate) fn convert(
         &mut self,
         gpu: &Gpu,
@@ -812,6 +890,7 @@ impl Converter {
         };
         let destination = letterbox(upright, (self.width as i32, self.height as i32));
         let (width, height) = (self.width, self.height);
+        let slot = (self.current + 1) % self.outputs.len();
         let processor = self.processor_for(gpu, size)?;
         let same = processor
             .input_view
@@ -883,36 +962,71 @@ impl Converter {
                 Some(&win32(destination)),
             );
             context.VideoProcessorSetOutputTargetRect(&processor.processor, true, Some(&target));
-            context.VideoProcessorBlt(&processor.processor, &processor.output_view, 0, &streams)
+            context.VideoProcessorBlt(
+                &processor.processor,
+                &processor.output_views[slot],
+                0,
+                &streams,
+            )
         };
         let [stream] = streams;
         drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
-        blitted
+        blitted?;
+        self.current = slot;
+        Ok(())
     }
 
-    /// Reads the last converted picture into `into`.
-    pub(crate) fn read(&self, gpu: &Gpu, into: &mut Nv12) -> Result<()> {
+    /// The picture converted last, on the GPU.
+    pub(crate) fn output(&self) -> &ID3D11Texture2D {
+        &self.outputs[self.current]
+    }
+
+    /// Copies the picture converted last into staging slot `slot`, to be read
+    /// once the GPU is done with it.
+    pub(crate) fn submit(&self, gpu: &Gpu, slot: usize) {
+        // SAFETY: copies between two NV12 textures of the same size.
+        unsafe {
+            gpu.context
+                .CopyResource(&self.staging[slot], &self.outputs[self.current]);
+        }
+    }
+
+    /// Reads staging slot `slot` into `into`: `false` when the GPU has not
+    /// finished it yet and `wait` is off, so the read never stalls the step
+    /// on a GPU busy with another app's work.
+    pub(crate) fn read(&self, gpu: &Gpu, slot: usize, wait: bool, into: &mut Nv12) -> Result<bool> {
         let (width, height) = (self.width as usize, self.height as usize);
+        let staging = &self.staging[slot];
+        let flags = if wait {
+            0
+        } else {
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32
+        };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: maps a staging texture of this device for reading.
+        match unsafe {
+            gpu.context
+                .Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))
+        } {
+            Ok(()) => {}
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(false),
+            Err(error) => return Err(error),
+        }
         into.width = self.width;
         into.height = self.height;
         into.data.resize(width * height * 3 / 2, 0);
-        // SAFETY: copies between two NV12 textures of the same size; the
-        // mapped memory is read only between Map and Unmap, within the
+        // SAFETY: the mapped memory is read only until Unmap, within the
         // planes' rows.
         unsafe {
-            gpu.context.CopyResource(&self.staging, &self.output);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            gpu.context
-                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let pitch = mapped.RowPitch as usize;
             let base = mapped.pData.cast::<u8>();
             for row in 0..height + height / 2 {
                 let source = std::slice::from_raw_parts(base.add(row * pitch), width);
                 into.data[row * width..(row + 1) * width].copy_from_slice(source);
             }
-            gpu.context.Unmap(&self.staging, 0);
+            gpu.context.Unmap(staging, 0);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -944,39 +1058,33 @@ mod tests {
     }
 
     #[test]
-    fn a_color_pointer_blends_by_its_alpha() {
-        let shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
-            Type: 2,
-            Width: 1,
-            Height: 1,
-            Pitch: 4,
-            ..Default::default()
-        };
-        let mut pixels = [100, 100, 100, 255];
-        blend_pointer(&mut pixels, 4, (0, 0), (1, 1), &shape, &[255, 0, 0, 255]);
-        assert_eq!(&pixels[..3], &[255, 0, 0]);
-        let mut pixels = [100, 100, 100, 255];
-        blend_pointer(&mut pixels, 4, (0, 0), (1, 1), &shape, &[255, 0, 0, 0]);
-        assert_eq!(&pixels[..3], &[100, 100, 100]);
+    fn performance_counter_ticks_turn_into_100_ns() {
+        assert_eq!(qpc_to_100ns(10_000_000, 10_000_000), Some(10_000_000));
+        assert_eq!(qpc_to_100ns(3, 3_000_000), Some(10));
+        assert_eq!(qpc_to_100ns(5, 0), None);
     }
 
     #[test]
-    fn a_monochrome_pointer_ands_then_xors() {
-        // One row of 8 pixels: AND mask row, then XOR mask row.
-        let shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
-            Type: 1,
-            Width: 8,
-            Height: 2,
-            Pitch: 1,
-            ..Default::default()
-        };
-        // Pixel 0: AND 0, XOR 0 -> black. Pixel 1: AND 1, XOR 0 -> kept.
-        // Pixel 2: AND 1, XOR 1 -> inverted.
-        let bits = [0b0110_0000, 0b0010_0000];
-        let mut pixels = [50_u8; 12];
-        blend_pointer(&mut pixels, 12, (0, 0), (3, 1), &shape, &bits);
-        assert_eq!(&pixels[0..3], &[0, 0, 0]);
-        assert_eq!(&pixels[4..7], &[50, 50, 50]);
-        assert_eq!(&pixels[8..11], &[205, 205, 205]);
+    fn a_full_readback_ring_waits_for_its_oldest_and_reads_in_order() {
+        let mut ring = ReadbackRing::new(3);
+        assert_eq!(ring.oldest(), None);
+        assert_eq!(ring.submit('a'), (0, None));
+        assert_eq!(ring.oldest(), Some((0, false)));
+        assert_eq!(ring.submit('b'), (1, None));
+        assert_eq!(ring.submit('c'), (2, None));
+        // Full: a read must wait for the oldest.
+        assert_eq!(ring.oldest(), Some((0, true)));
+        assert_eq!(ring.read(), Some('a'));
+        assert_eq!(ring.oldest(), Some((1, false)));
+        assert_eq!(ring.submit('d'), (0, None));
+        // Full again and not read: the oldest is given up for the newest.
+        assert_eq!(ring.submit('e'), (1, Some('b')));
+        assert_eq!(ring.read(), Some('c'));
+        assert_eq!(ring.read(), Some('d'));
+        assert_eq!(ring.read(), Some('e'));
+        assert_eq!(ring.read(), None);
+        ring.submit('f');
+        ring.clear();
+        assert_eq!(ring.oldest(), None);
     }
 }

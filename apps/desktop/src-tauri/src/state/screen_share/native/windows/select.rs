@@ -11,7 +11,8 @@
 //!
 //! The crop is used whenever the window is visible, not minimized, wholly on
 //! one unrotated monitor and covered by nothing; otherwise the window
-//! capture. A window that gets covered leaves the crop at once, so another
+//! capture. A switch from the crop to a window capture that has no picture
+//! yet keeps showing the crop's last picture until it has ([`holds_crop`]). A window that gets covered leaves the crop at once, so another
 //! app's window is never shared; it comes back to the crop only after
 //! [`CROP_SETTLE_MS`] of being clear, so a passing tooltip or toast does not
 //! flip the capture back and forth. A crop that could not run (the monitor
@@ -160,6 +161,41 @@ pub(crate) enum Way {
     Window { rect: Rect },
 }
 
+/// What the cover test reads of one window above the shared one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Above {
+    /// Visible, not minimized and not cloaked.
+    pub(crate) shown: bool,
+    /// Its display affinity keeps it out of every capture
+    /// (`WDA_EXCLUDEFROMCAPTURE`): Desktop Duplication shows what lies under
+    /// it, so the crop cannot share it.
+    pub(crate) excluded_from_capture: bool,
+    /// A layered window whose constant alpha is 0: nothing of it is drawn.
+    pub(crate) fully_transparent: bool,
+    /// A click-through window of the shared window's own process (its own
+    /// overlay).
+    pub(crate) own_click_through: bool,
+    /// Owned by the shared window (its own popup or tooltip).
+    pub(crate) owned: bool,
+    /// DWM's visible frame, in desktop coordinates.
+    pub(crate) frame: Option<Rect>,
+}
+
+/// Whether `above` covers `client`: any window that can show in the
+/// duplicated image over the client area does (privacy first), whoever
+/// shows it; one that cannot appear there -- excluded from capture, fully
+/// transparent, or without area -- does not.
+pub(crate) fn covers(above: Above, client: Rect) -> bool {
+    above.shown
+        && !above.excluded_from_capture
+        && !above.fully_transparent
+        && !above.own_click_through
+        && !above.owned
+        && above
+            .frame
+            .is_some_and(|frame| !frame.is_empty() && frame.overlaps(client))
+}
+
 /// The monitor that holds all of `client`, where it can be cropped from.
 pub(crate) fn crop_monitor(client: Rect, monitors: &[Monitor]) -> Option<Monitor> {
     monitors
@@ -177,6 +213,19 @@ pub(crate) fn even(rect: Rect) -> Rect {
         rect.left + (rect.width().max(0) & !1),
         rect.top + (rect.height().max(0) & !1),
     )
+}
+
+/// Whether a step that wants the window's own capture keeps showing the
+/// crop's last picture instead: the way before was the crop and has a
+/// picture, and the window's capture has none yet (it just started). No step
+/// is ever without a picture on a switch, and nothing new is taken from the
+/// crop while it is held.
+pub(crate) fn holds_crop(
+    before: Option<Way>,
+    window_has_picture: bool,
+    crop_has_picture: bool,
+) -> bool {
+    matches!(before, Some(Way::Crop { .. })) && !window_has_picture && crop_has_picture
 }
 
 /// Chooses the way of each frame (see the module doc).
@@ -427,6 +476,81 @@ mod tests {
             selector.way(clear, &[LEFT], retry + CROP_SETTLE_MS),
             Some(Way::Crop { .. })
         ));
+    }
+
+    #[test]
+    fn only_a_window_that_can_show_over_the_client_area_covers_it() {
+        let client = Rect::new(100, 100, 900, 700);
+        let over = Above {
+            shown: true,
+            frame: Some(Rect::new(0, 0, 400, 400)),
+            ..Above::default()
+        };
+        // Another app's window, click-through or not, covers: it is drawn.
+        assert!(covers(over, client));
+        for clear in [
+            Above {
+                shown: false,
+                ..over
+            },
+            Above {
+                excluded_from_capture: true,
+                ..over
+            },
+            Above {
+                fully_transparent: true,
+                ..over
+            },
+            Above {
+                own_click_through: true,
+                ..over
+            },
+            Above {
+                owned: true,
+                ..over
+            },
+            Above {
+                frame: None,
+                ..over
+            },
+            // A zero-area strip, and one beside the client area.
+            Above {
+                frame: Some(Rect::new(100, 100, 900, 100)),
+                ..over
+            },
+            Above {
+                frame: Some(Rect::new(900, 100, 1000, 700)),
+                ..over
+            },
+        ] {
+            assert!(!covers(clear, client), "{clear:?}");
+        }
+        // A two-pixel strip over the edge (an auto-hide taskbar) is drawn: it covers.
+        assert!(covers(
+            Above {
+                frame: Some(Rect::new(0, 698, 2560, 700)),
+                ..over
+            },
+            client
+        ));
+    }
+
+    #[test]
+    fn a_switch_to_the_window_holds_the_crop_until_the_window_has_a_picture() {
+        let crop = Some(Way::Crop {
+            monitor: LEFT,
+            rect: Rect::new(0, 0, 10, 10),
+        });
+        let window = Some(Way::Window {
+            rect: Rect::new(0, 0, 10, 10),
+        });
+        assert!(holds_crop(crop, false, true));
+        // The window's first picture ends the hold.
+        assert!(!holds_crop(crop, true, true));
+        // Nothing to hold: no crop picture, or the way was not the crop.
+        assert!(!holds_crop(crop, false, false));
+        assert!(!holds_crop(window, false, true));
+        assert!(!holds_crop(None, false, true));
     }
 
     #[test]

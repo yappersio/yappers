@@ -9,11 +9,13 @@
 //!   content flag, which draws DirectX windows too) or from the screen;
 //!   the platform keeps them for a few seconds, so the open picker's
 //!   refreshes stay cheap.
-//! - **Covered:** a window counts as covered when a visible, uncloaked
-//!   window above it in the z-order, not one it owns, overlaps its client
-//!   area. A click-through window counts too when another process shows it
-//!   (an overlay would otherwise be shared through the crop); only the shared
-//!   app's own click-through windows do not.
+//! - **Covered:** a window counts as covered when a window above it in the
+//!   z-order that can show in the duplicated image overlaps its client area
+//!   (`select::covers`): visible and uncloaked, not one it owns, not kept
+//!   out of capture by its display affinity, not a fully transparent layered
+//!   window, and with an area. A click-through window counts too when
+//!   another process shows it (an overlay would otherwise be shared through
+//!   the crop); only the shared app's own click-through windows do not.
 //! - **Hung windows** get no thumbnail: `PrintWindow` would wait on them.
 //! - **Identity:** a listed window is kept with its process and class, so a
 //!   handle Windows gave to another window since is not shared.
@@ -39,15 +41,16 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetClientRect,
-            GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-            WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            GetLayeredWindowAttributes, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
+            GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+            IsIconic, IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
     core::BOOL,
 };
 
-use super::select::{Monitor, Rect, Rotation, WindowGeometry};
+use super::select::{Above, Monitor, Rect, Rotation, WindowGeometry, covers};
 
 /// `PW_RENDERFULLCONTENT`: draws windows whose content DWM composes too.
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
@@ -342,20 +345,48 @@ fn coverer(window: HWND, client: Rect) -> Option<HWND> {
         // SAFETY: reads states of a window handle.
         let shown = unsafe { IsWindowVisible(above).as_bool() && !IsIconic(above).as_bool() };
         if !shown || cloaked(above) {
+            // The cheap checks first: most windows above are hidden.
             continue;
         }
-        let click_through = ex_style(above) & WS_EX_TRANSPARENT.0 != 0;
-        if click_through && process_of(above) == process_of(window) {
-            continue;
-        }
-        if owned_by(above, window) {
-            continue;
-        }
-        if frame_rect(above).is_some_and(|frame| frame.overlaps(client)) {
+        let style = ex_style(above);
+        let read = Above {
+            shown: true,
+            excluded_from_capture: excluded_from_capture(above),
+            fully_transparent: style & WS_EX_LAYERED.0 != 0 && fully_transparent(above),
+            own_click_through: style & WS_EX_TRANSPARENT.0 != 0
+                && process_of(above) == process_of(window),
+            owned: owned_by(above, window),
+            frame: frame_rect(above),
+        };
+        if covers(read, client) {
             return Some(above);
         }
     }
     None
+}
+
+/// `WDA_EXCLUDEFROMCAPTURE`: shown on the monitor, absent from every capture.
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
+
+/// Whether `window`'s display affinity keeps it out of every capture.
+fn excluded_from_capture(window: HWND) -> bool {
+    let mut affinity = 0_u32;
+    // SAFETY: a u32 out-value of a window handle.
+    let read = unsafe { GetWindowDisplayAffinity(window, &mut affinity) };
+    read.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE
+}
+
+/// Whether a layered `window` is drawn with a constant alpha of 0. A window
+/// drawn with per-pixel alpha (`UpdateLayeredWindow`) has no such value and
+/// counts as drawn.
+fn fully_transparent(window: HWND) -> bool {
+    let mut alpha = 0_u8;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
+    // SAFETY: out-values of a window handle.
+    let read = unsafe {
+        GetLayeredWindowAttributes(window, None, Some(&raw mut alpha), Some(&raw mut flags))
+    };
+    read.is_ok() && flags.contains(LWA_ALPHA) && alpha == 0
 }
 
 /// What the capture measures of the shared `window` now; `None` once the
