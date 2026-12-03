@@ -256,8 +256,8 @@ fn native_measure_encoded() {
             desktop.height().unsigned_abs(),
         )),
         Arc::clone(&sink) as Arc<dyn CaptureSink>,
-        Box::new(|_, config| {
-            Ok(Box::new(super::encoder::MfEncoder::new(config)?) as Box<dyn Encode>)
+        Box::new(|gpu, config| {
+            Ok(Box::new(super::encoder::MfEncoder::new(config, gpu)?) as Box<dyn Encode>)
         }),
     )
     .unwrap();
