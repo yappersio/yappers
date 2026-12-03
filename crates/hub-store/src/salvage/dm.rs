@@ -930,6 +930,7 @@ fn edit_entry(
                 LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
                 LocalMessageDirection::Outgoing => ActivityDirection::SENT,
             }),
+            revision: (edit.revision() > 0).then_some(edit.revision()),
             unknown: Default::default(),
         },
     }))

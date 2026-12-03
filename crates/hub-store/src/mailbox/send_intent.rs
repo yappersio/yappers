@@ -55,7 +55,9 @@ pub(crate) use lifecycle::cancel_revision_in_write;
 pub(crate) use lifecycle::refresh_revision_in_write;
 pub(crate) use persistence::transition_send_in_write;
 pub use queries::{SendPage, SendScanIssue, SendScanIssueKind, due_send_cursor};
-pub use retirement::{MAX_UNFROZEN_AGE_MS, SendRetirementPage, send_deadline};
+pub use retirement::{
+    MAX_UNFROZEN_AGE_MS, SendRetirementPage, carrier_needs_renewal, send_deadline,
+};
 pub use variant_evidence::{VariantEvidence, reduce_variant_evidence};
 
 /// Staged packets and complete frozen Inner share one pool; no P/S ciphertext spool.

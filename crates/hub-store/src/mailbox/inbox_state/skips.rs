@@ -5,7 +5,8 @@
 //!   from it, with no GET, for [`SKIP_LIFETIME_MS`].
 //! - B1: a copy refused because a quarantine scope other friends share is full is deferred:
 //!   it is not fetched again until that exact scope has room, or for at most
-//!   [`SKIP_LIFETIME_MS`].
+//!   [`SKIP_LIFETIME_MS`]. So is a copy dated ahead of this device's clock that its own grant's
+//!   or peer's share has no room for (CLK-A18): it waits at the store and is never rejected.
 //!
 //! Each store's tombstones and deferrals are bounded by separate scopes, never by the
 //! device-wide receive pool and never by each other (MB-4). A full scope first drops its expired
@@ -18,7 +19,7 @@ use super::{ack_key, storage};
 use hub_core::{
     ids::AccountId,
     mailbox::{
-        ids::{CopyId, StoreId},
+        ids::{CopyId, GrantId, StoreId},
         inbox::AckDisposition,
     },
 };
@@ -48,6 +49,12 @@ pub enum DeferredScope {
     Kind(u16),
     /// One peer's share of the device's receive metadata.
     ReceivePeer(AccountId),
+    /// One grant's quarantine share, full of copies dated ahead of this device's clock
+    /// (CLK-A18).
+    QuarantineGrant(GrantId),
+    /// One peer's quarantine share, full of copies dated ahead of this device's clock
+    /// (CLK-A18).
+    QuarantinePeer(AccountId),
 }
 
 /// What a skip says of a listed copy.
@@ -193,6 +200,14 @@ fn encode_scope(value: &mut [u8; VALUE_BYTES], scope: DeferredScope) {
             value[3..35].copy_from_slice(peer.as_bytes());
             2
         }
+        DeferredScope::QuarantineGrant(grant) => {
+            value[3..19].copy_from_slice(grant.as_bytes());
+            3
+        }
+        DeferredScope::QuarantinePeer(peer) => {
+            value[3..35].copy_from_slice(peer.as_bytes());
+            4
+        }
     };
 }
 
@@ -203,6 +218,12 @@ fn decode_scope(value: &[u8; VALUE_BYTES]) -> Option<DeferredScope> {
             value[3..5].try_into().ok()?,
         ))),
         2 => Some(DeferredScope::ReceivePeer(AccountId::from_bytes(
+            value[3..35].try_into().ok()?,
+        ))),
+        3 => Some(DeferredScope::QuarantineGrant(GrantId::from_bytes(
+            value[3..19].try_into().ok()?,
+        ))),
+        4 => Some(DeferredScope::QuarantinePeer(AccountId::from_bytes(
             value[3..35].try_into().ok()?,
         ))),
         _ => None,
@@ -234,7 +255,7 @@ pub(crate) fn take(
         .map(|(_, skip)| skip);
     let skip = match skip {
         Some(Skip::Deferred { scope, rows, bytes })
-            if scope_has_room(tx, account, scope, rows, bytes)? =>
+            if scope_has_room(tx, account, store, scope, rows, bytes)? =>
         {
             None
         }
@@ -249,11 +270,18 @@ pub(crate) fn take(
 fn scope_has_room(
     tx: &WriteTransaction,
     account: AccountId,
+    store: StoreId,
     scope: DeferredScope,
     rows: u32,
     bytes: u64,
 ) -> MailboxResult<bool> {
     match scope {
+        DeferredScope::QuarantineGrant(_) | DeferredScope::QuarantinePeer(_) => {
+            let (limit, key) =
+                crate::mailbox::quarantine::own_quarantine_scope(account, store, scope)
+                    .ok_or(MailboxError::Integrity("deferred quarantine scope"))?;
+            storage::can_add_at(tx, limit, &key, rows, bytes)
+        }
         DeferredScope::Global => storage::can_add(tx, storage::QUARANTINE, rows, bytes),
         DeferredScope::Kind(kind) => {
             let (limit, key) = storage::quarantine_kind_scope(kind);

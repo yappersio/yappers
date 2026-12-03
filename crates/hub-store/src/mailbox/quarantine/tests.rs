@@ -269,13 +269,20 @@ fn only_a_peers_own_full_share_refuses_its_copy() {
         Err(MailboxError::Capacity(_))
     ));
     assert!(
-        !bounds::own_scope_full(&write, &fresh, key_len, None, Some(bytes)).unwrap(),
+        bounds::own_scope_full(&write, &fresh, key_len, None, Some(bytes))
+            .unwrap()
+            .is_none(),
         "the shared pool is full, not the friend's own share"
     );
     // A peer whose own share is full is refused for itself.
     let flooder = AccountId::from_bytes([10; 32]);
     let (flood, key_len, bytes) = charge(6_000, flooder, QuarantineState::PENDING_KEYS);
-    assert!(bounds::own_scope_full(&write, &flood, key_len, None, Some(bytes)).unwrap());
+    assert_eq!(
+        bounds::own_scope_full(&write, &flood, key_len, None, Some(bytes)).unwrap(),
+        Some(crate::mailbox::inbox_state::DeferredScope::QuarantinePeer(
+            flooder
+        ))
+    );
 }
 
 /// B1: a copy deferred because the shared quarantine pool is full is not fetched again until

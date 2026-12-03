@@ -118,6 +118,46 @@ async fn an_expired_pending_copy_is_renewed_with_a_new_identity_and_later_deadli
     endpoint.close().await;
 }
 
+/// CLK-A8: a copy frozen while the clock ran ahead carries a deadline no mailbox admits once the
+/// clock is set back; the pending message gets a new carrier at the corrected time instead of
+/// waiting, unsent, for the wrong time to come round. Nothing of it is lost.
+#[tokio::test(start_paused = true)]
+async fn a_copy_frozen_on_a_clock_ahead_is_renewed_once_the_clock_is_set_back() {
+    let fixture = FanOutFixture::new(113);
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(AtomicUsize::new(0));
+    // The clock runs a week ahead as the copy freezes.
+    let ahead = NOW_MS + 7 * 24 * 60 * 60 * 1000;
+    fixture
+        .flush_batch(
+            &endpoint,
+            offline_dials(),
+            Arc::clone(&submits),
+            DeliveryRetryBatch::route(ahead, 100, true),
+        )
+        .await;
+    let first = fixture.delivery();
+    let (first_deadline, first_copy, _) = copy_state(&fixture.app, send_key(&first.envelope));
+
+    // Set back, the copy's deadline lies past anything this device could freeze now.
+    fixture
+        .flush(&endpoint, offline_dials(), Arc::clone(&submits))
+        .await;
+    let renewed = fixture.delivery();
+    assert_eq!(renewed.envelope.delivery_id, first.envelope.delivery_id);
+    assert_eq!(
+        renewed.envelope.delivery_revision,
+        first.envelope.delivery_revision + 1
+    );
+    let (second_deadline, second_copy, _) = copy_state(&fixture.app, send_key(&renewed.envelope));
+    assert!(
+        second_deadline < first_deadline,
+        "frozen at the corrected time"
+    );
+    assert_ne!(second_copy, first_copy);
+    endpoint.close().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_received_receipt_stops_renewal() {
     let fixture = FanOutFixture::new(112);

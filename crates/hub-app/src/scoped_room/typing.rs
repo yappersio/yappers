@@ -664,6 +664,7 @@ impl ScopedRoomUseCases {
                 last.is_none_or(|last| {
                     last.stopped
                         || now_ms >= last.created_at_ms.saturating_add(TYPING_REPEAT_DUE_MS)
+                        || super::space_presence::own_state_ahead(now_ms, last.created_at_ms)
                 })
             } else {
                 last.is_some_and(|last| !last.stopped)
@@ -671,7 +672,7 @@ impl ScopedRoomUseCases {
             if !due {
                 return Ok(());
             }
-            let created_at_ms = now_ms.max(last_created_ms.saturating_add(1));
+            let created_at_ms = super::space_presence::next_own_stamp(now_ms, last_created_ms);
             let flags = if typing {
                 TypingFlags::NONE
             } else {

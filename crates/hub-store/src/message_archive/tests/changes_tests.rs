@@ -262,6 +262,210 @@ fn edit_newest_wins_with_delivery_tie_break() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// The body of an edit of `target` to `text` at `revision` (CLK-A17).
+fn edit_body_at_revision(target: DeliveryId, text: &str, revision: u64) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageEdit {
+        version: WireVersion::new(),
+        target,
+        text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: hub_core::direct_message::DirectMessageEditExt {
+            revision: Some(revision),
+            ..Default::default()
+        },
+    })
+    .unwrap()
+}
+
+/// CLK-A17: edits rank by revision first. An own edit signed on a clock running a year ahead
+/// loses to the next edit written once the clock is right, and a peer's later revision wins in
+/// either arrival order, whatever the times say; signed time breaks ties within one revision.
+#[test]
+fn a_later_revision_wins_whatever_clock_either_edit_was_signed_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(150);
+    let account = test_account(150);
+    let peer = test_account(151);
+    let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &own,
+        &text_body("tpyo"),
+        20_005,
+    )
+    .unwrap();
+    let year_ahead = 30_000 + 365 * 24 * 60 * 60 * 1_000;
+    let own_edit = |delivery, at, text, revision| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            &edit_body_at_revision(own.delivery_id, text, revision),
+            at,
+        )
+    };
+    assert_eq!(
+        own_edit([80; 16], year_ahead, "ahead", 1),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        own_edit([81; 16], 30_000, "fixed", 2),
+        ChangeOutcome::Applied
+    );
+    let winner = |target| {
+        store
+            .message_archive()
+            .edit(account, target)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(open_edit(&device, &winner(own.delivery_id)), "fixed");
+    assert_eq!(winner(own.delivery_id).revision(), 2);
+
+    let (_, target) = receive(&store, &device, account, peer, 10, "original");
+    let peer_edit = |delivery, at, text, revision| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &packet,
+            &edit_body_at_revision(target, text, revision),
+            40_000,
+        )
+    };
+    assert_eq!(
+        peer_edit([90; 16], 30_000, "second", 2),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        peer_edit([91; 16], 39_000, "first", 1),
+        ChangeOutcome::Dropped
+    );
+    assert_eq!(open_edit(&device, &winner(target)), "second");
+    crate::message_archive::audit(&store.database()).unwrap();
+}
+
+/// CLK-A17: a stored edit row always holds its revision as a fixed field, revision 0 or not,
+/// and reads it back exactly. No row reads as revision 0 for lack of the field.
+#[test]
+fn an_edit_row_always_holds_its_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(152);
+    let account = test_account(152);
+    let peer = test_account(153);
+    let (_, target) = receive(&store, &device, account, peer, 11, "original");
+    let stored = |delivery, at, body: Vec<u8>| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        assert_eq!(
+            change(
+                &store,
+                &device,
+                account,
+                LocalMessageDirection::Incoming,
+                &packet,
+                &body,
+                at + 1,
+            ),
+            ChangeOutcome::Applied
+        );
+        let edit = store
+            .message_archive()
+            .edit(account, target)
+            .unwrap()
+            .unwrap();
+        let row = super::super::changes::encode_edit(&edit).unwrap();
+        let decoded = super::super::changes::decode_edit(account, target, &row).unwrap();
+        assert_eq!(decoded.revision(), edit.revision());
+        row.len()
+    };
+    let without = stored([92; 16], 30_000, edit_body(target, "aaaa"));
+    let with = stored([93; 16], 30_001, edit_body_at_revision(target, "bbbb", 7));
+    assert_eq!(without, with, "the revision is a fixed field of every row");
+}
+
+/// CLK-A17 review: a revision above 2^32 is refused, so an edit pinned at `u64::MAX` never
+/// outranks the next honest edit by saturation.
+#[test]
+fn an_edit_revision_past_its_bound_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(154);
+    let account = test_account(154);
+    let peer = test_account(155);
+    let (_, target) = receive(&store, &device, account, peer, 12, "original");
+    let packet = |delivery, at| {
+        change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        )
+    };
+    let pinned = packet([94; 16], 30_000);
+    assert!(matches!(
+        prepare_direct_message(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &pinned,
+            &salted_for(&pinned, &edit_body_at_revision(target, "pinned", u64::MAX)),
+            30_001,
+            &mut TestEntropy(93),
+        ),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    let honest = packet([95; 16], 30_002);
+    assert_eq!(
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &honest,
+            &edit_body_at_revision(target, "honest", 1),
+            30_003,
+        ),
+        ChangeOutcome::Applied
+    );
+}
+
 #[test]
 fn edit_before_original_applies_on_arrival() {
     let directory = tempfile::tempdir().unwrap();
