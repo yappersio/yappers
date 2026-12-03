@@ -929,6 +929,7 @@ async fn a_busy_answer_spends_none_of_the_askers_window() {
         admission.try_admit(asker, source, now).is_some(),
         "the busy answers spent none of the asker's window"
     );
+}
 
 /// External findings 5, A4: strangers who open preview connections and never ask hold no
 /// answering slot from an honest asker -- each new connection takes the slot of the oldest one
