@@ -24,6 +24,8 @@ struct ScriptedRefresh<'a, F> {
     on_peer: F,
     local: AtomicUsize,
     peer: AtomicUsize,
+    /// The device endpoint each peer refresh was asked to dial first.
+    dialled: std::sync::Mutex<Vec<Option<IrohEndpointId>>>,
 }
 
 impl<'a, F: Fn() + Sync> ScriptedRefresh<'a, F> {
@@ -33,6 +35,7 @@ impl<'a, F: Fn() + Sync> ScriptedRefresh<'a, F> {
             on_peer,
             local: AtomicUsize::new(0),
             peer: AtomicUsize::new(0),
+            dialled: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -52,8 +55,9 @@ impl<F: Fn() + Sync> RingAuthorityRefresh for ScriptedRefresh<'_, F> {
         std::future::ready(())
     }
 
-    fn refresh_peer(&self, _peer: RingPeer) -> impl Future<Output = ()> + Send {
+    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = ()> + Send {
         self.peer.fetch_add(1, Ordering::SeqCst);
+        self.dialled.lock().unwrap().push(peer.endpoint_id);
         (self.on_peer)();
         std::future::ready(())
     }
@@ -164,10 +168,71 @@ async fn admit(
         &callee.app,
         callee.root.account_id(),
         &callee.device,
+        parameters.offerer.endpoint_id,
         parameters,
         refresh,
     )
     .await
+}
+
+/// Hostile audit of land/c2: a stranger's hello naming a contact's device,
+/// from a transport endpoint other than the offerer endpoint it claims,
+/// triggers no refresh and no dial; one claiming its own endpoint for the
+/// contact's device is never dialled: a refresh asks only the endpoint this
+/// device stored for that device.
+#[tokio::test]
+async fn a_stranger_hello_naming_a_contact_triggers_no_refresh_and_no_dial() {
+    let (caller, callee) = contacts("stranger-ring", 241);
+    let sibling = device("stranger-ring-sibling");
+    caller.append(&authorize(&caller, &sibling, 245));
+    callee
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            callee.root.account_id(),
+            caller.root.account_id(),
+            caller.authority().operations(),
+        )
+        .expect("merge the caller's governance");
+    let parameters = ring_from(&caller, &caller.device, &callee, clock());
+    let stranger = IrohEndpointId::from_bytes([0xee; 32]);
+    let refresh = ScriptedRefresh::new(&callee, || {});
+    let refused = admit_ring_refreshing(
+        &callee.app,
+        callee.root.account_id(),
+        &callee.device,
+        stranger,
+        parameters,
+        &refresh,
+    )
+    .await;
+    assert!(matches!(
+        refused,
+        Err(AudioHandshakeError::EndpointOrRoleMismatch)
+    ));
+    assert_eq!(refresh.peer_refreshes() + refresh.local_refreshes(), 0);
+
+    let mut claimed = parameters;
+    claimed.offerer.endpoint_id = stranger;
+    let _ = admit_ring_refreshing(
+        &callee.app,
+        callee.root.account_id(),
+        &callee.device,
+        stranger,
+        claimed,
+        &refresh,
+    )
+    .await;
+    assert!(
+        refresh
+            .dialled
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|dialled| *dialled != Some(stranger)),
+        "the hello's endpoint is never dialled"
+    );
 }
 
 /// The callee's own governance moved on -- a sibling paired, as account
