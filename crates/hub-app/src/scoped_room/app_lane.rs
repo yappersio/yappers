@@ -316,7 +316,7 @@ impl ScopedRoomUseCases {
     /// one marker per purge (keyed by its operation id), its window from the purge's `since_ms`
     /// to its signed time, so two purges of one author far apart never cover what lies between
     /// them. A new purge removes its author's updates signed within its window, once
-    /// (`WebxdcState::purge_author_updates`), and refuses them from then on; the marker of a
+    /// (`WebxdcStateRepository::follow_author_purges`), and refuses them from then on; the marker of a
     /// purge no longer effective (the owner voided it) is lifted. Either way the instance's log
     /// is queued again: after a void what the purge covered applies anew, and after a new purge
     /// the updates the author's share refused before are judged on the share the purge freed,
