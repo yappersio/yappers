@@ -170,7 +170,7 @@ pub(super) async fn own(
         || true,
     )
     .await;
-    assert_eq!(result, Err("download_sent_by_you"));
+    assert_eq!(result, Err("download_last_copy"));
     assert_eq!(pin_reasons(holder, file), before);
     assert!(direct_message_attachment_is_local(&holder.app, file));
 }
