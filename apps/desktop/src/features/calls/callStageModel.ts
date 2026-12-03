@@ -465,3 +465,21 @@ export function screenTileName(
 ): string {
   return tile.kind === "screen" ? text.screenOf(tile.name) : tile.name;
 }
+
+/** A box on screen, as `getBoundingClientRect` gives it. */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Whether a press at `x`, `y` lands on a watched screen's control bar (volume, stats, Draw, Full
+ * screen, Stop watching): the tile's whole-picture Watch press under it must then do nothing,
+ * whatever order an engine stacked the two in. No bar (`null`) never matches.
+ */
+export function pressOnTileBar(x: number, y: number, bar: ScreenBox | null): boolean {
+  if (bar === null) return false;
+  return x >= bar.left && x <= bar.right && y >= bar.top && y <= bar.bottom;
+}

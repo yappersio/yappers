@@ -32,7 +32,7 @@ import { mediaRegistry } from "../screenShare/watchController";
 import { useMediaStats, useShareState } from "../screenShare/useScreenShare";
 import { callMediaRuntime } from "./callMediaRuntime";
 import type { CallTile } from "./callStageModel";
-import { stageHoldKey, tileFlipKey } from "./callStageModel";
+import { pressOnTileBar, stageHoldKey, tileFlipKey } from "./callStageModel";
 import { SelfCameraControls, SelfCameraPicture } from "./CameraViews";
 import { useFullscreenStage } from "./StreamStage";
 
@@ -307,7 +307,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
             icon={fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             onClick={toggle} />
           <HubIconButton size="sm" data-call-part="stop-watching"
-            label={text.stopWatchingLabel(name)}
+            label={text.stopWatchingLabel(tile.name)}
             icon={<Eye size={16} />}
             onClick={() => {
               if (onStopWatching !== undefined) onStopWatching();
@@ -334,7 +334,14 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       {screenWatched && (
         <button type="button" className="call-tile-pin" data-call-part="pin"
           aria-pressed={tile.focused} aria-label={voice.watch}
-          onClick={onPin} />
+          onClick={event => {
+            // A pointer press on the stream's bar is the bar's own; a key press has no point.
+            const bar = event.currentTarget.parentElement
+              ?.querySelector<HTMLElement>(":scope > .call-tile-bar")?.getBoundingClientRect();
+            if (event.detail > 0 &&
+              pressOnTileBar(event.clientX, event.clientY, bar ?? null)) return;
+            onPin();
+          }} />
       )}
     </li>
   );

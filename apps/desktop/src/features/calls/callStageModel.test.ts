@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, callStripFit, screenTileState, stageHoldKey,
+  CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, pressOnTileBar, callStripFit, screenTileState, stageHoldKey,
   stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
@@ -337,4 +337,40 @@ it("reports a media entry's state through the same shape the registry has", () =
   };
   const view: StageMedia = entry;
   expect(view.session).toBe(3);
+});
+
+describe("a watched screen's control bar over the picture", () => {
+  const bar = { left: 600, top: 500, right: 900, bottom: 540 };
+
+  it("keeps a press on the bar from reaching the whole-picture Watch press", () => {
+    expect(pressOnTileBar(750, 520, bar)).toBe(true);
+    expect(pressOnTileBar(600, 500, bar)).toBe(true);
+    expect(pressOnTileBar(900, 540, bar)).toBe(true);
+  });
+
+  it("lets a press elsewhere on the picture, or on a tile without a bar, through", () => {
+    expect(pressOnTileBar(300, 300, bar)).toBe(false);
+    expect(pressOnTileBar(750, 541, bar)).toBe(false);
+    expect(pressOnTileBar(750, 520, null)).toBe(false);
+  });
+
+  it("stacks the bar above the Watch press, the pen and the remote-control layer", async () => {
+    const { readFileSync } = await vi.importActual<{
+      readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync(new URL("./call-media.css", import.meta.url), "utf8");
+    const LAYERS = ["behind", "base", "raised", "overlay", "tooltip"];
+    const layerOf = (selector: string) => {
+      const start = css.indexOf(`
+  ${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf("}", start));
+      const token = /z-index:var\(--hub-layer-local-(\w+)\)/.exec(rule)?.[1];
+      expect(token, selector).toBeDefined();
+      return LAYERS.indexOf(token!);
+    };
+    const bar = layerOf(".call-tile-bar");
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-pin"));
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-draw[data-pen]"));
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-control"));
+  });
 });

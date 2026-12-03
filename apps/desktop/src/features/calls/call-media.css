@@ -854,6 +854,12 @@
     background:var(--hub-surface-overlay);
     box-shadow:var(--hub-shadow-float);
   }
+  /* A watched screen's bar sits above every layer over the picture: the whole-tile Watch press
+   * (its zoom cursor), the pen and the remote-control layer, so each of its keys takes the
+   * pointer in every look and engine. */
+  .call-tile-bar {
+    z-index:var(--hub-layer-local-tooltip);
+  }
   .call-tile-controls {
     inset-inline-start:50%;
     inset-inline-end:auto;
@@ -892,9 +898,6 @@
     pointer-events:auto;
     cursor:crosshair;
   }
-  .call-tile[data-drawing] .call-tile-bar {
-    z-index:var(--hub-layer-local-tooltip);
-  }
   /* Remote control: the layer takes the pointer and keyboard only while this device controls, with
    * the bar above it so Stop is always one click away. */
   .call-tile-control {
@@ -919,9 +922,6 @@
     block-size:1px;
     opacity:0;
     pointer-events:none;
-  }
-  .call-tile[data-controlling] .call-tile-bar {
-    z-index:var(--hub-layer-local-tooltip);
   }
   .call-tile-control-banner {
     position:absolute;
