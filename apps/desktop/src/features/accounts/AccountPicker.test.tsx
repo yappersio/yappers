@@ -109,12 +109,33 @@ describe("the startup picker", () => {
     expect(markup).not.toContain("data-account-picker-row");
   });
 
-  it("names a setup and an attention row by their state", () => {
+  it("names an attention row by its state", () => {
     const markup = render([
-      entry({ slot: "a".repeat(16), state: "setup", accountId: null, lastActiveAtMs: null }),
       entry({ slot: "b".repeat(16), state: "attention", lastFailure: "store_corrupt" }),
     ]);
-    expect(markup).toContain("Not set up yet");
     expect(markup).toContain("Needs attention");
+  });
+
+  // A never-onboarded slot (a fresh start's, or one a failed first launch left) is not an
+  // account: it is never listed as "Unnamed account".
+  it("never lists a slot that holds no account yet", () => {
+    const markup = render([
+      entry({ slot: "a".repeat(16), label: "", state: "setup", accountId: null, lastActiveAtMs: null }),
+      entry({ slot: "b".repeat(16), label: "Deniz" }),
+      entry({ slot: "c".repeat(16), label: "Work" }),
+    ]);
+    expect(markup.match(/data-account-picker-row/g)).toHaveLength(2);
+    expect(markup).not.toContain("Unnamed account");
+    expect(markup).not.toContain("Not set up yet");
+    expect(render([entry({ state: "setup", accountId: null, label: "" })])).toContain(
+      "No accounts on this device yet.",
+    );
+  });
+
+  // A real account whose name has not loaded yet stays listed, as it always was.
+  it("keeps a real account whose name is not loaded yet", () => {
+    const markup = render([entry({ label: "", displayName: null })]);
+    expect(markup.match(/data-account-picker-row/g)).toHaveLength(1);
+    expect(markup).toContain("Unnamed account");
   });
 });
