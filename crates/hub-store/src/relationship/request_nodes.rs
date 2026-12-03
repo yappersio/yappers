@@ -324,7 +324,8 @@ pub(crate) fn contains_in_write(
     else {
         return Ok(false);
     };
-    let mut document = RelationshipDocument::load_at(descriptor.id_body, &snapshot.heads, &snapshot.bytes)?;
+    let mut document =
+        RelationshipDocument::load_at(descriptor.id_body, &snapshot.heads, &snapshot.bytes)?;
     let expected = RelationshipDocumentRecord::mailbox_request(request)
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
     Ok(document.records()?.iter().any(|record| record == &expected))
@@ -343,9 +344,12 @@ impl RelationshipRepository<'_> {
         let Some(snapshot) = self.store.documents().get_relationship(&descriptor)? else {
             return Ok(false);
         };
-        let records =
-            RelationshipDocument::load_at(descriptor.id_body.clone(), &snapshot.heads, &snapshot.bytes)?
-                .records()?;
+        let records = RelationshipDocument::load_at(
+            descriptor.id_body.clone(),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )?
+        .records()?;
         renewal_waits(&records, &descriptor.id_body, request, now_ms)
     }
 

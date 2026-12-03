@@ -447,9 +447,10 @@ pub(super) fn reduce_pair_view(
         evicted,
     );
     if !bypass
-        && let Some(view) = store
-            .account_views()
-            .cached_pair_view(local_account, peer_account, &key)
+        && let Some(view) =
+            store
+                .account_views()
+                .cached_pair_view(local_account, peer_account, &key)
     {
         return Ok(view);
     }
@@ -689,9 +690,9 @@ fn prepare_refresh(
         .account_views()
         .load_account_evidence_in_read(account_id)
         .map_err(|error| {
-            super::RebuildAccountViewError::Prepare(Box::new(
-                AccountViewPublicationError::Store(error),
-            ))
+            super::RebuildAccountViewError::Prepare(Box::new(AccountViewPublicationError::Store(
+                error,
+            )))
         })?;
     let authority = app.cached_current_authority(account_id)?;
     let part = prepare_account_part(account_id, evidence, authority.as_deref())?;
@@ -721,8 +722,7 @@ fn prepare_refresh(
             rebuild.extend(reserved.iter().copied());
         } else {
             for (peer, row) in snapshot.peers.iter() {
-                if row.policy_digest != digests.get(peer).copied().unwrap_or(no_policies_digest)
-                {
+                if row.policy_digest != digests.get(peer).copied().unwrap_or(no_policies_digest) {
                     rebuild.insert(*peer);
                 }
             }
@@ -933,7 +933,9 @@ pub(super) fn refresh_account_view(
         store
             .account_views()
             .retain_peer_contexts(account_id, &present);
-        store.account_views().retain_pair_views(account_id, &present);
+        store
+            .account_views()
+            .retain_pair_views(account_id, &present);
         let header_patch = match &outcome.header {
             Some(header) => hub_store::HeaderPatch::Replaced(Arc::new(header.clone())),
             None => hub_store::HeaderPatch::Unchanged,

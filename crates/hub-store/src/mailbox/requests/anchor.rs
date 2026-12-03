@@ -28,7 +28,12 @@ type Author = (AccountId, DeviceId, u32, [u8; 32]);
 
 impl Key {
     fn author(&self) -> Author {
-        (self.account, self.device, self.generation, self.authorization)
+        (
+            self.account,
+            self.device,
+            self.generation,
+            self.authorization,
+        )
     }
 }
 #[derive(Clone)]

@@ -90,7 +90,12 @@ impl RequestVerdictCache {
     }
 
     /// Replaces the pair's verdicts with those of its latest reduction.
-    pub fn put(&self, local_account: AccountId, peer_account: AccountId, verdicts: RequestVerdicts) {
+    pub fn put(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        verdicts: RequestVerdicts,
+    ) {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

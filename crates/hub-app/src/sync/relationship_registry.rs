@@ -168,12 +168,11 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 }
                 #[cfg(test)]
                 COLD_LOADS.with(|loads| loads.set(loads.get() + 1));
-                let mut document =
-                    RelationshipDocument::load_at(
-                        descriptor.id_body.clone(),
-                        &snapshot.heads,
-                        &snapshot.bytes,
-                    )?;
+                let mut document = RelationshipDocument::load_at(
+                    descriptor.id_body.clone(),
+                    &snapshot.heads,
+                    &snapshot.bytes,
+                )?;
                 if document.heads() != snapshot.heads {
                     return Err(RelationshipDocumentRegistryError::PersistedHeadsMismatch);
                 }

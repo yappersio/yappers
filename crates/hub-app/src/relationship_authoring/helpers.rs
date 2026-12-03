@@ -84,7 +84,8 @@ pub(crate) fn open_own_requests(
     let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
         return Ok(Vec::new());
     };
-    let mut document = hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
+    let mut document =
+        hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
     let mut requests = Vec::new();
     let mut answered = BTreeSet::new();
     for record in document.records()? {

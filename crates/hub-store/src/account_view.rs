@@ -4,8 +4,8 @@ use std::{
 };
 
 mod pair_view_cache;
-pub(crate) use pair_view_cache::{PairViewCache, RequestVerdictCache};
 pub use pair_view_cache::RequestVerdicts;
+pub(crate) use pair_view_cache::{PairViewCache, RequestVerdictCache};
 mod peer_context_cache;
 pub use peer_context_cache::{PeerContextCache, ValidatedPeerContext};
 #[cfg(any(test, feature = "test-support"))]
