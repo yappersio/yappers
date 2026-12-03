@@ -365,13 +365,8 @@ pub(super) fn validate_checkpoints<F: Family>(
                 // every holder reduces, even under the test oracle.
                 #[cfg(test)]
                 let oracle = KEEP_EVERYTHING_ORACLE.replace(false);
-                let reduction = reduce_with_checkpoints::<F>(
-                    &sub,
-                    BTreeMap::new(),
-                    max_steps,
-                    steps,
-                    verified,
-                );
+                let reduction =
+                    reduce_with_checkpoints::<F>(&sub, BTreeMap::new(), max_steps, steps, verified);
                 #[cfg(test)]
                 KEEP_EVERYTHING_ORACLE.set(oracle);
                 let reduction = reduction?;
@@ -453,11 +448,14 @@ pub(super) fn select_base<F: Family>(
         }
         // Everything above must reach what the checkpoint covers only through it: an operation
         // above that also names a covered parent could not be checked by a holder that pruned.
-        let closed = above.iter().filter(|above_id| **above_id != id).all(|above_id| {
-            nodes
-                .get(above_id)
-                .is_some_and(|node| node.parents().iter().all(|parent| above.contains(parent)))
-        });
+        let closed = above
+            .iter()
+            .filter(|above_id| **above_id != id)
+            .all(|above_id| {
+                nodes
+                    .get(above_id)
+                    .is_some_and(|node| node.parents().iter().all(|parent| above.contains(parent)))
+            });
         if closed && covered.len() + above.len() == accepted_count {
             return Ok(Some(Base {
                 id,

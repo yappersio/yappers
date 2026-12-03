@@ -1012,10 +1012,7 @@ fn trusted_seed_closure<'a>(
         selected.insert(governance_op_id, *operation);
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| grouped.contains_key(parent))
                 .iter()
                 .copied(),
         );
@@ -1060,10 +1057,7 @@ fn trusted_closure<'a>(
             add_evidence_bytes(evidence_bytes, encoded_len, limits.max_governance_bytes)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| governance.contains_key(parent))
                 .iter()
                 .copied(),
         );
@@ -1110,10 +1104,7 @@ fn trusted_manifest_closure<'a>(
             add_evidence_bytes(evidence_bytes, encoded_len, limits.max_governance_bytes)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| governance.contains_key(parent))
                 .iter()
                 .copied(),
         );
