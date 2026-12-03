@@ -177,10 +177,53 @@ pub(crate) fn remove_events(
         peer,
         author,
     )?;
-    let corrupt = || RelationshipStoreError::Corrupt("pruned events exceed the direction usage");
-    usage.events = usage.events.checked_sub(count).ok_or_else(corrupt)?;
-    usage.event_bytes = usage.event_bytes.checked_sub(bytes).ok_or_else(corrupt)?;
+    match (
+        usage.events.checked_sub(count),
+        usage.event_bytes.checked_sub(bytes),
+    ) {
+        (Some(events), Some(event_bytes)) => {
+            usage.events = events;
+            usage.event_bytes = event_bytes;
+        }
+        // Review minor 3 (never brick): a drifted counter never fails the user's write. The
+        // direction's events are counted again from its rows (already updated in this write),
+        // and the startup audit checks the result as it checks every counter.
+        _ => {
+            tracing::warn!(
+                ?peer,
+                ?author,
+                count,
+                bytes,
+                "relationship direction usage drifted below a release; recounted from its rows"
+            );
+            (usage.events, usage.event_bytes) = recount_events(write, local, peer, author)?;
+        }
+    }
     store(write, local, peer, author, usage)
+}
+
+/// The events and stored bytes `author` holds toward the other account of the pair, from the
+/// lane index and event rows.
+fn recount_events(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    author: AccountId,
+) -> Result<(u64, u64), RelationshipStoreError> {
+    let other = if author == local { peer } else { local };
+    let (start, end) = super::keys::document_range(local, author, other);
+    let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+    let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
+    let (mut count, mut bytes) = (0_u64, 0_u64);
+    for entry in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = entry?;
+        let (_, _, _, _, event_id) = super::keys::decode_lane_index_key(key.value())?;
+        if let Some(row) = events.get(super::keys::event_key(local, event_id).as_slice())? {
+            count += 1;
+            bytes = bytes.saturating_add(super::codec::stored_event_bytes(row.value())?);
+        }
+    }
+    Ok((count, bytes))
 }
 
 /// Sets each account's request-node usage to `nodes` (by sender: count and exact bytes), refusing
@@ -346,5 +389,27 @@ mod tests {
         assert!(admits(local, local, usage(6, 0), peer_full));
         // The two shares together never pass the bound the pair reduction holds.
         assert!(admits(local, local, usage(HALF, 0), peer_full));
+    }
+
+    /// Review minor 3: a direction counter below what a release removes never fails the write
+    /// (it would brick the pair); the direction is counted again from its rows.
+    #[test]
+    fn a_drifted_counter_is_recounted_instead_of_failing_the_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(Some(directory.path())).unwrap();
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let write = crate::durable_write(&store.database()).unwrap();
+        super::store(&write, local, peer, local, usage(3, 0)).unwrap();
+        super::remove_events(&write, local, peer, local, 5, 100).unwrap();
+        let table = write
+            .open_table(crate::schema::RELATIONSHIP_DIRECTION_USAGE)
+            .unwrap();
+        assert_eq!(
+            super::read(&table, local, peer, local).unwrap(),
+            usage(0, 0)
+        );
     }
 }
