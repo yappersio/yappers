@@ -1,7 +1,8 @@
 import { anatomyProps } from "../../../ui/anatomy";
 // Relay's door column (design-system 4.6 "Door column"; the mockup's
 // `nav.jump`): every Space is a door to a place. A door is an 80 x 124
-// chamfered card: a header with the Space code (condensed 25) and its index,
+// chamfered card: a header with the Space code (condensed 25) and its index
+// (the Space's Ctrl+1..9 shortcut, in switcher order),
 // the place as a lime-on-black duotone (full colour when it is the place you
 // are in; the colour scans in on hover), the name in condensed caps, a lime
 // count when unread is known, and a green bar at the foot when this device
@@ -25,7 +26,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // foot are decoration (`aria-hidden`).
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createRef, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
@@ -44,7 +45,7 @@ import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { markedWord } from "../catalogParts";
-import { doorIndex, doorIndexStore } from "../doorIndex";
+import { doorIndex } from "../doorIndex";
 import { DOOR_FLICKER_MS, DOOR_GLITCH_KEYS, DOOR_GLITCH_MS, EASE, MARKER_MS } from "../portal/curves";
 import { DOOR_COLUMN, doorColumnOverflow, type DoorColumnEntry } from "./doorLayout";
 import { Barcode } from "./Texture";
@@ -53,12 +54,6 @@ const SKELETON_ITEMS = 4;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
-}
-
-function sameIndices(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) if (b.get(key) !== value) return false;
-  return true;
 }
 
 /**
@@ -142,9 +137,11 @@ function SpaceDoor({
         <span data-scope="relay-door" data-part="code" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">
           {item.code}
         </span>
-        <span data-scope="relay-door" data-part="index" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-index">
-          {doorIndex(position)}
-        </span>
+        {position >= 1 && position <= 9 && (
+          <span data-scope="relay-door" data-part="index" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-index">
+            {doorIndex(position)}
+          </span>
+        )}
       </span>
       <DoorArt item={item} still={active || !shown} />
       <span data-scope="relay-door" data-part="name" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">
@@ -320,16 +317,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const kinds = entities.map((): DoorColumnEntry => "door");
   useSwitcherScroller(doors, { orientation: "vertical", currentId });
 
-  // Door indices, published for the place card and the portal HUD.
+  // Each door's position, also its Ctrl+1..9 shortcut, in switcher order.
   const positions = new Map<string, number>();
   spaces.forEach((item, position) => positions.set(item.id, position + 1));
-  useEffect(() => {
-    const indices = new Map<string, string>();
-    for (const item of spaces) indices.set(item.spaceId, doorIndex(positions.get(item.id) ?? 0));
-    const current = spaces.find((item) => item.id === currentId)?.spaceId ?? null;
-    const state = doorIndexStore.getState();
-    if (!sameIndices(indices, state.indices) || current !== state.current) doorIndexStore.setState({ indices, current });
-  });
 
   // The foot's tag and barcode give way when the doors would not all fit with them
   // (`data-compact`), from the room alone: the column's height less its head and foot.

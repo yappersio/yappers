@@ -301,6 +301,9 @@ pub struct UntrustedAccountViewEvidence {
     /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with;
     /// one when it has none.
     anchor_generation: u32,
+    /// Rule G catch-up (L17): the anchor this device reduces under
+    /// ([`hub_viewbase::checkpoint::reduction_anchor`]).
+    reduction_anchor: u32,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
     governance: Vec<GovernanceEnvelope>,
@@ -322,6 +325,11 @@ impl UntrustedAccountViewEvidence {
     /// Rule G (AP-5): the sticky account-core generation this device applied or was seeded with.
     pub fn anchor_generation(&self) -> u32 {
         self.anchor_generation
+    }
+    /// Rule G catch-up (L17): the anchor checkpoints are judged under, which a device that has
+    /// not raised its anchor for days raises further ([`hub_viewbase::checkpoint::reduction_anchor`]).
+    pub fn reduction_anchor(&self) -> u32 {
+        self.reduction_anchor
     }
     pub fn publication(&self) -> Option<&RelationshipPublication> {
         self.publication.as_ref()
@@ -566,7 +574,7 @@ fn derive_revoke_target_head(
         return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
     }
     manifests
-        .validate_and_insert_from_trusted_anchor_batch(
+        .insert_store_trusted_batch(
             evidence
                 .manifests()
                 .iter()
@@ -642,7 +650,7 @@ fn derive_revoke_target_head(
         &manifests,
         &documents,
         &rotations,
-        evidence.anchor_generation(),
+        evidence.reduction_anchor(),
     )
     .into_parts()
     .1;
@@ -911,12 +919,21 @@ impl<'store> AccountViewRepository<'store> {
         let Some(value) = table.get(account_id.as_bytes().as_slice())? else {
             return Ok(1);
         };
-        let bytes: [u8; 4] = value.value().try_into().map_err(|_| {
-            AccountViewCheckpointStoreError::Store(StoreError::Corrupt(
-                "account core anchor is not a generation",
-            ))
-        })?;
-        Ok(u32::from_be_bytes(bytes).max(1))
+        let (generation, _) =
+            decode_core_anchor(value.value()).ok_or(AccountViewCheckpointStoreError::Store(
+                StoreError::Corrupt("account core anchor is not a generation"),
+            ))?;
+        Ok(generation.max(1))
+    }
+
+    /// Rule G catch-up (L17): the anchor this device judges checkpoints under now
+    /// ([`hub_viewbase::checkpoint::reduction_anchor`]).
+    pub fn reduction_anchor(
+        &self,
+        account_id: AccountId,
+    ) -> Result<u32, AccountViewCheckpointStoreError> {
+        let read = self.store.database().begin_read()?;
+        Ok(reduction_anchor_in_read(&read, account_id)?)
     }
 
     /// Rule G (AP-5): records a generation this device applied or was seeded with. The anchor
@@ -1462,7 +1479,9 @@ impl<'store> AccountViewRepository<'store> {
     }
 
     /// P-2: one peer's view evidence -- its reservation, relationship document, governance pair
-    /// and trusted manifests -- in one read snapshot. Four point reads, never a scan.
+    /// and trusted manifests -- in one read snapshot. Four point reads, never a scan. `None`
+    /// when the account holds no reservation for `peer_account` (a stranger, or a forgotten
+    /// stranger's pair), so the cost never depends on how many relationships it holds.
     pub fn load_peer_evidence_in_read(
         &self,
         account_id: AccountId,
@@ -1483,30 +1502,6 @@ impl<'store> AccountViewRepository<'store> {
             &read.open_table(schema::RELATIONSHIP_PUBLICATION)?,
             account_id,
         )?)
-    }
-
-    /// One pair's request evidence for a block or a re-sync: [`Self::load_peer_evidence_in_read`]
-    /// through the pair-keyed reservation row, but `None` when the account holds no reservation
-    /// for `peer_account` -- a stranger has no relationship evidence at all. Point reads only, so
-    /// the cost does not depend on how many relationships the account holds.
-    pub fn load_pair_request_evidence(
-        &self,
-        account_id: AccountId,
-        peer_account: AccountId,
-    ) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
-        if account_id == peer_account {
-            return Ok(None);
-        }
-        let read = self.store.database().begin_read()?;
-        let (_, document_id) = pair_document_id(account_id, peer_account)?;
-        if read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-            .get(keys::reservation_key(account_id, document_id).as_slice())?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        load_peer_evidence_from_read(&read, account_id, peer_account)
     }
 
     /// P-2: the state, header, dirty marks and rows a refresh starts from. The rows come from
@@ -2074,26 +2069,81 @@ fn check_evidence_oracle(store: &Store, read: &redb::ReadTransaction, account_id
     );
 }
 
-/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed.
+/// Rule G (AP-5): `new = max(stored, generation)`, never lowered or removed. A raise also
+/// records when it happened, from which the catch-up allowance counts (L17).
 pub(crate) fn raise_core_anchor_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     generation: u32,
 ) -> Result<(), StoreError> {
+    raise_core_anchor_at_in_write(
+        write,
+        account_id,
+        generation,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+}
+
+/// [`raise_core_anchor_in_write`] at an explicit instant.
+pub(crate) fn raise_core_anchor_at_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    generation: u32,
+    now_ms: u64,
+) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::ACCOUNT_CORE_ANCHORS)?;
     let stored = table
         .get(account_id.as_bytes().as_slice())?
-        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
-        .map(u32::from_be_bytes)
-        .unwrap_or(1);
-    let raised = stored.max(generation);
-    if table.get(account_id.as_bytes().as_slice())?.is_none() || raised > stored {
+        .and_then(|value| decode_core_anchor(value.value()));
+    let raised = stored.map_or(1, |(stored, _)| stored).max(generation);
+    if stored.is_none_or(|(stored, _)| raised > stored) {
         table.insert(
             account_id.as_bytes().as_slice(),
-            raised.to_be_bytes().as_slice(),
+            encode_core_anchor(raised, now_ms).as_slice(),
         )?;
     }
     Ok(())
+}
+
+/// An anchor row: the generation, then when it last rose.
+fn encode_core_anchor(generation: u32, raised_at_ms: u64) -> [u8; 12] {
+    let mut value = [0_u8; 12];
+    value[..4].copy_from_slice(&generation.to_be_bytes());
+    value[4..].copy_from_slice(&raised_at_ms.to_be_bytes());
+    value
+}
+
+fn decode_core_anchor(value: &[u8]) -> Option<(u32, u64)> {
+    let value: &[u8; 12] = value.try_into().ok()?;
+    Some((
+        u32::from_be_bytes(value[..4].try_into().ok()?),
+        u64::from_be_bytes(value[4..].try_into().ok()?),
+    ))
+}
+
+/// The sticky anchor of `account_id` (one when none) and the anchor it reduces under now.
+fn anchors_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<(u32, u32), StoreError> {
+    let stored = read
+        .open_table(schema::ACCOUNT_CORE_ANCHORS)?
+        .get(account_id.as_bytes().as_slice())?
+        .and_then(|value| decode_core_anchor(value.value()));
+    let anchor = stored.map_or(1, |(generation, _)| generation).max(1);
+    let reduction = hub_viewbase::checkpoint::reduction_anchor(
+        anchor,
+        stored.map(|(_, at)| at),
+        hub_core::time::unix_now_ms_saturating(),
+    );
+    Ok((anchor, reduction))
+}
+
+pub(crate) fn reduction_anchor_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<u32, StoreError> {
+    Ok(anchors_in_read(read, account_id)?.1)
 }
 
 /// How much of an account's evidence a load reads (P-2).
@@ -2152,8 +2202,15 @@ fn pair_document_id(
     Ok((descriptor, document_id))
 }
 
-/// P-2: one peer's evidence with point reads only. A reservation that is missing or does not
-/// name the pair is refused.
+/// Test-only: how often [`load_peer_evidence_from_read`] warned of a document with no
+/// reservation.
+#[cfg(test)]
+pub(crate) static MISSING_RESERVATION_WARNINGS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// P-2: one peer's evidence with point reads only. `None` when the account holds no
+/// reservation for the peer -- a stranger's forgotten pair (R1/R2) leaves none, and its row
+/// goes from the view; a reservation that does not name the pair is refused.
 fn load_peer_evidence_from_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -2163,11 +2220,32 @@ fn load_peer_evidence_from_read(
         return Ok(None);
     }
     let (descriptor, document_id) = pair_document_id(account_id, peer_account)?;
-    let reservation = read
+    let Some(reservation) = read
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .get(keys::reservation_key(account_id, document_id).as_slice())?
         .map(|value| reservation::decode(value.value()))
         .transpose()?
+    else {
+        // A forgotten stranger's pair leaves no document or request rows either; anything
+        // left behind means a reservation went missing.
+        if crate::documents::load_relationship_document_in_read(
+            read,
+            &crate::documents::RelationshipDocumentDescriptor {
+                id_body: descriptor.clone(),
+                document_id,
+            },
+        )?
+        .is_some()
+        {
+            tracing::warn!(
+                "account view: a relationship document has no reservation; its row is left out"
+            );
+            #[cfg(test)]
+            MISSING_RESERVATION_WARNINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return Ok(None);
+    };
+    let reservation = Some(reservation)
         .filter(|reservation| {
             reservation.descriptor.owner_account == account_id
                 && reservation.document_id == document_id
@@ -2225,13 +2303,7 @@ fn load_evidence_in_read_inner(
     growth_only: bool,
     scope: EvidenceScope,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    let anchor_generation = read
-        .open_table(schema::ACCOUNT_CORE_ANCHORS)?
-        .get(account_id.as_bytes().as_slice())?
-        .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
-        .map(u32::from_be_bytes)
-        .unwrap_or(1)
-        .max(1);
+    let (anchor_generation, reduction_anchor) = anchors_in_read(read, account_id)?;
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -2331,6 +2403,7 @@ fn load_evidence_in_read_inner(
         prepared_cas: Some(prepared_cas),
         account_id,
         anchor_generation,
+        reduction_anchor,
         publication,
         governance_frontier: governance.frontier,
         governance: governance.operations,

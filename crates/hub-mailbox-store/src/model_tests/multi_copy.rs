@@ -1,4 +1,5 @@
-//! Small exhaustive public-API model of cross-copy ACK, eviction and paged Pending.
+//! Small exhaustive public-API model of cross-copy ACK, eviction (never of a
+//! copy a sibling still has pending, MB-15) and paged Pending.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::{
@@ -130,23 +131,18 @@ fn eighteen_multi_copy_schedules_match_independent_eviction_and_ack_model() {
                 state.holder = held;
                 assert_model(&f, &model);
             }
-            let victim = *model
-                .iter()
-                .filter(|(_, state)| state.holder)
-                .min_by_key(|(_, state)| state.sequence)
-                .unwrap()
-                .0;
-            submit(&f, &copy_request(&f, 4, Wake::NONE));
-            model.get_mut(&victim).unwrap().resident = false;
-            model.insert(
-                4,
-                CopyState {
-                    sequence: 4,
-                    pending: 7,
-                    holder: false,
-                    resident: true,
-                },
-            );
+            // MB-15: every resident copy is still pending for a sibling
+            // device, so quota pressure evicts nothing and refuses the copy.
+            assert!(model.values().all(|state| state.pending != 0));
+            assert!(matches!(
+                f.store.put(
+                    f.clock,
+                    None,
+                    &f.context(0, 50),
+                    &copy_request(&f, 4, Wake::NONE)
+                ),
+                Err(crate::StoreError::Quota)
+            ));
             assert_model(&f, &model);
             assert!(
                 meta(&f, order[2]).is_some(),

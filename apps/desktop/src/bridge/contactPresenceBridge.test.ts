@@ -19,6 +19,15 @@ describe("privacy-aware native presence boundary", () => {
     const offline = { accountId: "c".repeat(64), state: "unknown", hidden: false, lastSeenMs: null };
     expect(() => parseContactPresence({ ...value(), refreshAtMs: 151_000, people: [offline] }, binding)).toThrow();
   });
+  it("carries an activity only on a visible online row", () => {
+    const activity = { kind: "using", name: "Visual Studio Code", startedAtMs: null };
+    expect(parseContactPresence({ ...value(), people: [{ ...value().people[0], activity }] }, binding)
+      .people[0].activity).toEqual(activity);
+    expect(() => parseContactPresence({ ...value(), people: [{ ...value().people[0], hidden: true, state: "offline", activity }] }, binding))
+      .toThrow();
+    expect(() => parseContactPresence({ ...value(), people: [{ ...value().people[0], activity: { ...activity, kind: "watching" } }] }, binding))
+      .toThrow();
+  });
   it("hidden or unknown cannot borrow last-seen or online claims", () => {
     for (const row of [{ state: "online", hidden: true, lastSeenMs: null }, { state: "offline", hidden: true, lastSeenMs: 999 },
       { state: "unknown", hidden: false, lastSeenMs: 999 }]) {

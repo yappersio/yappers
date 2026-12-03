@@ -152,7 +152,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
-        let at = now_ms()?;
+        let at = now_ms();
         let (mut rows, context) = self
             .read_reports(move |app| app.scoped_rooms().report_facts(room, after, at))
             .await?;
@@ -237,7 +237,7 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         let (result, device) = tokio::task::spawn_blocking(move || {
-            let result = now_ms().and_then(|now| run(device.signing_device(), now));
+            let result = run(device.signing_device(), now_ms());
             (result, device)
         })
         .await

@@ -58,8 +58,8 @@ const VALUE_FIXED_BYTES: usize = size_of::<u16>();
 const NAME_VALUE_VERSION: u16 = 1;
 /// A names row's version, manifest generation, profile revision and photo
 /// flag; the photo's hash and length follow when the photo flag is set, then
-/// the invite flag, its seal time and code when set, then the automated flag
-/// (0 or 1), then the command list flag, its hash and length when set, then
+/// the invite flag, its seal time and code when set, then the bot flags (bit 0
+/// automated, bit 1 AI-operated, which needs bit 0: 0, 1 or 3), then the command list flag, its hash and length when set, then
 /// the display name's UTF-8.
 const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u32>() + size_of::<u64>() + 1;
 const NAME_PHOTO_BYTES: usize = 32 + size_of::<u32>();
@@ -116,6 +116,8 @@ pub struct RoomScopedMemberName {
     pub invite: Option<MemberInvite>,
     /// The card declares the account automated (a bot).
     pub automated: bool,
+    /// The card declares the bot AI-operated (docs/design/bot-mcp.md 5.8); only with `automated`.
+    pub ai_operated: bool,
     /// The bot's command list the card names, which members fetch by hash.
     pub commands: Option<BotCommandsRef>,
 }
@@ -132,6 +134,7 @@ impl RoomScopedMemberName {
             photo: card.ext.photo,
             invite: card.ext.invite,
             automated: card.ext.automated == Some(true),
+            ai_operated: card.ext.ai_operated == Some(true),
             commands: card.ext.commands,
         }
     }
@@ -563,7 +566,7 @@ fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
         }
         None => value.push(0),
     }
-    value.push(u8::from(name.automated));
+    value.push(u8::from(name.automated) | (u8::from(name.automated && name.ai_operated) << 1));
     match &name.commands {
         Some(commands) => {
             value.push(1);
@@ -618,9 +621,10 @@ fn decode_name(
         }
         _ => return Err(corrupt()),
     };
-    let (automated, rest) = match rest.split_first() {
-        Some((0, rest)) => (false, rest),
-        Some((1, rest)) => (true, rest),
+    let ((automated, ai_operated), rest) = match rest.split_first() {
+        Some((0, rest)) => ((false, false), rest),
+        Some((1, rest)) => ((true, false), rest),
+        Some((3, rest)) => ((true, true), rest),
         _ => return Err(corrupt()),
     };
     let (commands, rest) = match rest.split_first() {
@@ -648,6 +652,7 @@ fn decode_name(
         photo,
         invite,
         automated,
+        ai_operated,
         commands,
     })
 }
@@ -760,6 +765,43 @@ mod tests {
             .into_iter()
             .map(|name| (name.account_id, name.display_name))
             .collect()
+    }
+
+    /// docs/design/bot-mcp.md 5.8: a names row keeps a bot's automated and AI-operated flags in
+    /// one byte (0, 1 or 3); a lone AI-operated bit is no row this store wrote.
+    #[test]
+    fn a_names_row_keeps_the_bot_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let mut bot = card(1, 3, 1, "Helper");
+        bot.unsigned.ext.automated = Some(true);
+        let mut operated = card(1, 4, 1, "Agent");
+        operated.unsigned.ext.automated = Some(true);
+        operated.unsigned.ext.ai_operated = Some(true);
+        for card in [&card(1, 2, 1, "Ada"), &bot, &operated] {
+            store.put_room_scoped_member_profile(card).unwrap();
+        }
+        let flags = store
+            .room_scoped_member_names(RoomId::from_bytes([1; 32]))
+            .unwrap()
+            .into_iter()
+            .map(|name| (name.display_name, name.automated, name.ai_operated))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            flags,
+            [
+                ("Ada".to_owned(), false, false),
+                ("Helper".to_owned(), true, false),
+                ("Agent".to_owned(), true, true),
+            ]
+        );
+        let mut value = encode_name(&RoomScopedMemberName::of(&operated.unsigned));
+        let key = encode_key(RoomId::from_bytes([1; 32]), AccountId::from_bytes([4; 32]));
+        assert!(decode_name(&key, &value).unwrap().ai_operated);
+        let flag = NAME_FIXED_BYTES + 1;
+        assert_eq!(value[flag], 3);
+        value[flag] = 2;
+        assert!(decode_name(&key, &value).is_err());
     }
 
     /// A card and names row this version does not read are skipped by every
@@ -1027,6 +1069,7 @@ mod tests {
                 photo: Some(photo),
                 invite: None,
                 automated: false,
+                ai_operated: false,
                 commands: None,
             }
         );

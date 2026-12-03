@@ -41,6 +41,38 @@ pub(crate) fn is_owned_pending_removal_with_projection(
     owned_removal_with(app, device, account, delivery, &authority, checkpoint)
 }
 
+/// Never-brick R6: whether `delivery` is this device's pending friend removal by its own sealed
+/// payload. Only a removal may end unsent after its lifetime: an acceptance keeps trying, since
+/// the peer may need it to complete the friendship. Anything unreadable counts as no removal.
+pub(crate) fn is_removal_payload(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    delivery: &hub_store::OutboxDelivery,
+) -> bool {
+    if !is_owned_removal_candidate(account, device, delivery) {
+        return false;
+    }
+    let envelope = &delivery.envelope;
+    let Ok(Some(source)) = app.store().outbox().payload_source(envelope.delivery_id) else {
+        return false;
+    };
+    let Ok(sealed) = hub_crypto::SealedOutboxPayload::decode(&source) else {
+        return false;
+    };
+    let Ok(plaintext) =
+        hub_crypto::open_outbox_payload(device, account, envelope.delivery_id, &sealed)
+    else {
+        return false;
+    };
+    decode_canonical_body::<FriendDecisionPayload>(&plaintext).is_ok_and(|payload| {
+        payload.decision_kind == FriendDecisionKind::REMOVED
+            && payload
+                .validate_for_accounts(account, envelope.to_account)
+                .is_ok()
+    })
+}
+
 /// Whether `delivery`'s envelope alone can be this device's pending removal.
 fn is_owned_removal_candidate(
     account: AccountId,

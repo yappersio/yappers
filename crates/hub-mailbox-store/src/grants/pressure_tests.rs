@@ -61,20 +61,24 @@ fn grant_revocation_survives_low_capacity_and_a_mixed_group_fails_only_its_growt
     assert!(matches!(&results[0], Err(StoreError::Full)));
     assert!(results[1].is_ok());
     let f = f.reopen();
-    let stored: StoredGrant = f
+    let stored: Option<StoredGrant> = f
         .store
         .read(|tx| {
-            Ok(tables::get(
+            tables::get(
                 tx,
                 schema::GRANTS,
                 &schema::grant_key(GrantKind::WRITE, f.grant_id),
-            )?
-            .unwrap())
+            )
         })
         .unwrap();
-    let current: Grant =
-        decode_canonical_body(stored.update.decode().unwrap().payload.as_slice()).unwrap();
-    assert_eq!(current.revision, 3, "the revocation committed");
+    let usage: hub_core::mailbox::storage_types::control_rows::ControlUsage = f
+        .store
+        .read(|tx| Ok(tables::get(tx, schema::USAGE, &super::usage_key(f.allocation))?.unwrap()))
+        .unwrap();
+    assert!(
+        stored.is_none() && usage.ext.grant_floor == Some(3),
+        "the revocation committed: its row left and the floor took its revision"
+    );
     assert!(matches!(
         f.store.put(
             f.clock,

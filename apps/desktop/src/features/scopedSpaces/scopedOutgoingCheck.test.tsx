@@ -29,7 +29,7 @@ describe("what the filter makes of an outgoing text", () => {
   it("asks about that text in that Space", async () => {
     const check = answering({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     await screenOutgoingText(SPACE_ID, "hello", check);
-    expect(check).toHaveBeenCalledWith(SPACE_ID, "hello");
+    expect(check).toHaveBeenCalledWith(SPACE_ID, "hello", []);
   });
 
   it("is clear when nothing matched", async () => {

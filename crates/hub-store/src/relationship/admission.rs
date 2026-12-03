@@ -68,6 +68,31 @@ fn live_documents(
         .count()
 }
 
+/// Never brick (owner 2026-11-29): the user's own growth toward a peer fits while the rows
+/// that are the user's -- every live row but others' unanswered requests, which live in their
+/// own window -- stay within the friend slots once it lands. `own_rows` counts them now,
+/// `target_counted` says whether the target's row is already one of them.
+pub(crate) fn own_growth_fits(own_rows: usize, target_counted: bool, friend_slots: usize) -> bool {
+    friend_slots < limits::MAX_RELATIONSHIP_PEERS
+        && own_rows.saturating_sub(usize::from(target_counted)) < limits::MAX_RELATIONSHIP_PEERS
+}
+
+/// [`own_growth_fits`] for `peer` in `view`: a target that already holds a friend slot always
+/// fits; accepting someone's request or asking anyone new takes one.
+fn own_growth_fits_view(view: &CurrentAccountView, peer: AccountId) -> bool {
+    let row = view.peer(peer).filter(|row| row.retired.is_none());
+    if row.is_some_and(|row| row.is_live_friend_slot()) {
+        return true;
+    }
+    let live = live_peer_count(view.peers().values().map(|row| row.as_ref()));
+    let own = live.saturating_sub(view.state().pending_inbound_count as usize);
+    own_growth_fits(
+        own,
+        row.is_some_and(|row| !row.pending_inbound),
+        view.state().live_friend_slots as usize,
+    )
+}
+
 /// The view's live friend rows: a retained retired row takes no live slot.
 fn live_peer_count<'row>(
     rows: impl Iterator<Item = &'row hub_core::account_view::AccountViewPeerRow>,
@@ -97,39 +122,9 @@ impl RelationshipRepository<'_> {
         if candidate.publication().is_some() {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
+        // A sibling's catalog is never refused for its count: the reservation writer reserves
+        // what fits, and the rest waits for the next catalog (never brick).
         let documents = catalog_documents(local, entries)?;
-        let existing = candidate
-            .reservations()
-            .iter()
-            .map(|r| r.document_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        let new = documents.difference(&existing).count();
-        let live = candidate
-            .reservations()
-            .iter()
-            .filter(|row| !row.retired)
-            .count();
-        if live.saturating_add(new) > limits::MAX_RELATIONSHIP_PEERS {
-            return Err(RelationshipStoreError::PeerQuotaExceeded);
-        }
-        let retired_documents = candidate
-            .reservations()
-            .iter()
-            .filter(|row| row.retired)
-            .map(|row| row.document_id)
-            .collect();
-        if live_documents(
-            candidate
-                .documents()
-                .iter()
-                .map(|document| document.document_id),
-            &retired_documents,
-        )
-        .saturating_add(new)
-            > hub_core::device_catalog::MAX_CATALOG_ENTRIES
-        {
-            return Err(RelationshipStoreError::SnapshotSizeQuota);
-        }
         Ok(PreparedRelationshipCatalogGrowthAdmission {
             local,
             evidence: candidate
@@ -139,11 +134,34 @@ impl RelationshipRepository<'_> {
             documents,
         })
     }
+    /// The user's own growth toward `peer` (a request, an accept): refused politely when it
+    /// would take a friend slot past [`limits::MAX_RELATIONSHIP_PEERS`] (never brick).
     pub fn prepare_growth_admission_for_current(
         &self,
         receipt: &crate::PublishedAccountViewReceipt,
         validated: &ValidatedAccountViewCheckpoint,
         peer: AccountId,
+    ) -> Result<PreparedRelationshipGrowthAdmission, RelationshipStoreError> {
+        self.prepare_growth_for_current(receipt, validated, peer, true)
+    }
+
+    /// Someone else's request toward the user: it lives in its own window (checked by the
+    /// caller) and never takes a friend slot, so only the structural row bounds apply.
+    pub fn prepare_inbound_growth_admission_for_current(
+        &self,
+        receipt: &crate::PublishedAccountViewReceipt,
+        validated: &ValidatedAccountViewCheckpoint,
+        peer: AccountId,
+    ) -> Result<PreparedRelationshipGrowthAdmission, RelationshipStoreError> {
+        self.prepare_growth_for_current(receipt, validated, peer, false)
+    }
+
+    fn prepare_growth_for_current(
+        &self,
+        receipt: &crate::PublishedAccountViewReceipt,
+        validated: &ValidatedAccountViewCheckpoint,
+        peer: AccountId,
+        own: bool,
     ) -> Result<PreparedRelationshipGrowthAdmission, RelationshipStoreError> {
         let view = self
             .store
@@ -158,9 +176,10 @@ impl RelationshipRepository<'_> {
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let account = view.account_id();
         let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
+        if own && peer != account && !own_growth_fits_view(&view, peer) {
+            return Err(RelationshipStoreError::PeerQuotaExceeded);
+        }
         if peer == account
-            || (!already_live
-                && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS)
             || (!already_live
                 && live_peer_count(view.peers().values().map(|row| row.as_ref()))
                     >= hub_core::device_catalog::MAX_CATALOG_PEERS)
@@ -204,12 +223,9 @@ impl RelationshipRepository<'_> {
         // A current row view answers every count and the ended pair, so a caller that holds
         // one reads no relationship peer's evidence: the candidate only supplies its CAS.
         if let Some(view) = view {
+            // A sibling's records were its own decision: only the structural row bounds apply
+            // here, never the friend slots, which bind when the user acts.
             let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
-            if !already_live
-                && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS
-            {
-                return Err(RelationshipStoreError::PeerQuotaExceeded);
-            }
             if (!already_live
                 && live_peer_count(view.peers().values().map(|row| row.as_ref()))
                     >= hub_core::device_catalog::MAX_CATALOG_PEERS)
@@ -253,7 +269,7 @@ impl RelationshipRepository<'_> {
                 .iter()
                 .filter(|row| !row.retired)
                 .count()
-                >= limits::MAX_RELATIONSHIP_PEERS
+                >= limits::MAX_RELATIONSHIP_ROWS
         {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
@@ -379,6 +395,40 @@ mod tests {
     use hub_core::ids::DocumentId;
 
     use super::live_documents;
+
+    #[test]
+    fn own_growth_counts_only_the_users_own_rows() {
+        use hub_core::limits::{MAX_PENDING_INBOUND_REQUESTS, MAX_RELATIONSHIP_PEERS};
+        // Blocker: accepting someone's request at a full friend list is refused politely.
+        assert!(!super::own_growth_fits(
+            MAX_RELATIONSHIP_PEERS,
+            false,
+            MAX_RELATIONSHIP_PEERS
+        ));
+        // One slot left: the accept fits, whatever strangers wait beside it.
+        assert!(super::own_growth_fits(
+            MAX_RELATIONSHIP_PEERS - 1,
+            false,
+            MAX_RELATIONSHIP_PEERS - 1
+        ));
+        // 14,000 friends + 2,000 ignored or ended rows + a full stranger window: the user's
+        // own new request fits, as only the user's rows count.
+        let own = 14_000 + 2_000;
+        let live = own + MAX_PENDING_INBOUND_REQUESTS;
+        assert!(super::own_growth_fits(
+            live - MAX_PENDING_INBOUND_REQUESTS,
+            false,
+            14_000
+        ));
+        // The user's own rows full (friends + ignored): refused, strangers or none.
+        assert!(!super::own_growth_fits(
+            MAX_RELATIONSHIP_PEERS,
+            false,
+            15_000
+        ));
+        // Re-asking a peer whose ended row is already one of the user's own rows takes none.
+        assert!(super::own_growth_fits(MAX_RELATIONSHIP_PEERS, true, 15_000));
+    }
 
     #[test]
     fn live_documents_counts_only_unretired_documents() {

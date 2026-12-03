@@ -18,7 +18,7 @@ impl FriendRequestAuthoring<'_> {
     ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
         let local_account = local.manifest.id_body.account_id;
         let peer_account = draft.peer_account;
-        let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
+        let growth = self.prepare_growth(local_account, peer_account)?;
         let selector = RelationshipLaneSelector {
             event_account: local_account,
             peer_account,
@@ -73,6 +73,8 @@ impl FriendRequestAuthoring<'_> {
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
         })?;
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_relationship_event();
         lane_events.push(event.clone());
         let reduction = reduce_relationship_lane(RelationshipLaneInput {
             selector,
@@ -206,12 +208,12 @@ impl FriendRequestAuthoring<'_> {
         Ok((event, delivery))
     }
 
+    /// The growth proof for a new pair. Strangers' pending requests hold no friend slot, so a
+    /// full set of friend slots is a polite refusal, never an eviction of someone's request.
     pub(super) fn prepare_growth(
         &self,
-        device: &DeviceKeyBundle,
         local: AccountId,
         peer: AccountId,
-        now_ms: u64,
     ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
         for attempt in 0..2 {
             let (view, receipt) = self.app.friend_view(local, crate::SettleWait::Wait)?;
@@ -223,35 +225,10 @@ impl FriendRequestAuthoring<'_> {
             {
                 Ok(proof) => return Ok(proof),
                 Err(hub_store::RelationshipStoreError::RetirementCasConflict) if attempt == 0 => {
-                    // A stale view is not a capacity refusal and must not evict a request.
+                    // A stale view is not a capacity refusal.
                     continue;
                 }
-                Err(error) => {
-                    if attempt == 0
-                        && self
-                            .app
-                            .store()
-                            .relationships()
-                            .usage(local)?
-                            .peer_reservation_count
-                            >= hub_core::limits::MAX_RELATIONSHIP_PEERS as u32
-                    {
-                        match self.app.friend_private_decisions().evict_oldest_pending(
-                            device,
-                            peer,
-                            now_ms,
-                            crate::SettleWait::Wait,
-                        ) {
-                            Ok(true) => continue,
-                            Ok(false) => {}
-                            Err(reason) => tracing::debug!(
-                                ?reason,
-                                "hard relationship capacity replacement deferred"
-                            ),
-                        }
-                    }
-                    return Err(error.into());
-                }
+                Err(error) => return Err(error.into()),
             }
         }
         Err(AcceptFriendRequestError::RequestCoordinationUnavailable)

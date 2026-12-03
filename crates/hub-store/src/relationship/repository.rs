@@ -21,7 +21,10 @@ use super::{
 
 pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT: u64 = 4 * 1024 * 1024;
-pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_PEERS as u64;
+/// Live (non-retired) reservations: the friend slots plus the unanswered-request window, so
+/// strangers' pending pairs never take a slot the user's own friends need (never brick). The
+/// friend-slot refusal itself reads the view's live friend slots.
+pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_ROWS as u64;
 /// A store holds up to four accounts' full friend lists (multi-account).
 pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4 * MAX_RELATIONSHIP_PEERS_PER_ACCOUNT;
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
@@ -437,6 +440,18 @@ fn append_verified_lane_in_write_inner(
             )?;
         }
     }
+    if !new_ids.is_empty() && selector.event_account == local_account {
+        // Never brick: this account's own lane event (an accept, a decline, a removal) answers
+        // the pair's pending request, so its arrival row leaves the window in the same write;
+        // a window full of answered pairs' rows would refuse every new request. A stranger's
+        // own events never take its request out of the window: expiry and eviction must still
+        // reach it while it is open.
+        super::retirement::remove_inbound_order_in_write(
+            write,
+            local_account,
+            descriptor.peer_account,
+        )?;
+    }
     if created_peer_reservation {
         let reservation =
             RelationshipPeerReservation::reserved(local_account, document_id, descriptor.clone());
@@ -791,6 +806,43 @@ pub(super) fn release_usage(
         .event_bytes
         .checked_sub(event_bytes)
         .ok_or_else(corrupt)?;
+    Ok(())
+}
+
+/// Gives back one forgotten peer reservation (R1/R2: a stranger's unanswered pair), with its
+/// materialized document when it had one.
+pub(super) fn release_reservation(
+    account: &mut repository_usage::RelationshipUsage,
+    directory: &mut repository_usage::RelationshipDirectoryUsage,
+    materialized: bool,
+) -> Result<(), RelationshipStoreError> {
+    let corrupt = || RelationshipStoreError::Corrupt("released reservation exceeds usage");
+    account.peer_reservation_count = account
+        .peer_reservation_count
+        .checked_sub(1)
+        .ok_or_else(corrupt)?;
+    directory.peer_reservation_count = directory
+        .peer_reservation_count
+        .checked_sub(1)
+        .ok_or_else(corrupt)?;
+    account.peer_reservation_bytes = account
+        .peer_reservation_bytes
+        .checked_sub(reservation::RESERVATION_QUOTA_BYTES)
+        .ok_or_else(corrupt)?;
+    directory.peer_reservation_bytes = directory
+        .peer_reservation_bytes
+        .checked_sub(reservation::RESERVATION_QUOTA_BYTES)
+        .ok_or_else(corrupt)?;
+    if materialized {
+        account.materialized_document_count = account
+            .materialized_document_count
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+        directory.materialized_document_count = directory
+            .materialized_document_count
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+    }
     Ok(())
 }
 

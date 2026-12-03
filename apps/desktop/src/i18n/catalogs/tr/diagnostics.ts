@@ -71,7 +71,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   attachmentTransferStalls: "Takılma",
   attachmentTransferRtt: "En düşük RTT",
   attachmentTransferMs: (value: string) => `${value} ms`,
-  attachmentTransferNone: "—",
+  attachmentTransferNone: "–",
   attachmentTransport: {
     direct: "Doğrudan",
     relay: "Aktarma",

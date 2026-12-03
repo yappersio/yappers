@@ -119,8 +119,8 @@ impl RecoveryClaimShapeError {
 
 /// A claimant fragment is distinct from its missing causal ancestry. Neither
 /// fragment count nor an authenticated fragment alone proves device authority.
-pub const MAX_RECOVERY_CHAIN_OPERATIONS: usize = 100_000;
-pub const MAX_RECOVERY_CHAIN_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_RECOVERY_CHAIN_OPERATIONS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
+pub const MAX_RECOVERY_CHAIN_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 pub const RECOVERY_HEADER_EXTENSION_BYTES: usize = 2_064;
 pub type RecoveryAuthorityHeads = BoundedVec<crate::ids::GovernanceOpId, 64>;
 extensions! {

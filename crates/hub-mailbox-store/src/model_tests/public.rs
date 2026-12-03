@@ -236,7 +236,17 @@ fn four_exhaustive_public_control_and_restart_schedules() {
         for _ in 0..8 {
             let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
         }
-        assert!(meta(&f, 200).is_none());
+        // A3 (`data::release_copy_tx`): the remaining slots turned dormant without reading
+        // the copy. A STORED copy is released; a copy only declined so far stays, without
+        // pending bits, for those slots' backfill until it expires below.
+        match meta(&f, 200) {
+            None => assert!(stored, "case {case}: the only copy left before its expiry"),
+            Some(row) => {
+                assert!(!stored, "case {case}: a stored copy stayed");
+                assert_eq!(row.pending_bitmap, 0, "case {case}");
+                assert!(row.retained_for_backfill, "case {case}");
+            }
+        }
         assert_eq!(status(&f).unwrap(), StatusState::COMMITTED);
         reset(&mut f);
         assert!(matches!(status(&f), Err(StoreError::Denied)));

@@ -480,10 +480,7 @@ async fn withdraw_after_pairing_error(
 }
 
 fn wall_time_ms() -> Result<u64, PairingApproverError> {
-    crate::pairing_approval::wall_time_ms_or(
-        PairingApproverError::ClockUnavailable,
-        PairingApproverError::ClockOverflow,
-    )
+    crate::pairing_approval::wall_time_ms_or(PairingApproverError::ClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -670,6 +670,51 @@ async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
     panic!("the watcher never paid the owed rotation");
 }
 
+/// CLK-3: a row written while the clock was far ahead is paid once the clock
+/// is set right, not when the clock reaches that date.
+#[tokio::test(start_paused = true)]
+async fn the_watcher_pays_a_row_dated_far_ahead_now() {
+    let owner = TestAccount::create("clk3-pay-owner");
+    let bob = TestAccount::create("clk3-pay-bob");
+    let carol = TestAccount::create("clk3-pay-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let far_ms = now_ms + 4 * 365 * 24 * 60 * 60 * 1_000;
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    // The row as a clock four years ahead wrote it.
+    let store = owner.app.store();
+    let owed = store.room_scoped_owed_rotations(room_id).unwrap();
+    store
+        .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)
+        .unwrap();
+    for (line, _) in &owed {
+        store
+            .record_room_scoped_owed_rotation(room_id, *line, far_ms)
+            .unwrap();
+    }
+    assert_eq!(
+        store.room_scoped_owed_rotation_earliest(room_id).unwrap(),
+        Some(far_ms)
+    );
+    let before = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != before
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
 /// SEC-1: the watcher pays a row due a minute after the loss, with no send
 /// and no second trigger.
 #[tokio::test(start_paused = true)]

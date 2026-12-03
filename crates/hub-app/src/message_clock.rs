@@ -61,10 +61,38 @@ struct Agreed {
     at: Instant,
 }
 
-/// The agreed offset of this device's clock (see the module doc).
+/// How far ahead of this device's clock one peer account signed a record, as last seen.
+#[derive(Clone, Copy, Debug)]
+struct PeerAhead {
+    ahead_ms: u64,
+    raw_at_ms: u64,
+    at: Instant,
+}
+
+/// How many distinct peer accounts must sign ahead of this clock by more than the allowed skew
+/// before the device is told its clock is behind without our servers: one or two peers' clocks
+/// (or two hostile members) may be wrong, three agreeing are evidence.
+const PEER_EVIDENCE_ACCOUNTS: usize = 3;
+/// How long one peer's evidence stands.
+const PEER_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// The peer accounts whose evidence is kept; the oldest goes first. Memory only.
+const PEER_EVIDENCE_KEPT: usize = 16;
+
+/// What the clock notice says (#37, the device clock warning): how far off this device's clock
+/// is (server or peers minus local, ms; positive: behind) and whether message stamps are
+/// corrected meanwhile (only by an agreed server offset under a day).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockNotice {
+    pub offset_ms: i64,
+    pub corrected: bool,
+}
+
+/// The agreed offset of this device's clock (see the module doc), and signed peer times that
+/// put it behind.
 #[derive(Debug, Default)]
 pub struct MessageClock {
     agreed: Mutex<Option<Agreed>>,
+    peers_ahead: Mutex<std::collections::BTreeMap<AccountId, PeerAhead>>,
     lapsed: Arc<tokio::sync::Notify>,
 }
 
@@ -92,18 +120,60 @@ impl MessageClock {
         Some(held.offset_ms)
     }
 
-    /// The local time `raw_ms`, corrected by the agreed offset while one stands.
+    /// The local time `raw_ms`, corrected by the agreed offset while one stands and is
+    /// plausible: the time protocol records (cards, tickets, requests) are signed at.
     #[must_use]
     pub fn now_ms(&self, raw_ms: u64) -> u64 {
         self.offset_ms(raw_ms)
             .map_or(raw_ms, |offset| corrected(raw_ms, offset))
     }
 
+    /// CLK-A6: the time a message is stamped at, at the local time `raw_ms`: [`Self::now_ms`],
+    /// save that an agreed offset of a day or more may move it back. A clock our servers put
+    /// that far ahead would stamp messages every peer holds as not due for as long, so the
+    /// earlier time stands, but never earlier than the time floor (this build, the last agreed
+    /// time kept), so a hostile server pair cannot date them decades back either.
+    fn stamp_now_ms(&self, raw_ms: u64) -> u64 {
+        if self.offset_ms(raw_ms).is_some() {
+            return self.now_ms(raw_ms);
+        }
+        self.held_offset_ms(raw_ms).map_or(raw_ms, |offset| {
+            raw_ms.min(hub_core::time::lift_to_floor(corrected(raw_ms, offset)))
+        })
+    }
+
+    /// CLK-2: the local time `raw_ms`, or our servers' time while a plausible agreed offset
+    /// ([`Self::offset_ms`], under a day, as stamps use) stands and puts it later: the clock
+    /// governance judges records dated ahead against. Never earlier than `raw_ms`, and never
+    /// more than a day past it, so a server pair, even a hostile one, can make this device admit
+    /// a record dated ahead at most a day early and never refuse one its own clock admits.
+    #[must_use]
+    pub fn gate_now_ms(&self, raw_ms: u64) -> u64 {
+        self.offset_ms(raw_ms)
+            .map_or(raw_ms, |offset| raw_ms.max(corrected(raw_ms, offset)))
+    }
+
+    /// CLK-1: whether our servers agree on the time at the local time `raw_ms` by a plausible
+    /// offset ([`Self::offset_ms`]).
+    #[must_use]
+    pub fn agrees(&self, raw_ms: u64) -> bool {
+        self.offset_ms(raw_ms).is_some()
+    }
+
     /// The stamp of a message written at the local time `raw_ms` in a conversation whose
     /// newest shown stamp is `greatest_seen` (`hub_core::message_clock::author_stamp`).
     #[must_use]
     pub fn stamp(&self, raw_ms: u64, greatest_seen: Option<u64>) -> u64 {
-        author_stamp(self.now_ms(raw_ms), greatest_seen)
+        let now_ms = self.stamp_now_ms(raw_ms);
+        let stamp = author_stamp(now_ms, greatest_seen);
+        // A stamp moved back still sorts after what the conversation shows, within the floor's
+        // reach past this device's own clock.
+        greatest_seen.map_or(stamp, |seen| {
+            stamp.max(
+                seen.saturating_add(1)
+                    .min(raw_ms.saturating_add(hub_core::message_clock::FLOOR_AHEAD_MS)),
+            )
+        })
     }
 
     /// The agreed offset when it is large enough to tell the user about.
@@ -113,12 +183,102 @@ impl MessageClock {
             .filter(|offset| offset.unsigned_abs() >= CLOCK_NOTICE_MS.unsigned_abs())
     }
 
+    /// The device clock warning at the local time `raw_ms`: the agreed server offset when it is
+    /// worth telling, else, without our servers, how far behind signed peer times put this
+    /// clock once [`PEER_EVIDENCE_ACCOUNTS`] peers signed more than the allowed skew ahead of
+    /// it ([`Self::note_peer_signed`]). The app keeps working either way.
+    #[must_use]
+    pub fn notice(&self, raw_ms: u64) -> Option<ClockNotice> {
+        // CLK-A20: a system clock reading below the time floor (before 1970, before this
+        // build, before a time our servers once agreed) is wrong whatever else is known.
+        if let Some(behind_ms) = hub_core::time::raw_clock_behind_floor_ms() {
+            return Some(ClockNotice {
+                offset_ms: i64::try_from(behind_ms).unwrap_or(i64::MAX),
+                corrected: false,
+            });
+        }
+        if let Some(offset_ms) = self.notice_offset_ms(raw_ms) {
+            return Some(ClockNotice {
+                offset_ms,
+                corrected: self.offset_ms(raw_ms).is_some(),
+            });
+        }
+        if self.held_offset_ms(raw_ms).is_some() {
+            return None;
+        }
+        self.peer_behind_ms(raw_ms).map(|behind_ms| ClockNotice {
+            offset_ms: i64::try_from(behind_ms).unwrap_or(i64::MAX),
+            corrected: false,
+        })
+    }
+
+    /// The device clock warning: a record `peer` signed at `signed_ms` arrived at the local
+    /// time `raw_ms`. Only a record dated more than the allowed skew ahead counts. Returns
+    /// whether the warning changed.
+    pub fn note_peer_signed(&self, peer: AccountId, signed_ms: u64, raw_ms: u64) -> bool {
+        let ahead_ms = signed_ms.saturating_sub(raw_ms);
+        if ahead_ms <= hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
+            return false;
+        }
+        let before = self.notice(raw_ms);
+        {
+            let mut peers = self
+                .peers_ahead
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            peers.insert(
+                peer,
+                PeerAhead {
+                    ahead_ms,
+                    raw_at_ms: raw_ms,
+                    at: Instant::now(),
+                },
+            );
+            while peers.len() > PEER_EVIDENCE_KEPT {
+                let Some(oldest) = peers
+                    .iter()
+                    .min_by_key(|(_, seen)| seen.at)
+                    .map(|(account, _)| *account)
+                else {
+                    break;
+                };
+                peers.remove(&oldest);
+            }
+        }
+        self.notice(raw_ms) != before
+    }
+
+    /// How far behind the peers' evidence puts this clock at `raw_ms`: the least any of them
+    /// saw, while enough distinct peers' evidence stands. Evidence lapses with age and when the
+    /// wall clock stepped since (the user fixing it).
+    fn peer_behind_ms(&self, raw_ms: u64) -> Option<u64> {
+        let mut peers = self
+            .peers_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        peers.retain(|_, seen| {
+            let elapsed = seen.at.elapsed();
+            let wall_ms = i128::from(raw_ms) - i128::from(seen.raw_at_ms);
+            let monotonic_ms = i128::try_from(elapsed.as_millis()).unwrap_or(i128::MAX);
+            elapsed < PEER_EVIDENCE_MAX_AGE && wall_ms.abs_diff(monotonic_ms) <= WALL_STEP_MS
+        });
+        if peers.len() < PEER_EVIDENCE_ACCOUNTS {
+            return None;
+        }
+        peers.values().map(|seen| seen.ahead_ms).min()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_for_test(&self, offset_ms: i64, raw_at_ms: u64) {
         self.set(Some(offset_ms), raw_at_ms);
     }
 
-    fn set(&self, offset_ms: Option<i64>, raw_at_ms: u64) {
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&self) {
+        self.set(None, 0);
+    }
+
+    pub(crate) fn set(&self, offset_ms: Option<i64>, raw_at_ms: u64) {
         if let Some(offset_ms) = offset_ms
             && offset_ms.unsigned_abs() > IMPLAUSIBLE_OFFSET_MS
         {
@@ -133,6 +293,79 @@ impl MessageClock {
                 raw_at_ms,
                 at: Instant::now(),
             });
+    }
+}
+
+/// CLK-A20: the file keeping the time floor across restarts, in the app's data directory
+/// ([`hub_core::time::persisted`]). Device-local convenience; an unreadable, damaged or edited
+/// file means no kept floor.
+const TIME_FLOOR_FILE: &str = "time-floor";
+const TIME_FLOOR_CONTEXT: &str = "hub.time-floor.v1";
+/// How far above a sane system clock a kept floor may sit before the file is the suspect.
+const KEPT_FLOOR_AHEAD_MS: u64 = 24 * 60 * 60 * 1_000;
+
+/// The floor kept in `data_dir`, when the file holds one with a matching checksum.
+fn kept_time_floor(data_dir: &std::path::Path) -> Option<u64> {
+    hub_core::time::persisted::read(
+        &data_dir.join(TIME_FLOOR_FILE),
+        TIME_FLOOR_CONTEXT,
+        1,
+        |_| true,
+    )
+    .map(|kept| kept[0])
+}
+
+fn keep_time_floor(data_dir: &std::path::Path, floor_ms: u64) {
+    if let Err(error) = hub_core::time::persisted::write(
+        &data_dir.join(TIME_FLOOR_FILE),
+        TIME_FLOOR_CONTEXT,
+        &[floor_ms],
+    ) {
+        tracing::debug!(?error, "message clock: the time floor was not kept");
+    }
+}
+
+/// CLK-A20: raises `floor` to the one kept in `data_dir`, if any, unless the system clock
+/// (`system_ms`) is itself past the build time and the kept floor sits more than a day above
+/// it: the clock then looks sane, and the file (damaged, edited, or kept from a wrong clock
+/// servers confirmed) is the suspect.
+pub(crate) fn load_time_floor(
+    floor: &hub_core::time::TimeFloor,
+    data_dir: &std::path::Path,
+    system_ms: Option<u64>,
+) {
+    let Some(kept_ms) = kept_time_floor(data_dir) else {
+        return;
+    };
+    let sane_system = system_ms.filter(|raw_ms| *raw_ms >= hub_core::time::BUILD_FLOOR_MS);
+    if sane_system.is_some_and(|raw_ms| kept_ms > raw_ms.saturating_add(KEPT_FLOOR_AHEAD_MS)) {
+        tracing::warn!(
+            kept_ms,
+            "message clock: a kept time floor far ahead of a sane clock is ignored"
+        );
+        return;
+    }
+    floor.raise(kept_ms);
+}
+
+/// CLK-A20: an agreed round at the local time `raw_ms` showed `offset_ms`. The earlier of the
+/// local and the agreed time has passed for sure, whichever clock is wrong and even if the
+/// servers lie, so it raises `floor` and is kept in `data_dir` for the next run. A kept or held
+/// floor above the agreed time (kept from a clock set ahead, or a damaged file) comes down to
+/// it.
+fn remember_time_floor(
+    floor: &hub_core::time::TimeFloor,
+    data_dir: &std::path::Path,
+    raw_ms: u64,
+    offset_ms: i64,
+) {
+    let agreed_ms = corrected(raw_ms, offset_ms);
+    let known_ms = raw_ms.min(agreed_ms);
+    floor.lower(agreed_ms);
+    floor.raise(known_ms);
+    let kept_ms = kept_time_floor(data_dir);
+    if kept_ms.is_none_or(|kept_ms| known_ms > kept_ms || kept_ms > agreed_ms) {
+        keep_time_floor(data_dir, known_ms);
     }
 }
 
@@ -272,6 +505,14 @@ async fn keep(
                         _ => None,
                     };
                     app.message_clock.set(offset, raw_ms);
+                    if let Some(offset) = app.message_clock.offset_ms(raw_ms) {
+                        remember_time_floor(
+                            hub_core::time::time_floor(),
+                            app.data_dir(),
+                            raw_ms,
+                            offset,
+                        );
+                    }
                     Some(RESAMPLE_EVERY + Duration::from_millis(jitter_ms(RESAMPLE_JITTER_MS)))
                 }
             };
@@ -461,6 +702,164 @@ mod tests {
     use super::*;
 
     const RAW: u64 = 1_760_000_000_000;
+
+    /// CLK-A20: an agreed round keeps the earlier of the local and agreed time as the floor,
+    /// and the next run loads it.
+    #[test]
+    fn an_agreed_round_keeps_the_time_floor_for_the_next_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let floor = hub_core::time::TimeFloor::new();
+        let now = hub_core::time::unix_now_ms().unwrap();
+        // The servers say this clock is a minute fast: the agreed (earlier) time is kept.
+        remember_time_floor(&floor, directory.path(), now, -60_000);
+        assert_eq!(kept_time_floor(directory.path()), Some(now - 60_000));
+        // A lying pair saying the clock is slow keeps no later time than the local one.
+        remember_time_floor(&floor, directory.path(), now - 120_000, 3_600_000);
+        assert_eq!(kept_time_floor(directory.path()), Some(now - 60_000));
+        let next_run = hub_core::time::TimeFloor::new();
+        load_time_floor(&next_run, directory.path(), Some(now));
+        assert!(next_run.lift(0) >= now - 60_000);
+    }
+
+    /// CLK-A20 review: a kept floor ten years ahead of a sane clock is ignored; one kept from a
+    /// clock set to 2030 that servers confirmed comes down at the first honest round; a damaged
+    /// checksum means no kept floor.
+    #[test]
+    fn a_bad_kept_floor_never_pins_the_clock_ahead() {
+        let year = 365 * 24 * 60 * 60 * 1_000;
+        let now = hub_core::time::unix_now_ms().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        keep_time_floor(directory.path(), now + 10 * year);
+        let floor = hub_core::time::TimeFloor::new();
+        load_time_floor(&floor, directory.path(), Some(now));
+        assert!(
+            floor.lift(0) < now + year,
+            "a kept floor far ahead of a sane clock is ignored"
+        );
+
+        let set_ahead = now + 4 * year;
+        let floor = hub_core::time::TimeFloor::new();
+        remember_time_floor(&floor, directory.path(), set_ahead, 0);
+        assert_eq!(kept_time_floor(directory.path()), Some(set_ahead));
+        remember_time_floor(&floor, directory.path(), now, 0);
+        assert_eq!(kept_time_floor(directory.path()), Some(now));
+        assert!(floor.lift(0) < now + year, "the held floor came down too");
+
+        std::fs::write(
+            directory.path().join(TIME_FLOOR_FILE),
+            format!("{} 0000000000000000", now + year),
+        )
+        .unwrap();
+        assert_eq!(kept_time_floor(directory.path()), None);
+    }
+
+    /// CLK-2, review MAJOR 1: an agreed offset of a day or more moves no gate and agrees on
+    /// nothing, whichever way; a plausible one moves the gate forward only.
+    #[test]
+    fn the_gate_follows_a_plausible_offset_only() {
+        let clock = MessageClock::default();
+        let year = 365 * 24 * 60 * 60 * 1_000_i64;
+        clock.set(Some(80 * year), RAW);
+        assert_eq!(clock.gate_now_ms(RAW), RAW);
+        assert!(!clock.agrees(RAW));
+        clock.set(Some(60 * 60 * 1_000), RAW);
+        assert_eq!(clock.gate_now_ms(RAW), RAW + 60 * 60 * 1_000);
+        assert!(clock.agrees(RAW));
+        clock.set(Some(-60 * 60 * 1_000), RAW);
+        assert_eq!(
+            clock.gate_now_ms(RAW),
+            RAW,
+            "never earlier than the local clock"
+        );
+    }
+
+    /// CLK-A6: a clock our servers put years ahead does not stamp messages years ahead: the
+    /// agreed time stands; one they put years behind keeps its own time.
+    #[test]
+    fn a_clock_years_ahead_stamps_at_the_agreed_time() {
+        let clock = MessageClock::default();
+        let year = 365 * 24 * 60 * 60 * 1_000_i64;
+        let real = hub_core::time::BUILD_FLOOR_MS + 30 * 24 * 60 * 60 * 1_000;
+        let raw = real + 2 * year.unsigned_abs();
+        clock.set(Some(-2 * year), raw);
+        assert_eq!(clock.stamp(raw, None), real);
+        assert_eq!(clock.now_ms(raw), raw, "protocol times are not moved back");
+        clock.set(Some(2 * year), raw);
+        assert_eq!(clock.stamp(raw, None), raw);
+    }
+
+    /// CLK-A6 review: a server pair putting this clock eighty years ahead moves no protocol
+    /// time and no stamp below the time floor, and an own DM still sorts after the history.
+    #[test]
+    fn a_hostile_offset_moves_nothing_below_the_floor() {
+        let clock = MessageClock::default();
+        let raw = hub_core::time::BUILD_FLOOR_MS + 30 * 24 * 60 * 60 * 1_000;
+        let eighty_years = 80 * 365 * 24 * 60 * 60 * 1_000_i64;
+        clock.set(Some(-eighty_years), raw);
+        assert_eq!(
+            clock.now_ms(raw),
+            raw,
+            "card, ticket and request times stand"
+        );
+        assert!(clock.stamp(raw, None) >= hub_core::time::BUILD_FLOOR_MS);
+        let newest = raw - 60_000;
+        assert!(
+            clock.stamp(raw, Some(newest)) > newest,
+            "an own DM sorts after the history"
+        );
+    }
+
+    /// The device clock warning without our servers: three peers signing well ahead of this
+    /// clock say it is behind; two do not, nor records within the skew; the warning lapses
+    /// when the clock is set right, and an agreed server time speaks instead of peers.
+    #[test]
+    fn three_peers_signing_ahead_warn_of_a_clock_behind() {
+        let clock = MessageClock::default();
+        let hour = 60 * 60 * 1_000;
+        let first = AccountId::from_bytes([1; 32]);
+        let second = AccountId::from_bytes([2; 32]);
+        let third = AccountId::from_bytes([3; 32]);
+        assert!(
+            !clock.note_peer_signed(first, RAW + 60_000, RAW),
+            "within the skew"
+        );
+        assert!(
+            !clock.note_peer_signed(first, RAW + 2 * hour, RAW),
+            "one peer"
+        );
+        assert!(
+            !clock.note_peer_signed(second, RAW + 3 * hour, RAW),
+            "two peers"
+        );
+        assert_eq!(clock.notice(RAW), None);
+        assert!(clock.note_peer_signed(third, RAW + hour, RAW));
+        assert_eq!(
+            clock.notice(RAW),
+            Some(ClockNotice {
+                offset_ms: i64::try_from(hour).unwrap(),
+                corrected: false
+            })
+        );
+        // The user sets the clock right: the evidence described the old clock.
+        assert_eq!(clock.notice(RAW + hour), None);
+        clock.note_peer_signed(first, RAW + 2 * hour, RAW);
+        clock.note_peer_signed(second, RAW + 2 * hour, RAW);
+        clock.note_peer_signed(third, RAW + 2 * hour, RAW);
+        clock.set(Some(-60_000), RAW);
+        assert_eq!(
+            clock.notice(RAW),
+            Some(ClockNotice {
+                offset_ms: -60_000,
+                corrected: true
+            })
+        );
+        clock.set(Some(0), RAW);
+        assert_eq!(
+            clock.notice(RAW),
+            None,
+            "our servers say the clock is right"
+        );
+    }
 
     #[test]
     fn an_offset_a_day_or_more_is_shown_but_never_applied() {

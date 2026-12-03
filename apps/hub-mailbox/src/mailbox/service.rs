@@ -103,7 +103,11 @@ impl Service {
         let sample = (config.clock)().ok_or(ServiceStartError::Clock)?;
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
-        let limits = super::policy::Limits::host();
+        let mut limits = super::policy::Limits::host();
+        if !config.is_public() {
+            // A private mailbox admits only its allowlisted owners.
+            limits.source_per_minute = 0;
+        }
         let stats = Arc::new(super::stats::MailboxStats::new(
             config.stats_geoip.clone(),
             config.stats_enabled,
@@ -141,6 +145,12 @@ impl Service {
     pub fn service_key(&self) -> hub_core::wire::Ed25519PublicKey {
         self.shared.config.service_key.public_key()
     }
+    /// Run-owned-store copy identities for the swarm probes.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn swarm_copies(&self) -> hub_mailbox_store::Result<Vec<hub_mailbox_store::SwarmCopy>> {
+        self.shared.store()?.swarm_copies()
+    }
+
     /// Samples current clock health and bounded persistent counters for local admin tooling.
     pub fn statistics(&self) -> hub_mailbox_store::Result<ServiceStatistics> {
         let sample = (self.shared.config.clock)().ok_or(hub_mailbox_store::StoreError::Clock)?;
@@ -179,6 +189,11 @@ impl MailboxService for Service {
             .lock()
             .ok()
             .and_then(|actor| actor.as_ref().map(|actor| *actor.allocation().as_bytes()))
+    }
+    fn is_established(&self, account: [u8; 32]) -> bool {
+        self.shared
+            .established(hub_core::mailbox::ids::AllocationId::from_bytes(account))
+            .unwrap_or(false)
     }
     async fn handle(
         &self,

@@ -29,7 +29,7 @@ impl DesktopState {
                 if !(1..=2).contains(&selected.len()) {
                     return Err(DesktopStateError::MailboxSettingsUnavailable);
                 }
-                let checked_at = now_ms()?;
+                let checked_at = now_ms();
                 return Ok(selected
                     .into_iter()
                     .map(|source| hub_app::mailbox::switching::MailboxCheckReport {
@@ -75,7 +75,7 @@ impl DesktopState {
                     Arc::clone(&catalog),
                     &providers,
                     *provider,
-                    now_ms()?,
+                    now_ms(),
                 )
                 .await,
             );
@@ -123,7 +123,7 @@ impl DesktopState {
             &providers,
             &confirmation,
             &language,
-            now_ms()?,
+            now_ms(),
         )
         .map_err(|_| DesktopStateError::MailboxSettingsInUse);
         device.lock();

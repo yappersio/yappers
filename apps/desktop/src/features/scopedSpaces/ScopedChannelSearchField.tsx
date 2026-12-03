@@ -149,6 +149,13 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
       onOpenChange(false);
     }
 
+    /** A press beyond the field dismisses it without pulling focus back to the trigger. */
+    function dismiss() {
+      setValue("");
+      setRejection(null);
+      onOpenChange(false);
+    }
+
     function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
       if (isImeKey(event.nativeEvent)) return;
       if (isMobileRuntime() && event.key === "Enter") {
@@ -176,9 +183,9 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
         data-state={open ? "open" : "closed"}
         onKeyDownCapture={open ? handleKeyDownCapture : undefined}
         onBlurCapture={(event: FocusEvent<HTMLDivElement>) => {
-          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-            setRejection(null);
-          }
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setRejection(null);
+          if (open) dismiss();
         }} className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-root"
       >
         {open ? (

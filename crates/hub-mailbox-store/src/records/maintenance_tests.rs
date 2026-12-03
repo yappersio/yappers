@@ -142,7 +142,7 @@ fn partial_gc_retains_charge_until_restart_safe_physical_release() {
 }
 
 #[test]
-fn truncated_candidate_and_gc_head_are_integrity_failures() {
+fn truncated_candidate_and_gc_head_are_row_faults() {
     for corrupt_gc_head in [false, true] {
         let fixture = Fixture::new(1);
         let key = schema::record_key(fixture.allocation, RecordKind::RECOVERY, &[1; 32]);
@@ -160,7 +160,7 @@ fn truncated_candidate_and_gc_head_are_integrity_failures() {
             .into_outcome();
         assert!(matches!(
             fixture.store.cleanup_records(fixture.clock),
-            Err(StoreError::Integrity)
+            Err(StoreError::RowShape)
         ));
         assert_eq!(
             fixture
@@ -250,4 +250,82 @@ fn a_large_retired_record_keeps_bounded_cleanup_prompt_across_other_domains() {
             .record_id,
         [3; 32]
     );
+}
+
+/// SRV-08: a GC row for a record that does not exist used to fail every
+/// record maintenance turn, rolling back retirement too. It is quarantined
+/// and the due retirement and page reclamation then proceed.
+#[test]
+fn a_broken_gc_row_is_quarantined_and_record_maintenance_continues() {
+    let fixture = Fixture::new(1);
+    publish(
+        &fixture,
+        &publication(
+            &fixture,
+            RecordKind::ACCOUNT_AUTHORITY,
+            1,
+            1,
+            None,
+            &[vec![1; 40]],
+        ),
+    );
+    publish(
+        &fixture,
+        &publication(
+            &fixture,
+            RecordKind::ACCOUNT_AUTHORITY,
+            2,
+            2,
+            Some([1; 32]),
+            &[vec![2; 40]],
+        ),
+    );
+    let bad = schema::record_key(fixture.allocation, RecordKind::ACCOUNT_AUTHORITY, &[0; 32]);
+    fixture
+        .store
+        .write(fixture.clock, false, |tx, _| {
+            tables::put(
+                tx,
+                schema::RECORD_GC,
+                &bad,
+                &RecordGcRow {
+                    remaining_charge: 0,
+                    next_page: 0,
+                    ext: Default::default(),
+                },
+            )
+        })
+        .unwrap()
+        .into_outcome();
+    let key = schema::record_key(fixture.allocation, RecordKind::ACCOUNT_AUTHORITY, &[1; 32]);
+    let retired: RetiredAuthorityRecord = fixture
+        .store
+        .read(|tx| Ok(tables::get(tx, schema::RECORD_RETIRED, &key)?.unwrap()))
+        .unwrap();
+    let wall_ms = u64::from(retired.retire_after_day) * policy::DAY_MS;
+    let later = ClockSample {
+        wall_ms,
+        monotonic_ms: fixture.clock.monotonic_ms + wall_ms - fixture.clock.wall_ms,
+    };
+    let mut quarantined = 0;
+    for _ in 0..4 {
+        quarantined += fixture
+            .store
+            .cleanup_record_work(later)
+            .unwrap()
+            .quarantined;
+    }
+    assert_eq!(quarantined, 1);
+    assert!(matches!(
+        get(&fixture, RecordKind::ACCOUNT_AUTHORITY, Some([1; 32]), 0),
+        Err(StoreError::NotFound)
+    ));
+    fixture
+        .store
+        .read(|tx| {
+            assert!(tables::raw_get(tx, schema::RECORD_GC, &bad)?.is_none());
+            assert!(tables::raw_get(tx, schema::RECORD_HEADS, &key)?.is_none());
+            Ok(())
+        })
+        .unwrap();
 }

@@ -18,12 +18,33 @@ use hub_core::{
 };
 
 pub(crate) fn copy_request(f: &Fixture, id: u8, wake: Wake) -> Put {
+    copy_request_via(f, id, wake, f.grant_id)
+}
+
+/// A copy through `grant` (one of the fixture writer's grants).
+pub(crate) fn copy_request_via(
+    f: &Fixture,
+    id: u8,
+    wake: Wake,
+    grant: hub_core::mailbox::ids::GrantId,
+) -> Put {
+    copy_request_at(f, id, wake, grant, f.clock.wall_ms)
+}
+
+/// A copy through `grant` sent at wall time `wall_ms`.
+pub(crate) fn copy_request_at(
+    f: &Fixture,
+    id: u8,
+    wake: Wake,
+    grant: hub_core::mailbox::ids::GrantId,
+    wall_ms: u64,
+) -> Put {
     let copy = Copy {
         header: CanonicalBytes::from_value(&CopyHeader {
             copy_id: CopyId::from_bytes([id; 32]),
-            grant_id: f.grant_id,
+            grant_id: grant,
             epoch: 1,
-            not_after: f.clock.wall_ms + 29 * 86_400_000,
+            not_after: wall_ms + 29 * 86_400_000,
             wake,
             size_class: SizeClass::KIB_4,
             ext: Default::default(),
@@ -323,6 +344,12 @@ fn quota_evicts_only_holder_backed_oldest_within_the_grant() {
         Err(StoreError::Quota)
     ));
     ack(&f, 0, 21, AckDisposition::STORED);
+    // MB-15: the sibling device still has copy 21 pending, so it stays.
+    assert!(matches!(
+        f.store.put(f.clock, None, &f.context(0, 50), &next),
+        Err(StoreError::Quota)
+    ));
+    ack(&f, 1, 21, AckDisposition::STORED);
     submit(&f, &next);
     assert!(meta(&f, 21).is_none());
     assert!(meta(&f, 22).is_some());
@@ -408,6 +435,57 @@ fn ordinary_body_growth_respects_the_capacity_probe() {
     submit(&f, &request);
 }
 
+/// The inbox reserve exists for inbox acceptance: an ordinary body is still accepted with
+/// less free space than that reserve, while a record cannot use it, and bodies stop at the
+/// smaller body floor.
+#[test]
+fn ordinary_bodies_use_the_inbox_reserve_but_leave_the_body_floor() {
+    let free = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024 * 1024));
+    let probe = std::sync::Arc::clone(&free);
+    let f = Fixture::with_config(1, move |config| {
+        config.capacity_probe = Some(std::sync::Arc::new(move |_| {
+            Ok(probe.load(std::sync::atomic::Ordering::SeqCst))
+        }));
+    });
+    let config = f.store.config();
+    assert!(config.body_floor_bytes < config.inbox_reserve_bytes);
+    let between =
+        config.body_floor_bytes + (config.inbox_reserve_bytes - config.body_floor_bytes) / 2;
+    free.store(between, std::sync::atomic::Ordering::SeqCst);
+    submit(&f, &copy_request(&f, 72, Wake::NONE));
+    let record = crate::records::fixtures::publication(
+        &f,
+        hub_core::mailbox::records::RecordKind::RECOVERY,
+        1,
+        1,
+        None,
+        &[vec![1; 49]],
+    )
+    .remove(0);
+    assert!(matches!(
+        f.store
+            .commit_group(
+                f.clock,
+                &[crate::ReadyMutation {
+                    context: f.context(0, 51),
+                    actor: Some(f.actors[0].clone()),
+                    request: crate::MutationRequest::Record(record),
+                }],
+            )
+            .unwrap()
+            .into_outcome()[0],
+        Err(StoreError::Full)
+    ));
+    free.store(config.body_floor_bytes, std::sync::atomic::Ordering::SeqCst);
+    let request = copy_request(&f, 73, Wake::NONE);
+    assert!(
+        f.store
+            .put(f.clock, None, &f.context(0, 50), &request)
+            .is_err_and(|error| error.code() == hub_core::mailbox::error::STORE_FULL),
+        "a body at the floor was accepted or refused for another reason"
+    );
+}
+
 #[test]
 fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
     let mut f = Fixture::new(1);
@@ -436,4 +514,24 @@ fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
     f.clock.monotonic_ms += 1;
     let _ = f.store.sweep_expired(f.clock).unwrap();
     assert_eq!(status(&f, 41), StatusState::GONE);
+}
+
+/// MB-15: a hostile friend filling the plan used to evict the owner's copy
+/// that one device had stored while a sibling device still had it pending.
+#[test]
+fn a_copy_a_sibling_still_needs_is_never_evicted() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 81, Wake::NONE));
+    ack(&f, 0, 81, AckDisposition::STORED);
+    let evicted = f
+        .store
+        .write(f.clock, false, |tx, _| {
+            let mut row = data::metadata(tx, CopyId::from_bytes([81; 32]))?.unwrap();
+            assert!(row.holder_evidence);
+            assert_ne!(row.pending_bitmap, 0, "the sibling still has it pending");
+            data::release_copy_tx(tx, &mut row, data::Release::Evict)
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(!evicted);
 }

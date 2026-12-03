@@ -93,7 +93,6 @@ export const voiceMessages = {
     return plural.select(minutes) === "one" ? "Na chamada há 1 minuto" : `Na chamada há ${minutes} minutos`;
   },
   stageMetaLoading: "Voz",
-  kickerChannel: (number: string) => `CV ${number}`,
   kickerVoice: "Voz",
   participantsError: "Não foi possível carregar quem está neste canal.",
   rttShort: (ms: number) => `${ms} ms`,

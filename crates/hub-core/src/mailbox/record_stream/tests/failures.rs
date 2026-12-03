@@ -81,7 +81,9 @@ fn nonminimal_start_prefix_and_one_byte_over_stream_byte_ceiling_are_refused() {
     ));
     let exact = GovernanceSummary {
         pages: 1,
-        bytes: 64 * 1024 * 1024,
+        bytes: crate::mailbox::record_stream::MAX_GOVERNANCE_BYTES
+            .try_into()
+            .unwrap(),
         digest: [0; 32],
     };
     assert!(exact.validate().is_ok());

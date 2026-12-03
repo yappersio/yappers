@@ -785,6 +785,51 @@ async fn previews_are_limited_per_asking_endpoint() {
     assert!(limiter.allow(asker, Instant::now()));
 }
 
+/// External findings 5, A4: strangers who open preview connections and never ask hold no
+/// answering slot from an honest asker -- each new connection takes the slot of the oldest one
+/// still silent -- so the honest preview is answered, not refused as unreachable.
+#[tokio::test(start_paused = true)]
+async fn silent_preview_connections_never_crowd_out_an_honest_asker() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("a4-owner");
+    let invitee = TestAccount::create("a4-invitee");
+    let room_id = book_club(&owner, now);
+    let join_text = join_link(&owner, room_id);
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let remote = hub_net::IrohEndpointAddr::new(answering_secret().public());
+    let mut silent = Vec::new();
+    for byte in 0..u8::try_from(PREVIEW_CONCURRENCY * 2).unwrap() {
+        let dialer = network.dialer(endpoint_id_of(0x70 + byte));
+        silent.push(
+            dialer
+                .dial(remote.clone(), ROOM_JOIN_PREVIEW_ALPN)
+                .await
+                .expect("a silent stranger connects"),
+        );
+        tokio::task::yield_now().await;
+    }
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    let join = preview_over(&invitee, &*dialer, None, &cache, &join_text).await;
+    assert_eq!(join.status, ScopedJoinPreviewStatus::Revoked, "answered");
+    drop(silent);
+}
+
+/// External findings 5, A4: a flood of fresh asking endpoints never makes the answering
+/// device refuse a new honest one; the oldest window is forgotten to make room.
+#[tokio::test(start_paused = true)]
+async fn many_asking_endpoints_never_lock_a_new_one_out() {
+    let mut limiter = PreviewLimiter::default();
+    for index in 0..PREVIEW_PEERS_TRACKED * 2 {
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        assert!(limiter.allow(IrohEndpointId::from_bytes(bytes), Instant::now()));
+    }
+    assert!(limiter.allow(endpoint_id_of(0x64), Instant::now()));
+    assert!(limiter.windows.len() <= PREVIEW_PEERS_TRACKED);
+}
+
 /// A join link's Space code lives as long as the link: with no expiry it is
 /// republished pass after pass, and once the link is revoked the next pass
 /// forgets it, so nobody republishes it any more.

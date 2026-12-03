@@ -29,13 +29,10 @@ const ROOT_AUTHORIZATION_STAGE_TTL_MS: u64 = 60_000;
 const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
 const BOOTSTRAP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The wall clock in ms, its two failures named by the caller's error.
-pub(crate) fn wall_time_ms_or<E>(unavailable: E, overflow: E) -> Result<u64, E> {
+/// The wall clock in ms (never below the time floor), its overflow named by the caller's error.
+pub(crate) fn wall_time_ms_or<E>(overflow: E) -> Result<u64, E> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => unavailable,
-        ClockError::Overflow => overflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| overflow)
 }
 
 /// Whether a failed bootstrap delivery is worth another attempt.

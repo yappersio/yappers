@@ -184,6 +184,7 @@ pub(super) const fn scoped_send_pace_name(pace: ScopedSendPace) -> &'static str 
         ScopedSendPace::SlowMode => "slowMode",
         ScopedSendPace::NewMemberWait => "newMemberWait",
         ScopedSendPace::TimedOut => "timedOut",
+        ScopedSendPace::OnboardingPending => "onboardingPending",
     }
 }
 
@@ -358,7 +359,7 @@ impl DesktopState {
         let preview: ScopedPurgePreview = self
             .app
             .scoped_rooms()
-            .purge_preview(room_id, account_id, window, now_ms()?)
+            .purge_preview(room_id, account_id, window, now_ms())
             .map_err(map_scoped_room_error)?;
         Ok(ScopedPurgePreviewResponse {
             messages: preview.messages,
@@ -382,17 +383,18 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result = now_ms().map(|now| {
-            self.app.scoped_rooms().prune_content(
+        let operation_ids = self
+            .app
+            .scoped_rooms()
+            .prune_content(
                 device.signing_device(),
                 room_id,
                 channel_ids.as_deref(),
                 before_ms,
                 keep_pinned,
-                now,
+                now_ms(),
             )
-        });
-        let operation_ids = result?.map_err(map_scoped_room_error)?;
+            .map_err(map_scoped_room_error)?;
         Ok(scoped_operations_response(operation_ids))
     }
 
@@ -509,16 +511,17 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result = now_ms().map(|now| {
-            self.app.scoped_rooms().mass_deny_members(
+        let report = self
+            .app
+            .scoped_rooms()
+            .mass_deny_members(
                 device.signing_device(),
                 room_id,
                 action,
                 &subjects,
-                now,
+                now_ms(),
             )
-        });
-        let report = result?.map_err(map_scoped_room_error)?;
+            .map_err(map_scoped_room_error)?;
         Ok(mass_denial_response(report))
     }
 
@@ -535,7 +538,7 @@ impl DesktopState {
         }
         let _operation = self.operations.write().await;
         self.ready_account()?;
-        let since = now_ms()?.saturating_sub(u64::from(minutes) * 60_000);
+        let since = now_ms().saturating_sub(u64::from(minutes) * 60_000);
         let accounts = self
             .app
             .scoped_rooms()
@@ -653,7 +656,7 @@ impl DesktopState {
     /// The four writes' shared order (see this module's own doc): `author`
     /// runs under `self.operations` with the unlocked device and the time
     /// read there.
-    async fn scoped_moderation_write(
+    pub(super) async fn scoped_moderation_write(
         &self,
         author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<RoomOperationId, ScopedRoomError>
         + Send
@@ -667,11 +670,11 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let clock = now_ms();
+        let now = now_ms();
         // A kick or ban seals a key to every reader of each channel it
         // rotates: off the async runtime, which it would otherwise hold.
         let (result, device) = tokio::task::spawn_blocking(move || {
-            let result = clock.map(|now| author(device.signing_device(), now));
+            let result = author(device.signing_device(), now);
             (result, device)
         })
         .await
@@ -680,7 +683,7 @@ impl DesktopState {
             DesktopStateError::StateUnavailable
         })?;
         device.lock();
-        let operation_id = result?.map_err(map_scoped_room_error)?;
+        let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
 }
@@ -783,7 +786,7 @@ mod tests {
             owner_device.signing_device(),
             room_id,
             member_account_id,
-            now_ms().unwrap(),
+            now_ms(),
         );
         owner_device.lock();
         let ticket = invited.unwrap();
@@ -797,7 +800,7 @@ mod tests {
             .unlock_local_device_platform_user()
             .await
             .unwrap();
-        let now = now_ms().unwrap();
+        let now = now_ms();
         let joined = member_rooms
             .request_join(device.signing_device(), &ticket, now)
             .and_then(|request| {

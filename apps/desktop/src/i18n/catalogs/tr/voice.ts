@@ -65,7 +65,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
       ? "Bir dakikadan az süredir seste"
       : `${minutes} dakikadır seste`,
   stageMetaLoading: "Ses",
-  kickerChannel: (number: string) => `SK ${number}`,
   kickerVoice: "Ses",
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
   rttShort: (ms: number) => `${ms} ms`,

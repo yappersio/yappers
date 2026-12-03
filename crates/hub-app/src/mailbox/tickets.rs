@@ -16,6 +16,7 @@ mod grants;
 pub use grants::prepare_reply_grants;
 pub(crate) use grants::{
     CONTACT_CALL_WAKES_PER_HOUR, CONTACT_MESSAGE_WAKES_PER_HOUR, contact_grant_share,
+    holds_active_grant,
 };
 mod exchange;
 pub(crate) use exchange::stage_exchange_draft;

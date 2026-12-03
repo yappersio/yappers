@@ -25,7 +25,8 @@ pub(crate) struct BackendState {
 }
 
 impl BackendState {
-    /// Starts unprotected; only record/control commits enable the inbox reserve.
+    /// Starts unprotected; record/control commits enable the inbox reserve and inbox body
+    /// commits the smaller body floor.
     pub(crate) fn new(path: PathBuf, probe: Option<CapacityProbe>) -> Self {
         Self {
             path,

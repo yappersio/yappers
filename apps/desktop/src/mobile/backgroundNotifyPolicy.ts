@@ -32,6 +32,8 @@ export interface BackgroundCopy {
   /** The Android `dataSync` notice while files cross in the background. */
   transferChannel: string; transferTitle: string; transferBody: string;
   noticeOne: string; noticeMany: string;
+  /** Yapp reminders (`webxdc/reminders.rs`): `{app}`/`{title}`, the hidden body, the missed summary (`{count}`/`{apps}`). */
+  yappTitle: string; yappHiddenBody: string; yappMissedTitle: string; yappMissedBody: string;
   /** An unnamed group's name when none of its members' names is known; resolved here, never sent. */
   untitledGroup: string;
 }

@@ -29,7 +29,7 @@ import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { accountsFor } from "./fixtures/accounts.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
-import { accountId, channelId, hexId, minutesAgo, spaceId } from "./ids.mjs";
+import { BASE_TIME_MS, accountId, channelId, hexId, minutesAgo, spaceId } from "./ids.mjs";
 import { PREVIEW_MAILBOX_SOURCE, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
 import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
@@ -98,6 +98,9 @@ export const PREVIEW_SCENARIOS = {
   loading: "Like default, but every read answers after a long delay",
   error: "Like default, but scoped reads fail with typed error codes",
   onboarding: "No account yet: the onboarding flow",
+  "onboarding-ready": "A ready account at the finalization step while the mailbox signup solves work",
+  "mailbox-signup": "Like default, while the mailbox signup solves a 12-bit offer",
+  "mailbox-signup-busy": "Like default, while the mailbox signup solves a 16-bit offer",
   offline: "Like default, with the network down and the mailbox degraded",
   "network-starting": "Like default, with the network still starting: short codes wait for it",
   "network-cold-start": "Like default, from a cold start: the first snapshot says stopped, the network runs after 5 s",
@@ -107,6 +110,8 @@ export const PREVIEW_SCENARIOS = {
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
   "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
+  "activity-status":
+    "Like default, with activity sharing on and one member each playing, listening and in an app",
   "dm-video-header": "Direct conversation with voice and video call actions",
   "dm-video-incoming": "Incoming video call",
   "dm-video-missed": "Missed video call in the notification panel",
@@ -293,11 +298,17 @@ const PREVIEW_SERVER = {
   pkarr: "https://relay.example.org:8443/pkarr",
 };
 
-function mailboxFor({ onboarding, server, offline, serverDown }) {
+function mailboxFor({ onboarding, server, offline, serverDown, signup = null }) {
+  const configuration = mailboxConfiguration(
+    !onboarding,
+    server ? [PREVIEW_MAILBOX_SOURCE] : [],
+  );
   return {accountId:onboarding?null:LOCAL_ACCOUNT_ID,canChange:!onboarding,pendingDevices:0,
     choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
-    operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[]),
-    deliveryHealth: offline || serverDown ? "unavailable" : onboarding ? "unknown" : "healthy"};
+    operatorAvailable:!onboarding,...configuration,
+    status: signup === null ? configuration.status : "setup_pending",
+    deliveryHealth: offline || serverDown ? "unavailable" : onboarding || signup !== null ? "unknown" : "healthy",
+    signup};
 }
 
 /** The relay settings: the default relays, in use unless the network is down; a server's, up or down. */
@@ -357,6 +368,12 @@ export function buildPreviewWorld(scenario, options = {}) {
   const networkColdStart = scenario === "network-cold-start";
   const networkStarting = scenario === "network-starting" || networkColdStart;
   const onboarding = scenario === "onboarding" || scenario === "accounts-onboarding-added";
+  const onboardingReady = scenario === "onboarding-ready";
+  const signupBits = scenario === "mailbox-signup-busy"
+    ? 16
+    : scenario === "mailbox-signup" || onboardingReady
+      ? 12
+      : null;
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
@@ -586,7 +603,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     defaultRoute: defaultRoutes[scenario] ?? null,
     delayMs: options.delayMs ?? (scenario === "loading" ? LOADING_DELAY_MS : 0),
     holdSnapshot: scenario === "startup" || scenario === "startup-optimizing",
-    handoffMode: onboarding ? "play" : "skip",
+    handoffMode: onboarding || onboardingReady ? "play" : "skip",
     offline,
     holdersOffline,
     networkStarting,
@@ -605,7 +622,7 @@ export function buildPreviewWorld(scenario, options = {}) {
             mockup?.contacts ?? (scenario === "content-people" ? FIFTY_CONTACTS.slice(0, 20) : null)
               ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
-          displayNameOverride: mockup?.localDisplayName ?? null,
+          displayNameOverride: onboardingReady ? "" : mockup?.localDisplayName ?? null,
           mailboxRecoveryFields: mailboxRecoveryFieldsFor(scenario),
         }),
     activity: empty ? [] : previewActivity(),
@@ -633,7 +650,12 @@ export function buildPreviewWorld(scenario, options = {}) {
     screenShare: screenShareWorldFor(scenario),
     voice,
     syncingSpaces: scenario === "syncing-space" ? SYNCING_PLACEHOLDERS : [],
-    mailbox: mailboxFor({ offline, onboarding, server }),
+    mailbox: mailboxFor({
+      offline,
+      onboarding,
+      server,
+      signup: signupBits === null ? null : { bits: signupBits, startedAt: BASE_TIME_MS },
+    }),
     relays: relaysFor({ offline, onboarding, server, serverDown }),
     // The server's relay and mailbox answer no probe (`server-down`).
     serverDown,

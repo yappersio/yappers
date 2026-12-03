@@ -631,6 +631,64 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
     assert!(!skips_direct(&backoffs, &key));
 }
 
+/// A direct flush takes one delivery. When it reached the peer but got no receipt -- the
+/// peer turned that packet down, as a device that does not hold the sender as a contact yet
+/// turns down its profile card ask -- the next due delivery goes at once: the deferred one is
+/// no longer due, so a friend's acceptance queued behind it is not held until the refused
+/// packet is due again and taken first once more.
+#[test]
+fn a_reached_peer_that_refused_one_delivery_gets_the_next_due_one_at_once() {
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let refused = DeliveryRetryRuntimeReport {
+        attempted: 1,
+        deferred: 1,
+        mailbox_failed: 1,
+        more_due: true,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    let mut backoffs = PeerDirectBackoffs::new();
+    assert_eq!(
+        observe_peer_flush(&mut backoffs, key, false, &refused),
+        Some(DeliveryRetryTrigger::Continue)
+    );
+    assert!(
+        backoffs.is_empty(),
+        "a reached peer starts no direct backoff"
+    );
+    for (report, why) in [
+        (
+            DeliveryRetryRuntimeReport {
+                more_due: false,
+                ..refused
+            },
+            "nothing else is due",
+        ),
+        (
+            DeliveryRetryRuntimeReport {
+                deferred: 0,
+                ..refused
+            },
+            "nothing left the due set",
+        ),
+        (
+            DeliveryRetryRuntimeReport {
+                failed_routes: 1,
+                ..refused
+            },
+            "the route failed",
+        ),
+    ] {
+        assert_eq!(
+            observe_peer_flush(&mut backoffs, key, false, &report),
+            None,
+            "{why}"
+        );
+    }
+}
+
 #[test]
 fn new_work_and_continuations_take_only_due_deliveries() {
     for trigger in [
@@ -780,4 +838,34 @@ fn an_unanswered_direct_send_asks_for_the_friends_restore_locator() {
         ..DeliveryRetryRuntimeReport::default()
     }));
     assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport::default()));
+}
+
+/// Owner 2026-11-29: a full friend list with a full window of strangers' pending requests --
+/// the strangers queued first -- still queues a retry for every friend.
+#[test]
+fn pending_strangers_never_push_a_friend_out_of_the_retry_queue() {
+    let key = |index: usize, stranger: bool| {
+        let bytes = (index as u64).to_le_bytes();
+        let local = AccountId::from_bytes([7; 32]);
+        let mut peer = [u8::from(stranger) + 1; 32];
+        peer[..8].copy_from_slice(&bytes);
+        (local, AccountId::from_bytes(peer))
+    };
+    let strangers =
+        (0..hub_core::limits::MAX_PENDING_INBOUND_REQUESTS).map(|index| key(index, true));
+    let friends = (0..hub_core::limits::MAX_RELATIONSHIP_PEERS)
+        .map(|index| key(index, false))
+        .collect::<Vec<_>>();
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue(strangers, DeliveryRetryTrigger::RecoveryCoalesced);
+    owners.queue(
+        friends.iter().copied(),
+        DeliveryRetryTrigger::RecoveryCoalesced,
+    );
+    assert!(
+        friends
+            .iter()
+            .all(|friend| owners.pending.contains_key(friend)),
+        "every friend keeps its retry"
+    );
 }

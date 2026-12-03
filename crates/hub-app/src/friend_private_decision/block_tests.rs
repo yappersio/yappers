@@ -953,6 +953,74 @@ async fn a_dm_written_during_a_block_never_shows_after_the_unblock() {
     );
 }
 
+/// External findings 5, A3: a GIF DM its sender wrote while the recipient blocked it is a DM
+/// like any other -- receipted after the unblock, never shown -- whether it arrives straight
+/// from the sender's device or as its mailbox copy.
+#[tokio::test]
+async fn a_gif_written_during_a_block_never_shows_after_the_unblock() {
+    const BLOCKED_AT: u64 = 1_000_000;
+    const UNBLOCKED_AT: u64 = 1_600_000;
+    let Friends { alice, bob } = friends().await;
+    let decisions = alice.app.friend_private_decisions();
+    let mut blocked = decisions
+        .block_ending_friendship(&alice.device, bob.account_id, BLOCKED_AT)
+        .unwrap();
+    let removal = blocked.ended.remove(0);
+    let gif = hub_core::giphy::GiphyGif {
+        id: hub_core::giphy::GiphyGifId::parse("abc123").unwrap(),
+        title: hub_core::giphy::GiphyTitle::sanitized("A waving crab"),
+        animated_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy.gif",
+        )
+        .unwrap(),
+        still_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy_s.gif",
+        )
+        .unwrap(),
+        width: 480,
+        height: 270,
+    };
+    let draft = bob
+        .app
+        .message_history()
+        .direct_message_gif(bob.account_id, alice.account_id, gif, None)
+        .unwrap();
+    let during = queue_packet(
+        &bob,
+        &alice,
+        draft.content_type,
+        &draft.payload,
+        BLOCKED_AT + 60_000,
+    );
+    deliver_removal(&bob, removal);
+    decisions
+        .unblock(&alice.device, bob.account_id, UNBLOCKED_AT)
+        .unwrap();
+    befriend(&alice, &bob, UNBLOCKED_AT + 200, 150);
+
+    deliver_dm(
+        &bob,
+        &alice,
+        &during,
+        Path::Direct {
+            now_ms: UNBLOCKED_AT + 3_000,
+        },
+    )
+    .expect("a GIF written during the block is receipted");
+    deliver_dm(&bob, &alice, &during, Path::Mailbox)
+        .expect("its mailbox copy is receipted as a duplicate");
+    assert!(
+        alice
+            .app
+            .message_history()
+            .page(&alice.device, alice.account_id, bob.account_id, None, 50)
+            .unwrap()
+            .messages
+            .is_empty(),
+        "a GIF written during the block never shows"
+    );
+}
+
 /// PM-16: a delete for everyone its sender wrote while the recipient blocked it is ignored like
 /// any other item written then -- receipted, never applied -- whether it arrives straight from
 /// the sender's device or as its mailbox copy, so the DM it names, written before the block,
@@ -3855,8 +3923,9 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .push(crate::account_view_publication::take_pair_views_reduced_for_test().len());
         decoded_per_cycle.push(crate::account_view_publication::take_records_decoded_for_test());
         validated_per_cycle.push(hub_viewbase::relationship_records_validated() - validated_before);
-        verdicts_per_cycle
-            .push(crate::account_view_publication::take_request_verdicts_computed_for_test() as u64);
+        verdicts_per_cycle.push(
+            crate::account_view_publication::take_request_verdicts_computed_for_test() as u64,
+        );
     }
     eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
     eprintln!("pair reductions per cycle: {pairs_reduced_per_cycle:?}");
@@ -3871,7 +3940,13 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     eprintln!("records validated per cycle: {validated_per_cycle:?}");
     eprintln!("request verdicts computed per cycle: {verdicts_per_cycle:?}");
     for (work, per_cycle) in [
-        ("decoded", decoded_per_cycle.iter().map(|n| *n as u64).collect::<Vec<_>>()),
+        (
+            "decoded",
+            decoded_per_cycle
+                .iter()
+                .map(|n| *n as u64)
+                .collect::<Vec<_>>(),
+        ),
         ("validated", validated_per_cycle),
         ("verdicts", verdicts_per_cycle),
     ] {
@@ -3949,4 +4024,109 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             Some(AccountContactState::Accepted)
         );
     }
+}
+
+/// External findings 5, A7: a live request with work takes a device-wide verification start
+/// only when its sender signed it to this account and work is asked at all, so forged requests
+/// (or work sent while none is asked) never use up the starts honest requests wait for.
+#[tokio::test]
+async fn a_live_request_takes_a_verification_start_only_when_signed_and_work_is_asked() {
+    use hub_net::FriendRequestService as _;
+    let alice = local_account(ALICE_WORDS, "verification-start-alice", 17).await;
+    let bob = local_account(BOB_WORDS, "verification-start-bob", 47).await;
+    let authored = request(&alice, &bob, 1_100, 61);
+    let work = Some(hub_core::request_work::RequestWork {
+        nonce: [0; hub_core::request_work::REQUEST_WORK_NONCE_BYTES],
+    });
+    let mut forged = authored.request.request.decode().unwrap();
+    forged.signature = hub_core::wire::Ed25519Signature::from_bytes([7; 64]);
+    let forged = hub_core::friend::FriendRequestBody {
+        request: hub_core::codec::CanonicalBytes::from_value(&forged).unwrap(),
+        ext: hub_core::friend::FriendRequestBodyExtensions {
+            work,
+            ..Default::default()
+        },
+    };
+    let signed = hub_core::friend::FriendRequestBody {
+        request: authored.request.request.clone(),
+        ext: hub_core::friend::FriendRequestBodyExtensions {
+            work,
+            ..Default::default()
+        },
+    };
+    let ingress = FriendRequestIngress::new_with_authority(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        bob.authority.clone(),
+    )
+    .unwrap();
+    let peer = hub_net::AuthenticatedTransportPeer::from_endpoint_id(
+        alice.authority.manifest().id_body.active_devices.as_slice()[0].iroh_endpoint_id,
+    );
+    let starts = bob.app.friend_request_verification_starts_left();
+    assert!(ingress.stage_request(peer, forged.clone()).await.is_err());
+    assert_eq!(
+        bob.app.friend_request_verification_starts_left(),
+        starts,
+        "a forged request takes no start"
+    );
+    let _ = ingress.stage_request(peer, signed).await;
+    assert_eq!(
+        bob.app.friend_request_verification_starts_left(),
+        starts,
+        "no start is taken while no work is asked"
+    );
+    bob.app.note_friend_request_work_published(8, 0);
+    assert!(ingress.stage_request(peer, forged).await.is_err());
+    assert_eq!(
+        bob.app.friend_request_verification_starts_left(),
+        starts,
+        "a forged request takes no start while work is asked"
+    );
+}
+
+/// External findings 5, A3: a contact's live GIF DMs are paced like any other DM: a burst past
+/// the bucket is refused without a receipt.
+#[tokio::test]
+async fn a_live_gif_burst_over_the_bucket_is_deferred() {
+    const AT: u64 = 2_000_000;
+    let Friends { alice, bob } = friends().await;
+    tokio::time::pause();
+    let gif = hub_core::giphy::GiphyGif {
+        id: hub_core::giphy::GiphyGifId::parse("abc123").unwrap(),
+        title: hub_core::giphy::GiphyTitle::sanitized("A waving crab"),
+        animated_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy.gif",
+        )
+        .unwrap(),
+        still_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy_s.gif",
+        )
+        .unwrap(),
+        width: 480,
+        height: 270,
+    };
+    let burst: Vec<_> = (0..=u64::from(crate::live_dm_rate::BURST))
+        .map(|index| {
+            let draft = bob
+                .app
+                .message_history()
+                .direct_message_gif(bob.account_id, alice.account_id, gif.clone(), None)
+                .unwrap();
+            queue_packet(&bob, &alice, draft.content_type, &draft.payload, AT + index)
+        })
+        .collect();
+    let now = AT + 1_000;
+    for delivery in &burst[..burst.len() - 1] {
+        deliver_dm(&bob, &alice, delivery, Path::Direct { now_ms: now }).unwrap();
+    }
+    assert!(matches!(
+        deliver_dm(
+            &bob,
+            &alice,
+            burst.last().unwrap(),
+            Path::Direct { now_ms: now }
+        ),
+        Err(crate::FriendPacketIngressError::LiveDmRateLimited)
+    ));
 }

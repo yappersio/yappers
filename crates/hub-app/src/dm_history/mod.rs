@@ -149,7 +149,14 @@ impl DmHistoryHandler {
             tokio::select! {
                 _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
                 result = async {
-                    let stream = connection.accept_bi().await?;
+                    // NET-2: the authorized peer opens its stream at once; a connection that
+                    // opens none holds the slot no longer than this.
+                    let stream = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        connection.accept_bi(),
+                    )
+                    .await
+                    .map_err(|_| DmHistoryError::Timeout)??;
                     session::run(&self.app, self.identity, &self.device, context, stream, self.config).await
                 } => result,
             }

@@ -53,7 +53,7 @@ widths!(
     super::work::WorkPurpose => 3, super::work::AdmissionKind => 3,
     super::grants::GrantKind => 3, super::grants::GrantState => 3,
     super::records::RecordKind => 3, super::records::RecoveryContactState => 3,
-    super::records::RetiredContactState => 3, super::records::RecoveryEnabled => 3,
+    super::records::RecoveryEnabled => 3,
     super::receipt::ReceiptState => 3,
 );
 

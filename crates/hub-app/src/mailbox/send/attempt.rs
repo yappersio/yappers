@@ -149,6 +149,8 @@ impl PreparedContactAttempt {
             return Err(MailboxError::InvalidInput("send grant scope"));
         }
         let copy = header.decode()?.copy_id;
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_delivery_copy(key.logical_id, service, copy);
         let body = if matches!(work, SendWork::Put(_)) {
             Some(CanonicalBytes::from_value(
                 &store.mailbox().sealed_send_copy(key, service)?,

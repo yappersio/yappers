@@ -73,6 +73,9 @@ place in a label).
 | `loading` | As `default`, but every read answers after 30 s (`delay` overrides). |
 | `error` | As `default`, but scoped reads fail with typed codes (the Space list answers). |
 | `onboarding` | No account yet: the onboarding flow, with the hand-off animation. |
+| `onboarding-ready` | A ready account finishing profile setup, then the finalization step while the mailbox signup solves work. |
+| `mailbox-signup` | As `default`, while the mailbox signup solves a 12-bit offer: Settings > Mailbox shows the calm progress note. |
+| `mailbox-signup-busy` | As `mailbox-signup`, with a 16-bit offer: the note adds the busy line. |
 | `offline` | Network down, mailbox degraded: sends stay "sent", voice and fetches fail. |
 | `network-starting` | As `default`, with the network still starting (it never comes up): the friend code and Space codes show the look's network loader. Opens `/home`. |
 | `network-cold-start` | As `default`, from a cold start: the first snapshot says `stopped` (as the backend does until its first start ends), and the network runs after 5 s. The loader shows, never the "not ready" error. Opens `/home`. |

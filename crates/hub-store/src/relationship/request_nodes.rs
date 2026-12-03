@@ -20,9 +20,7 @@ use redb::{ReadableDatabase, WriteTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 mod publish;
 pub(crate) mod rows;
-#[cfg(test)]
-pub(crate) use publish::request_source;
-pub(crate) use publish::{publish_admitted_in_write, publish_in_write};
+pub(crate) use publish::{publish_admitted_in_write, publish_in_write, request_source};
 
 /// Local derived counters; not stored or sent as a second consent representation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

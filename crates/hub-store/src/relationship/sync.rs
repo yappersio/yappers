@@ -335,13 +335,13 @@ impl RelationshipRepository<'_> {
                 expected_reservation.ok_or(RelationshipStoreError::MissingPeerReservation)?;
             let reservation_key =
                 keys::reservation_key(descriptor.account_id(), descriptor.document_id);
-            let reservation = write
+            let mut reservation = write
                 .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
                 .get(reservation_key.as_slice())?
                 .map(|value| reservation::decode(value.value()))
                 .transpose()?
                 .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-            if reservation.hold.is_some() || expected_reservation.hold.is_some() {
+            if reservation.hold.is_some() && reservation.publication_gate_count != 0 {
                 return Err(RelationshipStoreError::PeerHeld);
             }
             if reservation.publication_gate_count != 0
@@ -381,6 +381,22 @@ impl RelationshipRepository<'_> {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
                     "unchanged document usage changed",
                 ));
+            }
+            // Never-brick R3: a hold marks a pair whose in-flight publication was ended or
+            // dropped. With nothing in flight, a verified sync that finds the document already
+            // current has healed it: the hold is released, never kept forever.
+            if reservation.release_settled_hold() {
+                write
+                    .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+                    .insert(
+                        reservation_key.as_slice(),
+                        reservation::encode(&reservation)?.as_slice(),
+                    )?;
+                crate::account_evidence::touch_peer_in_write(
+                    &write,
+                    descriptor.account_id(),
+                    descriptor.id_body.peer_account,
+                )?;
             }
             persist_prepared_peer_states_in_transaction(
                 &write,
@@ -439,12 +455,15 @@ impl RelationshipRepository<'_> {
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        if reservation.hold.is_some() {
-            return Err(RelationshipStoreError::PeerHeld);
-        }
         if reservation.publication_gate_count != 0 {
-            return Err(RelationshipStoreError::PublicationCasConflict);
+            return Err(if reservation.hold.is_some() {
+                RelationshipStoreError::PeerHeld
+            } else {
+                RelationshipStoreError::PublicationCasConflict
+            });
         }
+        // Never-brick R3: the verified sync of the pair's document heals what the hold guarded.
+        reservation.release_settled_hold();
         let materialized = reservation.materialize()?;
         let mut account_usage = read_account_usage(&write, descriptor.account_id())?;
         let mut directory_usage = read_directory_usage(&write)?;
@@ -469,12 +488,52 @@ impl RelationshipRepository<'_> {
             &directory_usage,
             descriptor.id_body.peer_account,
         )?;
+        let mut learned_stranger = false;
+        // A stranger's pending pair learned from a sibling takes its own arrival here, so this
+        // device's window eviction and 30-day expiry reach it like one it admitted itself: a
+        // sibling's forgetting never syncs, and the pair must never outlive it here.
+        if !reservation.is_retired()
+            && let Some(latest) = hub_viewbase::relationship_document::latest_pending_inbound(
+                &records,
+                &descriptor.id_body,
+            )
+        {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox::request::RequestPlain,
+            >(latest.value.as_slice())
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+            super::retirement::record_inbound_in_write(
+                &write,
+                descriptor.account_id(),
+                descriptor.id_body.peer_account,
+                hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+                latest
+                    .event_id
+                    .ok_or(RelationshipStoreError::InvalidDocumentPublication)?,
+                false,
+                super::request_nodes::request_source(&request),
+            )?;
+            learned_stranger = true;
+        }
         persist_prepared_peer_states_in_transaction(
             &write,
             descriptor.account_id(),
             descriptor.document_id,
             &peer_states,
         )?;
+        // A learned stranger's pair counts in this device's own window: past it, the hot
+        // source's newest request goes, by the signed order every device shares, so siblings
+        // never hold the union of their windows.
+        if learned_stranger
+            && super::retirement::inbound_count_in_write(&write, descriptor.account_id())?
+                > hub_core::limits::MAX_PENDING_INBOUND_REQUESTS
+        {
+            super::retirement::evict_newest_pending_in_write(
+                &write,
+                descriptor.account_id(),
+                None,
+            )?;
+        }
         // ADR 0065 pruning, in the same write: history a sibling brings back is pruned again.
         let document = super::prune::prune_pair_in_write(
             &write,

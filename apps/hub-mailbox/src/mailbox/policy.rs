@@ -18,6 +18,9 @@ pub(super) struct Limits {
     pub(super) signup: usize,
     /// Argon2 verifications at once for each purpose (signup, request).
     pub(super) verifications: usize,
+    /// Unauthenticated operations one direct source may start per minute
+    /// (a PUBLIC mailbox's in-memory IP rate limit); zero turns it off.
+    pub(super) source_per_minute: u32,
 }
 
 impl Limits {
@@ -35,6 +38,7 @@ impl Limits {
             invitation: strangers,
             signup: strangers,
             verifications: cores.div_ceil(2),
+            source_per_minute: SOURCE_OPERATIONS_PER_MINUTE,
         }
     }
 
@@ -71,6 +75,19 @@ impl Default for Limits {
 /// runs at once. Relayed connections share one bucket, so it never applies
 /// to them; the store charges each relayed endpoint its own cost instead.
 pub(super) const MAX_SOURCE_OPERATIONS: usize = 4;
+/// Owner decision 2026-11-29: a PUBLIC mailbox rate-limits unauthenticated
+/// operations per direct source (IPv4 /24, IPv6 /64) in memory only: never
+/// stored, never a lasting block, and never for relayed connections, whose
+/// IP the mailbox cannot see. Generous, because a carrier NAT puts many real
+/// people behind one prefix; signed-in sessions are never counted.
+pub(super) const SOURCE_OPERATIONS_PER_MINUTE: u32 = 1_200;
+/// Direct sources tracked in one minute. Past this a new IPv6 source is
+/// charged to its /48 (a /64 spray shares one budget) and any other new
+/// source is refused until the minute rolls over: the limit fails closed for
+/// that new prefix, never open for everyone. Relayed connections are never
+/// counted (no address); signup work and the store's per-endpoint costs are
+/// their defence.
+pub(super) const MAX_RATE_SOURCES: usize = 65_536;
 pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 3;
 /// MS-5: requests not yet authorized (strangers, grant writes before their
 /// signature is checked) take at most this many of an allocation's slots, so

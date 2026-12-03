@@ -9,6 +9,7 @@ import {
   Inbox,
   LogIn,
   Music2,
+  PartyPopper,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -45,6 +46,7 @@ import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedModerationSection } from "./ScopedModerationSection";
 import { ScopedSpaceMembersSection } from "./ScopedSpaceMembersSettings";
+import { ScopedOnboardingSettings } from "./onboarding/ScopedOnboardingSettings";
 import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSafetySettings } from "./ScopedSafetySettings";
@@ -65,6 +67,7 @@ export type SpaceSettingsSectionId =
   | "categories"
   | "joining"
   | "safety"
+  | "onboarding"
   | "requests"
   | "history"
   | "expressions"
@@ -79,6 +82,7 @@ export type SpaceSettingsSectionId =
  * S36b, by permission since test round 1, T29c): Categories for a
  * `manage_channels` holder, Joining, Safety (lockdown and the join rate) and History for a
  * `manage_space` holder;
+ * Onboarding (the welcome new members go through) for a `manage_space` holder;
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
  * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
  * local log) for any moderation bit; its word filter and review queue remain
@@ -95,6 +99,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.manageChannels) sections.push("categories");
   if (can.manageSpace) sections.push("joining");
   if (can.manageSpace) sections.push("safety");
+  if (can.manageSpace) sections.push("onboarding");
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
   // The Space's sticker pack lives here, so a `manage_expressions` holder sees it too.
@@ -126,6 +131,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   categories: <FolderTree aria-hidden="true" size={16} />,
   joining: <LogIn aria-hidden="true" size={16} />,
   safety: <Shield aria-hidden="true" size={16} />,
+  onboarding: <PartyPopper aria-hidden="true" size={16} />,
   requests: <Inbox aria-hidden="true" size={16} />,
   history: <History aria-hidden="true" size={16} />,
   expressions: <Sticker aria-hidden="true" size={16} />,
@@ -257,6 +263,7 @@ export function ScopedSpaceSettingsSections({
       </>
     ),
     safety: <ScopedSafetySettings spaceId={spaceId} />,
+    onboarding: <ScopedOnboardingSettings spaceId={spaceId} spaceName={spaceName} avatar={avatar} />,
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
     expressions: (
@@ -385,7 +392,7 @@ export function ScopedSpaceSettingsSections({
       </span>
     ),
     content: content[id],
-    heavy: id === "roles" || id === "requests" || id === "moderation" || id === "sounds" || id === "members",
+    heavy: id === "onboarding" || id === "roles" || id === "requests" || id === "moderation" || id === "sounds" || id === "members",
   }));
 
   return (

@@ -730,7 +730,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         let request_deadline = deadline
             .cumulative_deadline(request_wire_allowance, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let mut authority_admission = connection.begin_friend_packet_authority_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let inbound = timeout_at(
             request_deadline,
             read_request_artifact_authority_pages(

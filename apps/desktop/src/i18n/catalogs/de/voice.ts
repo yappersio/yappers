@@ -86,7 +86,6 @@ export const voiceMessages = {
     return plural === "one" ? "Seit 1 Minute im Anruf" : `Seit ${minutes} Minuten im Anruf`;
   },
   stageMetaLoading: "Sprachchat",
-  kickerChannel: (number: string) => `VC ${number}`,
   kickerVoice: "Sprachchat",
   participantsError: "Wer in diesem Kanal ist, konnte nicht geladen werden.",
   rttShort: (ms: number) => `${ms} ms`,

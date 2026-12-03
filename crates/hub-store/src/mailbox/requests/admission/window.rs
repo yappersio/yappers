@@ -2,11 +2,9 @@
 use super::*;
 use hub_core::ids::FriendRequestId;
 
-/// Maximum projected incoming requests awaiting a local decision. Owner 2026-11-22: a receiver
-/// has no request budget of its own, so the window is a storage bound on unanswered strangers'
-/// requests, far above what a popular person leaves unanswered (each one is a relationship row,
-/// counted inside `MAX_RELATIONSHIP_PEERS`), never a rate.
-pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
+/// Maximum projected incoming requests awaiting a local decision: their own window beside the
+/// user's friend slots (`hub_core::limits::MAX_RELATIONSHIP_ROWS`), never a rate.
+pub use hub_core::limits::MAX_PENDING_INBOUND_REQUESTS;
 #[cfg(test)]
 mod tests;
 

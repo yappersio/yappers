@@ -472,6 +472,18 @@ async fn reconcile_inner(
             .binary_search_by_key(&peer, |contact| contact.peer_account)
             .ok()
             .map(|index| &contacts[index]);
+        // Grant follows friendship: a peer the view no longer lists as accepted or pending
+        // keeps no mailbox write grant here.
+        if fresh
+            && contact.is_none_or(|contact| {
+                contact.state != ContactState::ACCEPTED && contact.state != ContactState::PENDING
+            })
+        {
+            runtime
+                .app
+                .friend_private_decisions()
+                .revoke_grants_of_ended_peer(&runtime.server.signing_device(), peer);
+        }
         #[cfg(test)]
         {
             runtime.route_reconcile.work.contacts += 1;

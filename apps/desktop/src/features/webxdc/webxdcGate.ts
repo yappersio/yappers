@@ -1,6 +1,9 @@
 // Where a mini app open stops before the app loads (2026-11-23): the first open on this device asks
 // the one-time safety question, a new bundle asks for trust, and anything already trusted opens.
-// Pure so the store keeps one shared path and the rules stay testable without a rendered dialog.
+// A Yapp that declares permissions (2026-11-29) is then asked about each one it never had an answer
+// for. Pure so the store keeps one shared path and the rules stay testable without a rendered dialog.
+
+import type { YappPermission, YappPermissions } from "../../bridge/webxdcBridge";
 
 export interface WebxdcGateFacts {
   /** The one-time introduction was already confirmed for this account on this device. */
@@ -31,4 +34,17 @@ export function decideWebxdcGate(facts: WebxdcGateFacts): WebxdcGateDecision {
  */
 export function webxdcPhraseMatches(typed: string, expected: string, locale: string): boolean {
   return typed.trim().toLocaleLowerCase(locale) === expected.trim().toLocaleLowerCase(locale);
+}
+
+/**
+ * The permissions the open gate still asks about: the ones the manifest declares that were never
+ * answered for this Yapp on this device. A permission blocked by the Settings switch (`off`) is
+ * never asked; the trust card shows it as blocked instead. An answer, yes or no, is never asked
+ * again: App info changes it.
+ */
+export function permissionsToAsk(
+  declared: readonly YappPermission[],
+  state: YappPermissions,
+): YappPermission[] {
+  return declared.filter((permission) => state[permission] === "prompt");
 }

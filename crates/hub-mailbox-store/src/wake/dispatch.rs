@@ -45,66 +45,25 @@ impl Store {
                     break;
                 }
                 last = Some(key.clone());
-                let mut row: WakeRow = match decode_canonical_body(&bytes) {
+                let row: WakeRow = match decode_canonical_body(&bytes) {
                     Ok(row) => row,
                     Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
-                    Err(error) => return Err(error.into()),
+                    // SRV-09: a wake is disposable (its message stays in the
+                    // inbox), so a row that does not decode is dropped rather
+                    // than failing every batch on the store.
+                    Err(_) => {
+                        tables::delete(tx, schema::PENDING_WAKES, &key)?;
+                        continue;
+                    }
                 };
-                if now >= row.deadline {
-                    tables::remove(tx, schema::PENDING_WAKES, &key)?;
-                    continue;
+                // One row's failed lookup skips that row only; its deadline
+                // still removes it. Only a storage failure stops the batch.
+                match self.claim_wake_tx(tx, now, key, row) {
+                    Ok(Some(wake)) => wakes.push(wake),
+                    Ok(None) => {}
+                    Err(error) if error.is_storage_failure() => return Err(error),
+                    Err(_) => {}
                 }
-                if now < row.next_attempt {
-                    continue;
-                }
-                match self.current_publisher_slot(tx, row.allocation, row.slot) {
-                    Ok(_) => {}
-                    Err(StoreError::Auth | StoreError::Rebuild) => continue,
-                    Err(error) if tables::unknown(&error) => continue,
-                    Err(error) => return Err(error),
-                }
-                let Some(slot): Option<SlotRecord> = tables::get(
-                    tx,
-                    schema::SLOTS,
-                    &schema::slot_key(row.allocation, row.slot),
-                )?
-                else {
-                    continue;
-                };
-                let Some(registration) = slot.push_registration else {
-                    tables::remove(tx, schema::PENDING_WAKES, &key)?;
-                    continue;
-                };
-                if slot.state == SlotState::DORMANT {
-                    tables::remove(tx, schema::PENDING_WAKES, &key)?;
-                    continue;
-                }
-                let value: SealedPushRegistration =
-                    match decode_canonical_body(registration.as_slice()) {
-                        Ok(value) => value,
-                        Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
-                        Err(error) => return Err(error.into()),
-                    };
-                row.attempts = row.attempts.checked_add(1).ok_or(StoreError::Integrity)?;
-                row.next_attempt = now
-                    .checked_add(crate::policy::WAKE_LEASE_MS)
-                    .ok_or(StoreError::Clock)?
-                    .min(row.deadline);
-                tables::put(tx, schema::PENDING_WAKES, &key, &row)?;
-                let class = if row.wake == Wake::CALL {
-                    PushWakeClass::CALL
-                } else {
-                    PushWakeClass::MESSAGE
-                };
-                wakes.push(WakeDispatch {
-                    key,
-                    registration: registration.as_slice().to_vec(),
-                    row,
-                    wake: PushWake {
-                        class,
-                        registration: value,
-                    },
-                });
             }
             if let Some(last) = last {
                 tables::raw_put(tx, schema::MAINTENANCE, b"wake-scan", &last)?;
@@ -114,6 +73,71 @@ impl Store {
             Ok(wakes)
         })
     }
+    /// Claims one decoded wake row, or None when it is not ready, not
+    /// deliverable now, or removed. Every fallible read precedes its writes.
+    fn claim_wake_tx(
+        &self,
+        tx: &WriteTransaction,
+        now: u64,
+        key: Vec<u8>,
+        mut row: WakeRow,
+    ) -> Result<Option<WakeDispatch>> {
+        if now >= row.deadline {
+            tables::remove(tx, schema::PENDING_WAKES, &key)?;
+            return Ok(None);
+        }
+        if now < row.next_attempt {
+            return Ok(None);
+        }
+        match self.current_publisher_slot(tx, row.allocation, row.slot) {
+            Ok(_) => {}
+            Err(StoreError::Auth | StoreError::Rebuild) => return Ok(None),
+            Err(error) if tables::unknown(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let Some(slot): Option<SlotRecord> = tables::get(
+            tx,
+            schema::SLOTS,
+            &schema::slot_key(row.allocation, row.slot),
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(registration) = slot.push_registration else {
+            tables::remove(tx, schema::PENDING_WAKES, &key)?;
+            return Ok(None);
+        };
+        if slot.state == SlotState::DORMANT {
+            tables::remove(tx, schema::PENDING_WAKES, &key)?;
+            return Ok(None);
+        }
+        let value: SealedPushRegistration = match decode_canonical_body(registration.as_slice()) {
+            Ok(value) => value,
+            Err(hub_core::codec::CanonicalWireError::Unknown(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        row.attempts = row.attempts.checked_add(1).ok_or(StoreError::Integrity)?;
+        row.next_attempt = now
+            .checked_add(crate::policy::WAKE_LEASE_MS)
+            .ok_or(StoreError::Clock)?
+            .min(row.deadline);
+        tables::put(tx, schema::PENDING_WAKES, &key, &row)?;
+        let class = if row.wake == Wake::CALL {
+            PushWakeClass::CALL
+        } else {
+            PushWakeClass::MESSAGE
+        };
+        Ok(Some(WakeDispatch {
+            key,
+            registration: registration.as_slice().to_vec(),
+            row,
+            wake: PushWake {
+                class,
+                registration: value,
+            },
+        }))
+    }
+
     /// Applies a matching provider outcome without deleting a concurrently refreshed token.
     pub fn complete_wake(
         &self,

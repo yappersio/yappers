@@ -164,6 +164,7 @@ fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
                         grant: None,
                         pool: PoolKind::ORDINARY,
                         sender: None,
+                        writer: None,
                     },
                     now,
                 )
@@ -173,8 +174,9 @@ fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
         ack(&f, 0, 91, AckDisposition::STORED);
         if evict {
             assert!(meta(&f, 91).unwrap().holder_evidence);
-            f.store
-                .write(f.clock, false, |tx, _| {
+            // MB-15: quota eviction leaves a copy a sibling still has pending.
+            assert!(matches!(
+                f.store.write(f.clock, false, |tx, _| {
                     crate::eviction::ensure(
                         tx,
                         Scope::Allocation(f.allocation),
@@ -183,9 +185,10 @@ fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
                         4096,
                         &mut crate::eviction::Budget::new(),
                     )
-                })
-                .unwrap()
-                .into_outcome();
+                }),
+                Err(StoreError::Quota)
+            ));
+            ack(&f, 1, 91, AckDisposition::STORED);
         }
         assert!(meta(&f, 91).is_none());
         let mut f = f.reopen();

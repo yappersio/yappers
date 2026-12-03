@@ -1,4 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { activityText } from "../../shared/presence/presenceActivity";
 import { BotBadge } from "../people/BotBadge";
 import { Bell, BellOff, Hand, Images, MoreHorizontal, Pin } from "lucide-react";
 import type { Ref } from "react";
@@ -43,7 +44,10 @@ export function ConversationHeader({
   const name = friendName(contact, messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
-  const status = shown.label;
+  const activity = shown.presence?.state === "online" && !shown.presence.hidden
+    ? shown.presence.activity ?? null
+    : null;
+  const status = activity === null ? shown.label : activityText(activity, messages.presence.activity);
   const poke = useDmPoke(accountId, contact.accountId);
   const pokeText = messages.messages.pokes;
   const cooldownSeconds = pokeCooldownSeconds(poke.cooldownMs);
@@ -71,6 +75,7 @@ export function ConversationHeader({
     ? [muteItem]
     : [pokeItem, muteItem];
   const bot = contact.profile?.automated === true;
+  const ai = contact.profile?.aiOperated === true;
 
   const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
     <span key={String(video)} data-scope="channel-header" data-part="tool"
@@ -81,7 +86,7 @@ export function ConversationHeader({
   ));
   return (
     <>
-    <MobileChatHeader name={name} badge={bot ? <BotBadge /> : null} subtitle={status} label={text.openProfile(name)}
+    <MobileChatHeader name={name} badge={bot ? <BotBadge ai={ai} /> : null} subtitle={status} label={text.openProfile(name)}
       avatar={<HubAvatar seed={contact.accountId} name={name} presence={shown.dot}
         size="md" standalone={false} />} onOpen={onShowProfile} calls={callButtons} />
     <div data-scope="messages-header" data-part="root" data-view="classic"
@@ -119,7 +124,7 @@ export function ConversationHeader({
           >
             {name}
           </span>
-          {bot && <BotBadge />}
+          {bot && <BotBadge ai={ai} />}
           {status !== null && status.length > 0 && (
             <span
               data-scope="messages-header"

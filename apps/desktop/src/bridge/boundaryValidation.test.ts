@@ -84,6 +84,10 @@ it("rejects fields native never sends and accepts the ones it leaves out", () =>
   expect(() => parseContact({ ...contact, profile: { ...contact.profile, extra: 1 } })).toThrow();
   expect(() => parseContact({ ...contact, profile: { ...contact.profile, automated: undefined } })).toThrow();
   expect(() => parseContact({ ...contact, profile: { ...contact.profile, automated: "yes" } })).toThrow();
+  // docs/design/bot-mcp.md 5.8: the AI-operated flag is optional and boolean.
+  const operated = { ...contact, profile: { ...contact.profile, automated: true, aiOperated: true } };
+  expect(parseContact(operated).profile?.aiOperated).toBe(true);
+  expect(() => parseContact({ ...contact, profile: { ...contact.profile, aiOperated: "yes" } })).toThrow();
 });
 
 it("validates nested ready-account data and optional device flags", () => {

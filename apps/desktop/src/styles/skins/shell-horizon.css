@@ -253,9 +253,9 @@
       1.001, 1.017, 1.025, 1.029, 1.029, 1.027, 1.024, 1.02, 1.016, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 1);
 
   .hub-scope-shell.hub-part-root {
-    /* The dock shows its labels from 1440 px, in a column of its own; below that it is icons with
-       tooltips (test round 1). */
-    --hub-sysnav-labels-from: 1440;
+    /* The dock is icon-only at every width; its names show as label tooltips (owner
+       2026-12-01). The icon rail keeps its own narrow column. */
+    --hub-sysnav-icons-only: 1;
     --_dock-w: var(--hub-layout-ornament-w);
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
        The shared docking policy also needs its explicit Horizon standard-width opt-in. */
@@ -919,10 +919,13 @@
   [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] {
     position: absolute; width: 40px; height: 40px;
+    transition: left var(--hub-motion-fixed-630) var(--horizon-spring-ring),
+      top var(--hub-motion-fixed-630) var(--horizon-spring-ring);
   }
   [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
     display: grid; place-items: center; width: 40px; height: 40px;
+    padding: 0; gap: 0; line-height: 0;
     border: var(--hub-line-width) dashed var(--hub-line-default);
     border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
   }
@@ -958,6 +961,16 @@
     border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
     white-space: nowrap;
+  }
+
+  /* Icon-only rows centre their glyph in the narrow rail instead of starting after a
+     name's padding (owner 2026-12-01). */
+  .hub-exp-horizon .hub-scope-sysnav[data-nav-mode="icons"] .hub-scope-sysnav.hub-part-item,
+  .hub-exp-horizon
+    .hub-scope-sysnav[data-nav-mode="icons"]
+    [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
+    gap: 0;
+    padding: 0;
   }
 
   /* Named rows start at their icon; "More" lines up with them. */

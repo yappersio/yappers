@@ -160,6 +160,19 @@ pub const DEVICE_ROUTE_ENVELOPE_BODY_BYTES: usize = DEVICE_ROUTE_UNSIGNED_BODY_B
     + DEVICE_ROUTE_ENVELOPE_VERSION_BYTES
     + DEVICE_ROUTE_ENVELOPE_SIGNATURE_BYTES;
 pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
+/// Bound class: reachability ceiling (never-brick L6). The most operations one account's root
+/// governance may hold before a reader refuses it. Governance grows only with the account's own
+/// device lifecycle (an authorization, its activation, a removal: about three operations per
+/// pairing), and between two pairings an account can only remove its at most
+/// [`ACTIVE_DEVICES`] devices. One million operations is about 333,000 pairings: nine a day for
+/// a century, far past any real account. Nothing frees it and nothing needs to; below it a
+/// reader verifies the whole closure at linear cost. Readers of the user's own governance and of
+/// peers' share it, so no device refuses what another device accepts.
+pub const GOVERNANCE_OPERATIONS_CEILING: usize = 1_000_000;
+/// Bound class: reachability ceiling, the byte companion of
+/// [`GOVERNANCE_OPERATIONS_CEILING`]: 512 bytes for each of its operations. A real operation is
+/// a few hundred bytes (an authorization about 450, a removal about 300).
+pub const GOVERNANCE_BYTES_CEILING: usize = 512 * GOVERNANCE_OPERATIONS_CEILING;
 pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
 pub const RECEIPT_BODY_BYTES: usize = 16_384;
 pub const RECEIPT_CARRIER_BODY_BYTES: usize = 131_072;
@@ -922,12 +935,16 @@ const _: () = assert!(
 /// accepted-authority format admits it, the bounds
 /// `ManifestAuthorityCommitment::validate_shape` holds every page's
 /// commitment to: at most this many envelopes ...
-pub const ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS: usize =
-    crate::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS;
+///
+/// Bound class: per-exchange bound on Space handshakes, kept at its pre-L6 size: a Space member
+/// is cached only up to the room budget's per-peer bound (1,024 operations), far below it, and
+/// the in-memory reception budget (`scoped_room::authority_budget`) is sized for it. Relationship
+/// peers and the local account move their governance through peer-governance and manifest-refresh
+/// pages, bounded by [`GOVERNANCE_OPERATIONS_CEILING`]. Raising it belongs to the Spaces lane.
+pub const ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS: usize = 100_000;
 /// ... of at most this many canonical bytes in all
 /// (`derive_manifest_authority_aggregate_closure_byte_count`'s measure).
-pub const ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES: usize =
-    crate::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
+pub const ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES: usize = 64 * 1024 * 1024;
 /// One authority page holds at most this many envelopes (owner
 /// decision/gap G11) ...
 pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES: usize = 512;
@@ -1264,6 +1281,13 @@ const _: () = assert!(
 );
 /// P-PRESENCE-SCALE D1: the extension region cap of a presence state.
 pub const PRESENCE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+/// Activity status (2026-11-30): the most UTF-8 bytes an activity label may
+/// hold in a presence state's extension region, the display name a matched
+/// app or media title gives ("Counter-Strike 2"). Bound class: ephemeral
+/// signed presence data. Nothing frees it because nothing stores it -- the
+/// state expires with presence, and an over-long label is truncated locally
+/// before signing or refused at shape validation.
+pub const PRESENCE_ACTIVITY_LABEL_BYTES: usize = 96;
 /// Exact maximum canonical `PresenceStateUnsigned`: V1 byte + 32-byte room,
 /// account and device ids + five-byte device generation + 16-byte
 /// incarnation + ten-byte sequence + flags byte + ten-byte creation time =
@@ -1841,6 +1865,17 @@ pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
 pub const CORE_GENERATION_WINDOW: u32 = 1_024;
+/// Rule G catch-up (L17): for each whole day since a device last raised its anchor, a checkpoint
+/// may open this many generations further above it. A device offline through any number of
+/// rotations catches up once it is back, with no re-pair. A compromised sibling would need about
+/// 179 years of one device's silence (2^32 / 65,536 per day = 65,536 days) to push that device's
+/// generation near `u32::MAX`, which is what the window guards against; online devices raise
+/// their anchor all the time, so for them the window stays about [`CORE_GENERATION_WINDOW`].
+///
+/// The allowance counts wall-clock days, not rotations: a device whose clock runs ahead earns
+/// days early (bounded by the same arithmetic), and a device that only sat idle earns them too.
+/// Both only widen what a valid checkpoint may open; every other checkpoint rule still holds.
+pub const CORE_GENERATION_CATCH_UP_PER_DAY: u32 = 65_536;
 /// Rule H (AP-5): the bytes of the bitmap marking covered-head indexes proof-only. One bit per
 /// covered head, so it can mark every head a checkpoint may cover.
 pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =
@@ -1887,8 +1922,19 @@ pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
 /// Retained retired evidence has an independent storage bound. Canonical byte
 /// limits still apply; reaching this count is not an encoding guarantee.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
+/// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
+/// on strangers' requests, never a rate; the oldest of the hottest source is forgotten for a
+/// newcomer, and every one is forgotten when it expires.
+pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
+/// Owner 2026-11-29 (never brick): the live relationship rows one account holds. Strangers
+/// never take the user's own capacity: the [`MAX_RELATIONSHIP_PEERS`] friend slots (accepted
+/// friends and the user's own pending requests) are the user's, and unanswered inbound requests
+/// live only in their own [`MAX_PENDING_INBOUND_REQUESTS`] window beside them. A request takes
+/// a friend slot only when it is accepted. Every row, contact, reservation and catalog bound
+/// that counts live pairs uses this; the friend-slot refusal uses `MAX_RELATIONSHIP_PEERS`.
+pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
-    MAX_RELATIONSHIP_PEERS + MAX_RETIRED_RELATIONSHIP_PEERS;
+    MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.

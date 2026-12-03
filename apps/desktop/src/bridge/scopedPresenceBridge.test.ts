@@ -74,6 +74,27 @@ describe("scopedSpacePresence", () => {
     await expect(scopedSpacePresence(SPACE)).rejects.toThrow();
   });
 
+  it("carries a bounded activity only while the member is online", async () => {
+    const activity = { kind: "playing", name: "Counter-Strike 2", startedAtMs: 1_700_000_000_000 };
+    vi.mocked(invoke).mockResolvedValue({
+      members: [member({ activity })],
+      sharing: true,
+    });
+    await expect(scopedSpacePresence(SPACE)).resolves.toMatchObject({
+      members: [{ activity }],
+    });
+    vi.mocked(invoke).mockResolvedValue({
+      members: [member({ online: false, lastSeenMs: 5, link: null, activity })],
+      sharing: true,
+    });
+    await expect(scopedSpacePresence(SPACE)).rejects.toThrow();
+    vi.mocked(invoke).mockResolvedValue({
+      members: [member({ activity: { ...activity, kind: "watching" } })],
+      sharing: true,
+    });
+    await expect(scopedSpacePresence(SPACE)).rejects.toThrow();
+  });
+
   it("refuses a malformed space id before invoking", async () => {
     await expect(scopedSpacePresence("space")).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();

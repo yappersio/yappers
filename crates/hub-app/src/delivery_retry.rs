@@ -41,6 +41,9 @@ use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipD
 
 /// The most deliveries one due query of the outbox returns.
 const MAX_DUE_QUERY_LIMIT: usize = 100;
+/// How many of a route's due deliveries, in queue order, a flush looks over to send friend
+/// requests and decisions ahead of its generic packets.
+const CONTROL_FIRST_WINDOW: usize = 16;
 /// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
 /// many at once; a queued dial starts when one in flight ends. Eligibility includes
 /// every active manifest entry; increasing membership never increases this budget.
@@ -733,11 +736,32 @@ impl<'app> DeliveryRetry<'app> {
                 if reset_backoff { u64::MAX } else { now_ms },
                 local_account,
                 peer_account,
-                limit.saturating_add(1).min(MAX_DUE_QUERY_LIMIT),
+                limit
+                    .saturating_add(1)
+                    .clamp(CONTROL_FIRST_WINDOW, MAX_DUE_QUERY_LIMIT),
             )?,
         };
+        // A deferral waits its backoff from when its attempt ended, not from when this batch
+        // began: an attempt whose dials and refreshes outlast the backoff (a dead device's dial
+        // deadline is longer than the first backoffs) would otherwise be due again before the
+        // flush returns, and, first in queue order, be taken again ahead of every later delivery.
+        let batch_started = std::time::Instant::now();
+        let attempt_ended_ms = || {
+            now_ms.saturating_add(
+                u64::try_from(batch_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            )
+        };
         let mut report = DeliveryRetryReport::default();
-        let mut due = due;
+        // A friend's acceptance goes before what is queued to the same peer ahead of it: the
+        // peer takes a generic packet only from an accepted contact, which the acceptance makes,
+        // so a refused packet does not hold back the one that would let it through. A removal or
+        // a withdrawal keeps its place, so messages queued before it still arrive first. The
+        // rest keep their queue order.
+        let (mut due, rest): (Vec<_>, Vec<_>) = due.into_iter().partition(|delivery| {
+            delivery_id.is_none()
+                && Self::is_own_acceptance(self.app, local_device, local_account, delivery)
+        });
+        due.extend(rest);
         if delivery_id.is_none() && due.len() > limit {
             due.truncate(limit);
             report.more_due = true;
@@ -799,7 +823,12 @@ impl<'app> DeliveryRetry<'app> {
                     });
                     return Ok(DeliveryFlow::Next);
                 }
-                if self.expire_session_control_if_due(&delivery, now_ms)? {
+                if self.expire_session_control_if_due(
+                    &delivery,
+                    local_device,
+                    local_account,
+                    now_ms,
+                )? {
                     report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                     return Ok(DeliveryFlow::Next);
                 }
@@ -862,7 +891,7 @@ impl<'app> DeliveryRetry<'app> {
                             let refresh_exit =
                                 if let Some(current) = self.current_if_exact(snapshot)? {
                                     report.mailbox_failed = report.mailbox_failed.saturating_add(1);
-                                    self.record_deferred(&current, now_ms)?;
+                                    self.record_deferred(&current, attempt_ended_ms())?;
                                     report.deferred = report.deferred.saturating_add(1);
                                     ManifestRefreshExit::Deferred
                                 } else {
@@ -910,7 +939,12 @@ impl<'app> DeliveryRetry<'app> {
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
                         }
-                        if self.expire_session_control_if_due(&delivery, now_ms)? {
+                        if self.expire_session_control_if_due(
+                            &delivery,
+                            local_device,
+                            local_account,
+                            now_ms,
+                        )? {
                             report.exact_outcome =
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
@@ -1259,7 +1293,7 @@ impl<'app> DeliveryRetry<'app> {
                     Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
                     Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
                 }
-                self.record_deferred(&current, now_ms)?;
+                self.record_deferred(&current, attempt_ended_ms())?;
                 report.deferred = report.deferred.saturating_add(1);
                 if !undialed_unreachable {
                     self.record_direct_diagnostic(
@@ -1314,7 +1348,10 @@ impl<'app> DeliveryRetry<'app> {
                         ?error,
                         "delivery retry: one delivery failed; the route goes on"
                     );
-                    if self.defer_failed_delivery(delivery_id, now_ms).await? {
+                    if self
+                        .defer_failed_delivery(delivery_id, attempt_ended_ms())
+                        .await?
+                    {
                         report.deferred = report.deferred.saturating_add(1);
                         self.note_next_retry(&mut report, delivery_id)?;
                     }
@@ -1746,20 +1783,40 @@ impl<'app> DeliveryRetry<'app> {
     fn expire_session_control_if_due(
         &self,
         delivery: &hub_store::OutboxDelivery,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
         now_ms: u64,
     ) -> Result<bool, DeliveryRetryError> {
-        let due = delivery.envelope.payload_class == PayloadClass::SESSION_CONTROL
+        let session_control_due = delivery.envelope.payload_class == PayloadClass::SESSION_CONTROL
             && delivery
                 .envelope
                 .expires_at_ms
                 .is_some_and(|expires_at_ms| expires_at_ms <= now_ms);
-        if due {
+        // Never-brick R6: only a removal ends unsent; an acceptance keeps trying.
+        let friend_decision_due = owned_friend_decision_expired(&delivery.envelope, now_ms)
+            && crate::queued_friend_control::is_removal_payload(
+                self.app,
+                local_device,
+                local_account,
+                delivery,
+            );
+        if session_control_due {
             self.app
                 .store()
                 .outbox()
                 .expire(delivery.envelope.delivery_id, now_ms)?;
+        } else if friend_decision_due {
+            self.app
+                .store()
+                .outbox()
+                .expire_owned_friend_decision(delivery.envelope.delivery_id, now_ms)?;
+            // The pair's retirement waited on this control: plan the peer again so it runs.
+            self.app.notify_network_route_peer_changed(
+                delivery.envelope.from_account,
+                delivery.envelope.to_account,
+            );
         }
-        Ok(due)
+        Ok(session_control_due || friend_decision_due)
     }
 
     async fn refresh_delivery_or_defer_missing_source(
@@ -2166,6 +2223,39 @@ impl<'app> DeliveryRetry<'app> {
         Ok(())
     }
 
+    /// Whether `delivery` is a friend acceptance this device queued, read from its local payload
+    /// source (the decision kind is sealed in the packet). Anything unreadable counts as no
+    /// acceptance and keeps its queue place.
+    fn is_own_acceptance(
+        app: &HubApp,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
+        delivery: &hub_store::OutboxDelivery,
+    ) -> bool {
+        if delivery.envelope.kind != PacketKind::FRIEND_DECISION {
+            return false;
+        }
+        let delivery_id = delivery.envelope.delivery_id;
+        let Ok(Some(source)) = app.store().outbox().payload_source(delivery_id) else {
+            return false;
+        };
+        hub_crypto::SealedOutboxPayload::decode(&source)
+            .ok()
+            .and_then(|sealed| {
+                hub_crypto::open_outbox_payload(local_device, local_account, delivery_id, &sealed)
+                    .ok()
+            })
+            .and_then(|plaintext| {
+                hub_core::codec::decode_canonical_body::<hub_core::friend::FriendDecisionPayload>(
+                    &plaintext,
+                )
+                .ok()
+            })
+            .is_some_and(|payload| {
+                payload.decision_kind == hub_core::wire::FriendDecisionKind::ACCEPTED
+            })
+    }
+
     /// Defers a delivery whose attempt failed, under its lock, if it is still pending; says
     /// whether it did.
     async fn defer_failed_delivery(
@@ -2283,6 +2373,14 @@ pub(crate) fn contact_is_accepted(
 /// future around it.
 fn run_bounded_mailbox_work<F: Future>(work: F) -> Timeout<F> {
     tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
+}
+
+fn owned_friend_decision_expired(envelope: &hub_core::packet::PacketEnvelope, now_ms: u64) -> bool {
+    envelope.kind == PacketKind::FRIEND_DECISION
+        && envelope
+            .created_at_ms
+            .saturating_add(hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS)
+            <= now_ms
 }
 
 #[cfg(test)]
@@ -3003,6 +3101,66 @@ mod tests {
                     code: NonZeroU16::new(41).unwrap(),
                 }
             ))
+        );
+        endpoint.close().await;
+    }
+
+    /// A deferred delivery waits its backoff from when its attempt ended. An attempt that
+    /// outlasts the backoff (a dead device's dial deadline is longer than the first ones) would
+    /// otherwise be due again before its flush returned, and, first in queue order, be taken
+    /// again ahead of every delivery queued behind it (a friend's acceptance behind a packet
+    /// the requester's device turns down).
+    #[tokio::test]
+    async fn a_deferral_waits_its_backoff_from_the_end_of_a_slow_attempt() {
+        const STALL: Duration = Duration::from_millis(300);
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery = fixture.enqueue_generic(112);
+        let endpoint = test_endpoint(75).await;
+        let destination = endpoint.addr();
+        let slow_failure: DirectSendHook = Arc::new(
+            |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                Box::pin(async {
+                    tokio::time::sleep(STALL).await;
+                    Err(DirectSendFailure::FriendPacket(Box::new(
+                        hub_net::FriendPacketClientError::Timeout,
+                    )))
+                })
+            },
+        );
+        let now_ms = 20;
+        let report = fixture
+            .app
+            .delivery_retry()
+            .with_policy(RetryPolicy::new(10, 50).unwrap())
+            .with_direct_send_hook(slow_failure)
+            .with_contact_acceptance_hook(Arc::new(|_, _| true))
+            .flush_route_configured(
+                &endpoint,
+                DeliveryRetryTarget {
+                    destination: &destination,
+                    mailbox: None,
+                    local_device: fixture.local_device.as_ref(),
+                    local_account: fixture.local_account,
+                    peer_account: fixture.peer_account,
+                },
+                None,
+                DeliveryRetryBatch::route(now_ms, 10, true),
+            )
+            .await
+            .unwrap();
+        assert_eq!((report.attempted, report.deferred), (1, 1));
+        let deferred = fixture
+            .app
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap();
+        let stall_ms = u64::try_from(STALL.as_millis()).unwrap();
+        assert!(
+            deferred.next_retry_at_ms >= now_ms + stall_ms,
+            "the retry is due {} ms after the attempt began, inside the attempt",
+            deferred.next_retry_at_ms - now_ms
         );
         endpoint.close().await;
     }

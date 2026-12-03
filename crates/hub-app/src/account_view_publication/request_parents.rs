@@ -230,7 +230,7 @@ impl<'a> PairRequestEvidence<'a> {
     ) -> Result<Option<PeerAccountViewEvidence>, AccountViewPublicationError> {
         let Some(evidence) = store
             .account_views()
-            .load_pair_request_evidence(local, peer)?
+            .load_peer_evidence_in_read(local, peer)?
         else {
             // No reservation: the view must hold nothing for the pair either.
             return if self.view.peer_governance(local, peer)?.is_some() {
