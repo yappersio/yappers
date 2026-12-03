@@ -6,6 +6,7 @@ pub(crate) mod codec;
 pub(crate) mod direction_usage;
 pub(crate) mod keys;
 mod prune;
+pub(crate) use prune::prune_pair_in_write;
 mod publication;
 mod reduction;
 mod repair;

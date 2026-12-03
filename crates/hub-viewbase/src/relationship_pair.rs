@@ -13,17 +13,17 @@ use hub_core::{
 use crate::relationship_direction::RelationshipDirectionReduction;
 mod history;
 
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_PAIR_EVENTS: usize = 4_096;
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_PAIR_CAUSAL_EDGES: usize = 135_168;
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS: usize = 1_000_000;
 
 #[derive(Clone, Copy)]
@@ -56,7 +56,9 @@ pub struct AcceptedPairRelationshipEvent {
     pub provenance: RelationshipEventProvenance,
     /// The signed creation time of the event, by its author device's clock.
     pub created_at_ms: u64,
-    /// For a request node: the earlier node of the same requester it supersedes.
+    /// For a request node: what its author held newest of the same requester's earlier request
+    /// (rule 2.1). A request node it names is renewed (one logical request continues); a closure
+    /// (withdrawal or removal) it names ended the earlier request, and this one starts anew.
     pub supersedes: Option<RelationshipEventId>,
 }
 
@@ -370,12 +372,13 @@ pub fn reduce_relationship_pair(
         .map(|event_id| (event_id, EventStatus::Pending))
         .collect();
     validate_all(&events, &mut statuses);
-    let closed = refuse_reopened_requests(&events, &mut statuses, &mut traversal_steps)?;
+    let (closed, renewed) = refuse_reopened_requests(&events, &mut statuses, &mut traversal_steps)?;
     let contact = project_contact(
         input.peer_account,
         &events,
         &statuses,
         &closed,
+        &renewed,
         &mut traversal_steps,
     )?;
     let relationship_heads = collect_heads(&input)?;
@@ -824,19 +827,24 @@ fn request_key(
 /// causality: an acceptance that no closure of its request saw cannot reopen it and is refused,
 /// with everything resting on it. A new relationship needs a new request.
 ///
+/// Rule 2.1 (renewal): a request node naming an earlier node of the same requester continues
+/// that request -- one logical request of several nodes, as a lagging sibling or a resent
+/// request makes. An acceptance of any of its nodes counts, a closure of any of them closes all
+/// of them, and only its newest nodes are pending. So a request made without knowing of a
+/// friendship never voids it, and a closure can never be dodged by accepting an older node. A
+/// request node naming a closure instead starts a new request after the one that closure ended.
+///
 /// The closures are those validation accepted before this pass, so refusing an acceptance (and
-/// what rests on it) never changes which requests are closed. Returns the closed requests.
+/// what rests on it) never changes which requests are closed. Returns the closed requests and
+/// the renewed ones (no longer pending on their own).
 fn refuse_reopened_requests(
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
     statuses: &mut BTreeMap<RelationshipEventId, EventStatus>,
     traversal_steps: &mut usize,
-) -> Result<BTreeSet<RequestKey>, RelationshipPairReduceError> {
-    let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
-    let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
-    let mut key_events = BTreeMap::<RequestKey, BTreeSet<RelationshipEventId>>::new();
-    // A request node a later node of the same requester names is superseded (causally, never
-    // by clock): it closes like a withdrawn request, and no acceptance of it counts. Every held
-    // node's naming counts, so supersession is transitive over the nodes held.
+) -> Result<(BTreeSet<RequestKey>, BTreeSet<RequestKey>), RelationshipPairReduceError> {
+    // Renewal links: each key to the logical request (the smallest key of its renewal group).
+    let mut links = Vec::new();
+    let mut renewed = BTreeSet::new();
     for (event_id, status) in statuses.iter() {
         let event = &events[event_id];
         if *status != EventStatus::Accepted
@@ -848,33 +856,32 @@ fn refuse_reopened_requests(
             continue;
         };
         if let Some(target) = events.get(&named)
+            && statuses.get(&named) == Some(&EventStatus::Accepted)
             && target.body.kind() == PublicRelationshipEventKind::Requested
             && target.accepted.event_account == event.accepted.event_account
         {
-            closures
-                .entry(request_key(target, events))
-                .or_default()
-                .push(*event_id);
+            let older = request_key(target, events);
+            renewed.insert(older);
+            links.push((older, request_key(event, events)));
         }
     }
+    let group = renewal_groups(&links);
+    let logical = |key: RequestKey| group.get(&key).copied().unwrap_or(key);
+    let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
+    let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
+    let mut key_events = BTreeMap::<RequestKey, BTreeSet<RelationshipEventId>>::new();
     for (event_id, status) in statuses.iter() {
         if *status != EventStatus::Accepted {
             continue;
         }
         let event = &events[event_id];
-        key_events
-            .entry(request_key(event, events))
-            .or_default()
-            .insert(*event_id);
+        let key = logical(request_key(event, events));
+        key_events.entry(key).or_default().insert(*event_id);
         match event.body {
-            PublicBody::Withdrawn { .. } | PublicBody::Removed { .. } => closures
-                .entry(request_key(event, events))
-                .or_default()
-                .push(*event_id),
-            PublicBody::Accepted { .. } => acceptances
-                .entry(request_key(event, events))
-                .or_default()
-                .push(*event_id),
+            PublicBody::Withdrawn { .. } | PublicBody::Removed { .. } => {
+                closures.entry(key).or_default().push(*event_id);
+            }
+            PublicBody::Accepted { .. } => acceptances.entry(key).or_default().push(*event_id),
             PublicBody::Requested { .. } => {}
         }
     }
@@ -897,9 +904,16 @@ fn refuse_reopened_requests(
                 .map(|acceptance| (*acceptance, first_closure)),
         );
     }
-    let closed = closures.into_keys().collect();
+    // Every key of a closed logical request is closed.
+    let closed: BTreeSet<_> = key_events
+        .keys()
+        .chain(group.keys())
+        .copied()
+        .filter(|key| closures.contains_key(&logical(*key)))
+        .chain(closures.keys().copied())
+        .collect();
     if refused.is_empty() {
-        return Ok(closed);
+        return Ok((closed, renewed));
     }
     let refused_ids = refused
         .iter()
@@ -937,7 +951,36 @@ fn refuse_reopened_requests(
             }
         }
     }
-    Ok(closed)
+    Ok((closed, renewed))
+}
+
+/// Each key named in `links` to its renewal group's smallest key (union by smallest root).
+fn renewal_groups(links: &[(RequestKey, RequestKey)]) -> BTreeMap<RequestKey, RequestKey> {
+    let mut root = BTreeMap::<RequestKey, RequestKey>::new();
+    fn find(root: &mut BTreeMap<RequestKey, RequestKey>, key: RequestKey) -> RequestKey {
+        let mut current = key;
+        while let Some(next) = root.get(&current).copied().filter(|next| *next != current) {
+            current = next;
+        }
+        // Path compression keeps every lookup short.
+        let mut walk = key;
+        while let Some(next) = root.get(&walk).copied().filter(|next| *next != walk) {
+            root.insert(walk, current);
+            walk = next;
+        }
+        current
+    }
+    for (left, right) in links {
+        root.entry(*left).or_insert(*left);
+        root.entry(*right).or_insert(*right);
+        let (a, b) = (find(&mut root, *left), find(&mut root, *right));
+        let (small, large) = if a <= b { (a, b) } else { (b, a) };
+        root.insert(large, small);
+    }
+    let keys: Vec<_> = root.keys().copied().collect();
+    keys.into_iter()
+        .map(|key| (key, find(&mut root, key)))
+        .collect()
 }
 
 /// The first rejected parent `validate_event` would refuse `event` for.
@@ -988,6 +1031,7 @@ fn project_contact(
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
     statuses: &BTreeMap<RelationshipEventId, EventStatus>,
     closed: &BTreeSet<RequestKey>,
+    renewed: &BTreeSet<RequestKey>,
     traversal_steps: &mut usize,
 ) -> Result<Option<ContactView>, RelationshipPairReduceError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
@@ -1001,6 +1045,8 @@ fn project_contact(
             continue;
         }
         let request_event = match event.body {
+            // A renewed node is pending only through the node renewing it.
+            PublicBody::Requested { .. } if renewed.contains(&key) => continue,
             PublicBody::Requested { .. } => RequestEvent::Pending {
                 event_id: *event_id,
             },

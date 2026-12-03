@@ -165,11 +165,13 @@ crate::codec::extensions! {
         3 => mailbox: RequestMailbox,
         /// Live author route for first contact without mailbox credentials.
         5 => direct_card: BoundedBytes<2048>,
-        /// The newest request node of the same sender (a relationship request node id) the
-        /// author device held when it signed this one. The node it names, and every node that
-        /// one names in turn, is superseded: it is never pending again and an acceptance of it
-        /// does not count. Concurrent nodes name none of each other and both stay live. Critical:
-        /// it changes the consent verdict.
+        /// What the author device held newest of the same sender's earlier request when it
+        /// signed this one (rule 2.1). A request node: this one renews it -- one logical request,
+        /// so an acceptance of either counts, a closure of either closes both, and only the newest
+        /// is pending (a lagging sibling or a resend never voids a friendship). A closure
+        /// (withdrawal, or removal of an acceptance) that ended that request: this one starts a
+        /// new request after it. Concurrent nodes name none of each other and both stay live.
+        /// Critical: it changes the consent verdict.
         7 => supersedes: [u8; 32],
     }
 }

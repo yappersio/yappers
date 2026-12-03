@@ -128,6 +128,21 @@ impl Store {
                 *offset += 1;
             }
             persist_account_usage(&write, &account_usage, &directory_usage)?;
+            // ADR 0065: the frozen lanes go in the write that holds their freeze, as on every
+            // holder that commits the opening (sibling sync, the peer's proof).
+            let pairs: BTreeSet<_> = input
+                .relationship_publications
+                .iter()
+                .map(|publication| {
+                    (
+                        publication.descriptor.account_id(),
+                        publication.descriptor.id_body.peer_account,
+                    )
+                })
+                .collect();
+            for (local, peer) in pairs {
+                crate::relationship::prune_pair_in_write(&write, local, peer)?;
+            }
         }
         crate::account_evidence::touch_account_in_write(&write, account_id)?;
         write.commit()?;
