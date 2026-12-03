@@ -480,6 +480,7 @@ fn encode(
                         temporal: 0,
                         keyframe,
                         capture_timestamp_us: captured,
+                        capture_unix_us: 0,
                         codec: AudioCodecProfile::H264_ANNEXB,
                         payload: vec![0x5a; bytes],
                     };

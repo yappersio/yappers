@@ -223,6 +223,7 @@ fn frame(keyframe: bool) -> NativeFrame {
     NativeFrame {
         keyframe,
         timestamp_us: 1_000,
+        capture_unix_us: 0,
         payload: vec![0, 0, 0, 1, 0x65],
     }
 }

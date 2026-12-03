@@ -33,6 +33,7 @@ use super::{
     frame::ShareFrame,
     hub::ShareHub,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
+    report::{ViewerCounters, ViewerShape},
     sender::{LaneKey, Pushed},
     sharer::MAX_TEMPORAL,
     tree::Capacity,
@@ -151,6 +152,8 @@ pub(super) struct Viewer {
     pub(super) draw: DrawAsk,
     /// Whether this device asked to control the publication, or controls it.
     pub(super) control: ControlAsk,
+    /// What the watch counted since its last `video: viewer report`.
+    counters: ViewerCounters,
 }
 
 impl Viewer {
@@ -204,6 +207,7 @@ impl Viewer {
             app_behind: false,
             draw: DrawAsk::default(),
             control: ControlAsk::default(),
+            counters: ViewerCounters::new(Instant::now()),
         }
     }
 
@@ -401,6 +405,7 @@ impl ShareHub {
     }
 
     fn finish_viewer(&mut self, mut viewer: Viewer, end: WatchEnd) {
+        self.report_viewer(&mut viewer, true);
         super::log::watch_stop(
             super::log::track_label(viewer.track.is_camera()),
             &super::log::short_peer(viewer.sharer),
@@ -513,6 +518,26 @@ impl ShareHub {
             parent_path: stats.map(|stats| stats.path),
             parent_rtt: stats.and_then(|stats| stats.rtt),
         })
+    }
+
+    /// Logs `viewer`'s `video: viewer report` of the window that ends now.
+    fn report_viewer(&self, viewer: &mut Viewer, final_report: bool) {
+        let stats = viewer
+            .parent
+            .and_then(|parent| self.link_of(parent.unwrap_or(viewer.sharer)))
+            .map(|link| link.carrier.stats());
+        let shape = ViewerShape {
+            final_report,
+            track: super::log::track_label(viewer.track.is_camera()),
+            skipped_frames: viewer.totals.skipped_frames,
+            late_frames: viewer.totals.late_frames,
+            parent_rtt_ms: stats
+                .and_then(|stats| stats.rtt)
+                .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+            relayed: stats.is_some_and(|stats| stats.path == hub_net::HubTransportPath::Relay),
+            depth: viewer.depth.unwrap_or(0),
+        };
+        viewer.counters.take(Instant::now(), shape).log();
     }
 
     pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
@@ -755,6 +780,10 @@ impl ShareHub {
         };
         viewer.count_skipped(&step);
         let wants_keyframe = step.wants_keyframe;
+        let now = Instant::now();
+        let now_unix_us = crate::audio_runtime::runtime_time_ms()
+            .ok()
+            .map(|ms| ms.saturating_mul(1_000));
         for frame in step.ready {
             if viewer.events.capacity() <= EVENT_HEADROOM {
                 let mut skipped = Reordered::default();
@@ -764,6 +793,13 @@ impl ShareHub {
                 break;
             }
             let origin = frame.origin.clone();
+            viewer.counters.delivered(
+                now,
+                frame.payload().len(),
+                origin.flags.is_keyframe(),
+                origin.capture_unix_us,
+                now_unix_us,
+            );
             viewer.emit(ViewerEvent::Frame(ViewerFrame {
                 sequence: origin.sequence,
                 keyframe: origin.flags.is_keyframe(),
@@ -1384,6 +1420,10 @@ impl ShareHub {
         }
         self.expire_link_waits();
         let now = Instant::now();
+        if let Some(mut viewer) = self.focus.take_if(|viewer| viewer.counters.due(now)) {
+            self.report_viewer(&mut viewer, false);
+            self.focus = Some(viewer);
+        }
         let relay = self.relay;
         let budget = self.upload.budget();
         let own_reserved = self

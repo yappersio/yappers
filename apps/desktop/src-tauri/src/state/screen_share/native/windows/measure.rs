@@ -45,6 +45,7 @@ impl Encode for Counter {
         Ok(vec![NativeFrame {
             keyframe,
             timestamp_us,
+            capture_unix_us: 0,
             payload: Vec::new(),
         }])
     }

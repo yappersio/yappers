@@ -191,6 +191,7 @@ impl SenderFixture {
                     temporal: 0,
                     keyframe,
                     capture_timestamp_us: 1 + sequence * 40_000,
+                    capture_unix_us: 0,
                     codec: AudioCodecProfile::H264_ANNEXB,
                     payload: vec![0x11; 12_500],
                 },

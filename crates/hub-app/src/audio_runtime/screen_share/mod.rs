@@ -74,6 +74,7 @@ mod keys;
 mod log;
 mod rate;
 mod receiver;
+mod report;
 mod sender;
 mod sharer;
 mod tree;
@@ -115,6 +116,7 @@ pub use hub_core::video_media::DrawPoint;
 pub use rate::{
     CameraEncoding, ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings,
 };
+pub use report::VideoSummary;
 #[cfg(test)]
 pub(crate) use viewer::LINK_WAIT;
 
@@ -181,6 +183,10 @@ pub struct EncodedVideoFrame {
     pub temporal: u8,
     pub keyframe: bool,
     pub capture_timestamp_us: u64,
+    /// When the picture was captured, on this device's Unix clock in
+    /// microseconds, so a viewer can measure glass-to-glass; `0` stamps the
+    /// frame when it is signed (a capture that has no such reading).
+    pub capture_unix_us: u64,
     pub codec: AudioCodecProfile,
     pub payload: Vec<u8>,
 }

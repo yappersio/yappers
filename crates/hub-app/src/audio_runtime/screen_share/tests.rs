@@ -173,6 +173,7 @@ async fn push_camera_frames(
             temporal: 0,
             keyframe: keyframe(sequence),
             capture_timestamp_us: sequence,
+            capture_unix_us: 0,
             codec: AudioCodecProfile::H264_ANNEXB,
             payload: vec![payload; 1_000],
         };
@@ -822,6 +823,7 @@ impl Encoder {
                             temporal: 0,
                             keyframe,
                             capture_timestamp_us: captured,
+                            capture_unix_us: 0,
                             codec: AudioCodecProfile::H264_ANNEXB,
                             payload: vec![0x5a; bytes],
                         };
@@ -2087,6 +2089,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
                 temporal: 0,
                 keyframe,
                 capture_timestamp_us: 1 + sequence * 33_333,
+                capture_unix_us: 0,
                 codec: AudioCodecProfile::H264_ANNEXB,
                 payload: vec![0x33; 100],
             },
@@ -2137,6 +2140,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
             temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1,
+            capture_unix_us: 0,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
             payload: tone,
         },
@@ -2316,6 +2320,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
         temporal: 0,
         keyframe,
         capture_timestamp_us: 5,
+        capture_unix_us: 0,
         codec: AudioCodecProfile::H264_ANNEXB,
         payload: vec![0x33; 100],
     };
@@ -2436,6 +2441,7 @@ async fn a_frame_whose_aad_names_an_unknown_codec_is_dropped_and_the_watch_goes_
                 temporal: 0,
                 keyframe: true,
                 capture_timestamp_us: 1 + sequence,
+                capture_unix_us: 0,
                 codec,
                 payload: vec![0x44; 100],
             },
@@ -2887,6 +2893,7 @@ async fn a_second_start_or_watch_is_the_same_action_and_nonsense_is_refused() {
         temporal: 0,
         keyframe: true,
         capture_timestamp_us: 1,
+        capture_unix_us: 0,
         codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
         payload: vec![1],
     };
@@ -3417,6 +3424,7 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
             temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1 + sequence * 20_000,
+            capture_unix_us: 0,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
             payload: vec![0x11; 200],
         };
@@ -3510,6 +3518,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
             temporal: 0,
             keyframe: false,
             capture_timestamp_us: 1 + sequence * 20_000,
+            capture_unix_us: 0,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
             payload: tone.clone(),
         };

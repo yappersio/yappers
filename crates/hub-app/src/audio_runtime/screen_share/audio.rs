@@ -104,6 +104,7 @@ impl ShareAudio {
             temporal: 0,
             keyframe: false,
             capture_timestamp_us: frame.capture_timestamp_us,
+            capture_unix_us: 0,
             codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
             payload,
         })

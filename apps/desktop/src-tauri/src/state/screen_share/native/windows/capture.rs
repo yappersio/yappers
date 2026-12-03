@@ -18,6 +18,7 @@
 //! - Dropping the capture stops its thread without waiting for it.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -37,6 +38,7 @@ use windows::Win32::{
 use super::super::{
     CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, NativeStats,
     NativeWay, RateTargets, RunningCapture,
+    report::{KeyframeCause, PipelineCounters, PipelineShape, Stage, WayUsed},
 };
 use super::gpu::{self, Converter, Duplicator, Gpu, Nv12, WindowSource};
 use super::pump::{Pump, Step};
@@ -269,9 +271,27 @@ impl Setup {
         })
     }
 
-    /// Steps until the capture is dropped (`None`) or ends on its own.
+    /// Steps until the capture is dropped (`None`) or ends on its own; its
+    /// last `video: pipeline report` goes out either way.
     fn run(mut self, control: &Control, sink: &dyn CaptureSink) -> Option<CaptureEnd> {
+        let mut report = Report::new();
+        let end = self.steps(control, sink, &mut report);
+        report.log(&self, true);
+        end
+    }
+
+    fn steps(
+        &mut self,
+        control: &Control,
+        sink: &dyn CaptureSink,
+        report: &mut Report,
+    ) -> Option<CaptureEnd> {
         let epoch = Instant::now();
+        // The capture's clock in Unix time: a frame's capture time is this
+        // plus its timestamp, on the clock the share signs frames with.
+        let epoch_unix_us = hub_core::time::unix_now_ms()
+            .unwrap_or(0)
+            .saturating_mul(1_000);
         let mut rate = self.config.rate;
         let mut pump = Pump::new(rate.fps);
         let mut picture = Nv12::default();
@@ -279,10 +299,16 @@ impl Setup {
         let mut window = Counts::default();
         let mut steps = 0_u64;
         let mut window_at = Instant::now();
+        // Why each keyframe handed to the encoder was asked for, oldest
+        // first: an asynchronous encoder hands it back a step or two later.
+        let mut asked = VecDeque::new();
+        let mut cause = Some(KeyframeCause::Start);
         loop {
             if control.stopped.load(Ordering::Acquire) {
                 return None;
             }
+            let started = Instant::now();
+            let late = started > deadline + Duration::from_micros(pump.interval_us());
             if let Some(next) = control.rate.lock_unpoisoned().take()
                 && next != rate
             {
@@ -292,6 +318,7 @@ impl Setup {
             }
             if control.keyframe.swap(false, Ordering::AcqRel) {
                 pump.request_keyframe();
+                cause.get_or_insert(KeyframeCause::Share);
             }
             let now = Instant::now();
             let now_us = u64::try_from(now.duration_since(epoch).as_micros()).unwrap_or(u64::MAX);
@@ -299,14 +326,20 @@ impl Setup {
                 Ok(fresh) => fresh,
                 Err(end) => return Some(end),
             };
+            report.counters.time(Stage::Poll, micros_since(now));
+            if std::mem::take(&mut self.sources.cover_changed) {
+                report.counters.cover_changed();
+            }
             if fresh {
                 control.captured.fetch_add(1, Ordering::Relaxed);
                 window.captured += 1;
+                report.counters.captured();
             }
             if self.sources.cropping() && matches!(self.target, Target::Window(_)) {
                 control.cropped.fetch_add(1, Ordering::Relaxed);
                 window.cropped += 1;
             }
+            report.counters.step(self.sources.way_used(), late);
             let have_last = self.sources.has_picture();
             let step = pump.step(now_us, fresh, have_last);
             let keyframe = match step {
@@ -314,27 +347,45 @@ impl Setup {
                 Step::Idle => None,
             };
             if let Some(keyframe) = keyframe {
-                match self.encode(&mut picture, now_us, keyframe) {
+                match self.encode(&mut picture, now_us, keyframe, &mut report.counters) {
                     // No picture yet: a keyframe asked for waits for the next step.
                     Ok(None) => pump.missed(keyframe),
                     Ok(Some(frames)) => {
+                        if keyframe {
+                            asked.push_back(cause.take().unwrap_or(KeyframeCause::Share));
+                        }
                         // Counted as encoded when handed in: an asynchronous
                         // encoder hands its frame back a step or two later.
                         control.encoded.fetch_add(1, Ordering::Relaxed);
                         window.encoded += 1;
-                        if matches!(step, Step::Repeat { .. }) {
+                        let repeat = matches!(step, Step::Repeat { .. });
+                        report.counters.encoded(repeat);
+                        if repeat {
                             control.repeated.fetch_add(1, Ordering::Relaxed);
                             window.repeated += 1;
                         }
-                        for frame in frames {
+                        let pushing = Instant::now();
+                        for mut frame in frames {
+                            frame.capture_unix_us =
+                                epoch_unix_us.saturating_add(frame.timestamp_us);
+                            let bytes = frame.payload.len();
+                            let made = frame
+                                .keyframe
+                                .then(|| asked.pop_front().unwrap_or(KeyframeCause::Encoder));
                             match sink.video(frame) {
                                 FrameVerdict::Taken => {
                                     control.sent.fetch_add(1, Ordering::Relaxed);
                                     window.sent += 1;
+                                    report.counters.sent(bytes, made);
                                 }
-                                FrameVerdict::KeyframeNext => pump.request_keyframe(),
+                                FrameVerdict::KeyframeNext => {
+                                    report.counters.refused();
+                                    pump.request_keyframe();
+                                    cause.get_or_insert(KeyframeCause::Refusal);
+                                }
                             }
                         }
+                        report.counters.time(Stage::Push, micros_since(pushing));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "screen share: a native frame failed");
@@ -343,8 +394,10 @@ impl Setup {
                 }
             }
             steps += 1;
+            report.counters.time(Stage::Step, micros_since(started));
             if window_at.elapsed() >= STATS_EVERY {
                 sink.stats(self.stats(window, steps, window_at.elapsed()));
+                report.log(self, false);
                 window = Counts::default();
                 steps = 0;
                 window_at = Instant::now();
@@ -360,20 +413,6 @@ impl Setup {
         }
     }
 
-    /// The numbers of a stats window of `steps` steps over `elapsed`.
-    fn stats(&self, window: Counts, steps: u64, elapsed: Duration) -> NativeStats {
-        let count = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
-        NativeStats {
-            window_ms: u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX),
-            captured: count(window.captured),
-            encoded: count(window.encoded),
-            repeated: count(window.repeated),
-            sent: count(window.sent),
-            way: way_of(self.target, window.cropped, steps),
-            hardware: self.encoder.hardware(),
-        }
-    }
-
     /// Converts the current picture and encodes it: what the encoder hands
     /// back now; `None` when there is no picture yet.
     fn encode(
@@ -381,16 +420,66 @@ impl Setup {
         picture: &mut Nv12,
         timestamp_us: u64,
         keyframe: bool,
+        counters: &mut PipelineCounters,
     ) -> windows::core::Result<Option<Vec<NativeFrame>>> {
         let Some((texture, rect, rotation)) = self.sources.picture(&self.gpu)? else {
             return Ok(None);
         };
+        let at = Instant::now();
         self.converter
             .convert(&self.gpu, &texture, rect, rotation)?;
+        counters.time(Stage::Convert, micros_since(at));
+        let at = Instant::now();
         self.converter.read(&self.gpu, picture)?;
-        self.encoder
-            .encode(picture, timestamp_us, keyframe)
-            .map(Some)
+        counters.time(Stage::Read, micros_since(at));
+        let at = Instant::now();
+        let frames = self.encoder.encode(picture, timestamp_us, keyframe)?;
+        counters.time(Stage::Encode, micros_since(at));
+        Ok(Some(frames))
+    }
+}
+
+/// Microseconds since `at`.
+fn micros_since(at: Instant) -> u64 {
+    u64::try_from(at.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// A capture's `video: pipeline report`: its counters and when its window
+/// started.
+struct Report {
+    counters: PipelineCounters,
+    since: Instant,
+}
+
+impl Report {
+    fn new() -> Self {
+        Self {
+            counters: PipelineCounters::default(),
+            since: Instant::now(),
+        }
+    }
+
+    /// Logs the window that ends now; the next one starts.
+    fn log(&mut self, setup: &Setup, final_report: bool) {
+        let window_ms = u32::try_from(self.since.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let shape = PipelineShape {
+            final_report,
+            source: match setup.target {
+                Target::Monitor(_) => "monitor",
+                Target::Window(_) => "window",
+            },
+            encoder: if setup.encoder.hardware() {
+                "hardware"
+            } else {
+                "software"
+            },
+            width: setup.config.width,
+            height: setup.config.height,
+            target_bps: setup.config.rate.bitrate_bps,
+            target_fps: setup.config.rate.fps,
+        };
+        self.counters.take(window_ms, shape).log();
+        self.since = Instant::now();
     }
 }
 
@@ -406,6 +495,11 @@ struct Sources {
     way: Option<Way>,
     monitors: Vec<Monitor>,
     monitors_at: Instant,
+    /// The window that covered the shared one at the last step.
+    coverer: Option<isize>,
+    /// Whether the shared window turned covered or clear since the report
+    /// last read it.
+    cover_changed: bool,
 }
 
 impl Sources {
@@ -419,6 +513,8 @@ impl Sources {
             way: None,
             monitors: gpu.monitors(),
             monitors_at: Instant::now(),
+            coverer: None,
+            cover_changed: false,
         }
     }
 
@@ -449,6 +545,33 @@ impl Sources {
 
     fn cropping(&self) -> bool {
         matches!(self.way, Some(Way::Crop { .. }))
+    }
+
+    /// How this step's picture is taken, for the report.
+    fn way_used(&self) -> WayUsed {
+        match (self.target, self.way) {
+            (_, None) => WayUsed::None,
+            (Target::Monitor(_), Some(_)) => WayUsed::Monitor,
+            (Target::Window(_), Some(Way::Crop { .. })) => WayUsed::Crop,
+            (Target::Window(_), Some(Way::Window { .. })) => WayUsed::Window,
+        }
+    }
+
+    /// Notes and logs a change of what covers the shared window.
+    fn note_cover(&mut self, coverer: Option<isize>) {
+        if coverer.is_some() == self.coverer.is_some() {
+            self.coverer = coverer;
+            return;
+        }
+        self.coverer = coverer;
+        self.cover_changed = true;
+        match coverer {
+            Some(window) => {
+                let (class, program) = super::sources::describe(window);
+                tracing::info!(class, program, "video: shared window covered");
+            }
+            None => tracing::info!("video: shared window clear"),
+        }
     }
 
     fn has_picture(&self) -> bool {
@@ -482,6 +605,7 @@ impl Sources {
             }
             Target::Window(window) => {
                 let geometry = super::sources::geometry(window).ok_or(CaptureEnd::SourceClosed)?;
+                self.note_cover(geometry.coverer);
                 self.selector.way(geometry, &self.monitors, now_ms)
             }
         };

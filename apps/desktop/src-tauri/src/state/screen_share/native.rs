@@ -62,6 +62,8 @@ mod annex_b;
 #[cfg(target_os = "macos")]
 mod macos;
 mod plan;
+#[cfg(target_os = "windows")]
+mod report;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "windows")]
@@ -223,6 +225,10 @@ pub(super) enum CaptureEnd {
 pub(super) struct NativeFrame {
     pub(super) keyframe: bool,
     pub(super) timestamp_us: u64,
+    /// When its picture was captured, on this device's Unix clock in
+    /// microseconds; `0` where the platform gives no such time (the share
+    /// stamps it when it signs the frame).
+    pub(super) capture_unix_us: u64,
     pub(super) payload: Vec<u8>,
 }
 
@@ -862,7 +868,7 @@ impl ShareLink for DesktopLink {
                 generation,
                 sequence: self.sequence.fetch_add(1, Ordering::AcqRel) + 1,
                 timestamp_us: frame.timestamp_us,
-                capture_unix_us: 0,
+                capture_unix_us: frame.capture_unix_us,
             };
             push_into(publish, &self.app, &header, frame.payload)
         });

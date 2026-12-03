@@ -298,6 +298,7 @@ fn push_taken(
         temporal: header.temporal,
         keyframe: header.keyframe,
         capture_timestamp_us: header.timestamp_us,
+        capture_unix_us: header.capture_unix_us,
         codec: header.codec,
         payload,
     };

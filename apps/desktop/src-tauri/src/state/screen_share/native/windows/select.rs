@@ -139,8 +139,15 @@ pub(crate) struct WindowGeometry {
     /// coordinates: what window capture delivers.
     pub(crate) frame: Rect,
     pub(crate) minimized: bool,
-    /// Another window lies over the client area.
-    pub(crate) covered: bool,
+    /// The first window found lying over the client area, by its handle.
+    pub(crate) coverer: Option<isize>,
+}
+
+impl WindowGeometry {
+    /// Whether another window lies over the client area.
+    pub(crate) const fn covered(&self) -> bool {
+        self.coverer.is_some()
+    }
 }
 
 /// How this frame is captured.
@@ -197,7 +204,7 @@ impl WaySelector {
             self.cropping = false;
             return None;
         }
-        let may_crop = !geometry.covered && self.retry_at.is_none_or(|at| now_ms >= at);
+        let may_crop = !geometry.covered() && self.retry_at.is_none_or(|at| now_ms >= at);
         let monitor = may_crop
             .then(|| crop_monitor(geometry.client, monitors))
             .flatten();
@@ -260,7 +267,7 @@ mod tests {
                 client.bottom + 8,
             ),
             minimized: false,
-            covered: false,
+            coverer: None,
         }
     }
 
@@ -311,7 +318,7 @@ mod tests {
             Some(Way::Crop { .. })
         ));
         let covered = WindowGeometry {
-            covered: true,
+            coverer: Some(1),
             ..clear
         };
         assert_eq!(
@@ -379,7 +386,7 @@ mod tests {
             client: Rect::new(10, 40, 811, 641),
             frame: Rect::new(2, 9, 819, 649),
             minimized: false,
-            covered: true,
+            coverer: Some(1),
         };
         assert_eq!(
             selector.way(geometry, &[LEFT], 0),
