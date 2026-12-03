@@ -704,7 +704,7 @@ export const scopedSpacesMessages = {
   wakerHelp: "Envoie un réveil sans contenu via la boîte aux lettres de chaque membre endormi pendant que cet appareil est ouvert.",
   wakerNotSaved: "L'interrupteur de réveil n'a pas été enregistré. Réessaie.",
   wakerNotPermitted: "Ton rôle ne permet pas de réveiller les membres de ce Space.",
-  keysNeedUpdate: "Mets Yappers à jour pour continuer à gérer les clés de cet Space.",
+  keysNeedUpdate: "Les clés ne sont pas renouvelées ici après les retraits tant que tu n'as pas mis Yappers à jour. Mets-le à jour ou demande au propriétaire de les renouveler.",
   settingsPanelTitle: "Réglages du Space",
   joinPolicyHeading: "Qui peut rejoindre",
   joinPolicyLoading: "Chargement de la politique d'adhésion…",
