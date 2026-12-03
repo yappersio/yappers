@@ -25,6 +25,10 @@ pub enum MailboxPool {
     Tickets,
     /// Current signed control and bounded restore staging.
     Control,
+    /// The window of unanswered requests from others is full
+    /// (`hub_core::limits::MAX_PENDING_INBOUND_REQUESTS`). Only this refusal may make room by
+    /// dropping a hot source's newest request; a full control pool never does.
+    RequestWindow,
     /// One bounded phone download opportunity.
     Fetch,
 }

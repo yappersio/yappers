@@ -189,10 +189,19 @@ impl HubApp {
             None,
             hub_core::limits::MAX_RELATIONSHIP_PEERS,
         )?;
+        // Someone else's unanswered request lives in its own window, not the friend list
+        // (never brick): the export carries the friend list alone, so it always fits.
         let mut contacts: BTreeMap<_, hub_core::account_state_export::ExportContact> = body
             .contacts
             .as_slice()
             .iter()
+            .filter(|contact| {
+                !(contact.state == hub_core::wire::ContactState::PENDING
+                    && contact
+                        .requested
+                        .as_ref()
+                        .is_some_and(|request| request.event_account != identity.account_id()))
+            })
             .map(|contact| (contact.peer_account, contact.into()))
             .collect();
         for row in &pending_friends {
@@ -225,7 +234,7 @@ impl HubApp {
             .collect();
         restored.sort_by_key(|(peer, at)| (std::cmp::Reverse(*at), *peer));
         for (peer, at) in restored {
-            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
+            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS {
                 break;
             }
             if let std::collections::btree_map::Entry::Vacant(entry) = contacts.entry(peer) {
@@ -444,7 +453,12 @@ impl HubApp {
             None => None,
         };
         let mut contact_reachability = Vec::new();
-        for contact in body.contacts.as_slice() {
+        for contact in body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contacts.contains_key(&contact.peer_account))
+        {
             let endpoints =
                 match prepared.evidence.peer_governance().iter().find(|peer| {
                     peer.peer_account == contact.peer_account && peer.frontier.is_some()

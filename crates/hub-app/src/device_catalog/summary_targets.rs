@@ -21,7 +21,7 @@ use hub_core::{
 };
 
 /// One entry per relationship peer, so a serve after an unchanged pass validates nothing.
-const MAX_CACHED_SUMMARY_TARGETS: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
+const MAX_CACHED_SUMMARY_TARGETS: usize = hub_core::limits::MAX_RELATIONSHIP_ROWS;
 
 /// The manifest and governance heads one peer closure reduces to.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 //! Actual owner ledgers prepare replies without widening retained policies.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 

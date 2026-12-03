@@ -24,23 +24,17 @@ use super::scheduler::Source;
 use hub_mailbox_store::StoreError;
 use std::{collections::HashMap, sync::Mutex};
 
-/// A direct source's address prefix: IPv4 /24 or IPv6 /56.
+/// A direct source's address prefix: IPv4 /24 or IPv6 /48 -- the one hosted source key
+/// ([`Source::wide`]) every per-source budget of the mailbox shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SourceKey([u8; 8]);
+pub(super) struct SourceKey(Source);
 
 impl SourceKey {
     /// None for a relayed connection, whose IP the mailbox cannot see.
     pub(super) fn of(source: Source) -> Option<Self> {
         match source {
-            Source::V4([a, b, c]) => Some(Self([4, a, b, c, 0, 0, 0, 0])),
-            Source::V6(bytes) => {
-                let mut key = [6; 8];
-                for (to, from) in key.iter_mut().skip(1).zip(bytes) {
-                    *to = from;
-                }
-                Some(Self(key))
-            }
             Source::Relayed => None,
+            direct => Some(Self(direct.wide())),
         }
     }
 }
@@ -316,8 +310,8 @@ mod tests {
         assert!(a.is_some());
         assert_eq!(a, b);
         let v6 = |ip: &str| SourceKey::of(Source::of(Some(ip.parse().unwrap())));
-        assert_eq!(v6("2001:db8:0:1::1"), v6("2001:db8:0:ff::1"), "one /56");
-        assert_ne!(v6("2001:db8:0:100::1"), v6("2001:db8:0:1::1"));
+        assert_eq!(v6("2001:db8:0:1::1"), v6("2001:db8:0:ff00::1"), "one /48");
+        assert_ne!(v6("2001:db8:1::1"), v6("2001:db8:0:1::1"));
         assert_eq!(SourceKey::of(Source::Relayed), None);
     }
 
@@ -394,6 +388,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod work_abuse_tests {
     use super::*;
 

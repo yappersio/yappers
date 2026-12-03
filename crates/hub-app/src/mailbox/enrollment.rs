@@ -62,6 +62,7 @@ pub async fn begin_store_enrollment(
     let mut opportunity = resources.fetch.begin_wait().await?;
     let deadline = store_turn_deadline(opportunity.deadline(), 1)?;
     let admitted = admit(
+        app,
         root,
         endpoint,
         configured,

@@ -302,6 +302,7 @@ fn target_of(index: usize) -> DeliveryId {
     DeliveryId::from_bytes(bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_by(
     store: &Store,
     account: AccountId,

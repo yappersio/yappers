@@ -456,8 +456,8 @@ pub use relationship::{
     RelationshipHubCardReceiveOutcome, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
     RelationshipLaneSnapshot, RelationshipPublicationPage, RelationshipPublicationPageRecord,
     RelationshipRepository, RelationshipRetirementOutcome, RelationshipStagingDisposition,
-    RelationshipStoreError, RelationshipSyncedInboundOrderPage, RelationshipUsageSnapshot,
-    StagedRelationshipPublication, SyncedRelationshipCommit,
+    RelationshipStoreError, RelationshipUsageSnapshot, StagedRelationshipPublication,
+    SyncedRelationshipCommit,
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;

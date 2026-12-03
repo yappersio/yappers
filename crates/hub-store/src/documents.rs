@@ -47,10 +47,11 @@ pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_
 pub const MAX_ACCOUNT_DOCUMENTS_TOTAL: usize =
     4 * hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
 /// Every document of the store: the account documents beside every relationship document the
-/// relationship quotas admit (live peers of four accounts and the store's retired peers). It
-/// never binds before those quotas do; it only bounds a corrupt count.
+/// relationship quotas admit (live rows of four accounts, pending inbound window included, and
+/// the store's retired peers). It never binds before those quotas do; it only bounds a corrupt
+/// count.
 pub const MAX_DOCUMENTS_TOTAL: usize = MAX_ACCOUNT_DOCUMENTS_TOTAL
-    + 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS
+    + 4 * hub_core::limits::MAX_RELATIONSHIP_ROWS
     + hub_core::limits::MAX_RETIRED_RELATIONSHIP_PEERS;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
 pub type DocumentHead = [u8; 32];
@@ -1443,6 +1444,31 @@ pub(crate) fn replace_relationship_document_in_transaction(
         heads: heads.to_vec(),
         bytes: bytes.to_vec(),
     })
+}
+
+/// Removes a relationship document with its checkpoint and peer sync states in `write`
+/// (R1/R2: a stranger's unanswered pair is forgotten whole). The caller releases the
+/// relationship usage the document held. Returns whether there was one.
+pub(crate) fn remove_relationship_document_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+) -> Result<bool, DocumentStoreError> {
+    validate_relationship_descriptor(descriptor)?;
+    let account_id = descriptor.account_id();
+    let key = document_key(account_id, descriptor.document_id);
+    if !account_state::remove_in_write(
+        write,
+        account_id,
+        key.as_slice(),
+        Some(descriptor.id_body.peer_account),
+    )? {
+        return Ok(false);
+    }
+    write
+        .open_table(schema::CHECKPOINTS)?
+        .remove(key.as_slice())?;
+    remove_peer_states(write, account_id, descriptor.document_id)?;
+    Ok(true)
 }
 
 pub(crate) fn load_relationship_document_in_read(

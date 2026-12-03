@@ -19,6 +19,11 @@ export const mailboxMessages = {
     degraded: "La livraison peut prendre plus de temps",
     unavailable: "Indisponible pour l'instant",
   },
+  signup: {
+    label: "Configuration de ta boîte aux lettres",
+    progress: "Configuration de ta boîte aux lettres… La première connexion peut prendre un peu plus de temps pendant que ton appareil effectue une petite vérification de sécurité.",
+    busy: "La boîte aux lettres est occupée ; cela peut prendre une minute.",
+  },
   section: "Boîte aux lettres",
   title: "Boîte aux lettres",
   description:

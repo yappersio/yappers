@@ -19,6 +19,11 @@ export const mailboxMessages = {
     degraded: "Die Zustellung kann länger dauern",
     unavailable: "Gerade nicht verfügbar",
   },
+  signup: {
+    label: "Dein Briefkasten wird eingerichtet",
+    progress: "Dein Briefkasten wird eingerichtet… Die erste Verbindung kann etwas länger dauern, während dein Gerät eine kleine Sicherheitsprüfung durchführt.",
+    busy: "Der Briefkasten ist ausgelastet, das kann eine Minute dauern.",
+  },
   section: "Briefkasten",
   title: "Briefkasten",
   description:

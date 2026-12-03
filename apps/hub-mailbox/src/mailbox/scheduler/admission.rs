@@ -63,7 +63,7 @@ struct Counts {
     rate_minute: Option<std::time::Instant>,
     rates: std::collections::HashMap<hub_net::SourceAddress, u32>,
     /// Once `rates` is full, new IPv6 sources are charged to their /48 here.
-    wide: std::collections::HashMap<[u8; 6], u32>,
+    wide: std::collections::HashMap<Source, u32>,
 }
 impl Counts {
     /// Charges one unauthenticated operation to a direct `source` in this
@@ -88,9 +88,8 @@ impl Counts {
         let used =
             if self.rates.len() < policy::MAX_RATE_SOURCES || self.rates.contains_key(&source) {
                 self.rates.entry(source).or_default()
-            } else if let Source::V6(bytes) = source {
-                let [a, b, c, d, e, f, _, _] = bytes;
-                let wide = [a, b, c, d, e, f];
+            } else if let Source::V6(_) = source {
+                let wide = source.wide();
                 if self.wide.len() >= policy::MAX_RATE_SOURCES && !self.wide.contains_key(&wide) {
                     return false;
                 }
