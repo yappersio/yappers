@@ -428,7 +428,7 @@ impl HeadlessAccount {
         target_bytes: Option<u64>,
         scope_key: Option<String>,
         kind: Option<String>,
-        exclude_channels: Vec<String>,
+        only_channels: Option<Vec<String>>,
         dry_run: bool,
     ) -> Result<Value, AccountError> {
         let binding = self.storage_binding().await?;
@@ -441,7 +441,7 @@ impl HeadlessAccount {
                     target_bytes,
                     scope_key,
                     kind,
-                    exclude_channels,
+                    only_channels,
                     dry_run,
                 },
             )
@@ -468,7 +468,7 @@ impl HeadlessAccount {
                         target_bytes: Some(0),
                         scope_key: None,
                         kind: None,
-                        exclude_channels: Vec::new(),
+                        only_channels: None,
                         dry_run: false,
                     },
                 )
@@ -1473,7 +1473,7 @@ impl BotAccount for HeadlessAccount {
                     target_bytes,
                     scope,
                     kind,
-                    exclude_channels,
+                    only_channels,
                     dry_run,
                 } => {
                     self.storage_prune(
@@ -1481,7 +1481,7 @@ impl BotAccount for HeadlessAccount {
                         target_bytes,
                         Some(scope),
                         kind,
-                        exclude_channels,
+                        only_channels,
                         dry_run,
                     )
                     .await

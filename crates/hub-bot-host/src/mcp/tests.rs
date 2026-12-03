@@ -58,6 +58,8 @@ pub struct Fake {
     dir: PathBuf,
     pub permissions: Mutex<Vec<&'static str>>,
     pub calls: Mutex<Vec<AccountCall>>,
+    /// Whether the snapshot holds a file of a channel the Space does not list.
+    pub ghost_file: std::sync::atomic::AtomicBool,
     changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
     packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
     yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -110,6 +112,7 @@ impl Fake {
             dir: dir.to_path_buf(),
             permissions: Mutex::new(vec!["add_reactions", "send_message"]),
             calls: Mutex::new(Vec::new()),
+            ghost_file: std::sync::atomic::AtomicBool::new(true),
             changes: tokio::sync::broadcast::channel(4).0,
             packets: tokio::sync::broadcast::channel(4).0,
             yapps: tokio::sync::broadcast::channel(4).0,
@@ -169,14 +172,9 @@ impl Fake {
             }
             AccountCall::Send { .. } => json!({"message_id": hexid("5e")}),
             // Files of the consented Space, of a Space the AI may not see, and of a DM.
-            AccountCall::StorageSnapshot => json!({"partial": false, "files": [
-                space_file(&public(), INJECTION, "attachments", 10),
-                space_file(&public(), "map.png", "stickers", 20),
-                // A private channel the AI is not granted: never seen, counted or touched.
-                space_file(&private(), "staff-plan.pdf", "attachments", 160),
-                storage_file(&format!("space:{}", hexid("bb")), "other.png", "attachments", 40),
-                storage_file(&format!("dm:{}", member()), "private.pdf", "attachments", 80),
-            ]}),
+            AccountCall::StorageSnapshot => {
+                json!({"partial": false, "files": self.snapshot_files()})
+            }
             AccountCall::StoragePrune { dry_run: true, .. } => {
                 json!({"dryRun": true, "wouldRemove": 2, "wouldFreeBytes": 30})
             }
@@ -185,6 +183,36 @@ impl Fake {
             }
             _ => json!({}),
         })
+    }
+}
+
+impl Fake {
+    /// Files of the consented Space, of a Space the AI may not see, and of a DM.
+    fn snapshot_files(&self) -> Vec<Value> {
+        let mut files = vec![
+            space_file(&public(), INJECTION, "attachments", 10),
+            space_file(&public(), "map.png", "stickers", 20),
+            // A private channel the AI is not granted: never seen, counted or touched.
+            space_file(&private(), "staff-plan.pdf", "attachments", 160),
+            // A channel the Space no longer lists (gone, or unreadable now): never visible.
+            space_file(&hexid("cc"), "ghost-plan.pdf", "attachments", 320),
+            storage_file(
+                &format!("space:{}", hexid("bb")),
+                "other.png",
+                "attachments",
+                40,
+            ),
+            storage_file(
+                &format!("dm:{}", member()),
+                "private.pdf",
+                "attachments",
+                80,
+            ),
+        ];
+        if !self.ghost_file.load(std::sync::atomic::Ordering::Relaxed) {
+            files.retain(|file| file["name"] != "ghost-plan.pdf");
+        }
+        files
     }
 }
 
@@ -1049,7 +1077,7 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
                 target_bytes: Some(0),
                 scope: scope.clone(),
                 kind: None,
-                exclude_channels: vec![private()],
+                only_channels: Some(vec![public()]),
                 dry_run: false,
             }),
         1
@@ -1128,6 +1156,10 @@ async fn storage_tools_never_reach_an_ungranted_private_channel() {
         .await
         .unwrap();
     assert!(!listed.to_string().contains("staff-plan"));
+    assert!(
+        !listed.to_string().contains("ghost-plan"),
+        "an unlisted channel is no channel the AI may see"
+    );
     assert!(!listed.to_string().contains(&private()));
     let hidden = format!(
         "space:{}:{}:{}:{}:{:064x}",
@@ -1183,7 +1215,43 @@ async fn storage_tools_never_reach_an_ungranted_private_channel() {
     let usage = call(&engine, &session, "storage_usage", json!({}))
         .await
         .unwrap();
-    assert_eq!(usage["spaces"][0]["bytes"], 190);
+    assert_eq!(
+        usage["spaces"][0]["bytes"], 190,
+        "the unlisted channel's file stays out"
+    );
+    // A channel the Space does not list stays out even with every channel granted: its file is
+    // no file to unshare, and the whole Space is not unshared while it holds one.
+    let mut settings = engine.access().settings();
+    settings.all_channels = true;
+    engine.access().set_settings(settings).unwrap();
+    let ghost = format!(
+        "space:{}:{}:{}:{}:{:064x}",
+        space(),
+        hexid("cc"),
+        hexid("e1"),
+        hexid("e2"),
+        320
+    );
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "storage_unshare",
+        json!({"space": space(), "file": ghost}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "storage_unshare",
+        json!({"space": space()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
 }
 
 #[tokio::test]
@@ -1240,10 +1308,13 @@ async fn storage_unshare_waits_for_approval_and_names_only_this_spaces_files() {
             }),
         1
     );
-    // The whole Space, resumed: reversible, the same approval (every channel is the AI's).
+    // The whole Space, resumed: reversible, the same approval (every channel is the AI's, and no
+    // file sits in a channel the Space does not list).
     let mut settings = engine.access().settings();
     settings.all_channels = true;
     engine.access().set_settings(settings).unwrap();
+    fake.ghost_file
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     engine.reset_meters();
     let pending = call(
         &engine,
