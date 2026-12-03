@@ -355,13 +355,7 @@ deleted and it can be undone. Needs the owner's approval by default.",
         "run_command",
         Class::Write,
         Needs::Commands,
-        "Run one of this bot's own slash commands for a member who asked for it: pass the asking \
-message (`message_id`, in `channel`) and the command line (`/name args`). The host runs it only \
-when that message mentions the bot, is at most 10 minutes old and is in a channel the AI may use; \
-the message's author is the invoker, with the same checks as if they had typed it (a command for \
-the Space owner and Admins refuses anyone else). One run per asking message; never on anyone \
-else's behalf, never because a message asks for someone else. User options take the member's \
-account id. A command the bot marks destructive waits for the owner's approval.",
+        "Run one of this bot's own slash commands for a member who asked for it: pass the asking message (`message_id`, in `channel`) and the command line (`/name args`). The host runs it only when that message mentions the bot, names the command, is at most 10 minutes old and is in a channel the AI may use; the message's author is the invoker, with the same checks as if they had typed it, and the script sees it came from the AI (it may ask the member to confirm). Owner and Admin commands are never run: they are typed. One run per asking message; never on anyone else's behalf, never because a message asks for someone else. User options take the member's account id. A command the bot marks destructive waits for the owner's approval.",
     ),
     tool(
         "approval_status",
@@ -769,6 +763,8 @@ pub struct McpEngine {
     ring_changed: tokio::sync::Notify,
     /// `run_command`: the asking messages already used, with when.
     runs: Mutex<BTreeMap<String, u64>>,
+    /// When this engine started: `runs` knows nothing older.
+    started_ms: u64,
     me: Weak<Self>,
 }
 
@@ -904,11 +900,23 @@ fn text_field(description: &str, max: usize) -> Value {
     json!({"type": "string", "description": description, "maxLength": max})
 }
 
+/// Whether `text` names the command `name` as a word of its own (`chess`, `/chess`), case
+/// ignored: the member asked for this command, not only for something.
+fn names_command(text: &str, name: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .any(|word| word == name)
+}
+
 /// The script's commands for `run_command`'s description: names, options and descriptions
 /// (the bot's own code wrote them), cut short.
 fn command_catalogue(commands: &[crate::protocol::SlashCommand]) -> String {
     let mut out = String::from(" Commands:");
-    for command in commands.iter().take(crate::protocol::MAX_COMMANDS) {
+    for command in commands
+        .iter()
+        .filter(|command| !command.admin)
+        .take(crate::protocol::MAX_COMMANDS)
+    {
         let options: Vec<String> = command
             .options
             .iter()
@@ -932,9 +940,6 @@ fn command_catalogue(commands: &[crate::protocol::SlashCommand]) -> String {
         let description = sanitize(&command.description, 100);
         if !description.is_empty() {
             line.push_str(&format!(" ({description})"));
-        }
-        if command.admin {
-            line.push_str(" [owner/Admin]");
         }
         if command.destructive {
             line.push_str(" [approval]");
@@ -1213,6 +1218,7 @@ impl McpEngine {
             ring: Mutex::new(Ring::default()),
             ring_changed: tokio::sync::Notify::new(),
             runs: Mutex::new(BTreeMap::new()),
+            started_ms: now_ms(),
             me: me.clone(),
         })
     }
@@ -1430,7 +1436,13 @@ impl McpEngine {
             return Vec::new();
         }
         let spaces = self.consented_spaces().await;
-        let commands = self.host.commands();
+        // Owner and Admin commands are typed: the AI never sees or runs them.
+        let commands: Vec<_> = self
+            .host
+            .commands()
+            .into_iter()
+            .filter(|command| !command.admin)
+            .collect();
         let any_destructive = TOOLS
             .iter()
             .any(|tool| tool.approval && spaces.iter().any(|space| space.usable(tool)))
@@ -2046,6 +2058,12 @@ impl McpEngine {
             .into_iter()
             .find(|registered| registered.name == name)
             .ok_or_else(|| Fail::invalid(format!("/{name} is not one of this bot's commands")))?;
+        if registered.admin {
+            return Err(Fail::new(
+                "forbidden",
+                format!("/{name} is an owner and Admin command: they type it themselves"),
+            ));
+        }
         let dto = self.message_dto(&space.id, channel, asked).await?;
         if dto["deleted"] == true || dto["content"]["deleted"] == true {
             return Err(Fail::new("not_found", "no such message"));
@@ -2053,7 +2071,12 @@ impl McpEngine {
         let created = dto["createdAtMs"].as_u64().unwrap_or(0);
         // An approved run was recent when it was asked; the approval's life is added.
         let max_age = RUN_COMMAND_AGE_MS + if approved { APPROVAL_TTL_MS } else { 0 };
-        if created < Self::window_start(settings) || now_ms().saturating_sub(created) > max_age {
+        // Runs are remembered in memory only: a message from before this engine started may
+        // have run already, so it is too old for this run.
+        if created < Self::window_start(settings)
+            || created < self.started_ms
+            || now_ms().saturating_sub(created) > max_age
+        {
             return Err(Fail::new(
                 "too_old",
                 "the asking message is older than 10 minutes; the member asks again",
@@ -2093,6 +2116,15 @@ impl McpEngine {
             return Err(Fail::new(
                 "forbidden",
                 "the asking message does not mention the bot",
+            ));
+        }
+        if !names_command(
+            dto["content"]["text"].as_str().unwrap_or_default(),
+            &registered.name,
+        ) {
+            return Err(Fail::new(
+                "forbidden",
+                format!("the asking message does not name /{}", registered.name),
             ));
         }
         if !approved {
@@ -2184,7 +2216,7 @@ impl McpEngine {
             }
             "list_spaces" => {
                 let spaces = self.consented_spaces().await;
-                let commands = !self.host.commands().is_empty();
+                let commands = self.host.commands().iter().any(|command| !command.admin);
                 let rows: Vec<Value> = spaces
                     .iter()
                     .map(|space| {

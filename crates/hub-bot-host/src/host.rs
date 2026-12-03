@@ -1517,9 +1517,7 @@ impl BotHost {
         let Some(running) = running.as_ref() else {
             return;
         };
-        let invocation = routed.text.as_deref().and_then(invocation);
-        // SEAM (lane feat/bot-account-flag): a message carrying the structured invocation ext
-        // field gives `{bot, name, options}` directly; read it here, before the text fallback.
+        let invocation = invoked(&routed);
         let commands = lock(&self.commands).clone();
         let registered = invocation
             .as_ref()
@@ -1561,7 +1559,7 @@ impl BotHost {
     /// Whether a typed invocation may reach the script: a command the script marked `admin`
     /// only from the Space's owner or an Admin (the same check [`Self::run_command`] makes).
     async fn typed_command_allowed(&self, routed: &Routed) -> bool {
-        let Some((name, _)) = routed.text.as_deref().and_then(invocation) else {
+        let Some((name, _)) = invoked(routed) else {
             return true;
         };
         let admin = lock(&self.commands)
@@ -1591,8 +1589,8 @@ impl BotHost {
     /// Runs one of the script's commands on behalf of the member who asked for it in the message
     /// `dto` (docs/bots-ai-agent.md, `run_command`). The asking message stands in for the typed
     /// invocation: its author is the invoker and the script gets the same `command` event a typed
-    /// one gives, with `via: "ai"`; a command marked `admin` needs that member to be the Space's
-    /// owner or an Admin, as when typed. The caller checked consent, channel, age and mention.
+    /// one gives, with `via: "ai"`; a command marked `admin` is never run this way (it must be
+    /// typed). The caller checked consent, channel, age, mention and the command's name.
     pub(crate) async fn run_command(
         &self,
         space: &str,
@@ -1631,10 +1629,11 @@ impl BotHost {
             })?;
         let options = protocol::parse_invocation(&registered, &args)
             .map_err(|reason| Refusal::invalid(format!("/{name}: {reason}")))?;
-        if registered.admin && !self.standing(space, author).await.1 {
+        if registered.admin {
+            // Owner and Admin commands are typed, never run for someone by the AI.
             return Err(Refusal::new(
                 ErrorCode::Forbidden,
-                format!("/{name} is for the Space owner and Admins; the asking member is neither"),
+                format!("/{name} is an owner and Admin command: it must be typed"),
             ));
         }
         let own = self.account.account_id();
@@ -2942,6 +2941,14 @@ fn touches_spaces(change: &StateInvalidation, own: Option<&str>) -> bool {
         }
         _ => false,
     })
+}
+
+/// The command a routed message invokes, the one reading both the admin check
+/// ([`BotHost::typed_command_allowed`]) and [`BotHost::dispatch`] use, so the two never disagree.
+// SEAM (lane feat/bot-account-flag): a message carrying the structured invocation ext field
+// gives `{bot, name, options}` directly; read it here, before the text fallback.
+fn invoked(routed: &Routed) -> Option<(String, String)> {
+    routed.text.as_deref().and_then(invocation)
 }
 
 /// `/name args` of a message text: the command name and its trimmed arguments.
