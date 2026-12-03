@@ -11,16 +11,18 @@
 //!    An MCP client (the bot's real rmcp server over its stdio transport) reads the message and
 //!    calls `run_command` with `/chess <owner>`: a game starts with the member as the invoker.
 //!    A second run for the same message is refused `already_ran`.
-//! 3. **Spacecoin under the bot.** `/coin start`; the member claims twice from the card (the
-//!    second answers `cooldown`), pays the owner by card and by `/coin transfer`, is refused a
-//!    purchase without coins; the member's `/coinadmin grant` is dropped by the host, the
-//!    owner's lands; the member buys elma. Every step is checked in the bot's kv and in the state the members' devices hold.
-//! 4. **Spacecoin hosted by a person.** The owner posts the Yapp (no bot); the member's claim,
-//!    purchase and transfer are request updates; the owner's page is simulated by
-//!    `bots/examples/spacecoin/e2e/page-host-pass.mjs` (the Yapp's own host code under node)
-//!    over the owner's update log, its output written as the owner's update. A request waits
-//!    while the host does not pass, a second claim answers `cooldown`, a member's forged state
-//!    is ignored.
+//! 3. **Spacecoin held by the bot.** `/coin start`; the member claims twice from the card (the
+//!    second answers `cooldown`), pays the owner by wallet code (asked, then confirmed with the
+//!    owner's name) and by `/coin transfer`, is refused a purchase without coins; the member's
+//!    `/coinadmin grant` is dropped by the host, the owner's lands; the member buys elma. Every
+//!    answer carries the caller's own figures only; the card's updates carry no balance.
+//! 4. **Spacecoin held by a person.** The owner posts the Yapp (no bot); the owner's and the
+//!    member's actions are request updates made by the Yapp's own code
+//!    (`bots/examples/spacecoin/e2e/spacecoin-cli.mjs`, each device with its own key); the
+//!    owner's holding page is the same code over the owner's update log and a ledger file. A
+//!    request waits while the holder does not pass, a second claim answers `cooldown`, the
+//!    member opens only the answers sealed to it, a member's forged answer is ignored, and no
+//!    update carries a balance.
 //!
 //! Needs `node` on PATH (the bots' runtime) and `--network public`, like rank 69.
 
@@ -109,7 +111,9 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         let moves = ctx.chess(&chess).await?;
         let ai_game = ctx.run_command(&chess, &bots[0]).await?;
         let coins = ctx.spacecoin_bot(&coin).await?;
-        let hosted = ctx.spacecoin_page().await?;
+        let page_dir = root.join("cov77-page");
+        std::fs::create_dir_all(&page_dir).map_err(|error| error.to_string())?;
+        let hosted = ctx.spacecoin_page(&page_dir).await?;
         exec.log.write(&json!({
             "event": "coverage_bots_e2e",
             "spaceId": ctx.space,
@@ -335,7 +339,7 @@ impl Ctx<'_> {
         Ok(json!({"message": asking, "instance": game["instance"], "second": again}))
     }
 
-    /// Spacecoin refereed by the bot.
+    /// Spacecoin held by the bot: members ask its methods and get only their own figures.
     async fn spacecoin_bot(&self, coin: &LoadedBot) -> Result<Value, String> {
         let kv = coin.bot.host().kv();
         let space_key = format!("sc:{}", self.space);
@@ -357,7 +361,7 @@ impl Ctx<'_> {
         let info = self
             .host_call(&self.member, &instance, "info", json!({}))
             .await?;
-        if info["spacecoin"] != 1 {
+        if info["spacecoin"] != 1 || info["balance"] != 0 {
             return Err(format!("info answered {info}"));
         }
         let first = self
@@ -382,16 +386,28 @@ impl Ctx<'_> {
             .as_str()
             .ok_or("owner address")?
             .to_owned();
-        let paid = self
+        // A card transfer names the recipient by wallet code; the member confirms the name.
+        let asked = self
             .host_call(
                 &self.member,
                 &instance,
                 "transfer",
-                json!({"to": owner_addr, "amount": 4}),
+                json!({"to": &owner_addr[..8], "amount": 4}),
+            )
+            .await?;
+        if asked["ok"] != true || !asked["to_name"].is_string() || !asked["balance"].is_null() {
+            return Err(format!("the transfer request answered {asked}"));
+        }
+        let paid = self
+            .host_call(
+                &self.member,
+                &instance,
+                "confirm",
+                json!({"token": asked["token"]}),
             )
             .await?;
         if paid["ok"] != true || paid["balance"] != 6 {
-            return Err(format!("the card transfer answered {paid}"));
+            return Err(format!("the confirmed transfer answered {paid}"));
         }
         self.send(
             &self.member,
@@ -444,36 +460,31 @@ impl Ctx<'_> {
         if bought["ok"] != true || bought["balance"] != 53 || bought["elma"] != 2 {
             return Err(format!("the purchase answered {bought}"));
         }
-        // What the members' devices render: the deployer's latest state.
-        let member_addr = kv
-            .get(&member_key)
-            .ok()
-            .flatten()
-            .and_then(|held| held["addr"].as_str().map(str::to_owned))
-            .ok_or("member address")?;
-        for device in [&self.owner, &self.member] {
-            let state = self
-                .wait_state(device, &message, |state| {
-                    state["authority"] == "bot"
-                        && row(state, &member_addr).is_some_and(|r| r["b"] == 53 && r["e"] == 2)
-                })
-                .await?;
-            if row(&state, &owner_addr).is_none_or(|r| r["b"] != 17) {
-                return Err(format!("{device} shows the owner's row as {state}"));
-            }
+        let owner_info = self
+            .host_call(&self.owner, &instance, "info", json!({}))
+            .await?;
+        if owner_info["balance"] != 17 {
+            return Err(format!("the owner's own balance is {owner_info}"));
         }
-        no_raw_account(
-            &self.log(&self.member, &message).await?["updates"],
-            &[self.owner_id.as_str(), self.member_id.as_str()],
-        )?;
+        // The card's updates carry prices, the cooldown and a few lines: never a balance.
+        for device in [&self.owner, &self.member] {
+            let log = self.log(device, &message).await?;
+            no_balance(&log)?;
+            no_raw_account(
+                &log["updates"],
+                &[self.owner_id.as_str(), self.member_id.as_str()],
+            )?;
+        }
         Ok(
             json!({"member": {"balance": 53, "elma": 2}, "owner": {"balance": 17},
             "second_claim": second["code"], "poor": poor["code"]}),
         )
     }
 
-    /// Spacecoin hosted by the owner's page, no bot.
-    async fn spacecoin_page(&self) -> Result<Value, String> {
+    /// Spacecoin held by the person who posted it: the owner's device keeps the ledger (here
+    /// in a file, run by the Yapp's own host.js under node); the member asks with request
+    /// updates and reads only the answers sealed to it.
+    async fn spacecoin_page(&self, dir: &Path) -> Result<Value, String> {
         let sent = call(
             self.exec,
             &self.owner,
@@ -488,92 +499,158 @@ impl Ctx<'_> {
         for device in [&self.owner, &self.member] {
             wait_app(self.exec, device, &self.space, &self.channel, &message).await?;
         }
-        let request = |kind: &str, extra: Value| {
-            let mut payload = json!({"v": 1, "type": "req", "kind": kind, "name": "Member"});
-            if let (Some(map), Value::Object(extra)) = (payload.as_object_mut(), extra) {
-                map.extend(extra);
-            }
-            payload
-        };
-        // The host is away: the member's claim waits.
-        self.update(&self.member, &message, request("claim", json!({})))
+        let member_key = dir.join("member.key");
+        let owner_key = dir.join("owner.key");
+        let ledger = dir.join("ledger.json");
+        // The host is away: the member's claim waits, and nothing answers it.
+        self.ask(&self.member, &member_key, &message, "claim", json!({}))
             .await?;
         let member_addr = self
             .wait_sender(&message, |payload| payload["kind"] == "claim")
             .await?;
-        let waiting = self.log(&self.member, &message).await?;
-        if deployer_state(&waiting).is_some() {
-            return Err("a state appeared without the host".into());
-        }
-        // The host opens the Yapp: one pass applies the queue.
-        let state = self.host_pass(&message, 1, None).await?;
-        if row(&state, &member_addr).is_none_or(|r| r["b"] != 10) {
-            return Err(format!("the queued claim was not applied: {state}"));
-        }
-        self.update(&self.member, &message, request("claim", json!({})))
+        // The host opens the Yapp: one pass answers the queue.
+        self.host_pass(&message, &ledger, 1).await?;
+        let answer = self
+            .wait_answers(&self.member, &member_key, &member_addr, &message, 1)
             .await?;
-        let state = self.host_pass(&message, 1, None).await?;
-        if row(&state, &member_addr).is_none_or(|r| r["r"]["c"] != "cooldown" || r["b"] != 10) {
-            return Err(format!("the second claim was not refused: {state}"));
+        if answer[0]["balance"] != 10 {
+            return Err(format!("the queued claim answered {answer:?}"));
         }
-        self.update(
+        self.ask(&self.member, &member_key, &message, "claim", json!({}))
+            .await?;
+        self.host_pass(&message, &ledger, 1).await?;
+        let answer = self
+            .wait_answers(&self.member, &member_key, &member_addr, &message, 2)
+            .await?;
+        if answer[1]["code"] != "cooldown" || answer[1]["balance"] != 10 {
+            return Err(format!("the second claim was not refused: {answer:?}"));
+        }
+        self.ask(
             &self.member,
+            &member_key,
             &message,
-            request("buy", json!({"item": "elma", "n": 1})),
+            "buy",
+            json!({"item": "elma", "n": 1}),
         )
         .await?;
-        let state = self.host_pass(&message, 1, None).await?;
-        if row(&state, &member_addr).is_none_or(|r| r["r"]["c"] != "insufficient") {
-            return Err(format!("a purchase without coins was not refused: {state}"));
+        self.host_pass(&message, &ledger, 1).await?;
+        let answer = self
+            .wait_answers(&self.member, &member_key, &member_addr, &message, 3)
+            .await?;
+        if answer[2]["code"] != "insufficient" {
+            return Err(format!(
+                "a purchase without coins was not refused: {answer:?}"
+            ));
         }
-        // The deployer's own actions: claim (a row of its own), then a grant to the member.
+        // The deployer's own actions are requests too: a claim, then a grant to the member.
         let owner_addr = self.log(&self.owner, &message).await?["deployer"]
             .as_str()
             .ok_or("deployer")?
             .to_owned();
-        self.host_pass(&message, 0, Some(json!({"kind": "claim", "name": "Owner"})))
+        self.ask(&self.owner, &owner_key, &message, "claim", json!({}))
             .await?;
-        self.host_pass(
+        self.host_pass(&message, &ledger, 1).await?;
+        self.ask(
+            &self.owner,
+            &owner_key,
             &message,
-            0,
-            Some(json!({"kind": "grant", "to": member_addr, "amount": 100})),
+            "grant",
+            json!({"to": &member_addr[..8], "amount": 100}),
         )
         .await?;
+        self.host_pass(&message, &ledger, 1).await?;
+        self.ask(
+            &self.member,
+            &member_key,
+            &message,
+            "buy",
+            json!({"item": "elma", "n": 2}),
+        )
+        .await?;
+        self.ask(
+            &self.member,
+            &member_key,
+            &message,
+            "transfer",
+            json!({"to": &owner_addr[..8], "amount": 7}),
+        )
+        .await?;
+        // A member's own "answers" are never taken for the holder's.
         self.update(
             &self.member,
             &message,
-            request("buy", json!({"item": "elma", "n": 2})),
+            json!({"v":1,"type":"res","hk":"e2e0","answers":[{"id":"00","to": member_addr,
+                "epk":"x","iv":"x","ct":"x"}]}),
         )
         .await?;
-        self.update(
-            &self.member,
-            &message,
-            request("transfer", json!({"to": owner_addr, "amount": 7})),
-        )
-        .await?;
-        // A member's own "state" is never trusted.
-        self.update(
-            &self.member,
-            &message,
-            json!({"v":1,"type":"state","kind":"state","authority":"page","seq":999999,
-                "rows":[{"a": member_addr, "n": "Member", "b": 999999, "e": 0, "c": 0, "s": 0}]}),
-        )
-        .await?;
-        let state = self.host_pass(&message, 2, None).await?;
-        let member_row = row(&state, &member_addr).ok_or("member row")?;
+        self.host_pass(&message, &ledger, 2).await?;
+        let answer = self
+            .wait_answers(&self.member, &member_key, &member_addr, &message, 5)
+            .await?;
+        let last = &answer[4];
         // 110 - 2 * 25 - 7.
-        if member_row["b"] != 53
-            || member_row["e"] != 2
-            || row(&state, &owner_addr).is_none_or(|r| r["b"] != 17)
-        {
-            return Err(format!("the host's state is {state}"));
+        if last["kind"] != "transfer" || last["balance"] != 53 || last["elma"] != 2 {
+            return Err(format!("the member's answers are {answer:?}"));
         }
-        let shown = self
-            .wait_state(&self.member, &message, |state| {
-                row(state, &member_addr).is_some_and(|r| r["b"] == 53 && r["e"] == 2)
-            })
+        let owner_answers = self
+            .wait_answers(&self.owner, &owner_key, &owner_addr, &message, 2)
             .await?;
-        Ok(json!({"member": row(&shown, &member_addr), "owner": row(&shown, &owner_addr)}))
+        if owner_answers[1]["kind"] != "grant" || owner_answers[1]["ok"] != true {
+            return Err(format!("the owner's answers are {owner_answers:?}"));
+        }
+        for device in [&self.owner, &self.member] {
+            no_balance(&self.log(device, &message).await?)?;
+        }
+        Ok(json!({"member": last, "owner_grant": owner_answers[1]}))
+    }
+
+    /// A request update of `device`, made by the Yapp's own code with that device's key.
+    async fn ask(
+        &self,
+        device: &str,
+        key: &Path,
+        message: &str,
+        kind: &str,
+        params: Value,
+    ) -> Result<(), String> {
+        let made = cli(
+            "request",
+            &json!({"key_file": key, "kind": kind, "params": params}),
+        )
+        .await?;
+        self.update(device, message, made["payload"].clone()).await
+    }
+
+    /// The answers `device` (the member at `addr`, its key in `key`) opens, once `count` came.
+    async fn wait_answers(
+        &self,
+        device: &str,
+        key: &Path,
+        addr: &str,
+        message: &str,
+        count: usize,
+    ) -> Result<Vec<Value>, String> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let log = self.log(device, message).await?;
+            let opened = cli(
+                "answers",
+                &json!({"key_file": key, "self_addr": addr, "deployer": log["deployer"],
+                    "updates": log["updates"]}),
+            )
+            .await?;
+            let answers = opened["answers"].as_array().cloned().unwrap_or_default();
+            if answers.len() >= count {
+                return Ok(answers);
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "{device} opened {} of {count} answers",
+                    answers.len()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// The sender address of the member's newest update matching `matches`, seen on the owner.
@@ -607,24 +684,32 @@ impl Ctx<'_> {
         }
     }
 
-    /// One pass of the owner's page: waits until `pending` requests are in the owner's log, runs
-    /// the Yapp's host code under node, writes its state as the owner's update. Answers it.
-    async fn host_pass(
-        &self,
-        message: &str,
-        pending: u64,
-        act: Option<Value>,
-    ) -> Result<Value, String> {
+    /// One pass of the owner's holding page: waits until `pending` requests are in the owner's
+    /// log, runs the Yapp's host code under node over the ledger file, writes its updates as
+    /// the owner's.
+    async fn host_pass(&self, message: &str, ledger: &Path, pending: u64) -> Result<(), String> {
         let deadline = Instant::now() + WAIT;
-        let output = loop {
+        loop {
             let log = self.log(&self.owner, message).await?;
-            let mut input = json!({"deployer": log["deployer"], "updates": log["updates"]});
-            if let Some(act) = &act {
-                input["act"] = act.clone();
-            }
-            let output = node_pass(&input).await?;
+            // A dry look first: a pass that ran too early would answer too few.
+            let peek = dir_copy(ledger)?;
+            let output = cli(
+                "host",
+                &json!({"deployer": log["deployer"], "updates": log["updates"],
+                    "ledger_file": peek}),
+            )
+            .await?;
             if output["pending"].as_u64() >= Some(pending) {
-                break output;
+                let output = cli(
+                    "host",
+                    &json!({"deployer": log["deployer"], "updates": log["updates"],
+                        "ledger_file": ledger}),
+                )
+                .await?;
+                for update in output["updates"].as_array().into_iter().flatten() {
+                    self.update(&self.owner, message, update.clone()).await?;
+                }
+                return Ok(());
             }
             if Instant::now() > deadline {
                 return Err(format!(
@@ -632,69 +717,39 @@ impl Ctx<'_> {
                 ));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
-        };
-        let state = output["state"].clone();
-        if state.is_null() {
-            return Err(format!("the host pass changed nothing: {output}"));
-        }
-        self.update(&self.owner, message, state.clone()).await?;
-        // The next pass reads this state back from the owner's own log.
-        let seq = state["seq"].clone();
-        self.wait_state(&self.owner, message, |held| held["seq"] == seq)
-            .await
-    }
-
-    /// The deployer's latest state on `device`, once `matches` holds.
-    async fn wait_state(
-        &self,
-        device: &str,
-        message: &str,
-        matches: impl Fn(&Value) -> bool,
-    ) -> Result<Value, String> {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let log = self.log(device, message).await?;
-            if let Some(state) = deployer_state(&log)
-                && matches(&state)
-            {
-                return Ok(state);
-            }
-            if Instant::now() > deadline {
-                return Err(format!(
-                    "{device} never showed the expected state: {:?}",
-                    deployer_state(&log)
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 }
 
-/// What a page renders: the deployer's newest `state` (highest `seq`); others' are ignored.
-fn deployer_state(log: &Value) -> Option<Value> {
-    let deployer = log["deployer"].as_str()?;
-    log["updates"]
-        .as_array()?
+/// No update of the card's log carries a balance, a member table or a ledger in the clear.
+fn no_balance(log: &Value) -> Result<(), String> {
+    let published = log["updates"].to_string();
+    if ["\"balance\"", "\"rows\"", "\"accounts\""]
         .iter()
-        .filter(|update| {
-            update["sender_addr"].as_str() == Some(deployer) && update["payload"]["type"] == "state"
-        })
-        .map(|update| update["payload"].clone())
-        .max_by_key(|state| state["seq"].as_u64().unwrap_or(0))
+        .any(|field| published.contains(field))
+    {
+        return Err(format!("an update carries a balance: {published}"));
+    }
+    Ok(())
 }
 
-fn row<'a>(state: &'a Value, addr: &str) -> Option<&'a Value> {
-    state["rows"]
-        .as_array()?
-        .iter()
-        .find(|row| row["a"] == addr)
+/// A copy of the ledger file to look at without changing it.
+fn dir_copy(ledger: &Path) -> Result<PathBuf, String> {
+    let peek = ledger.with_extension("peek.json");
+    if ledger.exists() {
+        std::fs::copy(ledger, &peek).map_err(|error| error.to_string())?;
+    } else {
+        let _ = std::fs::remove_file(&peek);
+    }
+    Ok(peek)
 }
 
-/// Runs `e2e/page-host-pass.mjs` with `input` on stdin.
-async fn node_pass(input: &Value) -> Result<Value, String> {
-    let script = spacecoin_dir().join("e2e/page-host-pass.mjs");
+/// Runs `e2e/spacecoin-cli.mjs <command>` with `input` on stdin.
+async fn cli(command: &str, input: &Value) -> Result<Value, String> {
+    let script = spacecoin_dir().join("e2e/spacecoin-cli.mjs");
     let mut child = tokio::process::Command::new("node")
         .arg(&script)
+        .arg(command)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -707,18 +762,18 @@ async fn node_pass(input: &Value) -> Result<Value, String> {
         .await
         .map_err(|error| error.to_string())?;
     drop(stdin);
-    let output = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
+    let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
         .await
-        .map_err(|_| "the page-host pass timed out".to_owned())?
+        .map_err(|_| format!("spacecoin-cli {command} timed out"))?
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(format!(
-            "the page-host pass failed: {}",
+            "spacecoin-cli {command} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("page-host pass output: {error}"))
+        .map_err(|error| format!("spacecoin-cli {command} output: {error}"))
 }
 
 /// A JSON-RPC client on the bot's MCP server over a stdio pipe (what `bot mcp stdio` serves).
