@@ -5,6 +5,12 @@ use crate::MAX_JITTER_BUFFER_FRAMES;
 pub const RECEIVER_REPORT_INTERVAL_MS: u16 = 500;
 pub const MIN_BITRATE_BPS: u32 = 16_000;
 pub const INITIAL_BITRATE_BPS: u32 = 24_000;
+/// A direct (1:1) call's start: fullband speech's sweet spot (RFC 7587: 28-40 kbps), where a
+/// Space's larger, forwarded calls keep [`INITIAL_BITRATE_BPS`] for the forwarders' egress.
+pub const DIRECT_INITIAL_BITRATE_BPS: u32 = 40_000;
+/// A direct call's local floor: congestion never takes it below this, so a 1:1 call never drops
+/// to the narrowband sound of 16 kbps. Within the negotiated range; nothing on the wire changes.
+pub const DIRECT_MIN_BITRATE_BPS: u32 = 32_000;
 pub const MAX_BITRATE_BPS: u32 = 48_000;
 pub const RECEIVER_REPORT_MAX_FRAMES: u16 = 25;
 pub const RECEIVER_REPORT_MAX_JITTER_MS: u16 = 1_000;
