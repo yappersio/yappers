@@ -24,9 +24,11 @@ pub struct VoiceTuning {
 }
 
 impl Default for VoiceTuning {
+    /// The AI noise suppression is off by default: WebRTC's own noise suppression runs, and the AI
+    /// one stays an opt-in (it costs latency and dulls quiet voices; measured 2026-12-02).
     fn default() -> Self {
         Self {
-            ai_noise_suppression: true,
+            ai_noise_suppression: false,
             gate_sensitivity: 0,
         }
     }
@@ -91,11 +93,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_tuning_is_ai_on_with_the_gate_wide_open() {
+    fn the_default_tuning_is_ai_off_with_the_gate_wide_open() {
         assert_eq!(
             VoiceTuning::default(),
             VoiceTuning {
-                ai_noise_suppression: true,
+                ai_noise_suppression: false,
                 gate_sensitivity: 0,
             }
         );

@@ -87,10 +87,17 @@ pub async fn run_live_audio_session(
     let device = authority.local_device();
     let local_device = device.device_id();
     let app = Arc::clone(&authority.app);
+    // The direct call's own floor sits inside the negotiated range (a narrower one is kept).
+    let max_bps = parameters.context.max_bitrate_bps;
+    let min_bps = parameters
+        .context
+        .min_bitrate_bps
+        .max(hub_audio::DIRECT_MIN_BITRATE_BPS)
+        .min(max_bps);
     let bitrate = VoiceBitrate {
-        initial_bps: parameters.selected_bitrate_bps,
-        min_bps: parameters.context.min_bitrate_bps,
-        max_bps: parameters.context.max_bitrate_bps,
+        initial_bps: parameters.selected_bitrate_bps.clamp(min_bps, max_bps),
+        min_bps,
+        max_bps,
     };
     // One random soundboard run for the call: its plays count from 1.
     let mut run = [0_u8; 16];
