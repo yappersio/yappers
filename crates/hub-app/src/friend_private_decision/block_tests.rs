@@ -3981,6 +3981,8 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         // Review MAJOR 2: a superseded request node stays while a kept lane epoch names it, so
         // the verdicts a reduction computes follow the pair's kept window (two lane epochs of
         // each side, ADR 0065) -- bounded by it, never by the history before it.
+        // TODO(gov-checkpoint, account-view-incremental): reuse the verdicts of unchanged request
+        // nodes across reductions, then drop this slack and restore the flat `early + 8` check.
         let slack = if work == "verdicts" {
             8 + 4 * 2 * hub_core::limits::RELATIONSHIP_LANE_EVENTS as u64
         } else {
