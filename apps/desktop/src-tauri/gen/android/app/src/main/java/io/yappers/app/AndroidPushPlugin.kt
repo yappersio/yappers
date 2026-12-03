@@ -1,6 +1,7 @@
 package io.yappers.app
 
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
@@ -64,6 +65,9 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
     @Command fun clearDelivered(invoke: Invoke) {
         (activity as? MainActivity)?.notifications()?.handle("notifications.clear", JSONObject()) { }
         ColdPushNotifications.clear(activity)
+        // An app lock, a chat lock or a wipe leaves no notice text behind, whichever path posted
+        // it; a running foreground service keeps its own notification.
+        (activity.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancelAll()
         answer(invoke)
     }
 

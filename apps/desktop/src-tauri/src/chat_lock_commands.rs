@@ -130,6 +130,8 @@ pub async fn chat_lock_set(
         // guess a platform's per-conversation tag for a locked Space's channels.
         #[cfg(desktop)]
         crate::system_notification::retract_all(&app);
+        #[cfg(mobile)]
+        crate::push_commands::clear_delivered_notifications();
     }
     arm_idle_close(&app, &state);
     emit(&app, &state, &status);

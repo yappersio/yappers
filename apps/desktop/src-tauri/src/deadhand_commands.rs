@@ -106,6 +106,8 @@ pub(crate) async fn wipe_and_restart(
     // not survive in the OS history after the account and store are gone.
     #[cfg(desktop)]
     crate::system_notification::retract_all(app);
+    #[cfg(mobile)]
+    crate::push_commands::clear_delivered_notifications();
     // The root marker is durable before anything is destroyed: if the process dies anywhere
     // after the active slot's marker, the next start wipes every remaining slot. A marker that
     // cannot be written is logged and the wipe goes on: it is a second safety net, never a
