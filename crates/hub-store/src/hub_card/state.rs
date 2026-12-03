@@ -354,7 +354,7 @@ pub(super) fn reachable_governance(
             continue;
         }
         let operation = operations.get(&operation_id)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Some(reachable)
 }

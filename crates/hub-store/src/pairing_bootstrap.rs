@@ -571,10 +571,7 @@ fn select_exact_ancestor_closure(
             .ok_or(PairingBootstrapStoreError::InvalidGovernanceClosure)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| by_id.contains_key(parent))
                 .iter()
                 .copied(),
         );
@@ -881,10 +878,7 @@ fn validate_exact_ancestor_closure(
             .ok_or(PairingBootstrapStoreError::InvalidGovernanceClosure)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| operations.contains_key(parent))
                 .iter()
                 .copied(),
         );

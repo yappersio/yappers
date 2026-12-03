@@ -352,15 +352,11 @@ fn prepare_in_read(
         .iter()
         .map(|operation| (operation.unsigned.governance_op_id, operation.clone()))
         .collect::<BTreeMap<_, _>>();
-    if matches!(
-        kind,
-        PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
-    ) && all_by_id
+    let omitted = all_by_id
         .keys()
-        .any(|operation_id| !incoming_by_id.contains_key(operation_id))
-    {
-        return Err(GovernanceDeltaPrepareError::CurrentConflict);
-    }
+        .filter(|operation_id| !incoming_by_id.contains_key(operation_id))
+        .copied()
+        .collect::<Vec<_>>();
     for operation in incoming_by_id.values() {
         match all_by_id.get(&operation.unsigned.governance_op_id) {
             // Finding #5: a re-signed copy (same body, same signer) of a stored operation is the
@@ -377,6 +373,22 @@ fn prepare_in_read(
         .map_err(|_| GovernanceDeltaPrepareError::InvalidClosure)?;
     if !complete.reduction().rejected.is_empty() {
         return Err(GovernanceDeltaPrepareError::InvalidClosure);
+    }
+    // A full closure may omit only stored operations below the union's base checkpoint: it was
+    // pruned there, and this store prunes there when it applies.
+    if matches!(
+        kind,
+        PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
+    ) && !omitted.is_empty()
+    {
+        let above = complete
+            .reduction()
+            .base_checkpoint
+            .map(|base| super::descendants_and_self(&all, base))
+            .ok_or(GovernanceDeltaPrepareError::CurrentConflict)?;
+        if omitted.iter().any(|id| above.contains(id)) {
+            return Err(GovernanceDeltaPrepareError::CurrentConflict);
+        }
     }
     let authority = complete
         .authority_snapshot()
@@ -445,8 +457,22 @@ fn prepare_in_read(
             }
         } else if expected.is_none() {
             return Err(GovernanceDeltaPrepareError::Corrupt);
+        } else if matches!(
+            kind,
+            PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
+        ) {
+            // A stored operation below the base the closure omits: kept as it is, then pruned.
+            operation_rows.push(RawGuard {
+                key: key.clone(),
+                expected: expected.clone(),
+                proposed: expected.clone(),
+            });
         }
         for parent in operation.unsigned.id_body.parents.as_slice() {
+            // A base checkpoint's covered parents are not stored: nothing to mark.
+            if !all_by_id.contains_key(parent) {
+                continue;
+            }
             let parent_key = operation_key(account_id, *parent);
             let expected = referenced_table
                 .get(parent_key.as_slice())?
@@ -547,6 +573,10 @@ fn apply_prepared_in_write(
     apply_raw_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.frontier)?;
     crate::account_evidence::touch_account_in_write(write, prepared.account_id)
         .map_err(GovernanceDeltaApplyError::Store)?;
+    super::prune_below_base_in_write(write, prepared.account_id).map_err(|error| match error {
+        GovernanceStoreError::Store(error) => GovernanceDeltaApplyError::Store(error),
+        _ => GovernanceDeltaApplyError::InvalidPrepared,
+    })?;
     Ok(GovernanceDeltaApplyOutcome::Applied)
 }
 

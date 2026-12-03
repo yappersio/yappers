@@ -2143,7 +2143,7 @@ fn detached_authority(
         let operation = operations
             .get(&operation_id)
             .ok_or(HubCardStoreError::AuthorityMismatch)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Ok(CardAuthority {
         local_account: Some(local_account),

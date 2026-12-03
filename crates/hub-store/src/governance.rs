@@ -350,7 +350,86 @@ pub(crate) fn append_in_write(
     )?;
     drop((operations, frontiers, referenced));
     crate::account_evidence::touch_account_in_write(write, account_id)?;
+    if body.action_kind == GovernanceActionKind::CHECKPOINT {
+        prune_below_base_in_write(write, account_id)?;
+    }
     Ok(resulting_frontier)
+}
+
+/// Deletes every operation below the account's base checkpoint: the checkpoint that closes
+/// everything below it (`GovernanceReduction::base_checkpoint`). The checkpoint stands for them
+/// from then on, so the stored operations follow the account's live devices, not its history.
+/// Nothing is deleted while an operation concurrent with the newest checkpoint keeps it from
+/// closing everything below it; the next checkpoint closes both.
+pub(crate) fn prune_below_base_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<usize, GovernanceStoreError> {
+    let snapshot = snapshot_in_write(write, account_id)?;
+    let Ok(complete) = validate_complete_governance(account_id, &snapshot.operations) else {
+        return Ok(0);
+    };
+    let reduction = complete.reduction();
+    let Some(base) = reduction.base_checkpoint else {
+        return Ok(0);
+    };
+    if !reduction.rejected.is_empty() {
+        return Ok(0);
+    }
+    let above = descendants_and_self(&snapshot.operations, base);
+    let below = snapshot
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .filter(|id| !above.contains(id))
+        .collect::<Vec<_>>();
+    if below.is_empty() {
+        return Ok(0);
+    }
+    let mut operations = write.open_table(schema::GOVERNANCE)?;
+    let mut referenced = write.open_table(schema::GOVERNANCE_REFERENCED)?;
+    for id in &below {
+        let key = operation_key(account_id, *id);
+        operations.remove(key.as_slice())?;
+        referenced.remove(key.as_slice())?;
+    }
+    drop((operations, referenced));
+    crate::account_evidence::touch_account_in_write(write, account_id)?;
+    Ok(below.len())
+}
+
+/// `base` and every operation of `operations` that descends from it.
+pub(crate) fn descendants_and_self(
+    operations: &[GovernanceEnvelope],
+    base: GovernanceOpId,
+) -> std::collections::BTreeSet<GovernanceOpId> {
+    let mut sorted = operations.iter().collect::<Vec<_>>();
+    sorted.sort_by_key(|operation| operation.unsigned.id_body.logical_height);
+    let mut above = std::collections::BTreeSet::from([base]);
+    for operation in sorted {
+        if operation
+            .unsigned
+            .id_body
+            .parents
+            .as_slice()
+            .iter()
+            .any(|parent| above.contains(parent))
+        {
+            above.insert(operation.unsigned.governance_op_id);
+        }
+    }
+    above
+}
+
+/// Whether `operation` may stand in a closure without its parents: a checkpoint, whose covered
+/// operations a device pruned or never received.
+fn is_rootless_checkpoint(
+    operation: &GovernanceEnvelope,
+    has: impl Fn(&GovernanceOpId) -> bool,
+) -> bool {
+    let body = &operation.unsigned.id_body;
+    body.action_kind == GovernanceActionKind::CHECKPOINT
+        && body.parents.as_slice().iter().all(|parent| !has(parent))
 }
 
 fn reject_unpublished_room_freeze(
@@ -437,11 +516,19 @@ pub(crate) fn merge_closure_in_write(
     });
     let mut heights = BTreeMap::new();
     let mut frontier = Vec::new();
+    let mut roots = 0_usize;
     for (operation, _) in &ordered {
         let operation_id = operation.unsigned.governance_op_id;
         let parents = operation.unsigned.id_body.parents.as_slice();
         let required_height = if parents.is_empty() {
             0
+        } else if is_rootless_checkpoint(operation, |parent| prepared.contains_key(parent)) {
+            // The checkpoint a pruned closure starts from.
+            roots += 1;
+            if roots > 1 {
+                return Err(GovernanceStoreError::InvalidOperation);
+            }
+            operation.unsigned.id_body.logical_height
         } else {
             parents
                 .iter()
@@ -469,6 +556,16 @@ pub(crate) fn merge_closure_in_write(
         }
         frontier = next_frontier(&frontier, parents, operation_id)?;
     }
+    if roots > 0 {
+        // A pruned closure is complete authority only through its checkpoint: check it as one.
+        let complete = validate_complete_governance(account_id, incoming)
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        if !complete.reduction().rejected.is_empty()
+            || complete.reduction().accepted.len() != incoming.len()
+        {
+            return Err(GovernanceStoreError::InvalidOperation);
+        }
+    }
     if frontier != expected_final_frontier {
         return Err(GovernanceStoreError::FrontierConflict {
             expected: expected_final_frontier.to_vec(),
@@ -483,18 +580,19 @@ pub(crate) fn merge_closure_in_write(
     let current_frontier = read_persisted_frontier(account_id, &frontier_table)?;
     validate_frontier_graph(account_id, &current_frontier, &operation_table, &referenced)?;
     let mut changed = current_frontier != expected_final_frontier;
+    // A durable operation the incoming closure omits must lie below the base checkpoint of the
+    // union: the incoming closure was pruned there, and so will this store be.
+    let mut omitted = Vec::new();
 
     let range_start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
     let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
     for entry in operation_table.range(range_start.as_slice()..=range_end.as_slice())? {
         let (key, durable) = entry?;
         let operation_id = operation_id_from_key(key.value(), account_id)?;
-        let (incoming_operation, incoming_encoded) =
-            prepared
-                .get(&operation_id)
-                .ok_or(GovernanceStoreError::ClosureConflict(
-                    "incoming governance closure omits a durable operation",
-                ))?;
+        let Some((incoming_operation, incoming_encoded)) = prepared.get(&operation_id) else {
+            omitted.push(decode_operation(durable.value(), account_id, operation_id)?);
+            continue;
+        };
         // Finding #5: a re-signed copy (same body, same signer) of a durable operation is the
         // same operation; the durable copy stays (the write below never replaces a row).
         if durable.value() != incoming_encoded.as_slice()
@@ -509,9 +607,39 @@ pub(crate) fn merge_closure_in_write(
         }
     }
 
+    if !omitted.is_empty() {
+        let mut union = omitted.clone();
+        union.extend(incoming.iter().cloned());
+        let base = validate_complete_governance(account_id, &union)
+            .ok()
+            .and_then(|complete| complete.reduction().base_checkpoint)
+            .ok_or(GovernanceStoreError::ClosureConflict(
+                "incoming governance closure omits a durable operation",
+            ))?;
+        let above = descendants_and_self(&union, base);
+        if omitted
+            .iter()
+            .any(|operation| above.contains(&operation.unsigned.governance_op_id))
+        {
+            return Err(GovernanceStoreError::ClosureConflict(
+                "incoming governance closure omits a durable operation",
+            ));
+        }
+    }
+    let has_checkpoint = incoming.iter().any(|operation| {
+        operation.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+    });
+
     for (operation, encoded) in ordered {
         let operation_id = operation.unsigned.governance_op_id;
         for parent in operation.unsigned.id_body.parents.as_slice() {
+            if !prepared.contains_key(parent)
+                && operation_table
+                    .get(operation_key(account_id, *parent).as_slice())?
+                    .is_none()
+            {
+                continue;
+            }
             let key = operation_key(account_id, *parent);
             if !is_referenced(&referenced, key.as_slice())? {
                 referenced.insert(key.as_slice(), REFERENCED_VALUE)?;
@@ -530,6 +658,9 @@ pub(crate) fn merge_closure_in_write(
     drop((operation_table, frontier_table, referenced));
     if changed {
         crate::account_evidence::touch_account_in_write(write, account_id)?;
+    }
+    if has_checkpoint || !omitted.is_empty() {
+        prune_below_base_in_write(write, account_id)?;
     }
     Ok(())
 }
@@ -764,6 +895,7 @@ where
         }
     }
     let mut usage = GovernanceUsage::default();
+    let mut roots = 0_usize;
     let mut range_start = Vec::with_capacity(AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN);
     range_start.extend_from_slice(account_id.as_bytes());
     range_start.extend_from_slice(&[0; GovernanceOpId::BYTE_LEN]);
@@ -797,13 +929,24 @@ where
                 .expect("fixed governance key"),
         );
         let operation = decode_operation(value.value(), account_id, operation_id)?;
+        let mut missing = 0_usize;
         for parent_id in operation.unsigned.id_body.parents.as_slice() {
             let parent_key = operation_key(account_id, *parent_id);
             if operations.get(parent_key.as_slice())?.is_none() {
+                missing += 1;
+            }
+        }
+        // Only the base checkpoint stands without its (pruned) parents, and only one does.
+        if missing > 0 {
+            if operation.unsigned.id_body.action_kind != GovernanceActionKind::CHECKPOINT
+                || missing != operation.unsigned.id_body.parents.len()
+                || roots > 0
+            {
                 return Err(GovernanceStoreError::Corrupt(
                     "governance operation references a missing parent",
                 ));
             }
+            roots += 1;
         }
         if !is_referenced(referenced, key)? && frontier.binary_search(&operation_id).is_err() {
             return Err(GovernanceStoreError::Corrupt(
@@ -994,6 +1137,10 @@ pub enum GovernanceStoreError {
 }
 
 store_error_from_redb!(GovernanceStoreError);
+
+#[cfg(test)]
+#[path = "governance/checkpoint_tests.rs"]
+mod checkpoint_tests;
 
 #[cfg(test)]
 mod tests {

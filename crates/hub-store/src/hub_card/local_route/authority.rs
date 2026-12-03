@@ -195,7 +195,7 @@ pub(super) fn authority_from_governance(
         let operation = operations
             .get(&operation_id)
             .ok_or(HubCardStoreError::AuthorityMismatch)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Ok(RouteAuthority {
         manifest,

@@ -459,10 +459,7 @@ fn validate_retained_peer_governance_target(
             .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| by_id.contains_key(parent))
                 .iter()
                 .copied(),
         );

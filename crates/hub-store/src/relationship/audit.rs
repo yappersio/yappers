@@ -707,6 +707,63 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     Ok(())
 }
 
+struct CheckedFreeze {
+    device_id: hub_core::ids::DeviceId,
+    device_generation: u32,
+    relationship_lane_map_root: hub_core::wire::SparseMerkleRoot,
+}
+
+/// The removal `removal` as a stored governance checkpoint of the local or the peer account
+/// states it, once its own operation was pruned below that checkpoint.
+fn checkpointed_freeze(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+    removal: hub_core::ids::GovernanceOpId,
+) -> Result<Option<(AccountId, CheckedFreeze)>, RelationshipStoreError> {
+    let local = crate::governance::snapshot_in_read(read, local_account)
+        .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?
+        .operations;
+    let peer = crate::peer_governance::pair_snapshot_in_read(read, local_account, peer_account)
+        .map_err(|_| RelationshipStoreError::Corrupt("peer freeze governance is invalid"))?
+        .map(|snapshot| snapshot.operations)
+        .unwrap_or_default();
+    for envelope in local.iter().chain(peer.iter()) {
+        let body = &envelope.unsigned.id_body;
+        if body.action_kind != GovernanceActionKind::CHECKPOINT {
+            continue;
+        }
+        let Ok(payload) = decode_canonical_body::<hub_core::governance::GovernanceCheckpointPayload>(
+            body.action_payload.as_slice(),
+        ) else {
+            continue;
+        };
+        for device in payload.devices.as_slice() {
+            for (index, generation) in device.generations.as_slice().iter().enumerate() {
+                let found = generation
+                    .freezes
+                    .as_slice()
+                    .iter()
+                    .chain(generation.restatements.as_slice().iter().map(|r| &r.freeze))
+                    .find(|freeze| freeze.governance_op_id == removal);
+                if let Some(freeze) = found {
+                    return Ok(Some((
+                        body.account_id,
+                        CheckedFreeze {
+                            device_id: device.device_id,
+                            device_generation: u32::try_from(index + 1).map_err(|_| {
+                                RelationshipStoreError::Corrupt("checkpoint generation overflows")
+                            })?,
+                            relationship_lane_map_root: freeze.relationship_lane_map_root,
+                        },
+                    )));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn validate_freeze_governance(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -727,7 +784,7 @@ fn validate_freeze_governance(
     )
     .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?;
     let envelope = if let Some(local) = local {
-        local
+        Some(local)
     } else {
         crate::peer_governance::get_in_read(
             read,
@@ -736,20 +793,40 @@ fn validate_freeze_governance(
             opening.revoke_governance_op_id,
         )
         .map_err(|_| RelationshipStoreError::Corrupt("peer freeze governance is invalid"))?
+    };
+    let (issuer, payload) = match envelope {
+        Some(envelope) => {
+            if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship freeze governance action has no lane map",
+                ));
+            }
+            let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+                envelope.unsigned.id_body.action_payload.as_slice(),
+            )
+            .map_err(|_| {
+                RelationshipStoreError::Corrupt("relationship freeze payload is invalid")
+            })?;
+            (
+                envelope.unsigned.id_body.account_id,
+                CheckedFreeze {
+                    device_id: payload.device_id,
+                    device_generation: payload.device_generation,
+                    relationship_lane_map_root: payload.relationship_lane_map_root,
+                },
+            )
+        }
+        // A pruned removal: the base governance checkpoint states it.
+        None => checkpointed_freeze(
+            read,
+            local_account,
+            peer_account,
+            opening.revoke_governance_op_id,
+        )?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship freeze governance operation is missing",
-        ))?
+        ))?,
     };
-    if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
-        return Err(RelationshipStoreError::Corrupt(
-            "relationship freeze governance action has no lane map",
-        ));
-    }
-    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
-        envelope.unsigned.id_body.action_payload.as_slice(),
-    )
-    .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze payload is invalid"))?;
-    let issuer = envelope.unsigned.id_body.account_id;
     let own = issuer == opening.lane_head.account_id;
     if (own
         && (payload.device_id != opening.lane_head.device_id
