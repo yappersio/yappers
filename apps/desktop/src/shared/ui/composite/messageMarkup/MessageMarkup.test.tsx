@@ -137,8 +137,10 @@ describe("MessageMarkup structure", () => {
       };
       const button = find(tree);
       expect(button).not.toBeNull();
-      (button!.props.onClick as (event: unknown) => void)({ preventDefault() {}, currentTarget: null });
+      const stopPropagation = vi.fn();
+      (button!.props.onClick as (event: unknown) => void)({ preventDefault() {}, stopPropagation, currentTarget: null });
       expect(onOpenMember).toHaveBeenCalledWith("acct-ada", null);
+      expect(stopPropagation).toHaveBeenCalled();
     });
 
     it("shows the member's current name after a rename, as a focusable button", () => {
@@ -147,6 +149,14 @@ describe("MessageMarkup structure", () => {
       expect(mention?.tag).toBe("button");
       expect(mention?.attrs.type).toBe("button");
       expect(textContent(mention!)).toBe("@Ada Lovelace");
+    });
+
+    it("is no button where no profile can open (a pressable quote, search or pinned row)", () => {
+      const html = render("hi @Ada!", { references, memberName: () => "Ada Lovelace" });
+      const [mention] = parts(html, "mention");
+      expect(mention?.tag).toBe("span");
+      expect(textContent(mention!)).toBe("@Ada Lovelace");
+      expect(html).not.toContain("<button");
     });
 
     it("keeps the written text for an unknown member, a hidden one and a role without a name", () => {

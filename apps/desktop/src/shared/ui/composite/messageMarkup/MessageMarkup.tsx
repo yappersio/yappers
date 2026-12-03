@@ -150,8 +150,12 @@ function renderReference(
   // profile; a role shows its current name. Without an id, or with `named` false, the text
   // stays as it was written.
   const id = reference.named === false ? undefined : reference.id;
-  if (reference.kind === "member" && id !== undefined) {
-    const name = environment.memberName?.(id);
+  const openMember = environment.onOpenMember;
+  const memberName = reference.kind === "member" && id !== undefined ? environment.memberName?.(id) : undefined;
+  // A button only where a profile can open (a timeline); elsewhere (a quote, a search or pinned
+  // row that is itself pressable) the current name in a span, never a button inside a button.
+  if (reference.kind === "member" && id !== undefined && openMember !== undefined) {
+    const name = memberName;
     return (
       <button
         key={key}
@@ -162,7 +166,8 @@ function renderReference(
         data-member-id={id}
         onClick={(event) => {
           event.preventDefault();
-          environment.onOpenMember?.(id, event.currentTarget);
+          event.stopPropagation();
+          openMember(id, event.currentTarget);
         }}
         className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
       >
@@ -171,6 +176,7 @@ function renderReference(
     );
   }
   const roleName = reference.kind === "role" && id !== undefined ? environment.roleName?.(id) : undefined;
+  const current = memberName ?? roleName;
   return (
     <span
       key={key}
@@ -178,7 +184,7 @@ function renderReference(
       data-part="mention"
       className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
     >
-      {roleName === undefined ? written : `@${roleName}`}
+      {current === undefined ? written : `@${current}`}
     </span>
   );
 }
