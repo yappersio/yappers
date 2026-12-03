@@ -179,6 +179,22 @@ fn id(bytes: &[u8]) -> [u8; 32] {
 /// sticker in the same folder, any other file, and an encrypted DM or Space
 /// attachment (which lives elsewhere and is named by its ciphertext hash)
 /// are all "none".
+/// The sticker folder is shared by every kind of sticker: a second store of
+/// the same bytes reports that it wrote nothing, so a caller that cleans up
+/// after itself never removes a file another sticker already held.
+#[test]
+fn storing_a_held_sticker_again_reports_no_new_file() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let bytes = sticker(24, 7);
+    let (first_id, first_created) = folders.write_sticker_reporting(&bytes).unwrap();
+    let (second_id, second_created) = folders.write_sticker_reporting(&bytes).unwrap();
+    assert_eq!(first_id, second_id);
+    assert!(first_created);
+    assert!(!second_created);
+    assert_eq!(folders.write_sticker(&bytes).unwrap(), first_id);
+}
+
 #[test]
 fn only_public_pack_items_are_served() {
     let root = tempfile::tempdir().unwrap();

@@ -5,6 +5,7 @@ import {
   expressionsStickerBytes,
   expressionsStoreSticker,
   type ExpressionsSticker,
+  type StoredSticker,
 } from "../../bridge/scopedExpressionsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -91,7 +92,7 @@ export function AddStickerDialog({
   const { locale, messages } = useI18n();
   const text = messages.expressions;
   const packs = usePersonalStickers((state) => state.document.packs);
-  const [sticker, setSticker] = useState<ExpressionsSticker | null>(null);
+  const [sticker, setSticker] = useState<StoredSticker | null>(null);
   const [picture, setPicture] = useState<StickerSource | null>(null);
   const [title, setTitle] = useState("");
   const [keywords, setKeywords] = useState("");
@@ -120,9 +121,10 @@ export function AddStickerDialog({
   useEffect(() => {
     if (sticker === null) return undefined;
     return () => {
-      // Closing the dialog any way but Save deletes a converted file no pack holds.
+      // Closing the dialog any way but Save deletes a converted file it wrote and no pack holds
+      // (the sticker folder is shared with received, pack and Space stickers).
       const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker.stickerId);
-      if (!held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
+      if (sticker.created && !held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
     };
   }, [sticker]);
 
@@ -135,7 +137,7 @@ export function AddStickerDialog({
   };
   const cancel = () => {
     const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker?.stickerId);
-    if (sticker !== null && !held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
+    if (sticker !== null && sticker.created && !held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
     reset();
     onClose();
   };
@@ -145,7 +147,7 @@ export function AddStickerDialog({
     const previous = sticker;
     const stored = await expressionsStoreSticker(bytes);
     const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === previous?.stickerId);
-    if (previous !== null && !held && previous.stickerId !== stored.stickerId) {
+    if (previous !== null && previous.created && !held && previous.stickerId !== stored.stickerId) {
       void expressionsDelete(previous.stickerId).catch(() => undefined);
     }
     setSticker(stored);

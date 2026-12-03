@@ -7,8 +7,8 @@
 use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::state::{
-    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
-    ScopedMessageSentResponse, StickerSendInput,
+    ScopedExpressionsListResponse, ScopedGiphyRatingResponse, ScopedMessageSentResponse,
+    StickerSendInput, StoredStickerDto,
 };
 
 /// Stores sticker bytes the renderer holds (a built-in, received or linked
@@ -17,7 +17,7 @@ use crate::state::{
 pub async fn expressions_store_sticker(
     bytes: Vec<u8>,
     state: Active,
-) -> Result<ExpressionsStickerDto, CommandError> {
+) -> Result<StoredStickerDto, CommandError> {
     tauri::async_runtime::spawn_blocking(move || state.expressions_store_sticker(&bytes))
         .await
         .map_err(|_| {

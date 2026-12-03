@@ -182,15 +182,25 @@ impl StickerPackFolders {
     /// open and re-hash to it is replaced, so a bad copy never hides the
     /// checked one.
     pub fn write_sticker(&self, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
+        self.write_sticker_reporting(bytes).map(|(id, _)| id)
+    }
+
+    /// [`Self::write_sticker`], also answering whether this call wrote the
+    /// file (`false` when a checked copy was already there). The sticker
+    /// folder is shared by personal, received, pack and Space stickers, so
+    /// a caller that stores a sticker only for a moment removes it again
+    /// only when it was the one that wrote it.
+    pub fn write_sticker_reporting(&self, bytes: &[u8]) -> std::io::Result<([u8; 32], bool)> {
         let id = *blake3::hash(bytes).as_bytes();
         std::fs::create_dir_all(&self.stickers)?;
         let path = self.stickers.join(format!("{}.webp", hex(&id)));
-        if !path.exists() || self.sticker(&id, STICKER_MAX_BYTES as usize).is_none() {
+        let created = !path.exists() || self.sticker(&id, STICKER_MAX_BYTES as usize).is_none();
+        if created {
             // Sealed and replaced atomically: a reader never sees half a
             // sticker, and one identity is one file.
             self.files.write(&path, STICKER_FILE_PURPOSE, bytes)?;
         }
-        Ok(id)
+        Ok((id, created))
     }
 
     fn published_path(&self, pack_id: &[u8; 16]) -> PathBuf {

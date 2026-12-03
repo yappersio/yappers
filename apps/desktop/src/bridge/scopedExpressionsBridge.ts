@@ -18,6 +18,15 @@ export interface ExpressionsSticker {
   encodedBytes: number;
 }
 
+/**
+ * A sticker stored through `expressionsStoreSticker`, and whether that store wrote its file. The
+ * sticker folder is shared by personal, received, pack and Space stickers: a caller that stores a
+ * sticker only for a moment deletes it afterwards only when `created`.
+ */
+export interface StoredSticker extends ExpressionsSticker {
+  created: boolean;
+}
+
 export interface ScopedStickerPackItem {
   messageId: string;
   createOperationId: string;
@@ -44,9 +53,14 @@ export type StickerSendInput =
  * sticker's or a linked pack's converted image -- as a personal sticker,
  * through the host's import pipeline.
  */
-export function expressionsStoreSticker(bytes: Uint8Array): Promise<ExpressionsSticker> {
-  return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) =>
-    parseSticker(value, "expressions_store_sticker"));
+export function expressionsStoreSticker(bytes: Uint8Array): Promise<StoredSticker> {
+  return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) => {
+    const command = "expressions_store_sticker";
+    const body = record(value, command);
+    const { created, ...sticker } = body;
+    assertBoolean(created, `${command}.created`);
+    return { ...parseSticker(sticker, command), created };
+  });
 }
 
 /** One sticker a public pack is published with. */

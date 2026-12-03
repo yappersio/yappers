@@ -9,12 +9,11 @@
 //! only maps its results and the sticker import errors to stable command
 //! codes.
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::PathBuf;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use hub_app::{STICKER_SOURCE_MAX_BYTES, import_sticker};
-use hub_app::{StickerImportError, validate_sticker_bytes};
+use hub_app::{
+    STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker, validate_sticker_bytes,
+};
 use hub_core::{
     giphy::GiphyRating,
     sticker::{STICKER_MAX_BYTES, StickerMarker, StickerTitle},
@@ -196,6 +195,18 @@ pub struct ExpressionsStickerDto {
     width: u16,
     height: u16,
     encoded_bytes: u64,
+}
+
+/// A sticker the renderer stored for a moment (a forward, a picked picture
+/// before Save) and whether this store wrote its file. The sticker folder is
+/// shared by personal, received, pack and Space stickers, so the renderer
+/// deletes a file afterwards only when `created`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredStickerDto {
+    #[serde(flatten)]
+    sticker: ExpressionsStickerDto,
+    created: bool,
 }
 
 /// One live item of a Space's sticker pack.
@@ -594,7 +605,7 @@ impl DesktopState {
     pub fn expressions_store_sticker(
         &self,
         bytes: &[u8],
-    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
+    ) -> Result<StoredStickerDto, DesktopStateError> {
         if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
         }
@@ -603,20 +614,24 @@ impl DesktopState {
     }
 
     /// Writes one canonical sticker to this account's sticker directory,
-    /// once per identity.
+    /// once per identity, and says whether this call wrote the file.
     fn store_sticker(
         &self,
         sticker: &hub_app::ImportedSticker,
-    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
-        self.sticker_folders()
-            .write_sticker(&sticker.bytes)
+    ) -> Result<StoredStickerDto, DesktopStateError> {
+        let (_, created) = self
+            .sticker_folders()
+            .write_sticker_reporting(&sticker.bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        Ok(ExpressionsStickerDto {
-            sticker_id: encode_id(&sticker.sticker_id),
-            title: sticker.title.as_str().to_owned(),
-            width: sticker.width,
-            height: sticker.height,
-            encoded_bytes: sticker.bytes.len() as u64,
+        Ok(StoredStickerDto {
+            sticker: ExpressionsStickerDto {
+                sticker_id: encode_id(&sticker.sticker_id),
+                title: sticker.title.as_str().to_owned(),
+                width: sticker.width,
+                height: sticker.height,
+                encoded_bytes: sticker.bytes.len() as u64,
+            },
+            created,
         })
     }
 
