@@ -27,7 +27,7 @@ use crate::{
 
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_MANIFEST_REFRESH_RECORDS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_MANIFEST_REFRESH_PAGE_ENVELOPES: usize = 512;

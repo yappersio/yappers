@@ -9,11 +9,11 @@ use hub_viewbase::ValidatedAccountViewCheckpoint;
 use redb::{ReadableDatabase, ReadableTable};
 
 /// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// retired for life (strangers can drive it); the retired-peers lane
 /// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 /// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// retired for life (strangers can drive it); the retired-peers lane
 /// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     hub_core::limits::MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;

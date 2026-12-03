@@ -57,7 +57,7 @@ const FRONTIER_KEY_BYTES: usize = 64;
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 const MAX_BYTES_PER_PEER: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
 /// The room budget (R-SYNC-4, R-SYNC-6): what every peer without a relationship reservation --
 /// Space members, peers met in a call -- holds together under one local account, about 16
@@ -87,22 +87,22 @@ const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
 /// arithmetic total.
 ///
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane (after m19-epochs) makes it evictable.
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_PEER_GOVERNANCE_RECORDS as u64
     + MAX_ROOM_RECORDS_PER_ACCOUNT
     + MAX_ROOM_RECORDS_PER_PEER;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane (after m19-epochs) makes it evictable.
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_BYTES_PER_PEER
     + MAX_ROOM_BYTES_PER_ACCOUNT
     + MAX_ROOM_BYTES_PER_PEER;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane (after m19-epochs) makes it evictable.
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_RECORDS_PER_DIRECTORY: u64 = 4 * MAX_RECORDS_PER_ACCOUNT;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane (after m19-epochs) makes it evictable.
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_BYTES_PER_DIRECTORY: u64 = 4 * MAX_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

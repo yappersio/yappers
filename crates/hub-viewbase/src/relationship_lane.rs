@@ -653,6 +653,7 @@ fn validate_copy(
 /// it ever held (cost growing with history). Bounded: the set starts over when full.
 static VERIFIED_SIGNATURES: std::sync::Mutex<BTreeSet<[u8; 32]>> =
     std::sync::Mutex::new(BTreeSet::new());
+/// bound: live -- an in-memory cache; the set starts over when full.
 const VERIFIED_SIGNATURES_HELD: usize = 1 << 16;
 thread_local! {
     static SIGNATURE_VERIFICATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

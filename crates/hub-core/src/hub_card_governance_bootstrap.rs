@@ -33,14 +33,14 @@ use crate::{
 
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS: usize = MAX_MANIFEST_REFRESH_RECORDS;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES: usize =
     MAX_MANIFEST_REFRESH_PAGE_ENVELOPES;
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES: usize =
     crate::limits::GOVERNANCE_BYTES_CEILING;
 /// bound: object -- the size of one item; nothing accumulates.

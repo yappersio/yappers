@@ -74,7 +74,7 @@ const CLASSES: &[&str] = &["live", "stranger", "object", "counter"];
 /// Lanes that own a history-bounded limit. When a lane lands, its labels change to a real
 /// class and the lane leaves this list. `unowned` marks a history bound no lane removes yet; the
 /// owner assigns one.
-const PENDING_LANES: &[&str] = &["m19-epochs", "gov-checkpoint", "retired-peers", "unowned"];
+const PENDING_LANES: &[&str] = &["gov-checkpoint", "retired-peers", "unowned"];
 
 const TAG_PREFIX: &str = "/// bound:";
 
@@ -286,7 +286,7 @@ fn label_checker_accepts_and_refuses_what_the_rule_says() {
         None
     );
     assert_eq!(
-        label_error("/// bound: history-pending:m19-epochs -- L1."),
+        label_error("/// bound: history-pending:retired-peers -- L11."),
         None
     );
     assert!(label_error("/// bound: live").is_some());
@@ -294,6 +294,7 @@ fn label_checker_accepts_and_refuses_what_the_rule_says() {
     assert!(label_error("/// bound: history -- grows forever.").is_some());
     assert!(label_error("/// bound: history-pending:nobody -- x.").is_some());
     assert!(label_error("/// bound: history-pending:spaces -- a landed lane.").is_some());
+    assert!(label_error("/// bound: history-pending:m19-epochs -- a landed lane.").is_some());
     assert!(label_error("/// bound: forever -- x.").is_some());
     assert!(needs_label(
         "crates/hub-store/src/x.rs",

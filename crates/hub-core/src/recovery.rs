@@ -126,11 +126,11 @@ impl RecoveryClaimShapeError {
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_RECOVERY_CHAIN_OPERATIONS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_RECOVERY_CHAIN_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 pub const RECOVERY_HEADER_EXTENSION_BYTES: usize = 2_064;
 pub type RecoveryAuthorityHeads = BoundedVec<crate::ids::GovernanceOpId, 64>;

@@ -43,7 +43,7 @@ pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 /// bound: live -- concurrent heads; a merge retires them.
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 /// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane (after m19-epochs) deletes them.
+/// for life; the retired-peers lane deletes them.
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
 /// The account documents (account core generations and the rest beside relationships) of up
 /// to four accounts. Bound label (never-brick A3, 2026-11-29): class = live state. Relationship
@@ -60,7 +60,7 @@ pub const MAX_ACCOUNT_DOCUMENTS_TOTAL: usize =
 /// count.
 ///
 /// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane (after m19-epochs) deletes them.
+/// for life; the retired-peers lane deletes them.
 pub const MAX_DOCUMENTS_TOTAL: usize = MAX_ACCOUNT_DOCUMENTS_TOTAL
     + 4 * hub_core::limits::MAX_RELATIONSHIP_ROWS
     + hub_core::limits::MAX_RETIRED_RELATIONSHIP_PEERS;

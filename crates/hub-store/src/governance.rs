@@ -41,11 +41,11 @@ pub const MAX_GOVERNANCE_FRONTIER: usize = hub_core::limits::GOVERNANCE_HEADS_PA
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_OPERATIONS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_BYTES_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_GOVERNANCE_PAGE_BYTES: usize = 16 * 1024 * 1024;

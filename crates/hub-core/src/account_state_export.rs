@@ -76,7 +76,9 @@ pub struct ExportContactName {
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_STATE_EXPORT_BYTES: usize =
     crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES - 1024;
-/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
+/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
+/// generations stay frozen in the pair for life (only the selector bound frees them); no
+/// lane removes frozen lanes yet.
 pub const MAX_EXPORT_RELATIONSHIPS: usize = crate::limits::TRUSTED_RELATIONSHIP_LANE_HEADS;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

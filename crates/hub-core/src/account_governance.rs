@@ -25,7 +25,7 @@ pub const MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS: usize = GOVERNANCE_HEADS_PARENTS;
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS: usize =
     crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// bound: object -- the size of one item; nothing accumulates.
@@ -38,7 +38,7 @@ pub const MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES: usize = 7 * 1024 *
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 /// Conservative cap for repeated closure and request metadata in one encoded page.
 ///

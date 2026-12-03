@@ -13,14 +13,17 @@ use hub_core::{
 use crate::relationship_direction::RelationshipDirectionReduction;
 mod history;
 
-/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
-/// per-pair totals need lane epochs.
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_PAIR_EVENTS: usize = 4_096;
-/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
-/// per-pair totals need lane epochs.
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_PAIR_CAUSAL_EDGES: usize = 135_168;
-/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
-/// per-pair totals need lane epochs.
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS: usize = 1_000_000;
 
 #[derive(Clone, Copy)]

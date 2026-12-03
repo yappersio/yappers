@@ -179,7 +179,7 @@ pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const GOVERNANCE_OPERATIONS_CEILING: usize = 1_000_000;
 /// Bound class: reachability ceiling, the byte companion of
 /// [`GOVERNANCE_OPERATIONS_CEILING`]: 512 bytes for each of its operations. A real operation is
@@ -187,7 +187,7 @@ pub const GOVERNANCE_OPERATIONS_CEILING: usize = 1_000_000;
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const GOVERNANCE_BYTES_CEILING: usize = 512 * GOVERNANCE_OPERATIONS_CEILING;
 pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
 pub const RECEIPT_BODY_BYTES: usize = 16_384;
@@ -261,8 +261,8 @@ pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 /// friend with two devices a side, 2.3 KiB with twelve lane heads) fits: the count binds, never
 /// the bytes.
 ///
-/// bound: history-pending:m19-epochs -- L10: the snapshot carries every lane head, which are never
-/// pruned.
+/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
+/// lanes of removed device generations included, for life; no lane removes them yet.
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
@@ -1068,14 +1068,14 @@ const _: () = assert!(
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS: usize = 100_000;
 /// ... of at most this many canonical bytes in all
 /// (`derive_manifest_authority_aggregate_closure_byte_count`'s measure).
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES: usize = 64 * 1024 * 1024;
 /// One authority page holds at most this many envelopes (owner
 /// decision/gap G11) ...
@@ -2179,26 +2179,29 @@ pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
 /// proof carries the whole lane, so this is also the proof's size bound. A lane that fills
 /// continues in a new lane epoch (ADR 0065), never by raising this number.
 ///
-/// bound: history-pending:m19-epochs -- L1: one lane holds the pair's whole history (about 32
-/// unfriend/re-friend cycles).
+/// bound: object -- events in one lane epoch; a full epoch closes and the lane continues in the next
+/// (ADR 0065), and pruning keeps only the newest two epochs.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
-/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
+/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
+/// generations stay frozen in the pair for life (only the selector bound frees them); no
+/// lane removes frozen lanes yet.
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELATIONSHIP_FREEZE_OPENINGS: usize = 3;
-/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
-/// per-pair totals need lane epochs.
+/// bound: object -- records one relationship publication carries; nothing accumulates.
 pub const RELATIONSHIP_DOCUMENT_RECORDS: usize = 67;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
-/// bound: history-pending:m19-epochs -- L1: one lane holds the pair's whole history (about 32
-/// unfriend/re-friend cycles).
+/// bound: object -- one lane epoch plus its overflow event; the lane continues in the next epoch.
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
-/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
+/// bound: live -- live device generations writing toward the peer; a signed removal frees its place
+/// (ADR 0065 / ADR 0013).
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
-/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
+/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
+/// generations stay frozen in the pair for life (only the selector bound frees them); no
+/// lane removes frozen lanes yet.
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// The most relationship peers -- friends and pending or ignored requests -- one account holds
 /// at once. The store enforces it when it writes a relationship reservation, and it bounds every
@@ -2217,7 +2220,7 @@ pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
 /// limits still apply; reaching this count is not an encoding guarantee.
 ///
 /// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// retired for life (strangers can drive it); the retired-peers lane
 /// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 /// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
@@ -2238,12 +2241,12 @@ pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
 /// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
 /// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// retired for life (strangers can drive it); the retired-peers lane
 /// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
-/// bound: history-pending:m19-epochs -- L10: the snapshot carries every lane head, which are never
-/// pruned.
+/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
+/// lanes of removed device generations included, for life; no lane removes them yet.
 pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.
@@ -2252,7 +2255,7 @@ pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_B
 /// rotation detaches old core generations (A3/A11).
 pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;
 /// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane (after m19-epochs) deletes them.
+/// for life; the retired-peers lane deletes them.
 pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize =
     ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RETAINED_RELATIONSHIP_PEERS;
 pub const DISPLAY_NAME_BYTES: usize = 128;
@@ -2265,7 +2268,7 @@ pub const MANIFEST_AUTHORITY_CARRIER_BODY_BYTES: usize = MANIFEST_PROOF_BYTES + 
 pub const ARTIFACT_AUTHORITY_EVIDENCE_SLOTS: usize = 2;
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const ARTIFACT_AUTHORITY_COMBINED_OPERATIONS: usize = 200_000;
 pub const ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES: usize = 128 * 1024 * 1024;
 pub const ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES: usize = 262_144;

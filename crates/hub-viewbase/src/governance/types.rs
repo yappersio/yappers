@@ -4,7 +4,7 @@ use super::*;
 
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_OPERATIONS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// Bound class: per-reduction work bound, linear in the history: ancestry walks stop at the
 /// previous generation and at the queried height, so a reduction takes a few steps per
@@ -13,7 +13,7 @@ pub const MAX_GOVERNANCE_OPERATIONS: usize = hub_core::limits::GOVERNANCE_OPERAT
 ///
 /// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
 /// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
-/// governance checkpoint lane (after m19-epochs) removes it.
+/// governance checkpoint lane removes it.
 pub const MAX_ANCESTRY_STEPS: usize = 16 * hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub(super) const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
     "hub.complete-governance-envelope-digest.v1";
