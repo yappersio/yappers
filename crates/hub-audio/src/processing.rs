@@ -593,7 +593,7 @@ mod tests {
         let off = run(false);
         let on = run(true);
         println!(
-            "synthetic tone (not speech), RNNoise after AGC2: off {off:.1} dBFS, on {on:.1} dBFS,              difference {:.1} dB",
+            "synthetic tone (not speech), RNNoise after AGC2: off {off:.1} dBFS, on {on:.1} dBFS, diff {:.1} dB",
             on - off
         );
     }
