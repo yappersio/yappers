@@ -33,18 +33,60 @@ pub const SOURCE_SMALL_RECEIVE_BYTES: usize = SMALL_FRAME_RESERVE_BYTES / 8;
 pub const ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
 /// A small overflow the established allocations share once their own slice is held.
 pub const ESTABLISHED_RECEIVE_OVERFLOW_BYTES: usize = 512 * 1024;
+/// The hard total every established allocation's slice is drawn from together: past it, an
+/// allocation's small frames read from the shared overflow and then the normal lanes, so
+/// any number of established allocations stalling holds at most this much.
+pub const ESTABLISHED_RECEIVE_POOL_BYTES: usize = 16 * 1024 * 1024;
+/// How long one connection trusts its last standing answer before asking the store again.
+pub const STANDING_CHECK_CACHE_MS: u64 = 5_000;
 
-/// Whether the allocation a connection serves is still established, asked each time an
-/// established reserve is drawn on, so a connection that outlives its standing loses it.
+/// Whether the allocation a connection serves is still established, asked when an
+/// established reserve is drawn on and remembered per connection for
+/// [`STANDING_CHECK_CACHE_MS`], so a connection that outlives its standing loses it within
+/// seconds without a store read on every frame.
 #[derive(Clone)]
-pub struct StandingCheck(Arc<dyn Fn() -> bool + Send + Sync>);
+pub struct StandingCheck {
+    check: Arc<dyn Fn() -> bool + Send + Sync>,
+    cache: Arc<StandingCache>,
+}
+/// One connection's last standing answer: when it was asked (milliseconds since the
+/// process's first check, plus one; zero for never) and what it was.
+#[derive(Default)]
+struct StandingCache {
+    asked_at: std::sync::atomic::AtomicU64,
+    held: std::sync::atomic::AtomicBool,
+}
+fn standing_clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(std::time::Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 impl StandingCheck {
     /// A check that asks `check`.
     pub fn new(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(check))
+        Self {
+            check: Arc::new(check),
+            cache: Arc::default(),
+        }
+    }
+    /// This connection's own copy: a new answer cache over the same check.
+    pub(crate) fn for_connection(&self) -> Self {
+        Self {
+            check: Arc::clone(&self.check),
+            cache: Arc::default(),
+        }
     }
     pub(crate) fn holds(&self) -> bool {
-        (self.0)()
+        use std::sync::atomic::Ordering;
+        let now = standing_clock_ms().saturating_add(1);
+        let asked_at = self.cache.asked_at.load(Ordering::Acquire);
+        if asked_at != 0 && now.saturating_sub(asked_at) < STANDING_CHECK_CACHE_MS {
+            return self.cache.held.load(Ordering::Acquire);
+        }
+        let held = (self.check)();
+        self.cache.held.store(held, Ordering::Release);
+        self.cache.asked_at.store(now, Ordering::Release);
+        held
     }
 }
 impl std::fmt::Debug for StandingCheck {
@@ -110,6 +152,8 @@ pub struct ReceiveBudget {
     connection: Option<Arc<Semaphore>>,
     /// The established allocations' shared overflow and each one's guaranteed slice.
     established: Arc<Semaphore>,
+    /// The hard total all established slices draw from together.
+    established_pool: Arc<Semaphore>,
     accounts: Arc<Mutex<BTreeMap<[u8; 32], Weak<Semaphore>>>>,
     account: Option<Arc<Semaphore>>,
     standing: Option<StandingCheck>,
@@ -123,6 +167,7 @@ impl Default for ReceiveBudget {
             source: None,
             connection: None,
             established: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_OVERFLOW_BYTES)),
+            established_pool: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_POOL_BYTES)),
             accounts: Arc::new(Mutex::new(BTreeMap::new())),
             account: None,
             standing: None,
@@ -156,7 +201,7 @@ impl ReceiveBudget {
         };
         Ok(Self {
             account: Some(share),
-            standing: Some(standing),
+            standing: Some(standing.for_connection()),
             ..self.clone()
         })
     }
@@ -185,6 +230,7 @@ impl ReceiveBudget {
             source: Some(source),
             connection: Some(Arc::new(Semaphore::new(CONNECTION_RECEIVE_BYTES))),
             established: Arc::clone(&self.established),
+            established_pool: Arc::clone(&self.established_pool),
             accounts: Arc::clone(&self.accounts),
             account: None,
             standing: None,
@@ -274,17 +320,21 @@ impl ReceivePermit {
                 .map_err(|_| ClientError::Capacity)
         };
         if matches!(self.lane, Lane::Established | Lane::Overflow) {
-            let reserve = match self.lane {
-                Lane::Established => budget
-                    .account
-                    .as_ref()
-                    .ok_or(ClientError::Capacity)
-                    .and_then(take)?,
-                _ => take(&budget.established)?,
+            // An allocation's slice is also drawn from the established pool's hard total.
+            let (reserve, pool) = match self.lane {
+                Lane::Established => (
+                    budget
+                        .account
+                        .as_ref()
+                        .ok_or(ClientError::Capacity)
+                        .and_then(take)?,
+                    Some(take(&budget.established_pool)?),
+                ),
+                _ => (take(&budget.established)?, None),
             };
             let connection = budget.connection.as_ref().map(take).transpose()?;
             self.chunks.push(Charge {
-                _global: None,
+                _global: pool,
                 _lane: Some(reserve),
                 _source_lane: None,
                 _source: None,
@@ -316,5 +366,78 @@ impl ReceivePermit {
             _connection: connection,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod established_pool_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// C1: any number of established allocations stalling their small frames hold at most
+    /// the established pool's hard total of slice bytes; past it they fall back to the
+    /// shared overflow and the normal lanes, which the global bounds.
+    #[test]
+    fn a_thousand_stalled_established_allocations_stay_within_the_pool() {
+        let root = ReceiveBudget::default();
+        let mut held = Vec::new();
+        for index in 0..1_000_u32 {
+            let mut account = [0_u8; 32];
+            account[..4].copy_from_slice(&index.to_be_bytes());
+            let budget = root
+                .for_established(account, StandingCheck::new(|| true))
+                .unwrap();
+            if let Ok(permit) =
+                budget.reserve_frame(ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT, SMALL_FRAME_BYTES)
+            {
+                held.push(permit);
+            }
+        }
+        let slices = held
+            .iter()
+            .filter(|permit| permit.lane == Lane::Established)
+            .count();
+        assert_eq!(
+            slices * ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT,
+            ESTABLISHED_RECEIVE_POOL_BYTES,
+            "the slices stop at the pool's total"
+        );
+        assert_eq!(root.established_pool.available_permits(), 0);
+        let normal = held
+            .iter()
+            .filter(|permit| permit.lane == Lane::Small)
+            .count();
+        assert!(normal * ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT <= super::super::RECEIVE_BYTES);
+        drop(held);
+        assert_eq!(
+            root.established_pool.available_permits(),
+            ESTABLISHED_RECEIVE_POOL_BYTES
+        );
+    }
+
+    /// C2: one connection asks the store for its standing once per cache window, not on
+    /// every frame.
+    #[test]
+    fn the_standing_answer_is_cached_per_connection() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let check = StandingCheck::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+        let budget = ReceiveBudget::default()
+            .for_established([7; 32], check.clone())
+            .unwrap();
+        for _ in 0..100 {
+            drop(budget.reserve_frame(16, 16).unwrap());
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        // Another connection of the same allocation keeps its own answer.
+        let other = ReceiveBudget::default()
+            .for_established([7; 32], check)
+            .unwrap();
+        drop(other.reserve_frame(16, 16).unwrap());
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
     }
 }
