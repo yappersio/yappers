@@ -1,9 +1,10 @@
-// One procedural backdrop per galaxy: radar, glyph rain, nebula, bokeh, sky, horizon, pixels.
+// One procedural backdrop per galaxy: radar, dot-matrix globe, nebula, bokeh, sky, horizon, pixels.
 // Every colour arrives from the look's tokens; this pass adds no palette of its own.
 struct Params {
   time: f32,
   aspect: f32,
-  pad: vec2f,
+  // The scene target in device pixels, for backdrops drawn on the pixel grid.
+  size: vec2f,
   inner: vec4f,
   outer: vec4f,
   paper: vec4f,
@@ -26,7 +27,9 @@ fn pcg(seed: u32) -> u32 {
   return (word >> 22u) ^ word;
 }
 fn hash21(p: vec2f) -> f32 {
-  return f32(pcg(u32(p.x) ^ pcg(u32(p.y)))) * (1.0 / 4294967295.0);
+  // Through i32: a negative f32 converts to u32 as 0, which gave every cell left of or above the
+  // centre the same hash and drew the pixel stars and the bokeh as bars and rectangles.
+  return f32(pcg(bitcast<u32>(i32(p.x)) ^ pcg(bitcast<u32>(i32(p.y))))) * (1.0 / 4294967295.0);
 }
 fn noise(p: vec2f) -> f32 {
   let i = floor(p);
@@ -52,11 +55,54 @@ fn shade(color: vec4f, amount: f32) -> vec3f {
   let dark = mix(color.rgb, vec3f(0.0), 0.7);
   return select(dark, light, amount > 0.0) * abs(amount) + color.rgb * (1.0 - abs(amount));
 }
-fn glyph(mask: u32, local: vec2f) -> bool {
-  let col = u32(clamp(floor(local.x * 3.0), 0.0, 2.0));
-  let row = u32(clamp(floor(local.y * 5.0), 0.0, 4.0));
-  return ((mask >> (row * 3u + col)) & 1u) == 1u;
+// Threshold's globe: a dot-matrix sphere on the device-pixel grid, centred on the core.
+const GLOBE_RADIUS = 92.0;
+const GLOBE_TILT = 0.42;
+const DEG = 0.0174532925;
+
+/** Coverage of the globe at one pixel (0 none, 0.5 shading dot, 1 line dot); post inks it. */
+fn globe(frag: vec2f) -> f32 {
+  // Dots sit on a grid of whole device pixels around a pixel corner, so each is a crisp square:
+  // 2 px across at 1x, 4 px at 2x.
+  let unit = params.size.y / FRAME;
+  let pitch = max(4.0, round(unit * 5.0));
+  let half = max(0.5, round(pitch * 0.2) - 0.5);
+  let centre = floor(params.size * 0.5);
+  let index = floor((frag - centre) / pitch + vec2f(0.5));
+  let offset = frag - (centre + index * pitch);
+  let lineDot = max(abs(offset.x), abs(offset.y)) <= half;
+  let shadeDot = offset.x == -0.5 && offset.y == -0.5;
+  // The dot's place on the sphere, screen-up positive, in globe radii.
+  let q = vec2f(index.x, -index.y) * pitch / unit / GLOBE_RADIUS;
+  let d2 = dot(q, q);
+  let spacing = pitch / unit / GLOBE_RADIUS;
+  if (abs(sqrt(d2) - 1.0) < spacing * 0.5) { return select(0.0, 1.0, lineDot); }
+  if (d2 >= 1.0) { return 0.0; }
+  let n = vec3f(q, sqrt(1.0 - d2));
+  // Pole tipped toward the viewer, then a slow spin about the globe's own axis.
+  let c = cos(GLOBE_TILT);
+  let s = sin(GLOBE_TILT);
+  let g = vec3f(n.x, n.y * c + n.z * s, -n.y * s + n.z * c);
+  let lat = asin(clamp(g.y, -1.0, 1.0));
+  let lon = atan2(g.x, g.z) + params.time * 0.06;
+  // About one dot wide on screen; near the rim the lines thin out rather than clump.
+  let reachAngle = spacing * 0.5 / max(n.z, 0.75);
+  let latGap = abs(lat - round(lat / (20.0 * DEG)) * 20.0 * DEG);
+  let lonGap = abs(lon - round(lon / (30.0 * DEG)) * 30.0 * DEG) * cos(lat);
+  // Lines stop short of the rim and the poles, where they would merge into a solid edge.
+  let clear = sqrt(d2) < 1.0 - spacing * 1.5;
+  let onLat = latGap < reachAngle && abs(lat) < 65.0 * DEG;
+  let onLon = lonGap < reachAngle && abs(lat) < 66.0 * DEG;
+  if (clear && (onLat || onLon)) { return select(0.0, 1.0, lineDot); }
+  // 1-bit shading: single-pixel dots on the side facing the light, none on the far side.
+  let light = dot(n, normalize(vec3f(-0.55, 0.5, 0.67)));
+  let cell = vec2u(index + vec2f(4096.0));
+  let even = ((cell.x + cell.y) & 1u) == 0u;
+  let sparse = (cell.x & 1u) == 0u && (cell.y & 1u) == 0u;
+  let lit = (light > 0.6 && even) || (light > 0.25 && sparse);
+  return select(0.0, 0.5, shadeDot && lit);
 }
+
 fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec3f {
   let d = length(p - centre);
   let body = 1.0 - smoothstep(radius * 0.82, radius, d);
@@ -64,7 +110,10 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
   return color * (body * strength + halo * strength * 0.55);
 }
 
-@fragment fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
+@fragment fn fs_main(
+  @builtin(position) frag: vec4f,
+  @location(0) uv: vec2f,
+) -> @location(0) vec4f {
   let p = (uv - vec2f(0.5)) * vec2f(params.aspect, 1.0) * FRAME;
   let mode = u32(params.mode + 0.5);
   var color = params.paper.rgb;
@@ -82,25 +131,8 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
     color += params.ink.rgb * sweep;
     color += params.ink.rgb * exp(-radius * radius / 14000.0) * 0.06;
   } else if (mode == 2u) {
-    // Terminal: falling glyph trails in ink on paper, one streak per active column.
-    color = params.paper.rgb;
-    let cellSize = vec2f(20.0, 24.0);
-    let grid = (p + vec2f(240.0, 240.0)) / cellSize;
-    let cell = floor(grid);
-    let local = fract(grid);
-    let columnHash = hash21(vec2f(cell.x + 31.0, 5.0));
-    let columnOn = step(0.34, columnHash);
-    let head = fract(params.time * (0.045 + columnHash * 0.085) + columnHash * 1.9) * 620.0 - 140.0;
-    let y = p.y + 240.0;
-    let streak = smoothstep(head - 150.0, head, y) * step(y, head) * columnOn;
-    let glyphs = array<u32, 8>(0x7e5u, 0x5c9u, 0x4a5u, 0x72eu, 0x2d5u, 0x6b9u, 0x3c7u, 0x5a5u);
-    let chosen = glyphs[u32(hash21(cell + vec2f(0.0, floor(params.time * 2.0))) * 7.999)];
-    let lit = glyph(chosen, local);
-    let depth = 0.35 + 0.65 * clamp((y - (head - 150.0)) / 150.0, 0.0, 1.0);
-    color = mix(color, params.ink.rgb, select(0.0, 1.0, lit) * streak * depth);
-    let cursor = step(abs(p.x), 15.0) * step(abs(p.y), 22.0) *
-      step(0.5, fract(params.time * 1.4));
-    color = mix(color, params.ink.rgb, cursor * 0.9);
+    // Threshold: a dotted globe drawn as coverage on black; the post pass maps it to paper and ink.
+    color = vec3f(globe(frag.xy));
   } else if (mode == 3u) {
     // Night: layered deep-space clouds.
     let q = p * 0.006;
@@ -119,13 +151,20 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
     color = mix(params.paper.rgb, params.sky.rgb, 0.35);
     let cellSize = 145.0;
     let drift = vec2f(sin(params.time * 0.05), cos(params.time * 0.037)) * 26.0;
-    let cell = floor((p + drift) / cellSize);
-    let local = fract((p + drift) / cellSize) - 0.5;
-    let rnd = hash21(cell);
-    let centre = vec2f(hash21(cell + 7.0) - 0.5, hash21(cell + 13.0) - 0.5) * 0.45;
-    let disc = 1.0 - smoothstep(0.18, 0.34 + rnd * 0.22, length(local - centre));
-    let tint = select(params.outer.rgb, params.inner.rgb, rnd > 0.5);
-    color += tint * disc * 0.2 + params.warm.rgb * disc * rnd * 0.08;
+    let home = floor((p + drift) / cellSize);
+    // A disc may reach past its own cell, so each pixel sums its neighbours' discs too; one cell
+    // alone cut every disc off square at the cell edge.
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let cell = home + vec2f(f32(dx), f32(dy));
+        let local = (p + drift) / cellSize - cell - 0.5;
+        let rnd = hash21(cell);
+        let centre = vec2f(hash21(cell + 7.0) - 0.5, hash21(cell + 13.0) - 0.5) * 0.45;
+        let disc = 1.0 - smoothstep(0.18, 0.34 + rnd * 0.22, length(local - centre));
+        let tint = select(params.outer.rgb, params.inner.rgb, rnd > 0.5);
+        color += tint * disc * 0.2 + params.warm.rgb * disc * rnd * 0.08;
+      }
+    }
     color += params.inner.rgb * exp(-dot(p, p) / 15000.0) * 0.18;
   } else if (mode == 5u) {
     // Sky: twilight above, warm below, slow cloud layer, soft sun.
@@ -163,8 +202,9 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
     color = params.paper.rgb;
     let cell = floor(p / 14.0);
     let s = hash21(cell);
-    let block = step(0.86, s);
-    let tint = select(select(params.outer.rgb, params.inner.rgb, s > 0.93), params.warm.rgb, s > 0.97);
+    // One cell in fourteen: with every cell hashed apart this already reads as a starfield.
+    let block = step(0.93, s);
+    let tint = select(select(params.outer.rgb, params.inner.rgb, s > 0.965), params.warm.rgb, s > 0.985);
     color = mix(color, tint, block);
     let core = step(abs(p.x), 26.0) * step(abs(p.y), 26.0) *
       step(0.22, fract(floor(p.y / 12.0) * 0.5 + 0.5));

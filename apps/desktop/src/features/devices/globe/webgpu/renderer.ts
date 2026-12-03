@@ -143,6 +143,9 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
   let style = options.style, palette = options.palette;
   let look = lookUniform(style, palette);
   const { text } = options;
+  // Threshold's 1-bit dot grid is drawn per device pixel; capped below the screen's ratio it would
+  // be scaled up by the browser and blur, so it alone renders at up to 2x.
+  const maxDpr = style === ORBIT_FAMILY.terminal ? 2 : 1.6;
   let gpu: Gpu | undefined;
   let canvasSurface: Surface | undefined;
   let effects: ReturnType<typeof createEffects> | undefined;
@@ -326,7 +329,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     resizeFrame = 0;
     if (disposed || gpu === undefined || effects === undefined || targets === undefined || radiance === undefined) return;
     const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(1.6, Math.max(1, window.devicePixelRatio || 1));
+    const dpr = Math.min(maxDpr, Math.max(1, window.devicePixelRatio || 1));
     const pixels: [number, number] = [Math.max(1, Math.round(rect.width * dpr)), Math.max(1, Math.round(rect.height * dpr))];
     const previousTargets = targets, previousRadiance = radiance;
     targets = createTargets(gpu, pixels);
@@ -361,7 +364,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     const nextGpu = await init({ requiredLimits: { maxStorageBuffersInVertexStage: 1 } as never });
     if (disposed) { nextGpu.dispose(); return; }
     gpu = nextGpu;
-    canvasSurface = surface(gpu, canvas, { dpr: [1, 1.6] });
+    canvasSurface = surface(gpu, canvas, { dpr: [1, maxDpr] });
     targets = createTargets(gpu, canvasSurface.size);
     effects = createEffects(gpu, targets);
     radiance = createRadiance(gpu, canvasSurface.size);
