@@ -33,6 +33,12 @@ const SENDER_MESSAGE_WAKE_RATE: u8 = 10;
 pub(crate) const SENDER_MESSAGE_WAKES_PER_HOUR: u32 = 10;
 const SENDER_CALL_WAKE_RATE: u8 = 11;
 pub(crate) const SENDER_CALL_WAKES_PER_HOUR: u32 = 3;
+/// Hostile audit of land/c2: stranger request copies (any pool but the
+/// ordinary one) ring a device only from this small hourly budget of their
+/// own, never from the shared device budget or a friend's slice, so strangers
+/// cannot keep a friend's message from waking the device.
+pub(crate) const STRANGER_MESSAGE_WAKE_RATE: u8 = 12;
+pub(crate) const STRANGER_MESSAGE_WAKES_PER_HOUR: u32 = 10;
 /// SPACE_WAKE per-grant hourly counter category.
 const SPACE_WAKE_GRANT_RATE: u8 = 5;
 /// SPACE_WAKE per-allocation hourly counter category.
@@ -206,7 +212,17 @@ pub(crate) fn mark_copy_tx(
     // arrive. A sender's first wake in a window always rings, so one hostile
     // friend draining the budget never silences another friend's call.
     let message = header.wake == Wake::MESSAGE;
-    let (category, items, slice_category, slice) = if message {
+    let stranger = row.pool != PoolKind::ORDINARY;
+    let (category, items, slice_category, slice) = if stranger {
+        // Strangers only ever wake for a message (see above) and carry no
+        // grant, so no sender slice or first wake applies.
+        (
+            STRANGER_MESSAGE_WAKE_RATE,
+            STRANGER_MESSAGE_WAKES_PER_HOUR,
+            SENDER_MESSAGE_WAKE_RATE,
+            SENDER_MESSAGE_WAKES_PER_HOUR,
+        )
+    } else if message {
         (
             DEVICE_MESSAGE_WAKE_RATE,
             DEVICE_MESSAGE_WAKES_PER_HOUR,
