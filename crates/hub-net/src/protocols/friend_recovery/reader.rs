@@ -42,6 +42,17 @@ pub enum RecoveryReadError {
     /// A declared count, byte or page limit was exceeded.
     #[error("recovery read exceeded its bound")]
     Limit,
+    /// The friend's snapshot declares a history larger than one read may hold. Refused before
+    /// any page is read; ask a friend or own device that holds a newer governance checkpoint.
+    #[error(
+        "account history is {declared} bytes, over the {limit}-byte limit of one recovery read;          restore from a device or friend that holds a newer checkpoint"
+    )]
+    HistoryTooLarge {
+        /// The closure bytes the snapshot declares.
+        declared: u64,
+        /// What this read still admits.
+        limit: u64,
+    },
 }
 
 /// Incremental verifier; only finish releases a complete root-verified closure.

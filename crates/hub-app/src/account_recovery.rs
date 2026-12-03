@@ -468,6 +468,12 @@ pub enum AccountRecoveryError {
     InvalidNonce,
     #[error("recovery claim is invalid")]
     InvalidClaim,
+    /// The governance history to transfer is larger than one recovery exchange holds. Refused
+    /// before the transfer starts.
+    #[error(
+        "account history is {declared} bytes, over the {limit}-byte limit of one recovery          exchange; recover from a device that holds a newer checkpoint"
+    )]
+    HistoryTooLarge { declared: u64, limit: u64 },
     #[error("recovery authorization is invalid")]
     InvalidAuthorization,
     #[error("recovery authorization was rejected")]
@@ -508,6 +514,28 @@ pub enum AccountRecoveryError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_recovery_fragment_over_the_exchange_direction_is_refused_before_transfer() {
+        use super::paging::check_declared_fragment;
+        let limit = hub_net::ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES;
+        assert!(check_declared_fragment(0, limit as u32).is_ok());
+        assert!(matches!(
+            check_declared_fragment(0, limit as u32 + 1),
+            Err(super::AccountRecoveryError::HistoryTooLarge { declared, limit: l })
+                if declared == limit as u64 + 1 && l == limit as u64
+        ));
+        // A claim already carried shrinks what the ancestry fragment may declare.
+        assert!(matches!(
+            check_declared_fragment(1_000, (limit - 999) as u32),
+            Err(super::AccountRecoveryError::HistoryTooLarge { .. })
+        ));
+        assert!(check_declared_fragment(1_000, (limit - 1_000) as u32).is_ok());
+        assert!(matches!(
+            check_declared_fragment(0, u32::MAX),
+            Err(super::AccountRecoveryError::HistoryTooLarge { .. })
+        ));
+    }
+
     use std::sync::Arc;
 
     use hub_crypto::{AccountMnemonic, OsEntropy};

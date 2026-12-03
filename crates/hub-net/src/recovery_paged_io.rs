@@ -16,8 +16,11 @@ use tokio::time::Instant;
 /// One paged recovery exchange is sized by what the authority exchange admits, not by
 /// [`hub_core::recovery::MAX_RECOVERY_CHAIN_BYTES`] (the governance reachability ceiling): a
 /// deadline sized for that ceiling at the minimum rate lies past the hard maximum and would
-/// refuse every exchange at start. A governance history larger than one exchange is an open
-/// design gap that belongs to the governance checkpoint work.
+/// refuse every exchange at start. Each side refuses a fragment whose declared size this
+/// direction can no longer hold before sending or reading any page of it
+/// (`AccountRecoveryError::HistoryTooLarge` in hub-app), so a larger history fails at once, never
+/// after the full deadline; the governance checkpoint keeps what is sent at the account's live
+/// state.
 const EXCHANGE_BYTES: u64 = AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
 pub const ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES: usize = (EXCHANGE_BYTES / 2) as usize;
 
