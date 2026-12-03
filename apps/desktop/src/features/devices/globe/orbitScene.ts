@@ -117,7 +117,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
   const system = new THREE.Group();
   scene.add(system);
-  const backdrop = createGalaxyBackdrop(style, palette, reducedMotion);
+  const backdrop = createGalaxyBackdrop(style, palette);
   scene.add(backdrop.group);
   const glow = glowTexture();
   const disposables: { dispose(): void }[] = [glow];
@@ -304,7 +304,8 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
       : family(style) === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
     dustMaterial.size = family(style) === "wire" ? 0.035 : family(style) === "neon" ? 0.07 : 0.06;
     dustMaterial.opacity = family(style) === "soft" ? 0.35 : 0.7;
-    dustGeometry.setDrawRange(0, style === ORBIT_FAMILY.terminal ? DUST : Math.ceil(DUST / 2));
+    // Threshold keeps a quarter of the dust so its dotted globe stays readable, as on WebGPU.
+    dustGeometry.setDrawRange(0, Math.ceil(DUST / (style === ORBIT_FAMILY.terminal ? 4 : 2)));
     gateMaterial.color = relay;
     gateSpriteMaterial.color = relay;
     gateSpriteMaterial.opacity = family(style) === "wire" ? 0.35 : 0.8;
