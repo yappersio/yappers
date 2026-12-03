@@ -112,12 +112,12 @@ fn linear_lane_append_is_idempotent_durable_and_usage_accounted() {
         .unwrap();
     assert_eq!(lane.events.len(), 2);
     assert_eq!(
-        lane.reduction.outcome,
+        lane.reductions[0].outcome,
         RelationshipLaneReductionOutcome::LINEAR
     );
-    assert_eq!(lane.reduction.common_seq, 2);
-    assert_eq!(lane.reduction.common_head, Some(id(&second)));
-    assert_eq!(lane.reduction.raw_heads.as_slice(), &[id(&second)]);
+    assert_eq!(lane.reductions[0].common_seq, 2);
+    assert_eq!(lane.reductions[0].common_head, Some(id(&second)));
+    assert_eq!(lane.reductions[0].raw_heads.as_slice(), &[id(&second)]);
     let usage = store.relationships().usage(fixture.account()).unwrap();
     assert_eq!(usage.event_count, 2);
     assert!(usage.event_bytes > 0);
@@ -613,12 +613,12 @@ fn fork_candidates_are_preserved_and_arrival_order_converges() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            snapshot.reduction.outcome,
+            snapshot.reductions[0].outcome,
             RelationshipLaneReductionOutcome::FORKED
         );
-        assert_eq!(snapshot.reduction.common_seq, 1);
-        assert_eq!(snapshot.reduction.common_head, Some(id(&first)));
-        assert_eq!(snapshot.reduction.raw_heads.len(), 2);
+        assert_eq!(snapshot.reductions[0].common_seq, 1);
+        assert_eq!(snapshot.reductions[0].common_head, Some(id(&first)));
+        assert_eq!(snapshot.reductions[0].raw_heads.len(), 2);
         snapshots.push(snapshot);
     }
     assert_eq!(snapshots[0], snapshots[1]);
@@ -643,7 +643,7 @@ fn gapped_lane_is_durable_but_invalid_or_stale_capabilities_cannot_mutate() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        snapshot.reduction.outcome,
+        snapshot.reductions[0].outcome,
         RelationshipLaneReductionOutcome::GAPPED
     );
 
@@ -693,12 +693,12 @@ fn changed_manifest_anchor_is_persisted_as_gapped_not_linear() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        snapshot.reduction.outcome,
+        snapshot.reductions[0].outcome,
         RelationshipLaneReductionOutcome::GAPPED
     );
-    assert_eq!(snapshot.reduction.common_seq, 1);
-    assert_eq!(snapshot.reduction.common_head, Some(id(&first)));
-    assert_eq!(snapshot.reduction.raw_heads.len(), 2);
+    assert_eq!(snapshot.reductions[0].common_seq, 1);
+    assert_eq!(snapshot.reductions[0].common_head, Some(id(&first)));
+    assert_eq!(snapshot.reductions[0].raw_heads.len(), 2);
     drop(store);
     Store::open(Some(temp.path())).unwrap();
 }

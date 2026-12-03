@@ -109,7 +109,7 @@ fn select_candidate(
         let Some(lane) = app
             .store()
             .relationships()
-            .load_lane(local_account, selector)?
+            .load_lane_recent(local_account, selector)?
         else {
             continue;
         };

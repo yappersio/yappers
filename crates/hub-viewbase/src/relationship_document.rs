@@ -1,7 +1,10 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use automerge::{
-    ActorId, AutoCommit, Change, ROOT, ReadDoc, ScalarValue,
+    ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc, ScalarValue,
     sync::{Have, Message, State, SyncDoc},
     transaction::Transactable,
 };
@@ -98,11 +101,158 @@ impl Default for RelationshipDocumentLimits {
     }
 }
 
+/// M19 3.2: the most recently used relationship documents, loaded and validated, kept per
+/// document. A loaded document is a function of its descriptor and heads alone (each head is
+/// the hash of its change history), so an entry answers a reader only for exactly those heads,
+/// and a newer revision validates only the changes past an entry whose heads it contains.
+/// Readers and writers that hold a document at some heads leave it here. It is a memory cache:
+/// dropping an entry costs one load from the stored bytes.
+///
+/// A document keeps a few revisions. A saved candidate that is never committed (a publication
+/// prepared and dropped, a pending-inbound restart compared and discarded) takes a slot only
+/// from another revision nobody read: a revision a reader loaded -- a stored one -- stays while
+/// unread candidates come and go, so the next stored revision still validates only its own
+/// changes.
+static LOADED_DOCUMENTS: Mutex<LoadedDocuments> = Mutex::new(LoadedDocuments {
+    used: 0,
+    held: 0,
+    entries: BTreeMap::new(),
+});
+/// How many revisions stay loaded in all; the least recently used one leaves first.
+const LOADED_DOCUMENTS_HELD: usize = 3_072;
+/// How many revisions of one document stay loaded.
+const LOADED_REVISIONS_PER_DOCUMENT: usize = 3;
+
+struct LoadedDocuments {
+    used: u64,
+    held: usize,
+    entries: BTreeMap<[u8; 68], Vec<LoadedDocument>>,
+}
+
+struct LoadedDocument {
+    used: u64,
+    /// Whether a reader loaded this revision (it was stored), not only a writer saved it.
+    read: bool,
+    heads: Vec<[u8; 32]>,
+    document: AutoCommit,
+    metrics: RelationshipDocumentMetrics,
+    records: Arc<ValidatedRecordMap>,
+}
+
+impl LoadedDocuments {
+    fn touch(&mut self) -> u64 {
+        self.used += 1;
+        self.used
+    }
+
+    /// The revision of `key` at exactly `heads`, marked used and, for a reader, read.
+    fn revision(
+        &mut self,
+        key: &[u8; 68],
+        heads: &[[u8; 32]],
+        read: bool,
+    ) -> Option<&mut LoadedDocument> {
+        let used = self.touch();
+        let loaded = self
+            .entries
+            .get_mut(key)?
+            .iter_mut()
+            .find(|loaded| loaded.heads == heads)?;
+        loaded.used = used;
+        loaded.read |= read;
+        Some(loaded)
+    }
+
+    /// Keeps `loaded` as a revision of `key`. A full document gives up its least recently used
+    /// unread revision, else its least recently used one; a full cache gives up the least
+    /// recently used revision of all.
+    fn insert(&mut self, key: [u8; 68], loaded: LoadedDocument) {
+        let revisions = self.entries.entry(key).or_default();
+        if revisions.len() >= LOADED_REVISIONS_PER_DOCUMENT {
+            let evicted = revisions
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, revision)| (revision.read, revision.used))
+                .map(|(index, _)| index);
+            if let Some(index) = evicted {
+                revisions.remove(index);
+                self.held -= 1;
+            }
+        } else if self.held >= LOADED_DOCUMENTS_HELD {
+            let oldest = self
+                .entries
+                .iter()
+                .flat_map(|(key, revisions)| {
+                    revisions
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, revision)| (revision.used, *key, index))
+                })
+                .min();
+            if let Some((_, oldest_key, index)) = oldest
+                && let Some(revisions) = self.entries.get_mut(&oldest_key)
+            {
+                revisions.remove(index);
+                self.held -= 1;
+                if revisions.is_empty() {
+                    self.entries.remove(&oldest_key);
+                }
+            }
+        }
+        self.entries.entry(key).or_default().push(loaded);
+        self.held += 1;
+    }
+}
+
+/// Drops every loaded relationship document, so nothing of an account that left stays in this
+/// process (an account swap).
+pub fn forget_loaded_relationship_documents() {
+    *LOADED_DOCUMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = LoadedDocuments {
+        used: 0,
+        held: 0,
+        entries: BTreeMap::new(),
+    };
+}
+
+/// Test-only: drops `descriptor`'s loaded document, so its next load validates every change.
+#[cfg(test)]
+fn forget_loaded(descriptor: &RelationshipDocumentIdBody) {
+    let mut held = LOADED_DOCUMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(revisions) = held.entries.remove(&loaded_document_key(descriptor)) {
+        held.held -= revisions.len();
+    }
+}
+
+fn loaded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
+    let mut key = [0_u8; 68];
+    key[..32].copy_from_slice(descriptor.owner_account.as_bytes());
+    key[32..64].copy_from_slice(descriptor.peer_account.as_bytes());
+    key[64..].copy_from_slice(&descriptor.generation.to_be_bytes());
+    key
+}
+
+thread_local! {
+    static RECORDS_VALIDATED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many relationship document records this thread decoded and validated: each record of a
+/// revision past what a loaded document already validated, never the whole history again.
+#[must_use]
+pub fn relationship_records_validated() -> u64 {
+    RECORDS_VALIDATED.with(std::cell::Cell::get)
+}
+
 pub struct RelationshipDocument {
     descriptor: RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
     document: AutoCommit,
     metrics: RelationshipDocumentMetrics,
+    /// Every record of `document`, validated, by its document key.
+    records: Arc<ValidatedRecordMap>,
 }
 
 impl RelationshipDocument {
@@ -124,34 +274,142 @@ impl RelationshipDocument {
             limits,
             document,
             metrics: RelationshipDocumentMetrics::empty(bytes.len()),
+            records: Arc::default(),
         })
     }
 
+    /// Loads `bytes`. Only the changes past a loaded revision of the same document are decoded
+    /// and validated; a revision already loaded is not validated again.
     pub fn load(
         descriptor: RelationshipDocumentIdBody,
         bytes: &[u8],
     ) -> Result<Self, RelationshipDocumentError> {
-        Self::load_with_limits(descriptor, bytes, RelationshipDocumentLimits::production())
-    }
-
-    fn load_with_limits(
-        descriptor: RelationshipDocumentIdBody,
-        bytes: &[u8],
-        limits: RelationshipDocumentLimits,
-    ) -> Result<Self, RelationshipDocumentError> {
+        let limits = RelationshipDocumentLimits::production();
         validate_descriptor(&descriptor)?;
-        limits.validate()?;
         ensure_document_bytes(bytes.len(), limits)?;
         let mut document = AutoCommit::load(bytes)
             .map_err(Box::new)
             .map_err(RelationshipDocumentError::Automerge)?;
-        let metrics = validate_history(&mut document, &descriptor, limits, bytes.len())?;
-        Ok(Self {
+        let heads = sorted_heads(&mut document);
+        let key = loaded_document_key(&descriptor);
+        // The loaded revision sharing the most changes with this one: the fewest changes left to
+        // validate. Every change is one standalone record with no dependencies, so the heads are
+        // every change, and a revision rebuilt without some records (ADR 0065 pruning) keeps
+        // the rest of a loaded revision: its records past the removed ones stay validated.
+        let base = {
+            let mut held = LOADED_DOCUMENTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let best = held.entries.get(&key).and_then(|revisions| {
+                revisions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, loaded)| {
+                        let kept = loaded
+                            .heads
+                            .iter()
+                            .filter(|head| heads.binary_search(head).is_ok())
+                            .count();
+                        (kept, index)
+                    })
+                    .filter(|(kept, _)| *kept > 0)
+                    .max()
+                    .map(|(_, index)| index)
+            });
+            match best {
+                Some(index) => {
+                    let loaded = &mut held.entries.get_mut(&key).expect("held revisions")[index];
+                    Some(shared_base(loaded, &heads)?)
+                }
+                None => None,
+            }
+        };
+        let (metrics, records) = match base {
+            Some((base_heads, records, metrics)) if base_heads == heads => (
+                RelationshipDocumentMetrics {
+                    document_bytes: bytes.len(),
+                    ..metrics
+                },
+                records,
+            ),
+            base => validate_history(
+                &mut document,
+                &descriptor,
+                limits,
+                bytes.len(),
+                base.as_ref().map(|(heads, records, metrics)| {
+                    (heads.as_slice(), records.as_ref(), *metrics)
+                }),
+            )?,
+        };
+        let loaded = Self {
             descriptor,
             limits,
             document,
             metrics,
-        })
+            records,
+        };
+        loaded.remember(heads, true);
+        Ok(loaded)
+    }
+
+    /// [`Self::load`] for a reader that knows the revision's heads: a document loaded at
+    /// exactly `heads` is taken as it is, without parsing `bytes`. The caller checks the loaded
+    /// document's [`Self::heads`] against what it expected.
+    pub fn load_at(
+        descriptor: RelationshipDocumentIdBody,
+        heads: &[[u8; 32]],
+        bytes: &[u8],
+    ) -> Result<Self, RelationshipDocumentError> {
+        let mut sorted = heads.to_vec();
+        sorted.sort_unstable();
+        let key = loaded_document_key(&descriptor);
+        {
+            let mut held = LOADED_DOCUMENTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(loaded) = held.revision(&key, &sorted, true) {
+                return Ok(Self {
+                    descriptor,
+                    limits: RelationshipDocumentLimits::production(),
+                    document: loaded.document.clone(),
+                    metrics: RelationshipDocumentMetrics {
+                        document_bytes: bytes.len(),
+                        ..loaded.metrics
+                    },
+                    records: Arc::clone(&loaded.records),
+                });
+            }
+        }
+        Self::load(descriptor, bytes)
+    }
+
+    /// Leaves this document, at `heads`, loaded for the next reader of the same revision;
+    /// `read` when a reader loaded it from stored bytes rather than a writer saved it. Only a
+    /// document under the production limits is kept: every reader loads under them.
+    fn remember(&self, heads: Vec<[u8; 32]>, read: bool) {
+        if self.limits != RelationshipDocumentLimits::production() {
+            return;
+        }
+        let key = loaded_document_key(&self.descriptor);
+        let mut held = LOADED_DOCUMENTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.revision(&key, &heads, read).is_some() {
+            return;
+        }
+        let used = held.touch();
+        held.insert(
+            key,
+            LoadedDocument {
+                used,
+                read,
+                heads,
+                document: self.document.clone(),
+                metrics: self.metrics,
+                records: Arc::clone(&self.records),
+            },
+        );
     }
 
     #[must_use]
@@ -190,6 +448,7 @@ impl RelationshipDocument {
         }
 
         let (change, applied) = standalone_change(identity, value)?;
+        let base_heads = sorted_heads(&mut self.document);
         let mut candidate = self.document.fork();
         candidate
             .apply_changes([change])
@@ -197,9 +456,16 @@ impl RelationshipDocument {
             .map_err(RelationshipDocumentError::Automerge)?;
         let bytes = candidate.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;
-        let metrics = validate_history(&mut candidate, &self.descriptor, self.limits, bytes.len())?;
+        let (metrics, records) = validate_history(
+            &mut candidate,
+            &self.descriptor,
+            self.limits,
+            bytes.len(),
+            Some((base_heads.as_slice(), self.records.as_ref(), self.metrics)),
+        )?;
         self.document = candidate;
         self.metrics = metrics;
+        self.records = records;
         Ok(RelationshipRecordApply::Inserted(applied))
     }
 
@@ -218,37 +484,110 @@ impl RelationshipDocument {
         Ok(outcomes)
     }
 
-    /// The document's heads, sorted, without serializing it.
-    pub fn heads(&mut self) -> Vec<[u8; 32]> {
-        let mut heads = self
-            .document
-            .get_heads()
-            .into_iter()
-            .map(|head| head.0)
-            .collect::<Vec<_>>();
-        heads.sort_unstable();
-        heads
+    /// This document with only the records `keep` accepts (ADR 0065 pruning). The kept changes
+    /// are this document's own, already validated, so nothing is validated again; each record is
+    /// one deterministic standalone change, so equal kept sets give equal heads on every holder.
+    pub fn retain_records(
+        &mut self,
+        mut keep: impl FnMut(&RelationshipDocumentRecord) -> bool,
+    ) -> Result<Self, RelationshipDocumentError> {
+        let mut records = (*self.records).clone();
+        let mut metrics = self.metrics;
+        let mut kept = Vec::new();
+        for change in self.document.get_changes(&[]) {
+            let operations = crate::change_ops::operations(&change);
+            let key = operations
+                .first()
+                .and_then(|operation| operation.key.clone())
+                .ok_or(RelationshipDocumentError::InvalidChange)?;
+            let record = records
+                .get(&key)
+                .ok_or(RelationshipDocumentError::InvalidChange)?;
+            if keep(&record.2) {
+                kept.push(change);
+            } else {
+                let removed = records
+                    .remove(&key)
+                    .ok_or(RelationshipDocumentError::InvalidChange)?;
+                release_record(&mut metrics, &removed)?;
+            }
+        }
+        let mut document = AutoCommit::new();
+        document
+            .apply_changes(kept)
+            .map_err(Box::new)
+            .map_err(RelationshipDocumentError::Automerge)?;
+        let bytes = document.save_nocompress();
+        ensure_document_bytes(bytes.len(), self.limits)?;
+        metrics.document_bytes = bytes.len();
+        validate_metrics(metrics, self.limits)?;
+        Ok(Self {
+            descriptor: self.descriptor.clone(),
+            limits: self.limits,
+            document,
+            metrics,
+            records: Arc::new(records),
+        })
     }
 
+    /// The document's heads, sorted, without serializing it.
+    pub fn heads(&mut self) -> Vec<[u8; 32]> {
+        sorted_heads(&mut self.document)
+    }
+
+    /// Serializes the document and leaves it loaded for the next reader of these heads (a
+    /// writer's commit hands its document on this way).
     pub fn save(&mut self) -> Result<RelationshipDocumentSnapshot, RelationshipDocumentError> {
         let bytes = self.document.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;
-        let mut heads = self
-            .document
-            .get_heads()
-            .into_iter()
-            .map(|head| head.0)
-            .collect::<Vec<_>>();
-        heads.sort_unstable();
+        let heads = sorted_heads(&mut self.document);
         self.metrics.document_bytes = bytes.len();
+        self.remember(heads.clone(), false);
         Ok(RelationshipDocumentSnapshot { bytes, heads })
     }
 
+    /// Every record, in document-key order, from the validated index: nothing is decoded.
     pub fn records(
         &mut self,
     ) -> Result<Vec<RelationshipDocumentRecord>, RelationshipDocumentError> {
-        let (_, records) = validate_records(&mut self.document, &self.descriptor)?;
-        Ok(records.into_values().map(|(_, _, record)| record).collect())
+        Ok(self
+            .records
+            .values()
+            .map(|record| record.2.clone())
+            .collect())
+    }
+
+    /// The records of this document's changes that `heads` lacks, each with its change hash,
+    /// in document-key order. Every change is one standalone record with no dependencies, so
+    /// the heads of a revision are all its changes: `heads` may name changes this document no
+    /// longer holds (a revision ADR 0065 pruning rebuilt without them). Only the changes past
+    /// the shared heads are read.
+    pub fn records_since(
+        &mut self,
+        heads: &[[u8; 32]],
+    ) -> Vec<([u8; 32], RelationshipDocumentRecord)> {
+        let have = heads
+            .iter()
+            .map(|head| ChangeHash(*head))
+            .filter(|head| self.document.get_change_by_hash(head).is_some())
+            .collect::<Vec<_>>();
+        let mut added = self
+            .document
+            .get_changes(&have)
+            .iter()
+            .filter_map(|change| {
+                let operations = crate::change_ops::operations(change);
+                let key = operations.first()?.key.clone()?;
+                self.records
+                    .get(&key)
+                    .map(|record| (key, change.hash().0, record.2.clone()))
+            })
+            .collect::<Vec<_>>();
+        added.sort_by(|left, right| left.0.cmp(&right.0));
+        added
+            .into_iter()
+            .map(|(_, hash, record)| (hash, record))
+            .collect()
     }
 
     pub fn generate_sync_message(&mut self, state: &mut State) -> Option<Message> {
@@ -264,6 +603,7 @@ impl RelationshipDocument {
         // shared and answers with an empty sync point. Start that point over: both sides then
         // offer everything by bloom, instead of resetting each other forever.
         let restarted_peer = message.have.first() == Some(&Have::default());
+        let base_heads = sorted_heads(&mut self.document);
         let mut candidate = self.document.fork();
         let before = candidate.get_changes_meta(&[]).len();
         let received = candidate.sync().receive_sync_message(state, message);
@@ -285,13 +625,20 @@ impl RelationshipDocument {
                 error: Box::new(error),
             }
         })?;
-        let metrics = validate_history(&mut candidate, &self.descriptor, self.limits, bytes.len())
-            .map_err(|error| RelationshipSyncReceiveError {
-                processed_changes,
-                error: Box::new(error),
-            })?;
+        let (metrics, records) = validate_history(
+            &mut candidate,
+            &self.descriptor,
+            self.limits,
+            bytes.len(),
+            Some((base_heads.as_slice(), self.records.as_ref(), self.metrics)),
+        )
+        .map_err(|error| RelationshipSyncReceiveError {
+            processed_changes,
+            error: Box::new(error),
+        })?;
         self.document = candidate;
         self.metrics = metrics;
+        self.records = records;
         Ok(RelationshipSyncReceive {
             processed_changes,
             metrics,
@@ -304,6 +651,7 @@ impl RelationshipDocument {
             limits: self.limits,
             document: self.document.fork(),
             metrics: self.metrics,
+            records: Arc::clone(&self.records),
         }
     }
 
@@ -428,7 +776,8 @@ pub fn prepare_relationship_document_publication(
     let binding = publication_binding(&descriptor, baseline, records)?;
     let (mut document, expected_document_revision, previous_metrics) =
         if let Some(baseline) = baseline {
-            let mut document = RelationshipDocument::load(descriptor, baseline.bytes)?;
+            let mut document =
+                RelationshipDocument::load_at(descriptor, baseline.heads, baseline.bytes)?;
             let validated = document.save()?;
             if validated.bytes != baseline.bytes || validated.heads != baseline.heads {
                 return Err(RelationshipDocumentError::StoredDocumentMismatch);
@@ -642,54 +991,141 @@ fn standalone_change(
     Ok((change, applied))
 }
 
+/// A loaded revision's shared heads, records and metrics: the base a load validates past.
+type SharedBase = (
+    Vec<[u8; 32]>,
+    Arc<ValidatedRecordMap>,
+    RelationshipDocumentMetrics,
+);
+
+/// The part of `loaded` that a revision at `heads` (sorted) also holds: the heads both share,
+/// and `loaded`'s records and metrics without the records of its changes `heads` lacks. Each
+/// change is one standalone record, so a change missing from `heads` removes exactly its record.
+fn shared_base(
+    loaded: &mut LoadedDocument,
+    heads: &[[u8; 32]],
+) -> Result<SharedBase, RelationshipDocumentError> {
+    let (shared, removed): (Vec<_>, Vec<_>) = loaded
+        .heads
+        .iter()
+        .partition(|head| heads.binary_search(head).is_ok());
+    if removed.is_empty() {
+        return Ok((shared, Arc::clone(&loaded.records), loaded.metrics));
+    }
+    let mut records = (*loaded.records).clone();
+    let mut metrics = loaded.metrics;
+    for head in removed {
+        let change = loaded
+            .document
+            .get_change_by_hash(&ChangeHash(head))
+            .ok_or(RelationshipDocumentError::InvalidChange)?;
+        let operations = crate::change_ops::operations(&change);
+        let key = operations
+            .first()
+            .and_then(|operation| operation.key.as_deref())
+            .ok_or(RelationshipDocumentError::InvalidChange)?;
+        let removed = records
+            .remove(key)
+            .ok_or(RelationshipDocumentError::InvalidChange)?;
+        release_record(&mut metrics, &removed)?;
+    }
+    Ok((shared, Arc::new(records), metrics))
+}
+
+/// Takes one validated record and its change out of `metrics`.
+fn release_record(
+    metrics: &mut RelationshipDocumentMetrics,
+    record: &(RecordIdentity, Vec<u8>, RelationshipDocumentRecord),
+) -> Result<(), RelationshipDocumentError> {
+    let less = |total: usize, by: usize| {
+        total
+            .checked_sub(by)
+            .ok_or(RelationshipDocumentError::InvalidChange)
+    };
+    if record.0.namespace == 1 {
+        metrics.event_count = less(metrics.event_count, 1)?;
+        metrics.event_bytes = less(metrics.event_bytes, record.1.len())?;
+    } else {
+        metrics.freeze_count = less(metrics.freeze_count, 1)?;
+        metrics.freeze_bytes = less(metrics.freeze_bytes, record.1.len())?;
+    }
+    metrics.change_count = less(metrics.change_count, 1)?;
+    Ok(())
+}
+
+/// A validated document's heads, its record index and its metrics: the base a newer revision
+/// validates only its own changes against.
+type ValidatedBase<'a> = (
+    &'a [[u8; 32]],
+    &'a ValidatedRecordMap,
+    RelationshipDocumentMetrics,
+);
+
+/// Validates every change of `document` past `base` (every change without one) and returns the
+/// document's metrics and record index. Each record is its own standalone change, so a change
+/// past `base` adds exactly one record, and `base`'s records stay valid as they were.
 fn validate_history(
     document: &mut AutoCommit,
     descriptor: &RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
     document_bytes: usize,
-) -> Result<RelationshipDocumentMetrics, RelationshipDocumentError> {
-    let (change_count, records) = validate_records(document, descriptor)?;
-    let mut metrics = RelationshipDocumentMetrics {
-        document_bytes,
-        change_count,
-        ..RelationshipDocumentMetrics::empty(document_bytes)
+    base: Option<ValidatedBase<'_>>,
+) -> Result<(RelationshipDocumentMetrics, Arc<ValidatedRecordMap>), RelationshipDocumentError> {
+    let (have, mut records, mut metrics) = match base {
+        Some((heads, records, metrics)) => (
+            heads.iter().map(|head| ChangeHash(*head)).collect(),
+            records.clone(),
+            metrics,
+        ),
+        None => (
+            Vec::new(),
+            ValidatedRecordMap::new(),
+            RelationshipDocumentMetrics::empty(document_bytes),
+        ),
     };
-    for (identity, bytes, _) in records.values() {
-        if identity.namespace == 1 {
-            metrics.event_count += 1;
-            metrics.event_bytes = checked_add(metrics.event_bytes, bytes.len())?;
-        } else {
-            metrics.freeze_count += 1;
-            metrics.freeze_bytes = checked_add(metrics.freeze_bytes, bytes.len())?;
-        }
-    }
-    validate_metrics(metrics, limits)?;
-    Ok(metrics)
-}
-
-type ValidatedRecordMap = BTreeMap<String, (RecordIdentity, Vec<u8>, RelationshipDocumentRecord)>;
-
-fn validate_records(
-    document: &mut AutoCommit,
-    descriptor: &RelationshipDocumentIdBody,
-) -> Result<(usize, ValidatedRecordMap), RelationshipDocumentError> {
-    let changes = document.get_changes(&[]);
-    let mut records = ValidatedRecordMap::new();
+    let changes = document.get_changes(&have);
+    RECORDS_VALIDATED.with(|count| count.set(count.get() + changes.len() as u64));
     for change in &changes {
         let (key, identity, bytes, record) = incoming_record(change, descriptor)?;
         match records.get(&key) {
-            Some((_, existing, _)) if existing.as_slice() != bytes.as_slice() => {
+            Some(existing) if existing.1.as_slice() != bytes.as_slice() => {
                 return Err(RelationshipDocumentError::ConflictingRecord {
                     key: key.to_owned(),
                 });
             }
             Some(_) => return Err(RelationshipDocumentError::InvalidChange),
             None => {
-                records.insert(key, (identity, bytes, record));
+                if identity.namespace == 1 {
+                    metrics.event_count += 1;
+                    metrics.event_bytes = checked_add(metrics.event_bytes, bytes.len())?;
+                } else {
+                    metrics.freeze_count += 1;
+                    metrics.freeze_bytes = checked_add(metrics.freeze_bytes, bytes.len())?;
+                }
+                records.insert(key, Arc::new((identity, bytes, record)));
             }
         }
     }
-    Ok((changes.len(), records))
+    metrics.change_count = checked_add(metrics.change_count, changes.len())?;
+    metrics.document_bytes = document_bytes;
+    validate_metrics(metrics, limits)?;
+    Ok((metrics, Arc::new(records)))
+}
+
+/// Every record of a document, validated, by its document key. Values are shared, so a newer
+/// revision's index copies pointers, never record bytes.
+type ValidatedRecordMap =
+    BTreeMap<String, Arc<(RecordIdentity, Vec<u8>, RelationshipDocumentRecord)>>;
+
+/// The heads of `document`, sorted.
+fn sorted_heads(document: &mut AutoCommit) -> Vec<[u8; 32]> {
+    let mut heads = document
+        .get_heads()
+        .into_iter()
+        .map(|head| head.0)
+        .collect::<Vec<_>>();
+    heads.sort_unstable();
+    heads
 }
 
 /// Validates the standalone relationship-record schema before sync application.
@@ -1134,6 +1570,120 @@ mod tests {
             Err(RelationshipDocumentError::ConflictingRecord { .. })
         ));
         assert_eq!(document.document.get_heads(), heads);
+    }
+
+    /// M19 3.2: a revision past a loaded one validates only its own changes, a loaded revision
+    /// validates none, and either gives exactly what a load from nothing gives.
+    #[test]
+    fn a_newer_revision_validates_only_its_own_changes() {
+        // The same pair seen from the other account: its own loaded-document entry, which no
+        // other test of this module touches.
+        let descriptor = RelationshipDocumentIdBody {
+            owner_account: descriptor().peer_account,
+            peer_account: descriptor().owner_account,
+            ..descriptor()
+        };
+        let mut document = RelationshipDocument::new(descriptor.clone()).unwrap();
+        document.apply_record(&record(1)).unwrap();
+        let first = document.save().unwrap();
+        document.apply_record(&record(2)).unwrap();
+        document.apply_record(&record(3)).unwrap();
+        let second = document.save().unwrap();
+
+        forget_loaded(&descriptor);
+        RelationshipDocument::load(descriptor.clone(), &first.bytes).unwrap();
+        let before = relationship_records_validated();
+        let mut incremental =
+            RelationshipDocument::load(descriptor.clone(), &second.bytes).unwrap();
+        assert_eq!(relationship_records_validated() - before, 2);
+
+        let before = relationship_records_validated();
+        let mut hit =
+            RelationshipDocument::load_at(descriptor.clone(), &second.heads, &second.bytes)
+                .unwrap();
+        assert_eq!(relationship_records_validated() - before, 0);
+        assert_eq!(hit.heads(), second.heads);
+
+        forget_loaded(&descriptor);
+        let before = relationship_records_validated();
+        let mut full = RelationshipDocument::load(descriptor.clone(), &second.bytes).unwrap();
+        assert_eq!(relationship_records_validated() - before, 3);
+        assert_eq!(incremental.records().unwrap(), full.records().unwrap());
+        assert_eq!(hit.records().unwrap(), full.records().unwrap());
+        assert_eq!(incremental.metrics(), full.metrics());
+        let mut added = full
+            .records_since(&first.heads)
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect::<Vec<_>>();
+        added.sort_by_key(|added| added.event_id);
+        let mut expected = vec![record(2), record(3)];
+        expected.sort_by_key(|expected| expected.event_id);
+        assert_eq!(added, expected);
+        // A head the document does not hold (pruned away) is only absent: every record of the
+        // document is past it.
+        assert_eq!(full.records_since(&[[9; 32]]).len(), 3);
+
+        // Saved candidates that are never stored (another history each) leave the revision a
+        // reader loaded in place: the next stored revision still validates only its own change.
+        for sequence in 20..24 {
+            let mut candidate = RelationshipDocument::new(descriptor.clone()).unwrap();
+            candidate.apply_record(&record(sequence)).unwrap();
+            candidate.save().unwrap();
+        }
+        full.apply_record(&record(4)).unwrap();
+        let third = full.document.save_nocompress();
+        let before = relationship_records_validated();
+        RelationshipDocument::load(descriptor.clone(), &third).unwrap();
+        assert_eq!(relationship_records_validated() - before, 1);
+    }
+
+    /// ADR 0065 pruning rebuilds a document without some records: a load of the rebuilt
+    /// revision keeps the loaded revision's other records and validates only its new changes,
+    /// with the same records and metrics a full load gives.
+    #[test]
+    fn a_pruned_revision_validates_only_its_new_changes() {
+        let descriptor = descriptor();
+        let mut stored = RelationshipDocument::new(descriptor.clone()).unwrap();
+        stored
+            .apply_records(&[record(1), record(2), record(3)])
+            .unwrap();
+        let stored = stored.save().unwrap();
+        let mut rebuilt = RelationshipDocument::new(descriptor.clone()).unwrap();
+        rebuilt
+            .apply_records(&[record(1), record(3), record(4)])
+            .unwrap();
+        let rebuilt = rebuilt.document.save_nocompress();
+
+        forget_loaded(&descriptor);
+        RelationshipDocument::load(descriptor.clone(), &stored.bytes).unwrap();
+        let before = relationship_records_validated();
+        let mut incremental = RelationshipDocument::load(descriptor.clone(), &rebuilt).unwrap();
+        assert_eq!(relationship_records_validated() - before, 1);
+        let added = incremental
+            .records_since(&stored.heads)
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect::<Vec<_>>();
+        assert_eq!(added, vec![record(4)]);
+
+        forget_loaded(&descriptor);
+        let mut full = RelationshipDocument::load(descriptor.clone(), &rebuilt).unwrap();
+        assert_eq!(incremental.records().unwrap(), full.records().unwrap());
+        assert_eq!(incremental.metrics(), full.metrics());
+
+        // Retaining records validates nothing and gives the heads, records and metrics of the
+        // document built from the kept records alone.
+        let before = relationship_records_validated();
+        let mut retained = full
+            .retain_records(|kept| kept.event_id != record(4).event_id)
+            .unwrap();
+        assert_eq!(relationship_records_validated() - before, 0);
+        let mut built = RelationshipDocument::new(descriptor.clone()).unwrap();
+        built.apply_records(&[record(1), record(3)]).unwrap();
+        assert_eq!(retained.heads(), built.heads());
+        assert_eq!(retained.records().unwrap(), built.records().unwrap());
+        assert_eq!(retained.metrics(), built.metrics());
     }
 
     #[test]

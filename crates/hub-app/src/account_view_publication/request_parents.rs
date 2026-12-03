@@ -290,8 +290,7 @@ impl<'a> PairRequestEvidence<'a> {
             local,
             std::slice::from_ref(&evidence.peer_governance),
         )?;
-        let records = relationship_records(document)?;
-        let mut grouped = group_relationship_records(descriptor, &records)?;
+        let mut grouped = grouped_pair_records(descriptor, document)?;
         let mut times = BTreeMap::new();
         for request in &grouped.requests {
             times.insert(
@@ -301,8 +300,24 @@ impl<'a> PairRequestEvidence<'a> {
                 request.created_at,
             );
         }
+        // M19 3.3: the verdicts the pair's last account-view reduction kept, under the same
+        // authorities, are reused; this read keeps nothing.
+        let peer_identity = evidence
+            .peer_governance
+            .frontier
+            .is_some()
+            .then(|| super::peer_context_key(&evidence.peer_governance))
+            .filter(|_| peers.contains_key(&peer));
         let requests = request_nodes::reduce(
             store,
+            &store.account_views().request_verdicts(local, peer),
+            request_nodes::RequestAuthorities {
+                local: super::peer_reduction::local_dep(
+                    self.account.governance_frontier(),
+                    self.account.manifests(),
+                ),
+                peer: peer_identity,
+            },
             std::mem::take(&mut grouped.requests),
             grouped
                 .openings

@@ -277,7 +277,8 @@ impl HubApp {
         RebuildAccountViewError,
     > {
         // Three refreshes at most, each read back by the next pass; a publication that lost to
-        // another evidence write runs again in this loop.
+        // another evidence write, or a view another write moved before it was validated, runs
+        // again in this loop.
         for attempt in 0..4 {
             if let Some((view, receipt)) = self.network_route_changes.published(account)
                 && self
@@ -303,10 +304,17 @@ impl HubApp {
                     error,
                 ))
             })?;
-            let (validated, receipt) = self
+            // Another write that moved the view after it was read here is read again, as a
+            // publication that lost is.
+            let (validated, receipt) = match self
                 .store()
                 .account_views()
-                .validated_view_for_checkpoint(checkpoint)?;
+                .validated_view_for_checkpoint(checkpoint)
+            {
+                Ok(validated) => validated,
+                Err(hub_store::AccountViewCheckpointStoreError::CandidateMismatch) => continue,
+                Err(error) => return Err(error.into()),
+            };
             self.remember_network_route_projection(Arc::clone(&validated), receipt.clone());
             return Ok((validated, receipt));
         }

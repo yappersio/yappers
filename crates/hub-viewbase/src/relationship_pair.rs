@@ -47,6 +47,8 @@ pub struct AcceptedPairRelationshipEvent {
     pub provenance: RelationshipEventProvenance,
     /// The signed creation time of the event, by its author device's clock.
     pub created_at_ms: u64,
+    /// For a request node: the earlier node of the same requester it supersedes.
+    pub supersedes: Option<RelationshipEventId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,10 +275,13 @@ impl PublicBody {
     }
 }
 
-/// The lane position, `(lane_seq, previous_event_id)`, of each event of a kind this build does
-/// not know (P-FORWARD-COMPAT): a link of its lane with no effect on the pair. No edge waits on
-/// one, and no event may select one.
-type UnknownLinks = BTreeMap<RelationshipEventId, (u32, Option<RelationshipEventId>)>;
+/// A lane position: `((epoch, lane_seq), lane predecessor)` (ADR 0065).
+type LanePosition = ((u32, u32), Option<RelationshipEventId>);
+
+/// The lane position of each event that is a link of its lane with no effect on the pair: a
+/// kind this build does not know (P-FORWARD-COMPAT), and an epoch's closing event (ADR 0065).
+/// No edge waits on one, and no event may select one.
+type UnknownLinks = BTreeMap<RelationshipEventId, LanePosition>;
 
 #[derive(Clone)]
 struct IndexedEvent {
@@ -284,7 +289,7 @@ struct IndexedEvent {
     body: PublicBody,
     edges: Vec<RelationshipEventId>,
     sequence_predecessor: Option<RelationshipEventId>,
-    lane: Option<(u32, Option<RelationshipEventId>)>,
+    lane: Option<LanePosition>,
     request_authorized: bool,
 }
 
@@ -451,12 +456,44 @@ fn collect_events(
         .iter()
         .chain(input.peer_direction.accepted())
         .map(|accepted| &accepted.event().unsigned)
-        .filter(|event| !event.id_body.event_kind.is_known())
+        .filter(|event| !event.id_body.event_kind.is_known() || event.id_body.closes_lane_epoch())
         .map(|event| {
             let body = &event.id_body;
-            (event.event_id, (body.lane_seq, body.previous_event_id))
+            (
+                event.event_id,
+                (body.lane_position(), body.lane_predecessor()),
+            )
         })
         .collect();
+    // ADR 0065: a closing event passes its lane's order through: an edge to it is an edge to
+    // the event it closed at, so the pair reads the epochs as one continuous history.
+    let closings: BTreeMap<_, _> = input
+        .local_direction
+        .accepted()
+        .iter()
+        .chain(input.peer_direction.accepted())
+        .map(|accepted| &accepted.event().unsigned)
+        .filter(|event| event.id_body.closes_lane_epoch())
+        .map(|event| (event.event_id, event.id_body.lane_predecessor()))
+        .collect();
+    // A closing event whose earlier history this holder lacks starts its lane here: the edge
+    // stays on it, and as a link it waits on nothing.
+    let held: BTreeSet<_> = input
+        .local_direction
+        .accepted()
+        .iter()
+        .chain(input.peer_direction.accepted())
+        .map(|accepted| accepted.event().unsigned.event_id)
+        .collect();
+    let through_closings = |mut edge: RelationshipEventId| {
+        for _ in 0..=closings.len() {
+            match closings.get(&edge) {
+                Some(Some(previous)) if held.contains(previous) => edge = *previous,
+                _ => break,
+            }
+        }
+        edge
+    };
     let mut events = BTreeMap::<RelationshipEventId, IndexedEvent>::new();
     for accepted in input
         .local_direction
@@ -474,23 +511,31 @@ fn collect_events(
         if let Some(previous) = event.unsigned.id_body.previous_event_id {
             edges.push(previous);
         }
+        for edge in &mut edges {
+            *edge = through_closings(*edge);
+        }
         edges.retain(|edge| !unknown.contains_key(edge));
         edges.sort_unstable();
         edges.dedup();
         let candidate = IndexedEvent {
             lane: Some((
-                event.unsigned.id_body.lane_seq,
-                event.unsigned.id_body.previous_event_id,
+                event.unsigned.id_body.lane_position(),
+                event.unsigned.id_body.lane_predecessor(),
             )),
             request_authorized: true,
-            sequence_predecessor: event.unsigned.id_body.previous_event_id.filter(|previous| {
-                !event
-                    .unsigned
-                    .id_body
-                    .causal_parents
-                    .as_slice()
-                    .contains(previous)
-            }),
+            sequence_predecessor: event
+                .unsigned
+                .id_body
+                .lane_predecessor()
+                .map(through_closings)
+                .filter(|previous| {
+                    !event
+                        .unsigned
+                        .id_body
+                        .causal_parents
+                        .as_slice()
+                        .contains(previous)
+                }),
             accepted: AcceptedPairRelationshipEvent {
                 event_id: event.unsigned.event_id,
                 event_account: event.unsigned.id_body.account_id,
@@ -503,6 +548,7 @@ fn collect_events(
                 causal_parents: edges.clone(),
                 provenance: accepted.provenance().clone(),
                 created_at_ms: event.unsigned.id_body.created_at_ms,
+                supersedes: None,
             },
             body,
             edges,
@@ -779,6 +825,29 @@ fn refuse_reopened_requests(
     let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
     let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
     let mut key_events = BTreeMap::<RequestKey, BTreeSet<RelationshipEventId>>::new();
+    // A request node a later node of the same requester names is superseded (causally, never
+    // by clock): it closes like a withdrawn request, and no acceptance of it counts. Every held
+    // node's naming counts, so supersession is transitive over the nodes held.
+    for (event_id, status) in statuses.iter() {
+        let event = &events[event_id];
+        if *status != EventStatus::Accepted
+            || event.body.kind() != PublicRelationshipEventKind::Requested
+        {
+            continue;
+        }
+        let Some(named) = event.accepted.supersedes else {
+            continue;
+        };
+        if let Some(target) = events.get(&named)
+            && target.body.kind() == PublicRelationshipEventKind::Requested
+            && target.accepted.event_account == event.accepted.event_account
+        {
+            closures
+                .entry(request_key(target, events))
+                .or_default()
+                .push(*event_id);
+        }
+    }
     for (event_id, status) in statuses.iter() {
         if *status != EventStatus::Accepted {
             continue;
@@ -799,6 +868,10 @@ fn refuse_reopened_requests(
                 .push(*event_id),
             PublicBody::Requested { .. } => {}
         }
+    }
+    for closure_ids in closures.values_mut() {
+        closure_ids.sort_unstable();
+        closure_ids.dedup();
     }
     let mut refused = Vec::new();
     for (key, closure_ids) in &closures {

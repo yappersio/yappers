@@ -158,8 +158,8 @@ struct Lane<'a> {
 }
 
 impl Lane<'_> {
-    /// The `(lane_seq, previous_event_id)` of a held lane event.
-    fn position(self, id: RelationshipEventId) -> Option<(u32, Option<RelationshipEventId>)> {
+    /// The `((epoch, lane_seq), lane predecessor)` of a held lane event.
+    fn position(self, id: RelationshipEventId) -> Option<LanePosition> {
         self.events
             .get(&id)
             .and_then(|event| event.lane)
@@ -174,11 +174,12 @@ fn in_prefix(
     steps: &mut usize,
 ) -> Result<bool, RelationshipPairReduceError> {
     let head = &opening.lane_head;
-    if lane.position(head.event_id).map(|position| position.0) != Some(head.lane_seq) {
+    if lane.position(head.event_id).map(|position| position.0.1) != Some(head.lane_seq) {
         return Ok(false);
     }
     let mut current = Some(head.event_id);
-    for _ in 0..hub_core::limits::RELATIONSHIP_LANE_EVENTS {
+    // ADR 0065: the walk follows the lane across its epochs, so it is bounded by what is held.
+    for _ in 0..=lane.events.len().saturating_add(lane.unknown.len()) {
         spend(steps)?;
         let Some(next) = current else {
             return Ok(false);

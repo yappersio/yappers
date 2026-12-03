@@ -846,6 +846,10 @@ open_u16_registry!(
         CONTACT_ACCEPTED = 2,
         REQUEST_WITHDRAWN = 3,
         CONTACT_REMOVED = 4,
+        /// ADR 0065: the last event of a lane epoch; only the lane's own device writes it, and
+        /// the next epoch begins causally at it. Odd (critical): a reader that does not know
+        /// epochs refuses it instead of skipping it.
+        LANE_CLOSED = 5,
     } reserved [1]
 );
 open_u16_registry!(

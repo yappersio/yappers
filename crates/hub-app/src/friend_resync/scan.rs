@@ -43,7 +43,8 @@ pub(super) fn unanswered_request(
             .into_iter()
             .flatten()
             .collect::<BTreeSet<_>>();
-    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let mut document =
+        hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
     let mut requests = Vec::new();
     let mut answered = BTreeSet::new();
     let mut own_events = Vec::new();
@@ -119,7 +120,8 @@ pub(super) fn crossed_request(
     let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
         return Ok(None);
     };
-    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let mut document =
+        hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
     let records = document.records()?;
     let generation_start = request_generation_start(app, local, peer, &records)?;
     // The common case is no crossed request: return before the account-wide evidence load.

@@ -27,18 +27,18 @@ pub(crate) fn get<T: ReadableTable<&'static [u8], &'static [u8]>>(
     peer: AccountId,
     node: hub_core::ids::RelationshipEventId,
     table: &T,
-) -> Result<Option<hub_core::codec::CanonicalBytes<RequestPlain, 3638>>, RelationshipStoreError> {
+) -> Result<Option<hub_core::codec::CanonicalBytes<RequestPlain, 3672>>, RelationshipStoreError> {
     let key = key(local, peer, node.as_bytes());
     let Some(value) = table.get(key.as_slice())? else {
         return Ok(None);
     };
-    if value.value().len() > 3638 {
+    if value.value().len() > 3672 {
         return Err(RelationshipStoreError::Corrupt(
             "relationship request row length",
         ));
     }
     let bytes =
-        hub_core::codec::CanonicalBytes::<RequestPlain, 3638>::from_bytes_preserving_unknown(
+        hub_core::codec::CanonicalBytes::<RequestPlain, 3672>::from_bytes_preserving_unknown(
             value.value().to_vec(),
         )
         .map_err(|_| RelationshipStoreError::Corrupt("relationship request row encoding"))?;
@@ -148,7 +148,32 @@ pub(crate) fn replace(
             table.remove(key(local, peer, node.as_bytes()).as_slice())?;
         }
     }
-    put(write, local, peer, records)
+    put(write, local, peer, records)?;
+    // Re-review 2: request nodes count against their sender's share of the document.
+    super::super::direction_usage::set_nodes(write, local, peer, &by_sender(records)?)
+}
+
+/// The request nodes among `records` by sender: count and exact signed bytes.
+pub(crate) fn by_sender(
+    records: &[RelationshipDocumentRecord],
+) -> Result<Vec<(AccountId, u64, u64)>, RelationshipStoreError> {
+    let mut senders = std::collections::BTreeMap::<AccountId, (u64, u64)>::new();
+    for record in records
+        .iter()
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+    {
+        let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+            hub_core::mailbox::request::RequestPlain,
+        >(record.value.as_slice())
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let entry = senders.entry(request.sender).or_default();
+        entry.0 += 1;
+        entry.1 += record.value.as_slice().len() as u64;
+    }
+    Ok(senders
+        .into_iter()
+        .map(|(sender, (count, bytes))| (sender, count, bytes))
+        .collect())
 }
 
 /// Stores only document-validated exact R values in the existing durable transaction.

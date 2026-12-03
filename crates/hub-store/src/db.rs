@@ -61,6 +61,10 @@ pub struct Store {
         Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
     /// H8: each peer's validated governance context while its evidence is unchanged.
     pub(crate) peer_context_cache: crate::PeerContextCache,
+    /// M19 3.1: each relationship pair's reduced view while its inputs are unchanged.
+    pub(crate) pair_view_cache: crate::account_view::PairViewCache,
+    /// M19 3.3: each relationship pair's request verdicts from its last reduction.
+    pub(crate) request_verdict_cache: crate::account_view::RequestVerdictCache,
     /// P-2: the published header, per-peer rows and state, per account.
     pub(crate) account_view_fold: crate::account_view::AccountViewFold,
     pub(crate) pairing_publications:
@@ -210,6 +214,8 @@ impl Store {
             mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
             peer_context_cache: crate::PeerContextCache::default(),
+            pair_view_cache: crate::account_view::PairViewCache::default(),
+            request_verdict_cache: crate::account_view::RequestVerdictCache::default(),
             account_view_fold: crate::account_view::AccountViewFold::default(),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             relayed_durability: RelayedDurability::default(),

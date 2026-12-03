@@ -273,29 +273,63 @@ fn acceptor_heads(
     heads
 }
 
-/// The last event of one lane's unforked chain from its first event, as the lane reducer
-/// accepts it: a fork ends the chain at the last event both branches share.
+/// The last event of one lane's unforked chain from its start, as the lane reducer accepts
+/// it: a fork ends the chain at the last event both branches share. The start is the lane's
+/// first event, or (ADR 0065) the earliest closing event whose own predecessor is not held,
+/// and the chain follows the lane across its epochs.
 fn lane_head<'a>(
     events: impl Iterator<Item = &'a SignedRelationshipEvent>,
 ) -> Option<RelationshipLaneHead> {
+    let events: Vec<_> = events.collect();
+    let held: BTreeSet<_> = events.iter().map(|event| event.unsigned.event_id).collect();
     let mut successors = BTreeMap::<Option<RelationshipEventId>, Vec<_>>::new();
-    for event in events {
-        successors
-            .entry(event.unsigned.id_body.previous_event_id)
-            .or_default()
-            .push(event);
+    for event in &events {
+        let predecessor = event
+            .unsigned
+            .id_body
+            .lane_predecessor()
+            .filter(|previous| {
+                held.contains(previous) || !event.unsigned.id_body.closes_lane_epoch()
+            });
+        successors.entry(predecessor).or_default().push(*event);
     }
-    let &[mut head] = successors.get(&None)?.as_slice() else {
+    let mut starts = successors.get(&None)?.clone();
+    starts.sort_by_key(|event| hub_core::relationship::event_sort_key(event));
+    let mut head = *starts.first()?;
+    if starts.get(1).is_some_and(|other| {
+        other.unsigned.id_body.lane_position() == head.unsigned.id_body.lane_position()
+    }) {
         return None;
-    };
-    while let Some(&[next]) = successors
-        .get(&Some(head.unsigned.event_id))
-        .map(Vec::as_slice)
-    {
-        if next.unsigned.id_body.lane_seq <= head.unsigned.id_body.lane_seq {
+    }
+    loop {
+        while let Some(&[next]) = successors
+            .get(&Some(head.unsigned.event_id))
+            .map(Vec::as_slice)
+        {
+            if !hub_core::relationship::follows(&head.unsigned.id_body, &next.unsigned.id_body) {
+                break;
+            }
+            head = next;
+        }
+        // A later segment starts at a closing event past this chain's end (the holder lacks
+        // the events between); one that does not open its next epoch stays a lone start.
+        let Some(next_start) = starts.iter().find(|start| {
+            start.unsigned.id_body.lane_position() > head.unsigned.id_body.lane_position()
+                && successors.contains_key(&Some(start.unsigned.event_id))
+        }) else {
+            break;
+        };
+        // As the lane reducer: the start must lie past the chain's end (the chain holding its
+        // own place or the one before it is fork evidence), and a forked chain ends here.
+        let (epoch, seq) = next_start.unsigned.id_body.lane_position();
+        if head.unsigned.id_body.lane_position() >= (epoch, seq.saturating_sub(1))
+            || successors
+                .get(&Some(head.unsigned.event_id))
+                .is_some_and(|next| next.len() > 1)
+        {
             break;
         }
-        head = next;
+        head = *next_start;
     }
     let body = &head.unsigned.id_body;
     Some(RelationshipLaneHead {

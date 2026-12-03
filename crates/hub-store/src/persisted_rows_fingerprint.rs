@@ -139,6 +139,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "profile_card_publications",
     "profile_search_index",
     "receipt_allocators",
+    "relationship_direction_usage",
     "relationship_directory_usage",
     "relationship_event_publication",
     "relationship_events",
@@ -508,6 +509,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "physical_blob_owners",
     "physical_blob_records",
     "profile_card_publications",
+    "relationship_direction_usage",
     "relationship_directory_usage",
     "relationship_event_publication",
     "relationship_events",
@@ -848,7 +850,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            261 + crate::mailbox::schema::TABLES.len()
+            262 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

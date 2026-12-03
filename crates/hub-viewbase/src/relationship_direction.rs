@@ -164,9 +164,13 @@ pub fn reduce_relationship_direction(
         }
     }
 
+    // ADR 0013's bound counts the live device generations that write toward the peer. A
+    // generation its account removed (a signed removal froze its lane) writes nothing more, so
+    // its frozen lane keeps its evidence but frees its place: devices come and go for a
+    // lifetime, and the pair never meets the bound by history alone.
     let verified_selector_count = lanes
         .values()
-        .filter(|lane| lane.selector_evidence_present())
+        .filter(|lane| lane.selector_evidence_present() && lane.effective_freezes().is_empty())
         .count();
     if verified_selector_count >= RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS {
         return Ok(RelationshipDirectionReduction {
@@ -328,6 +332,49 @@ mod tests {
         assert!(forward.denied());
         assert!(forward.accepted().is_empty());
         assert!(forward.heads().is_empty());
+    }
+
+    /// ADR 0013 with ADR 0065: forty device generations toward one peer over a lifetime, each
+    /// removed (its lane frozen) before the next, never deny the direction; thirty-three live
+    /// ones still do.
+    #[test]
+    fn removed_device_generations_free_their_selector_places() {
+        let account = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        let mut lanes: Vec<_> = (1..=40)
+            .map(|marker| {
+                let mut lane = lane(account, peer, marker, true);
+                if marker < 40 {
+                    lane.freeze_for_test(GovernanceOpId::from_bytes([marker; 32]));
+                }
+                lane
+            })
+            .collect();
+        let reduction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
+            event_account: account,
+            peer_account: peer,
+            lanes: &lanes,
+        })
+        .unwrap();
+        assert!(!reduction.denied());
+        assert_eq!(reduction.accepted().len(), 40);
+        assert_eq!(reduction.heads().len(), 40);
+
+        for lane in lanes.iter_mut().take(33) {
+            *lane = self::lane(account, peer, lane.selector().device_id.as_bytes()[0], true);
+        }
+        let live = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
+            event_account: account,
+            peer_account: peer,
+            lanes: &lanes,
+        })
+        .unwrap();
+        assert!(
+            live.denied(),
+            "33 live generations still overflow the bound"
+        );
     }
 
     #[test]

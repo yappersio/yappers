@@ -4,7 +4,7 @@
 use automerge::{ActorId, AutoCommit, ROOT, ScalarValue, sync::State, transaction::Transactable};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{OpaqueExtensions, encode_canonical_body},
+    codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, RelationshipEventId, ScopeId},
@@ -69,7 +69,7 @@ fn relationship_event(
         created_at_ms: u64::from(marker),
         event_kind: RelationshipEventKind::from_code(6).unwrap(),
         event_body: BoundedBytes::new(Vec::new()).unwrap(),
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEvent {

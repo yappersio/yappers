@@ -268,6 +268,7 @@ fn validate(
         causal_parents: Vec::new(),
         provenance,
         created_at_ms: request.created_at,
+        supersedes: request.ext.supersedes.map(RelationshipEventId::from_bytes),
     })
 }
 fn canonical_failure(error: CanonicalWireError) -> RelationshipRequestStatus {

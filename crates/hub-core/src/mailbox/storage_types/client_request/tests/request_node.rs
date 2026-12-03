@@ -45,8 +45,8 @@ fn anchor_is_exactly_thirty_five_bytes_and_absence_stays_inert() {
     let mut without_anchor = value.ext.clone();
     without_anchor.author_manifest_id = None;
     assert_eq!(value.ext.encoded_len() - without_anchor.encoded_len(), 34);
-    assert_eq!(RequestPlain::MAX_BODY_BYTES, 3638);
-    assert_eq!(RequestPlain::MAX_EXTENSION_BYTES, 2840);
+    assert_eq!(RequestPlain::MAX_BODY_BYTES, 3672);
+    assert_eq!(RequestPlain::MAX_EXTENSION_BYTES, 2874);
     let mut missing = value.clone();
     missing.ext.author_manifest_id = None;
     let missing =
@@ -56,11 +56,11 @@ fn anchor_is_exactly_thirty_five_bytes_and_absence_stays_inert() {
         Err(RelationshipPublicationBuildError::MissingMailboxRequestAnchor)
     ));
     let mut critical = value;
-    critical.ext.unknown.push(7, vec![7]);
+    critical.ext.unknown.push(9, vec![7]);
     let raw = postcard::to_allocvec(&critical).unwrap();
     assert!(matches!(
         decode_canonical_body::<RequestPlain>(&raw),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(7)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(9)))
     ));
 }
 #[test]
@@ -99,7 +99,7 @@ fn unsigned_request_identity_excludes_only_signature_and_preserves_ext() {
 fn exact_request_record_uses_event_identity_and_checks_its_pair() {
     let value = maximum::request();
     let bytes = encode_canonical_body(&value).unwrap();
-    assert!(bytes.len() > 3500 && bytes.len() <= 3638);
+    assert!(bytes.len() > 3500 && bytes.len() <= 3672);
     let record = RelationshipDocumentRecord::mailbox_request(&value).unwrap();
     assert_eq!(
         record.record_kind,

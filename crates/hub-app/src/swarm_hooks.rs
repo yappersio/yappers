@@ -192,7 +192,8 @@ pub fn relationship_lane_evidence(
     use hub_store::RelationshipDocumentDescriptor;
     use hub_viewbase::RelationshipDocument;
 
-    let mut lanes: BTreeMap<(String, u32), BTreeMap<u32, BTreeSet<String>>> = BTreeMap::new();
+    type LanePositions = BTreeMap<(u32, u32), BTreeSet<String>>;
+    let mut lanes: BTreeMap<(String, u32), LanePositions> = BTreeMap::new();
     let mut events = 0_u64;
     let mut requests = 0_u64;
     for entry in app
@@ -249,7 +250,7 @@ pub fn relationship_lane_evidence(
                     body.author_device_generation,
                 ))
                 .or_default()
-                .entry(body.lane_seq)
+                .entry(body.lane_position())
                 .or_default()
                 .insert(sync_trace_hex(event.unsigned.event_id.as_bytes()));
         }
@@ -260,8 +261,9 @@ pub fn relationship_lane_evidence(
         let forks = sequences
             .iter()
             .filter(|(_, event_ids)| event_ids.len() > 1)
-            .map(|(lane_seq, event_ids)| {
+            .map(|((lane_epoch, lane_seq), event_ids)| {
                 serde_json::json!({
+                    "laneEpoch": lane_epoch,
                     "laneSeq": lane_seq,
                     "eventIds": event_ids.iter().collect::<Vec<_>>(),
                 })

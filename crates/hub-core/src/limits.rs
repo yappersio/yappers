@@ -28,7 +28,7 @@ pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 /// embeds and components ride in it too; a full message body still fits one channel object.
 pub const CHANNEL_MESSAGE_EXTENSION_BYTES: usize = 10_240;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
-pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_704;
+pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_738;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.

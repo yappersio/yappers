@@ -9,6 +9,7 @@ use hub_core::{
 };
 
 /// Signature-checked author selector, not proof of current account membership.
+#[derive(Clone, Copy)]
 pub struct RequestSigner {
     /// Claimed author device, checked against complete governance by the caller.
     pub device_id: DeviceId,
@@ -21,6 +22,43 @@ pub struct RequestSigner {
 /// Checks the request signature and its exact author carrier before bounded authority work.
 /// Direct cards still require root-verified complete governance before any consent effect.
 pub fn verify_live_request_signature(
+    request: &RequestPlain,
+    recipient: AccountId,
+) -> Result<RequestSigner, CryptoError> {
+    // A request node is immutable signed data an account view re-reads on every reduction of
+    // its pair; its signature checks once per process (cost per action never grows with the
+    // pair's history). Only a success is kept, by a digest of the exact canonical bytes.
+    let digest = hub_core::codec::encode_canonical_body(request)
+        .ok()
+        .map(|bytes| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(recipient.as_bytes());
+            hasher.update(&bytes);
+            *hasher.finalize().as_bytes()
+        });
+    if let Some(digest) = digest
+        && let Some(signer) = VERIFIED_REQUESTS
+            .lock()
+            .ok()
+            .and_then(|held| held.get(&digest).copied())
+    {
+        return Ok(signer);
+    }
+    let signer = verify_live_request_signature_once(request, recipient)?;
+    if let (Some(digest), Ok(mut held)) = (digest, VERIFIED_REQUESTS.lock()) {
+        if held.len() >= VERIFIED_REQUESTS_HELD {
+            held.clear();
+        }
+        held.insert(digest, signer);
+    }
+    Ok(signer)
+}
+
+static VERIFIED_REQUESTS: std::sync::Mutex<std::collections::BTreeMap<[u8; 32], RequestSigner>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+const VERIFIED_REQUESTS_HELD: usize = 1 << 14;
+
+fn verify_live_request_signature_once(
     request: &RequestPlain,
     recipient: AccountId,
 ) -> Result<RequestSigner, CryptoError> {

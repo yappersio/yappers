@@ -129,6 +129,54 @@ pub(crate) fn usage(
     Ok(result)
 }
 
+/// Rule 2.1: the newest request node of `local` toward `peer` this device holds -- among its own
+/// nodes no other held node supersedes, the one with the largest (signed time, node id) -- for
+/// a new request to name. `None` when it holds none.
+pub(crate) fn newest_own_node(
+    records: &[RelationshipDocumentRecord],
+    local: AccountId,
+) -> Result<Option<[u8; 32]>, RelationshipStoreError> {
+    let mut nodes = Vec::new();
+    for record in records
+        .iter()
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+    {
+        let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+            hub_core::mailbox::request::RequestPlain,
+        >(record.value.as_slice())
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        if request.sender == local
+            && let Some(node) = record.event_id
+        {
+            nodes.push((
+                request.created_at,
+                node.into_bytes(),
+                request.ext.supersedes,
+            ));
+        }
+    }
+    let named: BTreeSet<_> = nodes.iter().filter_map(|node| node.2).collect();
+    Ok(nodes
+        .into_iter()
+        .filter(|node| !named.contains(&node.1))
+        .map(|node| (node.0, node.1))
+        .max()
+        .map(|(_, node)| node))
+}
+
+impl RelationshipRepository<'_> {
+    /// Rule 2.1: the request node a new request of `local` toward `peer` names.
+    pub fn newest_own_request_node(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<Option<[u8; 32]>, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(crate::schema::RELATIONSHIP_REQUEST_NODES)?;
+        newest_own_node(&rows::records(local, peer, &table)?, local)
+    }
+}
+
 /// Canonical descriptor for either side's local relationship document.
 pub(crate) fn descriptor(
     local: AccountId,
@@ -276,7 +324,8 @@ pub(crate) fn contains_in_write(
     else {
         return Ok(false);
     };
-    let mut document = RelationshipDocument::load(descriptor.id_body, &snapshot.bytes)?;
+    let mut document =
+        RelationshipDocument::load_at(descriptor.id_body, &snapshot.heads, &snapshot.bytes)?;
     let expected = RelationshipDocumentRecord::mailbox_request(request)
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
     Ok(document.records()?.iter().any(|record| record == &expected))
@@ -295,8 +344,12 @@ impl RelationshipRepository<'_> {
         let Some(snapshot) = self.store.documents().get_relationship(&descriptor)? else {
             return Ok(false);
         };
-        let records =
-            RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?.records()?;
+        let records = RelationshipDocument::load_at(
+            descriptor.id_body.clone(),
+            &snapshot.heads,
+            &snapshot.bytes,
+        )?
+        .records()?;
         renewal_waits(&records, &descriptor.id_body, request, now_ms)
     }
 
@@ -309,7 +362,7 @@ impl RelationshipRepository<'_> {
         peer: AccountId,
         node: hub_core::ids::RelationshipEventId,
     ) -> Result<
-        Option<hub_core::codec::CanonicalBytes<hub_core::mailbox::request::RequestPlain, 3638>>,
+        Option<hub_core::codec::CanonicalBytes<hub_core::mailbox::request::RequestPlain, 3672>>,
         RelationshipStoreError,
     > {
         let read = self.store.database().begin_read()?;

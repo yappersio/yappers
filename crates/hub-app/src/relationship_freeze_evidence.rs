@@ -217,35 +217,63 @@ pub(crate) fn peer_evidence(
 }
 
 /// `openings` of one lane as entries of at most [`RELATIONSHIP_FREEZE_OPENINGS`], each with the
-/// lane's events on its openings' paths.
+/// lane's events on its openings' paths. ADR 0065: a path covers its head's lane epoch and
+/// stops at the previous epoch's closing event, which anchors it; openings whose heads sit in
+/// different epochs go in different entries.
 fn lane_entries(
-    openings: Vec<RelationshipLaneFreezeOpening>,
+    mut openings: Vec<RelationshipLaneFreezeOpening>,
     events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
 ) -> Result<Vec<RelationshipFreezeLane>, EvidenceError> {
-    openings
-        .chunks(RELATIONSHIP_FREEZE_OPENINGS)
-        .map(|chunk| {
+    let head_epoch = |opening: &RelationshipLaneFreezeOpening| {
+        events
+            .get(&opening.lane_head.event_id)
+            .map_or(0, |event| event.unsigned.id_body.lane_epoch())
+    };
+    openings.sort_by_key(|opening| (head_epoch(opening), opening.revoke_governance_op_id));
+    let mut chunks: Vec<Vec<RelationshipLaneFreezeOpening>> = Vec::new();
+    for opening in openings {
+        match chunks.last_mut() {
+            Some(chunk)
+                if chunk.len() < RELATIONSHIP_FREEZE_OPENINGS
+                    && head_epoch(&chunk[0]) == head_epoch(&opening) =>
+            {
+                chunk.push(opening);
+            }
+            _ => chunks.push(vec![opening]),
+        }
+    }
+    chunks
+        .into_iter()
+        .map(|mut chunk| {
+            chunk.sort_by_key(|opening| opening.revoke_governance_op_id);
             let mut path = BTreeMap::new();
-            for opening in chunk {
+            for opening in &chunk {
                 let mut current = Some(opening.lane_head.event_id);
                 while let Some(event_id) = current {
                     let Some(event) = events.get(&event_id) else {
                         break;
                     };
+                    // One entry holds at most a lane epoch: a full epoch's path leaves its
+                    // anchor out, which a holder of the epoch before links without.
+                    if path.len() == RELATIONSHIP_LANE_EVENTS && !path.contains_key(&event_id) {
+                        break;
+                    }
                     if path.insert(event_id, event.clone()).is_some() {
                         break;
                     }
-                    current = event.unsigned.id_body.previous_event_id;
+                    let body = &event.unsigned.id_body;
+                    current = if body.closes_lane_epoch() && body.lane_epoch() < head_epoch(opening)
+                    {
+                        None
+                    } else {
+                        body.lane_predecessor()
+                    };
                 }
             }
-            if path.len() > RELATIONSHIP_LANE_EVENTS {
-                return Err("a frozen lane's events exceed one entry".into());
-            }
             let mut lane_events: Vec<_> = path.into_values().collect();
-            lane_events
-                .sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
+            lane_events.sort_by_key(hub_core::relationship::event_sort_key);
             Ok(RelationshipFreezeLane {
-                openings: RelationshipLaneFreezeOpenings::new(chunk.to_vec())?,
+                openings: RelationshipLaneFreezeOpenings::new(chunk)?,
                 events: RelationshipLaneEvents::new(lane_events)?,
             })
         })
@@ -647,7 +675,7 @@ fn standing_friendship(
         if body.account_id == local {
             let lane = (body.author_device_id, body.author_device_generation);
             let head = own_heads.entry(lane).or_insert(event);
-            if body.lane_seq > head.unsigned.id_body.lane_seq {
+            if body.lane_position() > head.unsigned.id_body.lane_position() {
                 *head = event;
             }
         }
@@ -733,7 +761,7 @@ fn document_records(
         return Ok(None);
     };
     Ok(Some(
-        RelationshipDocument::load(body, &stored.bytes)?.records()?,
+        RelationshipDocument::load_at(body, &stored.heads, &stored.bytes)?.records()?,
     ))
 }
 

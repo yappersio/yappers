@@ -29,7 +29,7 @@ mailbox_body! {
     FriendRequestBody, max=crate::limits::FRIEND_REQUEST_BODY_BYTES,
     ext=64, ext_type=FriendRequestBodyExtensions, {
         /// Canonical RequestPlain, byte-identical to its offline request copies.
-        request: CanonicalBytes<RequestPlain, 3638>,
+        request: CanonicalBytes<RequestPlain, 3672>,
     }
 }
 

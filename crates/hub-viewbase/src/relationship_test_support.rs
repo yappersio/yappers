@@ -100,7 +100,23 @@ pub(crate) fn requested_at(
             ManifestId::from_bytes([marker.wrapping_add(10); 32]),
         ),
         created_at_ms,
+        supersedes: None,
     })
+}
+
+/// A request node of `author` that supersedes `earlier` (its newest node the author held).
+pub(crate) fn requested_superseding(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+    earlier: &TestEvent,
+) -> TestEvent {
+    let TestEvent::Request(mut node) = requested_at(author, peer, marker, created_at_ms) else {
+        unreachable!("requested builds a request node")
+    };
+    node.supersedes = Some(event_id(earlier));
+    TestEvent::Request(node)
 }
 
 pub(crate) fn accepted(

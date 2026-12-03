@@ -3668,6 +3668,391 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
     );
 }
 
+/// ADR 0065: one device writes more than one lane epoch's 64 events toward one peer, and every
+/// transition still lands on both sides: 33 friendships accepted and ended by Bob are 66 events
+/// on his one lane, past its first epoch.
+#[tokio::test]
+async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
+    keep_changing_one_relationship(33, 1).await;
+}
+
+/// M19 3.1: a pair whose inputs did not move is never reduced again. Alice has two friends;
+/// folding her whole account twice reduces no pair the second time, and ending her friendship
+/// with Bob reduces Bob's pair only: Carol's stays the view reduced before. Every cached fold
+/// equals a fold that reduces each pair from its evidence, before and after Alice's restart.
+#[tokio::test]
+async fn an_action_on_one_friend_reduces_only_that_pair() {
+    use crate::account_view_publication::{
+        prepare_rebuilt_account_view, take_pair_views_reduced_for_test, without_pair_view_cache,
+    };
+    let alice = local_account(ALICE_WORDS, "pairs-alice", 23).await;
+    let bob = local_account(BOB_WORDS, "pairs-bob", 53).await;
+    let carol = local_account(CAROL_WORDS, "pairs-carol", 83).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let alice_pairs = |reduced: Vec<(AccountId, AccountId)>| {
+        reduced
+            .into_iter()
+            .filter(|(local, _)| *local == alice.account_id)
+            .map(|(_, peer)| peer)
+            .collect::<Vec<_>>()
+    };
+    let equals_full_fold = |local: &LocalAccount| {
+        let cached = prepare_rebuilt_account_view(local.app.store(), local.account_id).unwrap();
+        let full = without_pair_view_cache(|| {
+            prepare_rebuilt_account_view(local.app.store(), local.account_id)
+        })
+        .unwrap();
+        assert_eq!(
+            cached.checkpoint.checkpoint(),
+            full.checkpoint.checkpoint(),
+            "the cached fold differs from the full one"
+        );
+    };
+
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    let _ = take_pair_views_reduced_for_test();
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert_eq!(
+        alice_pairs(take_pair_views_reduced_for_test()),
+        Vec::<AccountId>::new(),
+        "a fold of unchanged pairs reduces none"
+    );
+    equals_full_fold(&alice);
+
+    let _ = take_pair_views_reduced_for_test();
+    let mut ended = alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(&alice.device, bob.account_id, 3_000)
+        .unwrap();
+    assert_eq!(ended.len(), 1, "one friendship stood");
+    deliver_removal(&bob, ended.remove(0));
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    let reduced = alice_pairs(take_pair_views_reduced_for_test());
+    assert!(
+        reduced.contains(&bob.account_id),
+        "the changed pair is reduced: {reduced:?}"
+    );
+    assert!(
+        !reduced.contains(&carol.account_id),
+        "an unchanged pair is never reduced again: {reduced:?}"
+    );
+    equals_full_fold(&alice);
+
+    let LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    } = alice;
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(_directory.path())).unwrap());
+    let alice = LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    };
+    // M19 3.5: the reopened store keeps no pair view; the first fold reduces each pair once
+    // from its evidence, and the next reduces none.
+    let reopened_pairs = |reduced: Vec<(AccountId, AccountId)>| {
+        reduced
+            .into_iter()
+            .filter(|(local, _)| *local == alice.account_id)
+            .count()
+    };
+    let _ = take_pair_views_reduced_for_test();
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert!(
+        reopened_pairs(take_pair_views_reduced_for_test()) <= 2,
+        "each pair is reduced at most once after a restart"
+    );
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert_eq!(reopened_pairs(take_pair_views_reduced_for_test()), 0);
+    equals_full_fold(&alice);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
+/// M19 3.4: while Bob's removal is still being published on Alice's device, her account
+/// projection reads the published rows with the moved pair reduced again: no whole-account
+/// fold, Carol's unchanged pair never reduced, and the same view the full read fold gives. The
+/// staged removal is not evidence until its publication completes, so the read shows Bob as
+/// the stored evidence does; once it completes, Bob is gone.
+#[tokio::test]
+async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
+    use crate::account_view_publication::{
+        prepare_account_view_for_reading, read_account_view_unpublished,
+        take_pair_views_reduced_for_test, take_whole_account_folds_for_test,
+        without_pair_view_cache,
+    };
+    let alice = local_account(ALICE_WORDS, "read-held-alice", 19).await;
+    let bob = local_account(BOB_WORDS, "read-held-bob", 49).await;
+    let carol = local_account(CAROL_WORDS, "read-held-carol", 79).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    let removal = ended.remove(0);
+    let decision = FriendControlBody::decision(removal.decision);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
+    let packet = receive_held(&alice, decision, &authority);
+
+    let _ = take_pair_views_reduced_for_test();
+    let _ = take_whole_account_folds_for_test();
+    let view = read_account_view_unpublished(&alice.app, alice.account_id).unwrap();
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted),
+        "a staged removal is not evidence yet"
+    );
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    assert_eq!(
+        take_whole_account_folds_for_test(),
+        0,
+        "a read never folds the whole account"
+    );
+    let reduced = take_pair_views_reduced_for_test()
+        .into_iter()
+        .filter(|(local, _)| *local == alice.account_id)
+        .map(|(_, peer)| peer)
+        .collect::<Vec<_>>();
+    assert!(
+        !reduced.contains(&carol.account_id),
+        "an unchanged pair is never reduced for a read: {reduced:?}"
+    );
+    let full = without_pair_view_cache(|| {
+        prepare_account_view_for_reading(alice.app.store(), alice.account_id, None)
+    })
+    .unwrap();
+    assert_eq!(
+        &view.materialize_checkpoint().unwrap(),
+        full.checkpoint.checkpoint(),
+        "the read differs from the full read fold"
+    );
+
+    assert_eq!(
+        crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+            .reconcile_one(alice.account_id, packet)
+            .unwrap(),
+        crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
+/// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About nine
+/// minutes in a debug build (each action reduces the whole pair history), so it runs on request.
+#[tokio::test]
+#[ignore = "about nine minutes in a debug build; run with --ignored"]
+async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
+    keep_changing_one_relationship(100, 3).await;
+}
+
+/// Bob accepts and then ends (by removal, every fifth time by a block and an unblock) `cycles`
+/// friendships with Alice: two events each on Bob's one lane, spanning more than `epochs` lane
+/// epochs. Both projections agree after every delivery, and again after Bob's app restarts
+/// from disk.
+async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
+    // Accounts of their own: the loaded and decoded relationship caches are process-wide and
+    // keyed by the pair, so a test running beside this one with the shared Alice and Bob would
+    // replace their entries with another history and make this one's work counts cold.
+    let words = |marker| {
+        AccountMnemonic::generate(&mut PatternEntropy(marker))
+            .unwrap()
+            .expose_words()
+            .to_string()
+    };
+    let alice = local_account(&words(231), "m19-alice", 11).await;
+    let bob = local_account(&words(232), "m19-bob", 41).await;
+    // The signatures each cycle verifies: new events only, never the history (flat per action).
+    let mut verified_per_cycle = Vec::new();
+    // M19 3.1: the pairs each cycle reduces from their evidence: each new revision of the one
+    // pair once on either side, never again for a fold of an unchanged pair.
+    let mut pairs_reduced_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_pair_views_reduced_for_test();
+    // M19 3.2: the records each cycle decodes and validates: the new ones, never the history.
+    let mut decoded_per_cycle = Vec::new();
+    let mut validated_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_records_decoded_for_test();
+    // M19 3.3: the request verdicts each cycle computes: the new requests', never every one.
+    let mut verdicts_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_request_verdicts_computed_for_test();
+    for cycle in 0_u64..cycles {
+        let at_ms = 10_000 + cycle * 10_000;
+        let verified_before = hub_viewbase::relationship_signature_verifications();
+        let validated_before = hub_viewbase::relationship_records_validated();
+        befriend(
+            &alice,
+            &bob,
+            at_ms,
+            (cycle as u8).wrapping_mul(3).wrapping_add(90),
+        );
+        let ended = if cycle % 5 == 4 {
+            let mut blocked = bob
+                .app
+                .friend_private_decisions()
+                .block_ending_friendship(&bob.device, alice.account_id, at_ms + 2_000)
+                .unwrap();
+            assert_eq!(
+                blocked.ended.len(),
+                1,
+                "cycle {cycle}: one friendship stood"
+            );
+            blocked.ended.remove(0)
+        } else {
+            let mut ended = bob
+                .app
+                .friend_private_decisions()
+                .remove_friend(&bob.device, alice.account_id, at_ms + 2_000)
+                .unwrap();
+            assert_eq!(ended.len(), 1, "cycle {cycle}: one friendship stood");
+            ended.remove(0)
+        };
+        deliver_removal(&alice, ended);
+        if cycle % 5 == 4 {
+            bob.app
+                .friend_private_decisions()
+                .unblock(&bob.device, alice.account_id, at_ms + 3_000)
+                .unwrap();
+        }
+        assert_eq!(contact_state(&bob, alice.account_id), None, "cycle {cycle}");
+        assert_eq!(contact_state(&alice, bob.account_id), None, "cycle {cycle}");
+        verified_per_cycle
+            .push(hub_viewbase::relationship_signature_verifications() - verified_before);
+        pairs_reduced_per_cycle
+            .push(crate::account_view_publication::take_pair_views_reduced_for_test().len());
+        decoded_per_cycle.push(crate::account_view_publication::take_records_decoded_for_test());
+        validated_per_cycle.push(hub_viewbase::relationship_records_validated() - validated_before);
+        verdicts_per_cycle.push(
+            crate::account_view_publication::take_request_verdicts_computed_for_test() as u64,
+        );
+    }
+    eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
+    eprintln!("pair reductions per cycle: {pairs_reduced_per_cycle:?}");
+    let early_pairs = pairs_reduced_per_cycle[1..6].iter().copied().max().unwrap();
+    assert!(
+        pairs_reduced_per_cycle[6..]
+            .iter()
+            .all(|later| *later <= early_pairs + 2),
+        "pair reductions per action grow with history: {pairs_reduced_per_cycle:?}"
+    );
+    eprintln!("records decoded per cycle: {decoded_per_cycle:?}");
+    eprintln!("records validated per cycle: {validated_per_cycle:?}");
+    eprintln!("request verdicts computed per cycle: {verdicts_per_cycle:?}");
+    for (work, per_cycle) in [
+        (
+            "decoded",
+            decoded_per_cycle
+                .iter()
+                .map(|n| *n as u64)
+                .collect::<Vec<_>>(),
+        ),
+        ("validated", validated_per_cycle),
+        ("verdicts", verdicts_per_cycle),
+    ] {
+        let early = per_cycle[1..6].iter().copied().max().unwrap();
+        assert!(
+            per_cycle[6..].iter().all(|later| *later <= early + 8),
+            "{work} work per action grows with history: {per_cycle:?}"
+        );
+    }
+    let early = verified_per_cycle[1..6].iter().copied().max().unwrap();
+    assert!(
+        early > 0,
+        "the cycles verify their signatures on this thread"
+    );
+    assert!(
+        verified_per_cycle[6..]
+            .iter()
+            .all(|later| *later <= early + 8),
+        "signature work per action grows with history: {verified_per_cycle:?}"
+    );
+    // Pruning keeps two recent epochs, so the loaded event count is bounded; the head's epoch
+    // is what proves the whole history ran past several epochs.
+    let lane_events = bob
+        .app
+        .store()
+        .relationships()
+        .load_lane_recent(
+            bob.account_id,
+            hub_viewbase::RelationshipLaneSelector {
+                event_account: bob.account_id,
+                peer_account: alice.account_id,
+                device_id: bob.device.device_id(),
+                device_generation: bob.device.generation(),
+            },
+        )
+        .unwrap()
+        .expect("bob's lane")
+        .events;
+    let lane_head = lane_events
+        .iter()
+        .max_by_key(|event| event.unsigned.id_body.lane_position())
+        .expect("bob's lane head");
+    assert!(
+        lane_head.unsigned.id_body.lane_epoch() >= u32::try_from(epochs).unwrap(),
+        "the lane spans several epochs: {:?}",
+        lane_head.unsigned.id_body.lane_position()
+    );
+
+    befriend(&alice, &bob, 2_000_000, 7);
+    let LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    } = bob;
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(_directory.path())).unwrap());
+    let bob = LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    };
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(
+            contact_state(local, peer.account_id),
+            Some(AccountContactState::Accepted)
+        );
+    }
+}
+
 /// External findings 5, A7: a live request with work takes a device-wide verification start
 /// only when its sender signed it to this account and work is asked at all, so forged requests
 /// (or work sent while none is asked) never use up the starts honest requests wait for.

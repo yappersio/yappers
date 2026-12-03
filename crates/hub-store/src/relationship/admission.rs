@@ -364,9 +364,11 @@ pub(super) fn require_growth_in_write(
     let pair_exists = pair.is_some();
     let retired = pair.as_ref().is_some_and(|row| row.is_retired());
     let selector_exists = if let Some(selector) = selector {
+        let (start, end) = super::keys::epoch_lane_range(local, selector, 0);
         write
             .open_table(crate::schema::RELATIONSHIP_LANE_REDUCTION)?
-            .get(super::keys::lane_selector_key(local, selector).as_slice())?
+            .range(start.as_slice()..=end.as_slice())?
+            .next()
             .is_some()
     } else {
         true
