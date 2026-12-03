@@ -160,17 +160,113 @@
   }
 }
 
-/* Stickers: personal, favourite and Space-pack tiles (design slice D8). */
+/* Stickers: personal, favourite and Space-pack tiles (design slice D8), laid out as Telegram's
+   panel (owner 2026-12-04): search with two icon actions, a sideways row of pack tabs, then the
+   packs as one list of three-column sections. The list takes the room the picker has left and
+   scrolls itself; with a fixed height it used to overflow the body, which clips, so a short
+   window showed no stickers at all and nothing to scroll. */
+.hub-scope-expression-picker.hub-part-body:has(> .hub-part-sticker) {
+  display: flex;
+  flex-direction: column;
+}
+
 .hub-scope-expression-picker.hub-part-sticker {
-  display: grid;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: var(--hub-space-2);
   min-block-size: 0;
 }
 
-.hub-expression-sticker-actions {
+.hub-expression-sticker-toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--hub-space-1-5);
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.hub-expression-sticker-toolbar > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.hub-expression-sticker-packs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+  padding-block-end: var(--hub-space-1);
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+/* The pack tabs scroll sideways, the wheel too; the edge with more tabs behind it fades. */
+.hub-expression-sticker-tabs {
+  --_fade: var(--hub-space-6);
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+
+.hub-expression-sticker-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.hub-expression-sticker-tabs[data-scroll-before] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--_fade));
+}
+
+.hub-expression-sticker-tabs[data-scroll-after] {
+  mask-image: linear-gradient(to left, transparent, #000 var(--_fade));
+}
+
+.hub-expression-sticker-tabs[data-scroll-before][data-scroll-after] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--_fade), #000 calc(100% - var(--_fade)), transparent);
+}
+
+.hub-expression-sticker-tab {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+  padding: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  background: none;
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-expression-sticker-tab > span:first-child {
+  position: absolute;
+}
+
+.hub-expression-sticker-tab img,
+.hub-expression-sticker-tab .hub-sticker-image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.hub-expression-sticker-tab:hover {
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-expression-sticker-tab[aria-selected="true"] {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-content-muted);
+  box-shadow: inset 0 -2px 0 var(--hub-accent);
+}
+
+.hub-expression-sticker-tab:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: -2px;
 }
 
 .hub-expression-sticker-grid {
@@ -179,13 +275,18 @@
   gap: var(--hub-space-1-5);
 }
 
-/* The tab's packs scroll as one list: built-in packs, then the person's own
-   and the Space's stickers. */
+.hub-scope-expression-picker.hub-part-sticker .hub-expression-sticker-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* About three rows of three show; under a short window the list gives way first. */
 .hub-expression-sticker-list {
+  position: relative;
   display: grid;
-  gap: var(--hub-space-2);
+  flex: 0 1 22rem;
+  gap: var(--hub-space-3);
   align-content: start;
-  max-block-size: 260px;
+  min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -323,6 +424,12 @@
 @media (max-width: 640px) {
   .hub-expression-sticker-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-expression-sticker-tab[aria-selected="true"] {
+    outline: 2px solid Highlight;
   }
 }
 

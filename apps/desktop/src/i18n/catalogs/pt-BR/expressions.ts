@@ -43,6 +43,8 @@ export const expressionsMessages = {
     addPackHint: "Crie um pacote com suas próprias figurinhas ou importe um de um arquivo ou link.",
     guide: "Como criar um pacote de figurinhas",
     manage: "Gerenciar figurinhas",
+    addMenu: "Adicionar figurinhas",
+    packs: "Pacotes de figurinhas",
     favourite: "Favoritar",
     unfavourite: "Remover dos favoritos",
     name: "Nome",
