@@ -2,8 +2,9 @@
 # yappers-server from the Yappers release, verified with the release's Ed25519 signature (the
 # check deploy/server/install.sh makes). The server build has no GUI: no webkit or GTK. No
 # source is needed. Build with the context deploy/docker and --build-arg VERSION=<release tag>.
-# Pin the base for releases: --build-arg DEBIAN_IMAGE=debian:stable-slim@sha256:<digest>
-ARG DEBIAN_IMAGE=debian:stable-slim
+# The base is pinned by digest (debian:stable-slim's multi-arch index, looked up 2026-12-03);
+# move it with --build-arg DEBIAN_IMAGE=debian:stable-slim@sha256:<digest> after a review.
+ARG DEBIAN_IMAGE=debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 
 FROM ${DEBIAN_IMAGE} AS fetch
 ARG TARGETARCH

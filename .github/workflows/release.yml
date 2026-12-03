@@ -209,6 +209,6 @@ jobs:
         run: |
           mapfile -t files < <(find installers -type f | sort)
           printf '\nSource commit: %s\n' "$GITHUB_SHA" >> notes.md
-          printf '\nOwner step before publishing: sign yappers-server-{x86_64,aarch64}-unknown-linux-gnu with deploy/server/sign-release.py (offline update key) and upload the two .sig files to this draft.\n' >> notes.md
+          printf '\nOwner step before publishing: sign yappers-server-{x86_64,aarch64}-unknown-linux-gnu with deploy/server/sign-release.py (offline update key), and SHA256SUMS with its --sums mode (the Docker images verify the mailbox, relay and push gateway through it), and upload the three .sig files to this draft.\n' >> notes.md
           gh release create "v$VERSION" "${files[@]}" --repo "$RELEASES_REPO" \
             --draft --title "Yappers $VERSION" --notes-file notes.md
