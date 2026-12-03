@@ -7,6 +7,7 @@ import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../shared/ui/primitive/HubCheckbox";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import { HubVisuallyHidden } from "../shared/ui/primitive/HubVisuallyHidden";
+import { HubTooltip } from "../shared/ui/primitive/HubTooltip";
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
@@ -154,7 +155,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
     </span>
     {activity !== null ? (
       <span className="mobile-member-sub">
-        <span className="mobile-member-status mobile-member-activity" title={activity}>{activity}</span>
+        <HubTooltip kind="truncation" content={activity}><span className="mobile-member-status mobile-member-activity">{activity}</span></HubTooltip>
         {pills.length > 0 && <RolePills pills={pills} moreLabel={messages.scopedSpaces.moreRoles} tabIndex={0} />}
       </span>
     ) : pills.length > 0

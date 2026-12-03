@@ -637,8 +637,10 @@ fn replacement_catalog_cannot_remove_reserved_relationship() {
 #[test]
 fn relationship_catalog_quota_failure_rolls_back_every_row() {
     let fixture = Fixture::new();
-    // One relationship past the account's cap.
-    let over_cap = u16::try_from(hub_core::limits::MAX_RELATIONSHIP_PEERS + 1).unwrap();
+    // One relationship row past the account's live rows bound: the friend slots plus the
+    // strangers' request window (8bc813ff2). A synced catalog may carry pending pairs beside the
+    // friends, so the store refuses only past both.
+    let over_cap = u16::try_from(hub_core::limits::MAX_RELATIONSHIP_ROWS + 1).unwrap();
     let relationships = (0_u16..over_cap)
         .map(|index| {
             let mut peer = [70; 32];

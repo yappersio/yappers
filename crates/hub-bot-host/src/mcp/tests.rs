@@ -969,10 +969,7 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
     .await
     .unwrap();
     let files = listed["files"].as_array().unwrap();
-    assert_eq!(
-        (files.len(), listed["more"].as_bool()),
-        (1, Some(false))
-    );
+    assert_eq!((files.len(), listed["more"].as_bool()), (1, Some(false)));
     // A file name is member text.
     assert_eq!(
         files[0]["name"]["untrusted"]["nonce"],
@@ -1025,7 +1022,10 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
     assert_eq!(engine.approvals()[0]["targets"]["target_bytes"], 0);
     let done = engine.decide(&id, true).await.unwrap();
     assert_eq!(done["state"], "done");
-    assert_eq!(done["result"], json!({"removed": 1, "failed": 0, "freed_bytes": 10}));
+    assert_eq!(
+        done["result"],
+        json!({"removed": 1, "failed": 0, "freed_bytes": 10})
+    );
     let scope = format!("space:{}", space());
     assert_eq!(
         fake.called(|c| *c
