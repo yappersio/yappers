@@ -819,7 +819,7 @@ pub(super) async fn serve_join_previews(app: Weak<HubApp>, listener: Arc<dyn Sco
         }
         let reading = admission.start_read(
             link.remote().endpoint_id(),
-            SourceAddress::of(link.source_ip()),
+            SourceAddress::of(link.source_ip()).wide(),
             &link,
         );
         let id = reading.id;
@@ -853,7 +853,7 @@ async fn serve_preview(
     let (mut send, _recv, request) = read.map_err(|_| PreviewExchangeError::ReadTimedOut)??;
     let slot = admission.try_admit(
         link.remote().endpoint_id(),
-        SourceAddress::of(link.source_ip()),
+        SourceAddress::of(link.source_ip()).wide(),
         Instant::now(),
     );
     let response = match (slot.as_ref(), app.upgrade(), current_time_ms()) {
@@ -994,11 +994,13 @@ fn read_to_end(
     if waiting.len() < PREVIEW_READS {
         return None;
     }
-    let busiest = waiting
+    // Review: among sources holding equally many, the one waiting longest gives way, never
+    // the newest read (a spray of fresh sources would otherwise end each honest read at once).
+    let (index, _) = waiting
         .iter()
-        .map(|read| read.1)
-        .max_by_key(|candidate| held(*candidate))?;
-    waiting.iter().position(|read| read.1 == busiest)
+        .enumerate()
+        .max_by_key(|(index, read)| (held(read.1), std::cmp::Reverse(*index)))?;
+    Some(index)
 }
 
 /// One connection waited on for its request.
