@@ -1418,7 +1418,8 @@ fn a_role_unassignment_without_an_owner_read_survives_reopen_and_owner_transfer(
             owner.device(),
             room_id,
             "Badge",
-            RoomPermissions::BAN,
+            // Hostile audit GV-2: a bit the manager holds, so it may remove the role.
+            RoomPermissions::KICK,
             Default::default(),
             2_020,
         )
@@ -2099,6 +2100,17 @@ fn a_role_loss_leaves_nothing_to_complete_in_a_channel_its_author_cannot_see() {
     let (room_id, _) = room_with_members(&owner, &[&manager, &bob], 1_000);
     let staff = channel_for(&owner, &[&bob], room_id, "staff", 1_200);
     make_manager(&owner, &manager, &[&manager], room_id, 1_300);
+    // Hostile audit GV-2: the manager holds the crew role's bit, so it may
+    // take the role; it still has no access to `staff`.
+    make_role_holder(
+        &owner,
+        &manager,
+        &[&manager],
+        room_id,
+        "Channel leads",
+        RoomPermissions::MANAGE_CHANNELS,
+        1_320,
+    );
     let crew = make_role_holder(
         &owner,
         &bob,
