@@ -379,8 +379,8 @@ fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
-    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 2);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 3);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
