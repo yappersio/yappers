@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "name": "spacecoin",
+  "description": "A Space coin ledger: claim, shop and pay in the Spacecoin Yapp or with /coin.",
+  "author": "Yappers",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "spacecoin-bot.mjs",
+  "commands": [
+    {
+      "name": "coin",
+      "description": "Spacecoin: balance, transfer, buy elma; admins grant, reset, price, cooldown"
+    }
+  ],
+  "permissions": ["view_channel", "send_message", "attach_files"],
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/spacecoin"
+}

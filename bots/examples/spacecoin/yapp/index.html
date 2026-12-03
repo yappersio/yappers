@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- MIT License. Copyright (c) 2026 Yappers contributors. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Spacecoin</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <h1>Spacecoin</h1>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+      </header>
+      <section class="wallet" aria-label="Your wallet">
+        <p><span class="label">Coins</span> <strong id="balance">–</strong></p>
+        <p><span class="label">Elma</span> <strong id="elma">–</strong></p>
+      </section>
+      <p id="answer" class="answer" role="status" aria-live="polite" hidden></p>
+      <button id="claim" class="primary" type="button">Claim coins</button>
+      <section class="card" aria-label="Shop">
+        <h2>Shop</h2>
+        <p>Elma: <strong id="price">25</strong> coins each</p>
+        <div class="line">
+          <input id="count" type="number" min="1" max="100" value="1" aria-label="How many elma" />
+          <button id="buy" type="button">Buy elma</button>
+        </div>
+      </section>
+      <section class="card" aria-label="Send coins">
+        <h2>Send coins</h2>
+        <div class="line">
+          <select id="to" aria-label="To"></select>
+          <input id="amount" type="number" min="1" value="5" aria-label="Amount" />
+          <button id="send" type="button">Send</button>
+        </div>
+      </section>
+      <section id="admin" class="card" aria-label="Admin" hidden>
+        <h2>Admin</h2>
+        <div class="line">
+          <select id="admin-to" aria-label="Member"></select>
+          <input id="admin-amount" type="number" min="1" value="50" aria-label="Amount" />
+          <button id="grant" type="button">Grant</button>
+          <button id="reset" type="button">Reset</button>
+          <button id="make-admin" type="button">Make admin</button>
+        </div>
+        <div class="line">
+          <input id="admin-price" type="number" min="0" value="25" aria-label="Elma price" />
+          <button id="set-price" type="button">Set price</button>
+          <input id="admin-cooldown" type="number" min="0" max="1440" value="5" aria-label="Cooldown minutes" />
+          <button id="set-cooldown" type="button">Set cooldown</button>
+        </div>
+      </section>
+      <section class="card" aria-label="Ledger">
+        <h2>Ledger</h2>
+        <ol id="ledger" class="ledger"></ol>
+        <ul id="feed" class="feed"></ul>
+      </section>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
