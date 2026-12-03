@@ -25,7 +25,7 @@ pub struct FriendRecoveryClient {
     dialer: HubDialer,
     connections: ConnectionPool,
     admission: AuthorityTransferResources,
-    response_limit: usize,
+    pub(super) response_limit: usize,
 }
 impl Default for FriendRecoveryClient {
     fn default() -> Self {
@@ -214,6 +214,17 @@ impl FriendRecoveryClient {
                 .is_some_and(|expected| *expected != snapshot.commitment)
             {
                 return Err(RecoveryReadError::SnapshotChanged);
+            }
+            // Refuse a history this read cannot hold before reading any page of it.
+            let declared = u64::from(snapshot.commitment.aggregate_closure_byte_count);
+            let limit = self.response_limit.saturating_sub(budget.used_bytes()) as u64;
+            if declared > limit {
+                tracing::warn!(
+                    declared,
+                    limit,
+                    "friend recovery history is too large to read"
+                );
+                return Err(RecoveryReadError::HistoryTooLarge { declared, limit });
             }
             let maximum = snapshot.commitment.operation_count;
             let mut reader = super::reader::RecoveryClosureReader::new(snapshot)?;

@@ -38,10 +38,41 @@ impl ExchangeBudget {
         };
         *total = total
             .checked_add(bytes)
-            .filter(|total| *total <= MAX_RECOVERY_CHAIN_BYTES)
+            .filter(|total| *total <= hub_net::ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES)
             .ok_or(AccountRecoveryError::InvalidClaim)?;
         Ok(())
     }
+
+    /// Refuses, before any page moves, a fragment of `declared` governance bytes that this
+    /// exchange's direction can no longer hold.
+    pub(super) fn admit_declared(
+        &self,
+        sent: bool,
+        declared: u32,
+    ) -> Result<(), AccountRecoveryError> {
+        check_declared_fragment(if sent { self.sent } else { self.received }, declared)
+    }
+}
+
+/// A fragment of `declared` bytes fits one direction of a paged recovery exchange that already
+/// carried `used` bytes; otherwise [`AccountRecoveryError::HistoryTooLarge`], at once.
+pub(super) fn check_declared_fragment(
+    used: usize,
+    declared: u32,
+) -> Result<(), AccountRecoveryError> {
+    let limit = hub_net::ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES.saturating_sub(used) as u64;
+    if u64::from(declared) > limit {
+        tracing::warn!(
+            declared,
+            limit,
+            "account recovery history is too large to transfer"
+        );
+        return Err(AccountRecoveryError::HistoryTooLarge {
+            declared: u64::from(declared),
+            limit,
+        });
+    }
+    Ok(())
 }
 
 pub(super) struct Fragment {
@@ -102,6 +133,8 @@ async fn send_fragment(
     operations: &[GovernanceEnvelope],
     ancestry: bool,
 ) -> Result<(), AccountRecoveryError> {
+    // Never start a transfer the exchange cannot finish: refuse before the first frame.
+    budget.admit_declared(true, body.aggregate_bytes)?;
     if !ancestry {
         body.ext.authority_heads = Some(RecoveryAuthorityHeads::new(
             context.authority_heads.clone(),
@@ -232,6 +265,9 @@ async fn receive_fragment(
     {
         return Err(AccountRecoveryError::InvalidClaim);
     }
+    // The header declares the fragment's size: refuse one this exchange cannot hold before any
+    // page arrives, instead of failing after a long transfer.
+    budget.admit_declared(false, header.aggregate_bytes)?;
     let mut operations = Vec::new();
     let mut bytes = 0usize;
     let mut index = 0;

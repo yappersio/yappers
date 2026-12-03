@@ -186,10 +186,18 @@ impl<S: FriendRecoveryService> FriendRecoveryHandler<S> {
                             outcome(send, id, Outcome::NOT_FOUND, deadline, &mut budget).await?;
                         } else {
                             let first = frame(FriendRecoveryKind::SNAPSHOT, id, snapshot.as_ref())?;
-                            (encode_wire_frame(&first)?.len() as u64)
+                            let fits = (encode_wire_frame(&first)?.len() as u64)
                                 .checked_add(pages.wire_bytes())
-                                .filter(|bytes| *bytes <= MAX_FRIEND_RECOVERY_BYTES as u64)
-                                .ok_or(framing::Error::Limit)?;
+                                .is_some_and(|bytes| bytes <= MAX_FRIEND_RECOVERY_BYTES as u64);
+                            if !fits {
+                                // The snapshot alone tells the reader the history's size, so it
+                                // refuses at once instead of after a long transfer.
+                                framing::write(send, &first, deadline, &mut budget).await?;
+                                tokio::time::timeout_at(deadline.hard_deadline(), send.shutdown())
+                                    .await
+                                    .map_err(|_| framing::Error::Timeout)??;
+                                return Err(framing::Error::Limit);
+                            }
                             let mut served = super::pages::ServedRecoveryPages::new(
                                 &snapshot,
                                 pages.wire_bytes(),
