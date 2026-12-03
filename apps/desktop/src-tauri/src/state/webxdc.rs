@@ -725,7 +725,6 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
-    /// One instance of `account`, by its hex handle.
     /// The bundle bytes of `record` from this device's own store (its DM attachment or its
     /// channel file, decrypted from the local blobs), checked against the record's hash. Nothing
     /// is fetched: a bundle this device does not hold answers `BundleUnavailable`.
@@ -788,6 +787,7 @@ impl DesktopState {
         result
     }
 
+    /// One instance of `account`, by its hex handle.
     pub(crate) fn webxdc_instance(
         &self,
         account: AccountId,
