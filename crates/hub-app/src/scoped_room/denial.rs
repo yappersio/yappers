@@ -534,7 +534,13 @@ impl ScopedRoomUseCases {
         let before = governance::state_before_authored(&self.app, room_id)?;
         let line = loss_line(&before, &revocations);
         let rotate_requested = rotate;
-        let rotate = rotate_requested && line_rotation_due(&before, &revocations, now_ms);
+        // Hostile audit of land/c2: while key management is held back for this
+        // author (`GovernanceState::keys_held_back_for`), a loss never fails on
+        // its rotation: it commits without one and owes it instead, paid once
+        // the hold lifts.
+        let rotate = rotate_requested
+            && !before.keys_held_back_for(account_id)
+            && line_rotation_due(&before, &revocations, now_ms);
         let manages_channels = super::epoch_rotation::may_rotate(&before, account_id);
         let channel_ids = match revocations
             .last()
@@ -604,7 +610,7 @@ impl ScopedRoomUseCases {
             return Err(loss_batch_too_large(room_id));
         }
         // SEC-1: a loss leaves the row that makes its rotation owed when this
-        // manager asked to rotate but the window held it back, when the batch
+        // manager asked to rotate but the window or a key-management hold held it back, when the batch
         // bound left any channel exposed, or when it did not ask to rotate at
         // all (a leave, a role or override loss, an ownership acceptance).
         let owed_rotation = (manages_channels && (!rotate || left_exposed))
