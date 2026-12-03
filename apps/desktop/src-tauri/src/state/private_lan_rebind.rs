@@ -28,15 +28,17 @@ impl DesktopState {
         };
         while watch.changed().await.is_some() {
             settle(&mut watch).await;
-            if let Some(revision) = self.rebind_network_for_lan().await {
+            if let Some(revision) = self.rebind_privacy_network("private_lan_changed").await {
                 on_rebind(revision);
             }
         }
     }
 
-    /// Restarts a running privacy-mode network so it binds on the private addresses the
-    /// device has now; the revision once it runs again, `None` when nothing restarted.
-    async fn rebind_network_for_lan(&self) -> Option<u64> {
+    /// Restarts a running privacy-mode network on a fresh endpoint: after a change of the
+    /// device's private addresses, so it binds on the ones it has now, and after a Space's
+    /// relays stop being trusted (`space_relay_trust`), so no relay path iroh kept for a peer
+    /// outlives the trust. The revision once it runs again, `None` when nothing restarted.
+    pub(super) async fn rebind_privacy_network(&self, reason: &'static str) -> Option<u64> {
         let generation = {
             let _operation = self.operations.write().await;
             if self
@@ -60,8 +62,8 @@ impl DesktopState {
                 return None;
             }
             tracing::info!(
-                reason = "private_lan_changed",
-                "the device's private addresses changed; restarting the privacy-mode network"
+                reason,
+                "restarting the privacy-mode network on a fresh endpoint"
             );
             let restarted = self
                 .restart_network_for_settings(&mut network, generation)

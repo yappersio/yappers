@@ -286,6 +286,13 @@ impl EndpointConfig {
                 .await
                 .into_iter()
                 .collect();
+            // Test-only: the bot swarm's peers on other networks (`swarm_hooks`).
+            #[cfg(feature = "swarm-hooks")]
+            let lan = if crate::swarm_hooks::private_lan_off() {
+                Vec::new()
+            } else {
+                lan
+            };
             lan
         } else {
             Vec::new()

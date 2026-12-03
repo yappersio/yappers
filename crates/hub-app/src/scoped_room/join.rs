@@ -1165,13 +1165,35 @@ async fn finish_ticket_join_inner(
     // evidence first (plan slice S46m).
     let founded = report.admitted.contains(&operation_id)
         && governance::state(app, room_id)?.is_effective(operation_id);
+    let invite_author = governance::state(app, room_id)?
+        .invite(invite_operation_id)
+        .map(|invite| invite.issuer_account_id);
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        joiner = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        invite = %crate::latency_trace::Short(invite_operation_id.as_bytes()),
+        invite_issuer = ?invite_author.map(|id| crate::latency_trace::Short(id.as_bytes()).to_string()),
+        issued_here = invite_author == use_cases.local_account_id().ok(),
+        founded,
+        pending = report.pending.len(),
+        "join exchange: this device finishes an invitee's join"
+    );
     if !founded {
         return Err(ScopedJoinError::Unauthorized);
     }
 
     // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
     // rule".
-    use_cases.seal_join(device, room_id, peer_account_id, now_ms)?;
+    let sealed = use_cases.seal_join(device, room_id, peer_account_id, now_ms);
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        joiner = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        error = ?sealed.as_ref().err(),
+        "join exchange: join seals"
+    );
+    sealed?;
 
     // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller
