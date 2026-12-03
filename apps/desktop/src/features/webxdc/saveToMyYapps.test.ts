@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { myYappsList, myYappsSaveInstance } from "../../bridge/myYappsBridge";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { catalogSourceOf } from "./catalogSources";
-import { refreshSavedYapps, resetSavedYappsForTest, saveToMyYapps, saveYappState } from "./saveToMyYapps";
+import {
+  refreshSavedYapps, resetSavedYappsForTest, saveToMyYapps, savedYappIdsSnapshot, saveYappState,
+} from "./saveToMyYapps";
 
 vi.mock("../../bridge/myYappsBridge", () => ({ myYappsList: vi.fn(), myYappsSaveInstance: vi.fn() }));
 vi.mock("./catalogSources", () => ({ catalogSourceOf: vi.fn() }));
@@ -13,8 +16,26 @@ const yapp = (id: string, kind: "catalog" | "file") => ({
   source: kind === "catalog" ? { kind, appId: "checklist" } : { kind }, addedAtMs: 1,
 });
 
+/** Puts account `accountId` on screen. */
+function showAccount(accountId: string): void {
+  canonicalStore.setState({
+    loadState: { kind: "ready", snapshot: { account: { state: "ready", accountId } } } as never,
+  });
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+const listOf = (...ids: string[]) => ({ official: [], yapps: ids.map((id) => yapp(id, "file")) });
+
 beforeEach(() => {
   resetSavedYappsForTest();
+  showAccount("account-a");
   vi.mocked(myYappsList).mockReset();
   vi.mocked(myYappsSaveInstance).mockReset();
   vi.mocked(catalogSourceOf).mockReset();
@@ -39,5 +60,43 @@ describe("Save to My Yapps", () => {
     vi.mocked(myYappsSaveInstance).mockResolvedValue(yapp("b".repeat(64), "file"));
     await saveToMyYapps({ instance: "inst-2" });
     expect(myYappsSaveInstance).toHaveBeenLastCalledWith("inst-2", null);
+  });
+
+  it("keeps each account's ids apart and reads them again after a switch", async () => {
+    vi.mocked(myYappsList).mockResolvedValueOnce(listOf(HASH));
+    await refreshSavedYapps();
+    expect(savedYappIdsSnapshot()).toEqual(new Set([HASH]));
+
+    showAccount("account-b");
+    expect(savedYappIdsSnapshot()).toBeNull();
+    vi.mocked(myYappsList).mockResolvedValueOnce(listOf("b".repeat(64)));
+    await refreshSavedYapps();
+    expect(savedYappIdsSnapshot()).toEqual(new Set(["b".repeat(64)]));
+  });
+
+  it("drops a read that settles after the account switched", async () => {
+    const slow = deferred<ReturnType<typeof listOf>>();
+    vi.mocked(myYappsList).mockReturnValueOnce(slow.promise as never);
+    const read = refreshSavedYapps();
+    showAccount("account-b");
+    slow.resolve(listOf(HASH));
+    await read;
+    expect(savedYappIdsSnapshot()).toBeNull();
+  });
+
+  it("starts a fresh read instead of reusing one in flight, and the newest wins", async () => {
+    const first = deferred<ReturnType<typeof listOf>>();
+    const second = deferred<ReturnType<typeof listOf>>();
+    vi.mocked(myYappsList)
+      .mockReturnValueOnce(first.promise as never)
+      .mockReturnValueOnce(second.promise as never);
+    const older = refreshSavedYapps();
+    const newer = refreshSavedYapps();
+    expect(myYappsList).toHaveBeenCalledTimes(2);
+    second.resolve(listOf(HASH, "b".repeat(64)));
+    await newer;
+    first.resolve(listOf(HASH));
+    await older;
+    expect(savedYappIdsSnapshot()).toEqual(new Set([HASH, "b".repeat(64)]));
   });
 });
