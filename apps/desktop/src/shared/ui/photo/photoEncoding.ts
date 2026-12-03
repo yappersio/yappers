@@ -5,6 +5,8 @@
 // has no WebP encoder and answers a PNG for one -- is skipped, not failed. Pure of the canvas: an
 // encoder object does the drawing, so the ladder is tested with a fake one.
 
+import { stripImageMetadata } from "./imageMetadata";
+
 export type PhotoMediaType = "image/webp" | "image/jpeg" | "image/png";
 
 export interface PhotoSpec {
@@ -81,11 +83,12 @@ export async function encodePhoto(
           break;
         }
         encodable = true;
-        if (blob.size > 0 && blob.size <= spec.maxBytes) {
-          return {
-            kind: "encoded",
-            photo: { bytes: new Uint8Array(await blob.arrayBuffer()), mediaType: type, side },
-          };
+        if (blob.size === 0) continue;
+        // The webview's encoder adds parts the backend refuses (an ICC profile in every JPEG):
+        // only what the crop drew is kept, and that is what is sized and sent.
+        const bytes = stripImageMetadata(new Uint8Array(await blob.arrayBuffer()), type);
+        if (bytes.length > 0 && bytes.length <= spec.maxBytes) {
+          return { kind: "encoded", photo: { bytes, mediaType: type, side } };
         }
       }
       if (!supported) break;
