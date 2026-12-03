@@ -780,6 +780,7 @@ fn exact_account_freeze(
                         && stated.frozen_head == freeze.frozen_head
                         && stated.relationship_lane_map_root == freeze.relationship_lane_map_root
                         && stated.room_lane_map_root == freeze.room_lane_map_root
+                        && stated.revoked_at_ms == freeze.revoked_at_ms
                 })
                 .then(|| envelope.clone())
         })
