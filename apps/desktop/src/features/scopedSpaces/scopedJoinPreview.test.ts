@@ -44,30 +44,50 @@ describe("join dialog preview ownership", () => {
     expect(joinPreviewInput(`yappers://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
     expect(joinPreviewInput("x".repeat(16_385))).toBeNull();
   });
-  it("debounces input without redeeming or fetching partial text", async () => {
+  it("never loads on its own: typing or pasting a whole code dials nothing", async () => {
     const { controller, load } = setup("");
-    controller.setInput("7K2P"); await vi.advanceTimersByTimeAsync(500);
+    controller.setInput("7K2P"); await vi.advanceTimersByTimeAsync(1_000);
+    controller.setInput("7k2p9qxmab"); await vi.advanceTimersByTimeAsync(1_000);
     expect(load).not.toHaveBeenCalled();
-    controller.setInput("7k2p9qxmab"); await vi.advanceTimersByTimeAsync(299);
+    expect(controller.getSnapshot()).toMatchObject({ phase: "idle", answer: null });
+    controller.stop();
+  });
+  it("loads only when asked, fresh and as user-asked", async () => {
+    const { controller, load, pending } = setup();
+    void controller.refresh();
+    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P9-QXMAB", true, true);
+    expect(controller.getSnapshot().phase).toBe("loading");
+    pending[0]!.resolve(answer("Book club")); await Promise.resolve(); await Promise.resolve();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "ready", answer: { details: { spaceName: "Book club" } } });
+    controller.stop();
+  });
+  it("does not ask for an incomplete code even when asked", async () => {
+    const { controller, load } = setup("7K2P");
+    await controller.refresh();
     expect(load).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P9-QXMAB", true);
+    controller.stop();
+  });
+  it("keeps the refusal's code: previews off reads as previews off", async () => {
+    const { controller, pending } = setup();
+    void controller.refresh();
+    pending[0]!.reject({ code: "link_previews_off" }); await Promise.resolve(); await Promise.resolve();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "failed", errorCode: "link_previews_off" });
     controller.stop();
   });
   it.each(["success", "failure"])("clears input immediately and ignores the old %s", async (result) => {
-    const { controller, pending } = setup(); await vi.advanceTimersByTimeAsync(300);
-    controller.setInput("ABCDE-FGHJK"); expect(controller.getSnapshot().answer).toBeNull();
-    await vi.advanceTimersByTimeAsync(300);
+    const { controller, pending } = setup(); void controller.refresh();
+    controller.setInput("ABCDE-FGHJK"); expect(controller.getSnapshot()).toMatchObject({ phase: "idle", answer: null });
+    void controller.refresh();
     pending[1]!.resolve(answer("New Space")); await Promise.resolve();
     if (result === "success") pending[0]!.resolve(answer("Old Space"));
     else pending[0]!.reject(new Error("old failure"));
-    await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve();
     expect(controller.getSnapshot()).toMatchObject({ phase: "ready", answer: { details: { spaceName: "New Space" } } });
     controller.stop();
   });
   it("retries a failure and only lets the latest refresh land", async () => {
-    const { controller, pending } = setup(); await vi.advanceTimersByTimeAsync(300);
-    pending[0]!.reject(new Error("offline")); await Promise.resolve();
+    const { controller, pending } = setup(); void controller.refresh();
+    pending[0]!.reject(new Error("offline")); await Promise.resolve(); await Promise.resolve();
     expect(controller.getSnapshot().phase).toBe("failed");
     const old = controller.refresh(), latest = controller.refresh();
     pending[2]!.resolve(answer("Latest")); await latest;
@@ -76,7 +96,7 @@ describe("join dialog preview ownership", () => {
     controller.stop();
   });
   it.each(["close", "session"])("drops late response and submit effects after %s", async (kind) => {
-    const world = setup(); await vi.advanceTimersByTimeAsync(300);
+    const world = setup(); void world.controller.refresh();
     const submitCurrent = world.controller.capture();
     expect(submitCurrent()).toBe(true);
     if (kind === "close") world.controller.stop(); else world.invalidate();
@@ -86,9 +106,9 @@ describe("join dialog preview ownership", () => {
     world.controller.stop();
   });
   it("an earlier opening cannot clear or finish the new opening", async () => {
-    const world = setup(); await vi.advanceTimersByTimeAsync(300);
+    const world = setup(); void world.controller.refresh();
     const old = world.controller.capture(); world.controller.stop(); world.controller.start();
-    await vi.advanceTimersByTimeAsync(300);
+    void world.controller.refresh();
     world.pending[0]!.reject(new Error("old")); await Promise.resolve();
     expect(old()).toBe(false); expect(world.controller.getSnapshot().phase).toBe("loading");
     world.pending[1]!.resolve(answer("Reopened")); await Promise.resolve();

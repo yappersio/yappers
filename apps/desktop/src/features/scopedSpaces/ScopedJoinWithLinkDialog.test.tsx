@@ -20,15 +20,21 @@ import {
   type JoinDialogState,
 } from "./ScopedJoinWithLinkDialog";
 import type { JoinPreviewState } from "./scopedJoinPreview";
+import type { JoinPreviewAccess } from "./ScopedJoinPreviewView";
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { resolveShortCode } from "../../bridge/shortCodesBridge";
 
 vi.mock("./scopedMemberActions", () => ({ redeemScopedLinkAction: vi.fn() }));
+vi.mock("../../bridge/shortCodesBridge", () => ({ resolveShortCode: vi.fn() }));
 
 const SPACE_ID = "a".repeat(64);
 const CODE = "7K2P9-QXMAB";
 const TEXT = enCatalog.scopedSpaces;
 const redeem = vi.mocked(redeemScopedLinkAction);
+const resolve = vi.mocked(resolveShortCode);
+/** A Space lookup code as typed: `YAPPERS:` and its 26-character body. */
+const LOOKUP = `YAPPERS:${"A".repeat(26)}`;
 
 /** The dialog's state after `actions`, as its reducer folds them. */
 function stateAfter(actions: JoinDialogAction[], from: JoinDialogState = JOIN_DIALOG_START) {
@@ -48,7 +54,13 @@ function typed(code: string, name = ""): JoinDialogState {
 function render(
   state: JoinDialogState,
   locale: Locale = "en",
-  options: { joining?: boolean; failure?: string | null } = {},
+  options: {
+    joining?: boolean;
+    failure?: string | null;
+    preview?: JoinPreviewState;
+    previewAccess?: JoinPreviewAccess;
+    submitDisabled?: boolean;
+  } = {},
 ): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -59,6 +71,9 @@ function render(
         dirty={false}
         joining={options.joining}
         failure={options.failure}
+        preview={options.preview}
+        previewAccess={options.previewAccess}
+        submitDisabled={options.submitDisabled}
         onLinkChange={() => undefined}
         onNameChange={() => undefined}
         onSubmit={async () => undefined}
@@ -70,6 +85,8 @@ function render(
 
 beforeEach(() => {
   redeem.mockReset();
+  resolve.mockReset();
+  resolve.mockResolvedValue({ kind: "space_join", spaceId: SPACE_ID });
 });
 
 describe("the join dialog's steps", () => {
@@ -139,15 +156,113 @@ function preview(status: string, linkText: string | null = "yapjoin1:x", admissi
 }
 
 describe("joinSubmitReady", () => {
-  it("offers Join for a joinable link and for one nobody answered (#165), never for a code that did not resolve", () => {
+  it("offers Join for a joinable link and for one nobody answered (#165)", () => {
     expect(joinSubmitReady(preview("open"), "")).toBe(true);
     expect(joinSubmitReady(preview("open", "yapjoin1:x", "approval"), "hi")).toBe(true);
     expect(joinSubmitReady(preview("open", "yapjoin1:x", "approval"), "a".repeat(JOIN_NOTE_MAX_CHARS + 1))).toBe(false);
     expect(joinSubmitReady(preview("open", "yapjoin1:x", "invite_only"), "")).toBe(false);
     expect(joinSubmitReady(preview("alreadyMember"), "")).toBe(true);
     expect(joinSubmitReady(preview("unreachable"), "")).toBe(true);
-    expect(joinSubmitReady(preview("unreachable", null), "")).toBe(false);
-    expect(joinSubmitReady({ input: "x", phase: "loading", answer: null }, "")).toBe(false);
+    expect(joinSubmitReady(preview("unreachable", null), "")).toBe(true);
+  });
+
+  it("never waits for a preview: none asked for, loading, failed or not loadable all join", () => {
+    for (const phase of ["idle", "loading", "failed"] as const) {
+      expect(joinSubmitReady({ input: CODE, phase, answer: null }, "")).toBe(true);
+      expect(joinSubmitReady({ input: LOOKUP, phase, answer: null }, "")).toBe(true);
+    }
+    expect(joinSubmitReady(preview("needsClick"), "")).toBe(true);
+    expect(joinSubmitReady(preview("needsUpdate"), "")).toBe(true);
+  });
+
+  it("holds Join back only for an empty or partial code, or a final verdict", () => {
+    expect(joinSubmitReady({ input: "", phase: "idle", answer: null }, "")).toBe(false);
+    expect(joinSubmitReady({ input: "7K2P", phase: "idle", answer: null }, "")).toBe(false);
+    for (const status of ["expired", "revoked", "notForYou", "invalid"]) {
+      expect(joinSubmitReady(preview(status), "")).toBe(false);
+    }
+  });
+});
+
+/** Whether the rendered Join button can be pressed. */
+function joinEnabled(html: string): boolean {
+  const button = byRole(html, "button", "Join");
+  expect(button).not.toBeNull();
+  return !("disabled" in button!.attrs) && button!.attrs["aria-disabled"] !== "true";
+}
+
+describe("the join screen's preview states (Join never depends on a preview)", () => {
+  const form = typed(LOOKUP);
+  const notice = TEXT.joinPreviewNotice;
+  // The markup escapes apostrophes; compare text as a person reads it.
+  const show = (state: JoinPreviewState, previewAccess: JoinPreviewAccess = "allowed") =>
+    render(form, "en", { preview: state, previewAccess, submitDisabled: !joinSubmitReady(state, "") })
+      .replaceAll("&#x27;", "'");
+
+  it("previews off: says so, offers no preview, and Join is enabled", () => {
+    const html = show({ input: form.link, phase: "idle", answer: null }, "off");
+    expect(html).toContain(notice.previewsOff);
+    expect(byRole(html, "button", notice.load)).toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+    // A host refusal that the settings did not foresee reads the same.
+    const refused = show({ input: form.link, phase: "failed", answer: null, errorCode: "link_previews_off" });
+    expect(refused).toContain(notice.previewsOff);
+    expect(joinEnabled(refused)).toBe(true);
+  });
+
+  it("Private mode on: says so, offers no preview, and Join is enabled", () => {
+    const html = show({ input: form.link, phase: "idle", answer: null }, "private");
+    expect(html).toContain(notice.privateMode);
+    expect(byRole(html, "button", notice.load)).toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+  });
+
+  it("not asked yet: offers Load preview, and Join is enabled", () => {
+    const html = show({ input: form.link, phase: "idle", answer: null });
+    expect(html).toContain(notice.notLoaded);
+    expect(byRole(html, "button", notice.load)).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+  });
+
+  it("loading: says Join need not wait, and Join is enabled", () => {
+    const html = show({ input: form.link, phase: "loading", answer: null });
+    expect(html).toContain(notice.loading);
+    expect(joinEnabled(html)).toBe(true);
+  });
+
+  it("preview failed: says so with Try again, and Join is enabled", () => {
+    const html = show({ input: form.link, phase: "failed", answer: null, errorCode: "scoped_network_unavailable" });
+    expect(html).toContain(notice.failed);
+    expect(byRole(html, "button", notice.retry)).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+    // The old dead end: a link the backend would not dial unasked.
+    const unasked = show(preview("needsClick"));
+    expect(unasked).toContain(notice.failed);
+    expect(unasked).not.toContain(enCatalog.messageBody.invite.loadHint);
+    expect(joinEnabled(unasked)).toBe(true);
+  });
+
+  it("preview loaded: shows the Space, and Join is enabled", () => {
+    const html = show(preview("open"));
+    expect(html).toContain("Book club");
+    expect(html).toContain(enCatalog.messageBody.invite.members(3));
+    expect(html).not.toContain(notice.notLoaded);
+    expect(joinEnabled(html)).toBe(true);
+  });
+
+  it("a final verdict holds Join back", () => {
+    expect(joinEnabled(show(preview("expired")))).toBe(false);
+  });
+
+  it("says nothing about a preview before a whole code is typed", () => {
+    const html = render(typed("7k2p"), "en", { preview: { input: "7K2P", phase: "idle", answer: null } });
+    expect(html).not.toContain("data-notice");
+  });
+
+  it.each(["tr", "de", "es", "fr", "pt-BR"] as const)("explains each state in %s", (locale) => {
+    const html = render(form, locale, { preview: { input: form.link, phase: "idle", answer: null }, previewAccess: "private" });
+    expect(html).not.toContain(notice.privateMode);
+    expect(html).toMatch(/data-notice="privateMode"/);
   });
 });
 
@@ -156,9 +271,9 @@ describe("attemptScopedJoin", () => {
     redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
     const form = stateAfter([{ kind: "note", value: "  Hi\r\nAda\tsent me  " }], typed("7k2p9qxmab"));
     await attemptScopedJoin(form, enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, "Hi\nAda sent me");
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, "Hi\nAda sent me", expect.any(Function), SPACE_ID);
     await attemptScopedJoin(stateAfter([{ kind: "note", value: " \n " }], form), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null, expect.any(Function), SPACE_ID);
   });
 
   it("counts the note in characters and holds it to both bounds", () => {
@@ -174,7 +289,7 @@ describe("attemptScopedJoin", () => {
     const link = `yapjoin1:${"A".repeat(40)}`;
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed(`yappers://spaces/join?link=${encodeURIComponent(link)}`), enCatalog);
-    expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null, null);
+    expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null, null, expect.any(Function), null);
   });
   it("asks for a code without calling anything when the field is empty", async () => {
     await expect(attemptScopedJoin(typed("   "), enCatalog)).resolves.toEqual({
@@ -187,9 +302,9 @@ describe("attemptScopedJoin", () => {
   it("redeems the trimmed text and sends the name only when there is one", async () => {
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed(" 7k2p9qxmab ", "  "), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, CODE, null, null, expect.any(Function), SPACE_ID);
     await attemptScopedJoin(typed("yapinvite1:x", " Ada "), enCatalog);
-    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "yapinvite1:x", "Ada", null);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, "yapinvite1:x", "Ada", null, expect.any(Function), null);
   });
 
   it("returns a queued join while nobody answered the link (#165)", async () => {
@@ -224,5 +339,30 @@ describe("attemptScopedJoin", () => {
       kind: "failed",
       message: TEXT.errorMessage("scoped_network_unavailable"),
     });
+  });
+
+  it("looks a code up on Join when no preview resolved it, and holds the join to that Space", async () => {
+    redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+    await expect(attemptScopedJoin(typed(LOOKUP), enCatalog)).resolves.toEqual({ kind: "joined", spaceId: SPACE_ID });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(LOOKUP);
+    expect(redeem).toHaveBeenLastCalledWith(scopedSpaceQueryStore, LOOKUP, null, null, expect.any(Function), SPACE_ID);
+  });
+
+  it("puts a failed code lookup in the code field, and a friend code where it belongs", async () => {
+    resolve.mockRejectedValueOnce({ code: "code_not_found" });
+    await expect(attemptScopedJoin(typed(LOOKUP), enCatalog)).resolves.toEqual({
+      kind: "fieldError", message: TEXT.errorMessage("code_not_found"),
+    });
+    resolve.mockResolvedValueOnce({ kind: "friend", accountId: SPACE_ID, displayName: null, requestNeedsWork: false });
+    await expect(attemptScopedJoin(typed(LOOKUP), enCatalog)).resolves.toEqual({
+      kind: "fieldError", message: enCatalog.shortCodes.wrongKindInSpaceField,
+    });
+    expect(redeem).not.toHaveBeenCalled();
+  });
+
+  it("never looks up a long link", async () => {
+    redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+    await attemptScopedJoin(typed("yapjoin1:x"), enCatalog);
+    expect(resolve).not.toHaveBeenCalled();
   });
 });

@@ -651,6 +651,17 @@ export const scopedSpacesMessages = {
   joinWithLink: "Entrar com um código ou link",
   joinWithLinkTitle: "Entrar em um Space",
   joinPreviewInviteOnly: "Este Space exige um convite pessoal.",
+  // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
+  joinPreviewNotice: {
+    notLoaded: "Carregue a prévia para ver o nome e os membros do Space, ou entre agora.",
+    loading: "Carregando a prévia. Você pode entrar sem esperar.",
+    failed: "Não foi possível carregar a prévia. Você ainda pode entrar.",
+    previewsOff: "As prévias de links estão desativadas nos Ajustes, então os detalhes do Space não são carregados. Você ainda pode entrar.",
+    privateMode: "O modo privado está ativado, então nenhuma prévia é carregada. Você ainda pode entrar.",
+    stillJoin: "Você ainda pode entrar.",
+    load: "Carregar prévia",
+    retry: "Tentar de novo",
+  },
   spaceFull: "Este Space está cheio",
   joinLinkRequired: "Digite um código de convite ou cole um link.",
   joinDisplayNameLabel: "Nome para o proprietário",

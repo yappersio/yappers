@@ -13,6 +13,7 @@ import { useNavigate } from "react-router";
 
 import { scopedChooseJoinHistory, type ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { resolveShortCode } from "../../bridge/shortCodesBridge";
 
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -38,7 +39,7 @@ import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
 import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
-import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
+import { ScopedJoinPreviewView, usePreviewAccess, type JoinPreviewAccess } from "./ScopedJoinPreviewView";
 import { JOIN_HISTORY_DEFAULT } from "./JoinHistoryField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { refreshScopedJoins } from "./useScopedJoinsOwner";
@@ -139,30 +140,64 @@ export type JoinAttempt =
   | { kind: "failed"; message: string; errorCode?: "scoped_space_full" | "scoped_rejected" };
 
 /**
- * Whether the dialog's Join action can run for `preview` and `note` (pure):
- * a Space already here, a joinable link, or a link nobody answered, which is
- * queued on this device (#165). A code that never resolved has no link to
- * queue.
+ * Whether the dialog's Join action can run for `preview` and `note` (pure).
+ * Join never waits for a preview: with none asked for, one loading, one
+ * that failed or could not load, any code or link that reads as one can
+ * join (a code is resolved on Join itself). Only a preview's final verdict
+ * holds Join back: an expired, revoked or invalid link, an invite for
+ * another account, an invite-only Space, or a note too long to send.
  */
 export function joinSubmitReady(preview: JoinPreviewState, note: string): boolean {
-  const answer = preview.phase === "ready" ? preview.answer : null;
+  if (preview.phase !== "ready") return joinPreviewInput(preview.input) !== null;
+  const answer = preview.answer;
   if (answer === null) return false;
-  if (answer.status === "alreadyMember") return true;
-  if (answer.status === "open" && answer.details?.admission !== "invite_only") {
-    return answer.details?.admission !== "approval" || joinNoteFits(note);
+  switch (answer.status) {
+    case "alreadyMember":
+    case "unreachable":
+    case "needsClick":
+    case "needsUpdate":
+      return true;
+    case "open":
+      if (answer.details?.admission === "invite_only") return false;
+      return answer.details?.admission !== "approval" || joinNoteFits(note);
+    case "expired":
+    case "revoked":
+    case "notForYou":
+    case "invalid":
+      return false;
   }
-  return answer.status === "unreachable" && answer.linkText !== null;
+}
+
+/** A redemption's or a code lookup's failure, placed where the dialog shows it. */
+function joinFailure(errorCode: string, messages: MessageCatalog): JoinAttempt {
+  const text = messages.scopedSpaces;
+  if (errorCode === "scoped_space_full") {
+    return { kind: "failed", message: text.spaceFull, errorCode: "scoped_space_full" };
+  }
+  if (errorCode === "scoped_rejected") {
+    return { kind: "failed", message: text.errorMessage(errorCode), errorCode: "scoped_rejected" };
+  }
+  const message =
+    errorCode === "code_wrong_kind"
+      ? messages.shortCodes.wrongKindInSpaceField
+      : text.errorMessage(errorCode);
+  return isInlineCodeError(errorCode)
+    ? { kind: "fieldError", message }
+    : { kind: "failed", message };
 }
 
 /**
  * Redeems what the dialog holds. An empty field and a code's own failures
  * (malformed, not found, expired, the registry unreachable, a friend code)
- * belong to the code field; every other failure goes to the dialog.
+ * belong to the code field; every other failure goes to the dialog. A code
+ * with no preview behind it is looked up first (`resolve_short_code`, no
+ * preview dial), and the join is held to the Space that lookup named
+ * (R-FRIEND-1), as a preview's would be.
  */
 export async function attemptScopedJoin(
   state: JoinDialogState,
   messages: MessageCatalog,
-  current?: () => boolean,
+  current: () => boolean = () => true,
 ): Promise<JoinAttempt> {
   const text = messages.scopedSpaces;
   const link = joinPreviewInput(state.link) ?? state.link.trim();
@@ -170,9 +205,21 @@ export async function attemptScopedJoin(
   const name = state.displayName.trim();
   const displayName = name.length > 0 ? name : null;
   const note = joinNoteToSend(state.note);
-  const result = current === undefined
-    ? await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, note)
-    : await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, note, current);
+  let expectedSpaceId: string | null = null;
+  const input = parseInviteInput(link);
+  if (input.kind === "code") {
+    try {
+      const resolved = await resolveShortCode(input.code);
+      if (resolved.kind === "friend") return joinFailure("code_wrong_kind", messages);
+      expectedSpaceId = resolved.spaceId;
+    } catch (error) {
+      return joinFailure(commandErrorCode(error), messages);
+    }
+    if (!current()) return { kind: "failed", message: text.errorMessage("code_target_changed") };
+  }
+  const result = await redeemScopedLinkAction(
+    scopedSpaceQueryStore, link, displayName, note, current, expectedSpaceId,
+  );
   switch (result.outcome) {
     case "joined":
       return { kind: "joined", spaceId: result.spaceId };
@@ -180,21 +227,8 @@ export async function attemptScopedJoin(
       return { kind: "pending" };
     case "queued":
       return { kind: "queued", spaceId: result.spaceId };
-    case "error": {
-      if (result.errorCode === "scoped_space_full") {
-        return { kind: "failed", message: text.spaceFull, errorCode: "scoped_space_full" };
-      }
-      if (result.errorCode === "scoped_rejected") {
-        return { kind: "failed", message: text.errorMessage(result.errorCode), errorCode: "scoped_rejected" };
-      }
-      const message =
-        result.errorCode === "code_wrong_kind"
-          ? messages.shortCodes.wrongKindInSpaceField
-          : text.errorMessage(result.errorCode);
-      return isInlineCodeError(result.errorCode)
-        ? { kind: "fieldError", message }
-        : { kind: "failed", message };
-    }
+    case "error":
+      return joinFailure(result.errorCode, messages);
   }
 }
 
@@ -208,7 +242,10 @@ export async function attemptScopedJoin(
  * Space opens with its portal's route. A request that waits for approval
  * closes the dialog with a toast: it waits in the Spaces list (#35). An empty
  * field and a code's own failures sit in the field's own line, every other
- * error in the feedback slot. While the network starts, the preview of a code
+ * error in the feedback slot. The preview is a p2p look that loads only when
+ * the reader taps Load preview (`userAsked`); Join never waits for it, and
+ * the preview region says what holds it back (previews off, Private mode, a
+ * failure). While the network starts, the preview of a code
  * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
  * While the redemption runs, the dialog becomes the shared status stage (#184):
  * the look's large animation, one "Joining…" line and its locked actions.
@@ -281,6 +318,7 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
   const close = () => { query.stop(); onClose(); };
   // A preview that failed while the network started is read again once it runs.
   const network = useNetworkPhase();
+  const previewAccess = usePreviewAccess();
   const wasConnecting = useRef(network === "connecting");
   useEffect(() => {
     const was = wasConnecting.current;
@@ -289,7 +327,7 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
       void query.refresh();
     }
   }, [network, query]);
-  const answer = preview.answer;
+  const answer = preview.phase === "ready" ? preview.answer : null;
   // The note goes only with a request the owner decides.
   const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
     answer.details?.admission === "approval";
@@ -311,6 +349,7 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
       linkRef={linkRef}
       preview={preview}
       network={network}
+      previewAccess={previewAccess}
       onRetry={() => void query.refresh()}
       submitDisabled={!canSubmit}
       submitLabel={answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
@@ -429,6 +468,7 @@ export function ScopedJoinDialogView({
   portal,
   preview,
   network = "ready",
+  previewAccess = "allowed",
   onRetry,
   submitDisabled,
   submitLabel,
@@ -457,6 +497,9 @@ export function ScopedJoinDialogView({
   preview?: JoinPreviewState;
   /** While the network starts, a preview that waits for it (or failed for it) is the loader. */
   network?: NetworkPhase;
+  /** Whether a preview may be asked for: previews off and Private mode say so instead. */
+  previewAccess?: JoinPreviewAccess;
+  /** Load preview and Try again: the one user-asked look. */
   onRetry?(): void;
   submitDisabled?: boolean;
   submitLabel?: string;
@@ -541,7 +584,7 @@ export function ScopedJoinDialogView({
           </HubField>
           <MobileQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open} onValue={onLinkChange} />
           <IOSQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open} onValue={onLinkChange} />
-          {preview !== undefined &&
+          {preview !== undefined && joinPreviewInput(state.link) !== null &&
             (network === "connecting" && (preview.phase === "loading" || preview.phase === "failed") ? (
               <NetworkLoader
                 label={messages.shortCodes.connecting}
@@ -550,6 +593,7 @@ export function ScopedJoinDialogView({
             ) : (
               <ScopedJoinPreviewView
                 preview={preview}
+                access={previewAccess}
                 full={full || scopedJoinPreviewIsFull(preview)}
                 showFullNotice={!fullNoticeInFeedback}
                 onRetry={onRetry ?? (() => undefined)}

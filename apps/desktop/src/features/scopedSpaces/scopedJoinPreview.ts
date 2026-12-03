@@ -1,3 +1,4 @@
+import { commandErrorCode } from "../../bridge/commandErrors";
 import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 import type { InvitePreviewSession } from "../messageBody/invitePreviewSession";
 import { parseInviteInput } from "../shortCodes/shortCode";
@@ -7,6 +8,8 @@ export interface JoinPreviewState {
   input: string;
   phase: "idle" | "loading" | "ready" | "failed";
   answer: ScopedJoinPreview | null;
+  /** Why the last asked-for preview failed (`link_previews_off`, ...); null otherwise. */
+  errorCode?: string | null;
 }
 
 /** Mirrors `hub_core::limits::MAX_SPACE_MEMBERS`; existing members can still open the Space. */
@@ -33,43 +36,43 @@ export function joinPreviewInput(value: string): string | null {
   return detectSpaceInviteLinkMessage(text)?.link ?? text;
 }
 
-/** One dialog opening. Input changes invalidate immediately, before the next React effect. */
+/**
+ * One dialog opening. The preview is a p2p look at the link's device, so it loads only when the
+ * reader asks for it (`refresh`, the dialog's Load preview and Try again), always as `userAsked`;
+ * typing or pasting never dials. Joining never waits for it. Input changes invalidate any look
+ * under way at once, before the next React effect.
+ */
 export function createScopedJoinPreview(session: Pick<InvitePreviewSession, "cache" | "current">, input: string) {
-  let state: JoinPreviewState = { input, phase: "idle", answer: null };
+  let state: JoinPreviewState = { input, phase: "idle", answer: null, errorCode: null };
   let active = false, generation = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
   const listeners = new Set<() => void>();
   const publish = (next: JoinPreviewState) => { state = next; for (const listener of listeners) listener(); };
-  const clearTimer = () => { if (timer !== null) clearTimeout(timer); timer = null; };
   const capture = () => {
     const mine = generation;
     return () => active && mine === generation && session.current();
   };
   async function refresh() {
-    clearTimer();
     const link = joinPreviewInput(state.input);
     if (!active || !session.current() || link === null) return;
     generation += 1;
     const current = capture();
-    publish({ ...state, phase: "loading", answer: null });
+    publish({ ...state, phase: "loading", answer: null, errorCode: null });
     try {
-      const answer = await session.cache.load(link, true);
-      if (current()) publish({ ...state, phase: "ready", answer });
-    } catch {
-      if (current()) publish({ ...state, phase: "failed", answer: null });
+      const answer = await session.cache.load(link, true, true);
+      if (current()) publish({ ...state, phase: "ready", answer, errorCode: null });
+    } catch (error) {
+      if (current()) publish({ ...state, phase: "failed", answer: null, errorCode: commandErrorCode(error) });
     }
   }
   function setInput(value: string) {
-    clearTimer(); generation += 1;
-    const canRead = active && session.current() && joinPreviewInput(value) !== null;
-    publish({ input: value, phase: canRead ? "loading" : "idle", answer: null });
-    if (canRead) timer = setTimeout(() => void refresh(), 300);
+    generation += 1;
+    publish({ input: value, phase: "idle", answer: null, errorCode: null });
   }
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     start() { active = true; setInput(state.input); },
-    stop() { active = false; generation += 1; clearTimer(); },
+    stop() { active = false; generation += 1; },
     setInput, refresh, capture,
   };
 }
