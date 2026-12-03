@@ -2465,7 +2465,7 @@ mod tests {
         let (space_id, lounge, stage, _) = voice_space(&state).await;
         let path = directory.path().join(VOICE_SETTINGS_FILE);
         let idle = json(state.scoped_voice_state().await.unwrap());
-        assert_eq!(idle["aiNoiseSuppression"], true, "on by default");
+        assert_eq!(idle["aiNoiseSuppression"], false, "off by default");
         assert_eq!(idle["inputSensitivity"], 0);
 
         state
@@ -2475,18 +2475,18 @@ mod tests {
         let settings = audio.media().settings();
         assert_eq!(settings.tuning(), VoiceTuning::default());
 
-        let off = json(
+        let on = json(
             state
-                .scoped_voice_set_noise_suppression(false)
+                .scoped_voice_set_noise_suppression(true)
                 .await
                 .unwrap(),
         );
-        assert_eq!(off["aiNoiseSuppression"], false);
+        assert_eq!(on["aiNoiseSuppression"], true);
         assert!(
-            !settings.tuning().ai_noise_suppression,
+            settings.tuning().ai_noise_suppression,
             "the running media follows the switch"
         );
-        assert!(!read_settings(&path).ai_noise_suppression);
+        assert!(read_settings(&path).ai_noise_suppression);
 
         let dragged = json(
             state
@@ -2519,7 +2519,7 @@ mod tests {
         assert_eq!(
             audio.media().settings().tuning(),
             VoiceTuning {
-                ai_noise_suppression: false,
+                ai_noise_suppression: true,
                 gate_sensitivity: 40,
             }
         );
@@ -2532,7 +2532,7 @@ mod tests {
         std::fs::create_dir(directory.path().join("voice-settings.json.tmp")).unwrap();
 
         assert!(matches!(
-            state.scoped_voice_set_noise_suppression(false).await,
+            state.scoped_voice_set_noise_suppression(true).await,
             Err(DesktopStateError::Scoped(
                 ScopedErrorKind::StorageUnavailable
             ))
@@ -2544,7 +2544,7 @@ mod tests {
             ))
         ));
         let voice = json(state.scoped_voice_state().await.unwrap());
-        assert_eq!(voice["aiNoiseSuppression"], true);
+        assert_eq!(voice["aiNoiseSuppression"], false);
         assert_eq!(voice["inputSensitivity"], 0);
     }
 

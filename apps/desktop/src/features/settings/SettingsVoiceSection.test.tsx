@@ -30,11 +30,11 @@ describe("SettingsVoiceSection", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
-  it("has the AI noise suppression switch, on by default and held until the voice settings are read", () => {
+  it("has the AI noise suppression switch, off by default and held until the voice settings are read", () => {
     const html = render();
     const noise = byRole(html, "switch", "AI noise suppression");
     expect(noise).not.toBeNull();
-    expect(noise?.attrs.checked).toBeDefined();
+    expect(noise?.attrs.checked).toBeUndefined();
     expect(noise !== null && "disabled" in noise.attrs).toBe(true);
   });
 
