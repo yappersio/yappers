@@ -912,8 +912,7 @@ impl PreviewAdmission {
             .iter()
             .map(|read| (read.peer, read.source))
             .collect();
-        let ended =
-            read_to_end(&waiting, peer, source).map(|index| book.reading.remove(index));
+        let ended = read_to_end(&waiting, peer, source).map(|index| book.reading.remove(index));
         let id = book.next_read;
         book.next_read = book.next_read.wrapping_add(1);
         book.reading.push(WaitingRead {
