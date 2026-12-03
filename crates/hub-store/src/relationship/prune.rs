@@ -59,19 +59,20 @@ pub(crate) fn prune_pair_in_write(
         return Ok(None);
     }
 
-    // The document, rebuilt from the kept records: each record is one deterministic change,
-    // so equal kept sets give equal heads on every holder.
+    // The document with the kept records only: each record is one deterministic change, so
+    // equal kept sets give equal heads on every holder. The kept changes were validated when
+    // they arrived and are not validated again.
+    let is_kept = |record: &RelationshipDocumentRecord| {
+        record
+            .event_id
+            .is_none_or(|id| !plan.pruned_events.contains(&id) && !plan.pruned_nodes.contains(&id))
+    };
     let kept: Vec<_> = records
         .iter()
-        .filter(|record| {
-            record.event_id.is_none_or(|id| {
-                !plan.pruned_events.contains(&id) && !plan.pruned_nodes.contains(&id)
-            })
-        })
+        .filter(|record| is_kept(record))
         .cloned()
         .collect();
-    let mut rebuilt = RelationshipDocument::new(descriptor.id_body.clone())?;
-    rebuilt.apply_records(&kept)?;
+    let mut rebuilt = loaded.retain_records(is_kept)?;
     let next_change_count = rebuilt.metrics().change_count;
     let saved = rebuilt.save()?;
 

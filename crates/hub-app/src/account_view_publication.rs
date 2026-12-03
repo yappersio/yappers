@@ -1625,11 +1625,14 @@ struct DecodedDocument {
     used: u64,
     heads: Vec<[u8; 32]>,
     records: Arc<DecodedRecords>,
+    /// Each record's place by its change hash: a newer revision without a change (ADR 0065
+    /// pruning) drops that record's place.
+    places: Arc<BTreeMap<[u8; 32], RecordPlace>>,
 }
 
 /// M19 3.2: each pair document's decoded records at its last heads. Like the loaded documents
 /// it is keyed by the exact heads, so a stale entry is never used, and a newer revision decodes
-/// only the records past them. A memory cache; the least recently used pair leaves first.
+/// only the records past them; a revision pruned of some records drops theirs. A memory cache; the least recently used pair leaves first.
 static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
     Mutex::new((0, BTreeMap::new()));
 const DECODED_DOCUMENTS_HELD: usize = 1_024;
@@ -1692,11 +1695,15 @@ fn grouped_pair_records(
         let used = held.0;
         held.1.get_mut(&key).map(|decoded| {
             decoded.used = used;
-            (decoded.heads.clone(), Arc::clone(&decoded.records))
+            (
+                decoded.heads.clone(),
+                Arc::clone(&decoded.records),
+                Arc::clone(&decoded.places),
+            )
         })
     };
     let records = match previous {
-        Some((heads, records)) if heads == document.heads => records,
+        Some((heads, records, _)) if heads == document.heads => records,
         previous => {
             let mut relationship = RelationshipDocument::load_at(
                 descriptor.clone(),
@@ -1706,22 +1713,27 @@ fn grouped_pair_records(
             if relationship.heads() != document.heads {
                 return Err(AccountViewPublicationError::EvidenceMismatch);
             }
-            let delta = previous.and_then(|(heads, records)| {
-                relationship
-                    .records_since(&heads)
-                    .map(|added| ((*records).clone(), added))
-            });
-            let (mut decoded, added) = match delta {
-                Some(delta) => delta,
-                None => (DecodedRecords::new(), relationship.records()?),
+            // Each change is one standalone record, so the heads are every change: the records
+            // of changes the previous heads lack are new, and those of previous heads this
+            // revision lacks were pruned away.
+            let (previous_heads, mut decoded, mut places) = match previous {
+                Some((heads, records, places)) => (heads, (*records).clone(), (*places).clone()),
+                None => (Vec::new(), DecodedRecords::new(), BTreeMap::new()),
             };
+            for head in &previous_heads {
+                if document.heads.binary_search(head).is_err()
+                    && let Some(place) = places.remove(head)
+                {
+                    decoded.remove(&place);
+                }
+            }
+            let added = relationship.records_since(&previous_heads);
             #[cfg(test)]
             RECORDS_DECODED.with(|count| count.set(count.get() + added.len()));
-            for record in &added {
-                decoded.insert(
-                    record_place(record),
-                    decode_relationship_record(descriptor, record)?,
-                );
+            for (hash, record) in &added {
+                let place = record_place(record);
+                places.insert(*hash, place);
+                decoded.insert(place, decode_relationship_record(descriptor, record)?);
             }
             let decoded = Arc::new(decoded);
             let mut held = DECODED_DOCUMENTS
@@ -1745,6 +1757,7 @@ fn grouped_pair_records(
                     used,
                     heads: document.heads.clone(),
                     records: Arc::clone(&decoded),
+                    places: Arc::new(places),
                 },
             );
             decoded
