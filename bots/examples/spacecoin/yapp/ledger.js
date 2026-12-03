@@ -19,8 +19,12 @@ export const LIMITS = Object.freeze({
   MAX_PRICE: 1_000_000,
   /** Longest claim cooldown, in minutes (one day). */
   MAX_COOLDOWN_MIN: 1_440,
-  /** Accounts the page-hosted ledger holds (its whole state rides one 16 KB update). */
+  /** Rows a published state carries (the bot's; a page host is bound by STATE_BUDGET). */
   MAX_PAGE_ACCOUNTS: 60,
+  /** The page host's whole state, at its largest, stays within this many bytes (16 KB updates). */
+  STATE_BUDGET: 15_000,
+  /** Devices of one member whose requests a page host tracks. */
+  MAX_DEVICES: 4,
   /** Feed entries the state keeps. */
   MAX_FEED: 8,
   /** A display name is cut to this many characters. */
@@ -45,8 +49,14 @@ export function isCount(value, min, max) {
 
 export function cleanName(value) {
   if (typeof value !== "string") return "";
-  // Control and bidirectional characters out; cut by code point.
-  const kept = [...value.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "")];
+  // Control, invisible and bidirectional characters and lone surrogates out (a lone surrogate
+  // would cost six bytes in JSON); cut by code point.
+  const kept = [
+    ...value.replace(
+      /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+      ""
+    ),
+  ];
   return kept.slice(0, LIMITS.MAX_NAME).join("").trim();
 }
 
@@ -181,12 +191,13 @@ export function formatWait(ms) {
 }
 
 /** The published state both referees write: `authority` says which one. */
-export function stateUpdate({ authority, config, rows, feed, admins = [], seq }) {
+export function stateUpdate({ authority, config, rows, feed, admins = [], seq, hk }) {
   return {
     v: VERSION,
     type: "state",
     kind: "state",
     authority,
+    ...(hk ? { hk } : {}),
     seq,
     config: { claim_amount: config.claim_amount, cooldown_ms: config.cooldown_ms, prices: { ...config.prices } },
     rows,
@@ -210,7 +221,7 @@ export function readState(payload) {
       b: account.balance,
       e: account.elma,
       c: account.last_claim_ms,
-      s: isCount(row.s, 0, Number.MAX_SAFE_INTEGER) ? row.s : 0,
+      s: readSeen(row.s),
       r: readResult(row.r),
     });
   }
@@ -225,12 +236,26 @@ export function readState(payload) {
     .slice(0, 16);
   return {
     authority: payload.authority,
+    hk: typeof payload.hk === "string" && /^[0-9a-f]{1,32}$/.test(payload.hk) ? payload.hk : null,
     seq: isCount(payload.seq, 0, Number.MAX_SAFE_INTEGER) ? payload.seq : 0,
     config: readConfig(payload.config),
     rows,
     feed,
     admins,
   };
+}
+
+/** Per device of a member, the sequence of the last request applied: `{device: sequence}`. */
+export function readSeen(value) {
+  const seen = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return seen;
+  for (const [device, sequence] of Object.entries(value)) {
+    if (Object.keys(seen).length >= LIMITS.MAX_DEVICES) break;
+    if (/^[0-9a-zA-Z_-]{1,16}$/.test(device) && isCount(sequence, 0, Number.MAX_SAFE_INTEGER)) {
+      seen[device] = sequence;
+    }
+  }
+  return seen;
 }
 
 /** The last answer the page host gave one member: kind, outcome, the request's sequence. */
@@ -242,5 +267,6 @@ export function readResult(value) {
     c: typeof value.c === "string" ? value.c.slice(0, 32) : "",
     w: isCount(value.w, 0, Number.MAX_SAFE_INTEGER) ? value.w : 0,
     q: isCount(value.q, 0, Number.MAX_SAFE_INTEGER) ? value.q : 0,
+    d: typeof value.d === "string" ? value.d.slice(0, 16) : "",
   };
 }

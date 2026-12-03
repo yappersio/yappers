@@ -6,11 +6,19 @@
 // The rules are the Yapp's own (yapp/ledger.js), the same ones a person's page uses when a person
 // hosts the card. The bot is the only authority: the page renders only the deployer's state.
 //
+// `/coin` is for everyone; `/coinadmin` (grant, reset, price, cooldown, a new card) is marked
+// `admin` and `destructive`: the host lets only the Space owner or an Admin type it, and the
+// bot's AI agent never runs it. A `/coin transfer` or `/coin buy` the AI ran for a member
+// (`via: "ai"`) moves nothing until that member presses Confirm on the bot's card.
+//
 // kv layout (per Space; nothing published carries an account id):
-//   sc:<space>            the Space's config, admin roles, card, feed, recent accounts, seq
+//   sc:<space>            the Space's config, card, feed, recent accounts, seq
 //   sc:<space>:a:<acct>   one member's account: balance, elma, last claim, card address, name
 //   sc:i:<instance>       which Space a card belongs to
+//   scj:<space>           a change of several accounts, written first as one record (journal)
+//   scp:<nonce>           a confirmation the AI's request waits for; scpi:<space>:<acct> its id
 
+import { randomBytes } from "node:crypto";
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
 import {
   LIMITS,
@@ -33,34 +41,55 @@ import {
 } from "./yapp/ledger.js";
 
 const RECENT = 50;
-const MAX_ROLES = 16;
 const HEX = /^@?([0-9a-f]{64})$/;
+const CONFIRM_MS = 10 * 60 * 1000;
 
-const COMMAND = {
-  name: "coin",
-  description: "Spacecoin: balance, transfer, buy elma; admins grant, reset, price, cooldown",
-};
+const COMMANDS = [
+  { name: "coin", description: "Spacecoin: start, balance, claim, transfer, buy elma" },
+  {
+    name: "coinadmin",
+    description: "Spacecoin admin: grant, reset, price, cooldown, start a new card",
+    admin: true,
+    destructive: true,
+  },
+];
 
-const USAGE =
-  "Usage: /coin start | balance [@user] | transfer @user <amount> | buy elma [n]" +
-  " | grant @user <amount> | reset @user | price elma <n> | cooldown <minutes> | role <role id>";
+const USAGE = "Usage: /coin start | balance [@user] | claim | transfer @user <amount> | buy elma [n]";
+const ADMIN_USAGE =
+  "Usage: /coinadmin grant @user <amount> | reset @user | price elma <n> | cooldown <minutes> | start";
 
 const bot = createBot();
 const locks = new Map();
+// Commands and presses wait until a restart finished its journals.
+let resumed;
+const ready = new Promise((resolve) => { resumed = resolve; });
 
 bot.on("hello", async () => {
-  await bot.registerCommands([COMMAND]);
+  await bot.registerCommands(COMMANDS);
   await resume();
+  resumed();
 });
 
 bot.on("command", async (event) => {
-  if (event.name !== "coin") return;
+  if (event.name !== "coin" && event.name !== "coinadmin") return;
+  await ready;
   try {
-    await bot.reply(event, await command(event));
+    const answer = event.name === "coin" ? await command(event) : await adminCommand(event);
+    if (typeof answer === "string") {
+      await bot.reply(event, answer);
+    } else {
+      await bot.send({ space: event.space, channel: event.channel, thread: event.thread ?? undefined,
+        replyTo: event.message?.id, ...answer });
+    }
   } catch (error) {
     if (error?.code === "rate_limited") return;
     await bot.reply(event, `Spacecoin could not do that (${error?.code ?? "internal"}).`).catch(() => {});
   }
+});
+
+bot.onComponent("sc:", async (interaction) => {
+  await ready;
+  return confirmPressed(interaction);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -75,6 +104,15 @@ function accountKey(space, account) {
 function instanceKey(instance) {
   return `sc:i:${instance}`;
 }
+function journalKey(space) {
+  return `scj:${space}`;
+}
+function pendingKey(nonce) {
+  return `scp:${nonce}`;
+}
+function pendingIndexKey(space, account) {
+  return `scpi:${space}:${account}`;
+}
 
 async function loadSpace(space) {
   const held = await bot.kv.get(spaceKey(space));
@@ -82,9 +120,6 @@ async function loadSpace(space) {
     v: 1,
     space,
     config: readConfig(held?.config ?? newConfig()),
-    admin_roles: Array.isArray(held?.admin_roles)
-      ? held.admin_roles.filter((role) => typeof role === "string" && HEX.test(role)).slice(0, MAX_ROLES)
-      : [],
     instance: typeof held?.instance === "string" ? held.instance : null,
     channel: typeof held?.channel === "string" ? held.channel : null,
     message_id: typeof held?.message_id === "string" ? held.message_id : null,
@@ -149,10 +184,17 @@ async function mutate(space, accounts, work) {
     for (const account of accounts) loaded.set(account, await loadAccount(space, account));
     const result = await work(record, loaded);
     if (result.ok) {
+      // Several accounts change as one: the journal is the one write that commits them; a
+      // restart finishes a journal it finds (resumeJournals).
+      const journal = loaded.size > 1;
+      if (journal) {
+        await bot.kv.set(journalKey(space), { v: 1, accounts: Object.fromEntries(loaded) });
+      }
       for (const [account, held] of loaded) {
         await saveAccount(space, account, held);
         touch(record, account);
       }
+      if (journal) await bot.kv.delete(journalKey(space));
       record.seq += 1;
       await bot.kv.set(spaceKey(space), record);
       await publish(record);
@@ -227,7 +269,7 @@ async function publish(record) {
   for (const account of [...record.recent].reverse()) {
     const held = await loadAccount(record.space, account);
     if (!held.addr || held.addr_instance !== record.instance) continue;
-    rows.push({ a: held.addr, n: held.name, b: held.balance, e: held.elma, c: held.last_claim_ms, s: 0, r: null });
+    rows.push({ a: held.addr, n: held.name, b: held.balance, e: held.elma, c: held.last_claim_ms, s: {}, r: null });
     if (rows.length >= LIMITS.MAX_PAGE_ACCOUNTS) break;
   }
   try {
@@ -260,6 +302,7 @@ async function start(event) {
 }
 
 async function resume() {
+  await resumeJournals();
   let after;
   for (;;) {
     const page = await bot.kv.list({ prefix: "sc:i:", after, limit: 200 });
@@ -269,6 +312,22 @@ async function resume() {
     }
     if (!page.next) return;
     after = page.next;
+  }
+}
+
+/** Finishes every journal a crash left: its accounts are written again, then it goes. */
+async function resumeJournals() {
+  for (;;) {
+    const page = await bot.kv.list({ prefix: "scj:", limit: 200 });
+    if (page.keys.length === 0) return;
+    for (const key of page.keys) {
+      const journal = await bot.kv.get(key);
+      const space = key.slice(4);
+      for (const [account, held] of Object.entries(journal?.accounts ?? {})) {
+        if (HEX.test(account)) await saveAccount(space, account, held);
+      }
+      await bot.kv.delete(key);
+    }
   }
 }
 
@@ -356,13 +415,18 @@ function hexArg(token) {
 }
 
 /**
- * The member a token names: a 64-hex account id, or for an `@Name` the event's next mention
- * (the app resolves a typed mention to its account; the text keeps only the name).
+ * The member a token names: a 64-hex account id, or for a typed `@Name` the event's next
+ * mention (the app resolves a typed mention; the text keeps only the name). A command the AI
+ * ran (`via: "ai"`) takes ids only: a mention's position is the member's own message, not the
+ * command line the AI wrote.
  */
 function memberArgOf(event) {
-  const mentioned = (Array.isArray(event.mentions?.users) ? event.mentions.users : []).filter(
-    (account) => typeof account === "string" && HEX.test(account) && account !== bot.account
-  );
+  const mentioned =
+    event.via === "ai"
+      ? []
+      : (Array.isArray(event.mentions?.users) ? event.mentions.users : []).filter(
+          (account) => typeof account === "string" && HEX.test(account) && account !== bot.account
+        );
   return (token) => hexArg(token) ?? (String(token ?? "").startsWith("@") ? mentioned.shift() ?? null : null);
 }
 
@@ -371,13 +435,12 @@ function intArg(token) {
   return Number(token);
 }
 
+/** The Space owner or an Admin now (the host checks `/coinadmin` too; this is a second look). */
 async function isAdmin(space, account) {
   if (typeof account !== "string") return false;
   try {
     const { member } = await bot.getMember({ space, account });
-    if (member.owner || member.admin) return true;
-    const record = await loadSpace(space);
-    return member.roles.some((role) => record.admin_roles.includes(role));
+    return member.owner === true || member.admin === true;
   } catch {
     return false;
   }
@@ -412,9 +475,7 @@ async function command(event) {
   switch (action) {
     case "start": {
       const record = await loadSpace(space);
-      if (record.instance && !(await isAdmin(space, invoker))) {
-        return "Spacecoin already runs in this Space; an admin can post a new card.";
-      }
+      if (record.instance) return "Spacecoin already runs in this Space; an admin can post a new card with /coinadmin start.";
       await start(event);
       return "Spacecoin is ready: claim coins in the card.";
     }
@@ -432,29 +493,94 @@ async function command(event) {
       const to = memberArg(tokens[0]);
       const amount = intArg(tokens[1]);
       if (!to || amount === null) return USAGE;
-      const result = await opTransfer(space, invoker, to, amount, now, { name });
-      return result.ok ? `Sent ${amount} coins: you have ${result.balance}.` : refusalText(result);
+      const action = { kind: "transfer", to, amount };
+      if (event.via === "ai") return askConfirm(event, action, `send ${amount} coins to ${to.slice(0, 8)}…`);
+      return runAction(space, invoker, action, now, name);
     }
     case "buy": {
       if ((tokens[0] ?? "").toLowerCase() !== "elma") return USAGE;
       const count = tokens.length > 1 ? intArg(tokens[1]) : 1;
       if (count === null) return USAGE;
-      const result = await opBuy(space, invoker, "elma", count, now, { name });
-      return result.ok
-        ? `Bought ${count} elma for ${result.cost}: ${result.balance} coins and ${result.elma} elma.`
-        : refusalText(result, ` Buy 1 to ${LIMITS.MAX_ITEMS} at a time.`);
-    }
-    case "grant":
-    case "reset":
-    case "price":
-    case "cooldown":
-    case "role": {
-      if (!(await isAdmin(space, invoker))) return "Only the Space owner, an Admin or a Spacecoin admin role can do that.";
-      return admin(space, action, tokens, now, memberArg);
+      const action = { kind: "buy", item: "elma", n: count };
+      if (event.via === "ai") return askConfirm(event, action, `buy ${count} elma`);
+      return runAction(space, invoker, action, now, name);
     }
     default:
       return USAGE;
   }
+}
+
+/** A value-moving action: `transfer` or `buy`, for `invoker`, answered in words. */
+async function runAction(space, invoker, action, now, name) {
+  if (action.kind === "transfer") {
+    const result = await opTransfer(space, invoker, action.to, action.amount, now, { name });
+    return result.ok ? `Sent ${action.amount} coins: you have ${result.balance}.` : refusalText(result);
+  }
+  const result = await opBuy(space, invoker, "elma", action.n, now, { name });
+  return result.ok
+    ? `Bought ${action.n} elma for ${result.cost}: ${result.balance} coins and ${result.elma} elma.`
+    : refusalText(result, ` Buy 1 to ${LIMITS.MAX_ITEMS} at a time.`);
+}
+
+/**
+ * The AI ran a value-moving command for a member: nothing moves until that member presses
+ * Confirm on this card. One waiting confirmation per member (a newer one replaces it), ten
+ * minutes to press.
+ */
+async function askConfirm(event, action, what) {
+  const invoker = event.invoker.account;
+  const nonce = randomBytes(12).toString("hex");
+  const index = pendingIndexKey(event.space, invoker);
+  const previous = await bot.kv.get(index);
+  if (typeof previous?.nonce === "string") await bot.kv.delete(pendingKey(previous.nonce));
+  await bot.kv.set(pendingKey(nonce), {
+    v: 1, space: event.space, channel: event.channel, invoker, name: event.invoker.name ?? "",
+    action, expires_ms: Date.now() + CONFIRM_MS,
+  });
+  await bot.kv.set(index, { v: 1, nonce });
+  return {
+    text: `An AI asked to ${what} for you. Nothing moves until you confirm; only you can.`,
+    components: [{ buttons: [
+      { label: "Confirm", style: "success", custom_id: `sc:ok:${nonce}` },
+      { label: "Cancel", style: "secondary", custom_id: `sc:no:${nonce}` },
+    ] }],
+  };
+}
+
+/** A press on a confirmation card: only its member, once, before it expires. */
+async function confirmPressed(interaction) {
+  const [, verb, nonce] = String(interaction.customId ?? "").split(":");
+  if (!/^[0-9a-f]{24}$/.test(nonce ?? "") || (verb !== "ok" && verb !== "no")) {
+    return interaction.reply({ ephemeral: "This card is no longer valid." });
+  }
+  const pending = await bot.kv.get(pendingKey(nonce));
+  if (!pending || pending.v !== 1) return interaction.reply({ ephemeral: "This was already decided or has expired." });
+  if (interaction.sender !== pending.invoker) {
+    return interaction.reply({ ephemeral: "Only the member it is for can confirm this." });
+  }
+  // One decision: the card is spent before anything moves.
+  await bot.kv.delete(pendingKey(nonce));
+  await bot.kv.delete(pendingIndexKey(pending.space, pending.invoker));
+  if (verb === "no") return interaction.reply({ ephemeral: "Cancelled. Nothing moved." });
+  if (Date.now() > pending.expires_ms) return interaction.reply({ ephemeral: "This has expired. Nothing moved." });
+  const text = await runAction(pending.space, pending.invoker, pending.action, Date.now(), pending.name);
+  return interaction.reply({ ephemeral: text });
+}
+
+async function adminCommand(event) {
+  const space = event.space;
+  const invoker = event.invoker?.account;
+  const tokens = String(event.args ?? "").trim().split(/\s+/).filter(Boolean);
+  const action = (tokens.shift() ?? "").toLowerCase();
+  // The host lets only the Space owner or an Admin type /coinadmin, and the AI never runs it.
+  if (event.via === "ai" || !(await isAdmin(space, invoker))) {
+    return "Only the Space owner or an Admin can do that, by typing it.";
+  }
+  if (action === "start") {
+    await start(event);
+    return "A new Spacecoin card is ready.";
+  }
+  return admin(space, action, tokens, Date.now(), memberArgOf(event));
 }
 
 async function admin(space, action, tokens, now, memberArg) {
@@ -462,43 +588,29 @@ async function admin(space, action, tokens, now, memberArg) {
     case "grant": {
       const to = memberArg(tokens[0]);
       const amount = intArg(tokens[1]);
-      if (!to || amount === null) return USAGE;
+      if (!to || amount === null) return ADMIN_USAGE;
       const result = await opGrant(space, to, amount, now);
       return result.ok ? `Granted ${amount}: they have ${result.balance}.` : refusalText(result);
     }
     case "reset": {
       const to = memberArg(tokens[0]);
-      if (!to) return USAGE;
+      if (!to) return ADMIN_USAGE;
       await opReset(space, to);
       return "Their coins and elma are reset.";
     }
     case "price": {
       const price = intArg(tokens[1]);
-      if ((tokens[0] ?? "").toLowerCase() !== "elma" || price === null) return USAGE;
+      if ((tokens[0] ?? "").toLowerCase() !== "elma" || price === null) return ADMIN_USAGE;
       const result = await opConfig(space, (record) => setPrice(record.config, "elma", price));
       return result.ok ? `Elma now costs ${price}.` : refusalText(result);
     }
     case "cooldown": {
       const minutes = intArg(tokens[0]);
-      if (minutes === null) return USAGE;
+      if (minutes === null) return ADMIN_USAGE;
       const result = await opConfig(space, (record) => setCooldown(record.config, minutes));
       return result.ok ? `Claims now wait ${minutes} min.` : refusalText(result, ` 0 to ${LIMITS.MAX_COOLDOWN_MIN}.`);
     }
-    case "role": {
-      const role = hexArg(tokens[0]);
-      if (!role) return USAGE;
-      const result = await opConfig(space, (record) => {
-        if (record.admin_roles.includes(role)) {
-          record.admin_roles = record.admin_roles.filter((held) => held !== role);
-        } else {
-          if (record.admin_roles.length >= MAX_ROLES) return { ok: false, code: "full" };
-          record.admin_roles.push(role);
-        }
-        return { ok: true, on: record.admin_roles.includes(role) };
-      });
-      return result.ok ? `That role ${result.on ? "is now" : "is no longer"} a Spacecoin admin.` : refusalText(result);
-    }
     default:
-      return USAGE;
+      return ADMIN_USAGE;
   }
 }

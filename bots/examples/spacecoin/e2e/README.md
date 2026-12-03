@@ -14,7 +14,7 @@ and `spacecoin` under `yappers-server`'s headless runtime in one Space:
    a game starts with the member as invoker; a second run answers `already_ran`.
 3. Spacecoin under the bot: `/coin start`; card claim (10), second claim `cooldown`; the owner
    claims; card transfer 4 and `/coin transfer @owner 3`; purchase refused `insufficient`; a
-   member's `/coin grant` refused; the owner's grant 100; card purchase of 2 elma; both
+   member's `/coinadmin grant` dropped by the host; the owner's grant 100; card purchase of 2 elma; both
    devices' Yapp state shows member 53 coins + 2 elma, owner 17; no account id published.
 4. Spacecoin hosted by a person (no bot): the owner posts the Yapp; the member's claim waits
    (no state) until the host's pass applies it (10); a second claim answers `cooldown`; a
@@ -61,8 +61,8 @@ A presses **Allow AI** on the card. Then:
   ```
 
 - A: `/coin start`. B: Claim in the card (+10), Claim again (wait shown), Send 4 to A,
-  `/coin transfer @A 3`, Buy elma (Not enough coins), `/coin grant @B 1000` (refused).
-  A: `/coin grant @B 100`. B: Buy 2 elma: 53 coins, 2 elma on both devices.
+  `/coin transfer @A 3`, Buy elma (Not enough coins), `/coinadmin grant @B 1000` (no answer:
+  the host drops it). A: `/coinadmin grant @B 100`. B: Buy 2 elma: 53 coins, 2 elma on both devices.
 - Person-hosted: A posts `bots/examples/spacecoin/spacecoin.xdc` from the composer and keeps
   it open; B claims, buys and sends from the card; with A's card closed, B sees "Waiting for
   the host" until A opens it again.

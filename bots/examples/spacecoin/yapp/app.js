@@ -4,10 +4,10 @@
 // - a bot deployed it: the bot keeps the ledger; actions are `webxdc.host.call`s;
 // - a person deployed it: that person's page is the host (host.js); members send request
 //   updates and wait for the host's next state.
-// Every page renders only the deployer's published state (ledger.js `readState`).
+// Every page renders only the elected host's (or the bot's) published state (host.js `StateFold`).
 
-import { formatWait, readState } from "./ledger.js";
-import { PageHost, requestUpdate, senderOf } from "./host.js";
+import { formatWait } from "./ledger.js";
+import { PageHost, StateFold, newHostKey, requestUpdate, senderOf } from "./host.js";
 import { MODE, modeFrom, modeFromProbe } from "./mode.js";
 
 const live = Boolean(window.webxdc);
@@ -17,13 +17,37 @@ const selfAddr = api.selfAddr || "local";
 const selfName = api.selfName || "You";
 const canWrite = api.yappers ? api.yappers.canWrite !== false : true;
 
-let state = null; // the deployer's latest state, as read
+let state = null; // the elected host's (or the bot's) latest state, as read
+const fold = new StateFold();
 let probed = MODE.UNKNOWN;
 let answer = ""; // the last answer shown to this member
 let ready = false; // the stored updates were replayed
-const host = deployer && deployer === selfAddr ? new PageHost(deployer) : null;
-const ownSeq = {}; // kind -> sequence of this member's newest request (page mode)
+const host = deployer && deployer === selfAddr ? new PageHost(deployer, hostKey()) : null;
+const ownSeq = {}; // kind -> {device, sequence} of this member's newest request (page mode)
 const sentLocally = {}; // kind -> true from send until its echo arrives
+
+/**
+ * This device's host key for the card, kept in this device's own storage (the bridge does not
+ * say which device a page runs on). Made on first use; a device whose key lost the election
+ * only reads. Null on a device that cannot keep one (it never hosts).
+ */
+function hostKey() {
+  const name = "spacecoin.hostKey";
+  try {
+    const held = window.localStorage.getItem(name);
+    if (held && /^[0-9a-f]{1,32}$/.test(held)) return held;
+    const made = newHostKey();
+    window.localStorage.setItem(name, made);
+    return made;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** The deployer's page on a device that is not the card's host only reads. */
+function hostHere() {
+  return Boolean(host && host.hostKey && host.hosting());
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,13 +63,13 @@ function myRow() {
 function pending(kind) {
   if (mode() !== MODE.PAGE) return false;
   if (sentLocally[kind]) return true;
-  const seq = ownSeq[kind] ?? 0;
-  return seq > 0 && seq > (myRow()?.s ?? 0);
+  const own = ownSeq[kind];
+  return Boolean(own) && own.sequence > (myRow()?.s[own.device] ?? 0);
 }
 
 function isAdmin() {
   const current = mode();
-  if (current === MODE.HOST) return true;
+  if (current === MODE.HOST) return hostHere();
   return current === MODE.PAGE && Boolean(state?.admins.includes(selfAddr));
 }
 
@@ -101,13 +125,14 @@ function render() {
   let status;
   if (!state && current !== MODE.HOST) status = "Waiting for the host…";
   else if (current === MODE.PAGE && Object.keys(ownSeq).some(pending)) status = "Waiting for the host…";
+  else if (current === MODE.HOST && !hostHere()) status = "Open Spacecoin on the device that posted it to run the ledger; here you can only read it.";
   else if (current === MODE.HOST) status = host.pending() ? "Applying requests…" : "You host this ledger.";
   else if (current === MODE.BOT) status = "The bot keeps this ledger.";
   else status = "Hosted by the member who posted it.";
   $("status").textContent = status;
   $("answer").textContent = answer;
   $("answer").hidden = !answer;
-  const enabled = canWrite && ready && (current !== MODE.UNKNOWN);
+  const enabled = canWrite && ready && current !== MODE.UNKNOWN && (current !== MODE.HOST || hostHere());
   $("claim").disabled = !enabled || pending("claim");
   $("buy").disabled = !enabled || pending("buy");
   $("send").disabled = !enabled || pending("transfer");
@@ -133,7 +158,10 @@ function render() {
 // Page mode answers arrive in the state: the member's row says how its last request went.
 function noteAnswer() {
   const row = myRow();
-  if (mode() === MODE.PAGE && row?.r && row.r.q === ownSeq[row.r.k]) answer = describe(row.r, row.r.k);
+  const own = row?.r ? ownSeq[row.r.k] : null;
+  if (mode() === MODE.PAGE && own && row.r.q === own.sequence && row.r.d === own.device) {
+    answer = describe(row.r, row.r.k);
+  }
 }
 
 function publish(update) {
@@ -147,7 +175,7 @@ function publish(update) {
 }
 
 function hostPass() {
-  if (!host || !ready) return;
+  if (!hostHere() || !ready) return;
   const next = host.process(Date.now());
   if (next) publish(next);
 }
@@ -166,10 +194,12 @@ function schedulePass() {
 async function act(kind, params) {
   const current = mode();
   if (current === MODE.HOST) {
+    if (!hostHere()) return;
     const { result, state: next } = host.act({ kind, name: selfName, ...params }, Date.now());
+    if (!next) return;
     publish(next);
     answer = describe(result, kind);
-    state = readState(next) ?? state;
+    if (fold.add(next)) state = fold.current();
   } else if (current === MODE.BOT) {
     try {
       const result = await api.host.call(kind, params);
@@ -205,14 +235,14 @@ $("set-cooldown").addEventListener("click", () =>
 $("make-admin").addEventListener("click", () => act("admin", { to: $("admin-to").value, on: true }));
 
 function onUpdate(update) {
-  const { addr, sequence } = senderOf(update);
+  const { addr, device, sequence } = senderOf(update);
   if (host) host.receive(update);
   if (addr && addr === deployer) {
-    const next = readState(update.payload);
-    if (next && (!state || next.seq >= state.seq || next.authority !== state.authority)) state = next;
+    // Only the elected host's states (or the bot's) are the ledger.
+    if (fold.add(update.payload)) state = fold.current();
   } else if (addr === selfAddr && update?.payload?.type === "req") {
     const kind = update.payload.kind;
-    ownSeq[kind] = Math.max(ownSeq[kind] ?? 0, sequence);
+    if (!ownSeq[kind] || sequence > ownSeq[kind].sequence) ownSeq[kind] = { device, sequence };
     delete sentLocally[kind];
   }
   noteAnswer();
@@ -249,7 +279,7 @@ function previewHost() {
     selfName: "You",
     yappers: { api: 1, context: "space", canWrite: true, deployer: "preview-you" },
     host: { call: () => Promise.reject(Object.assign(new Error("preview"), { code: "unknown_method" })) },
-    sendUpdate(update) { setTimeout(() => onUpdate({ payload: update, yappers: { sender: { addr: "preview-you" }, sequence: Date.now() } })); },
+    sendUpdate(update) { setTimeout(() => onUpdate({ payload: update, yappers: { sender: { addr: "preview-you", device: "preview" }, sequence: Date.now() } })); },
     setUpdateListener() { return Promise.resolve(); },
   };
 }

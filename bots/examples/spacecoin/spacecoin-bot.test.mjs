@@ -14,11 +14,10 @@ const BOT = "b".repeat(64);
 const OWNER = "0f".repeat(32);
 const ADA = "a1".repeat(32);
 const EMRE = "e1".repeat(32);
-const ROLE = "77".repeat(32);
 const MEMBERS = {
   [OWNER]: { account: OWNER, name: "Owner", owner: true, admin: false, roles: [], bot: false },
   [ADA]: { account: ADA, name: "Ada", owner: false, admin: false, roles: [], bot: false },
-  [EMRE]: { account: EMRE, name: "Emre", owner: false, admin: false, roles: [ROLE], bot: false },
+  [EMRE]: { account: EMRE, name: "Emre", owner: false, admin: false, roles: [], bot: false },
 };
 const addrOf = (account) => `addr-${account.slice(0, 4)}`.padEnd(64, "0");
 
@@ -72,6 +71,9 @@ class FakeServer {
         this.kv.set(request.key, JSON.parse(JSON.stringify(request.value)));
         this.reply(request);
         return;
+      case "kv_delete":
+        this.reply(request, { deleted: this.kv.delete(request.key) });
+        return;
       case "kv_list": {
         const prefix = request.prefix ?? "";
         const all = [...this.kv.keys()].filter((key) => key.startsWith(prefix)).sort();
@@ -94,15 +96,33 @@ class FakeServer {
     });
   }
   /** A member's /coin command; resolves with the bot's reply text. */
-  async coin(account, args, mentions = []) {
+  async coin(account, args, mentions = [], { name = "coin", via } = {}) {
+    return (await this.command(account, args, mentions, { name, via })).text;
+  }
+  /** A command event; resolves with the bot's whole answer (text, components). */
+  async command(account, args, mentions = [], { name = "coin", via } = {}) {
     const id = `cmd${++this.calls}`;
     this.send({
       v: 1, type: "event", event: "command", space: "s", channel: "c", thread: null,
-      name: "coin", args, options: {}, mentions: { users: mentions, roles: [], everyone: false }, invoker: { account, name: MEMBERS[account]?.name ?? "", bot: false },
-      message: { id, author: { account, name: "", bot: false }, text: `/coin ${args}`, reply_to: null, attachments: [], created_at_ms: 0 },
+      name, args, options: {}, mentions: { users: mentions, roles: [], everyone: false }, invoker: { account, name: MEMBERS[account]?.name ?? "", bot: false },
+      message: { id, author: { account, name: "", bot: false }, text: `/${name} ${args}`, reply_to: null, attachments: [], created_at_ms: 0 },
+      ...(via ? { via } : {}),
     });
-    const sent = await this.next("send_message", (request) => request.reply_to === id);
-    return sent.text;
+    return this.next("send_message", (request) => request.reply_to === id);
+  }
+  admin(account, args) {
+    return this.coin(account, args, [], { name: "coinadmin" });
+  }
+  /** A press on one of the bot's buttons; resolves with the ephemeral answer's text. */
+  async press(account, customId) {
+    const callId = (++this.calls).toString(16).padStart(32, "0");
+    this.send({
+      v: 1, type: "event", event: "interaction", kind: "component", space: "s", channel: "c", thread: null,
+      call_id: callId, sender: account, sender_device: "d".repeat(64), roles: [], message: "m9",
+      custom_id: customId, values: [],
+    });
+    const answer = await this.next("interaction_reply", (request) => request.call_id === callId);
+    return answer.ephemeral?.text ?? JSON.stringify(answer);
   }
   /** A member's host call from the card; resolves with the bot's result. */
   async call(account, method, params = {}) {
@@ -133,7 +153,10 @@ class FakeServer {
 async function boot(server) {
   server.send({ v: 1, type: "hello", bot: "spacecoin", account: BOT, spaces: [] });
   const registered = await server.next("register_commands");
-  assert.deepEqual(registered.commands.map((command) => command.name), ["coin"]);
+  assert.deepEqual(
+    registered.commands.map((command) => [command.name, Boolean(command.admin), Boolean(command.destructive)]),
+    [["coin", false, false], ["coinadmin", true, true]]
+  );
 }
 
 async function started(t, kv) {
@@ -173,8 +196,9 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
   assert.match(await server.coin(ADA, "buy elma"), /Not enough coins/);
 
   // Only the Space owner, an Admin or a Spacecoin admin role.
-  assert.match(await server.coin(ADA, `grant @${ADA} 100`), /Only the Space owner/);
-  assert.match(await server.coin(OWNER, `grant @${ADA} 100`), /Granted 100: they have 110/);
+  assert.match(await server.admin(ADA, `grant @${ADA} 100`), /Only the Space owner/);
+  assert.match(await server.coin(ADA, `grant @${ADA} 100`), /^Usage/, "/coin has no admin actions");
+  assert.match(await server.admin(OWNER, `grant @${ADA} 100`), /Granted 100: they have 110/);
   const bought = await server.call(ADA, "buy", { item: "elma", n: 2 });
   assert.deepEqual([bought.ok, bought.balance, bought.elma], [true, 60, 2]);
   assert.match(await server.coin(ADA, "buy elma 1"), /35 coins and 3 elma/);
@@ -192,13 +216,11 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
   const paid = await server.call(ADA, "transfer", { to: addrOf(EMRE), amount: 5 });
   assert.deepEqual([paid.ok, paid.balance], [true, 15]);
 
-  // A role the bot reads: the owner names Emre's role, Emre may then grant.
-  assert.match(await server.coin(EMRE, `price elma 5`), /Only the Space owner/);
-  assert.match(await server.coin(OWNER, `role ${ROLE}`), /is now a Spacecoin admin/);
-  assert.match(await server.coin(EMRE, "price elma 5"), /Elma now costs 5/);
-  assert.match(await server.coin(EMRE, "cooldown 0"), /wait 0 min/);
+  assert.match(await server.admin(EMRE, "price elma 5"), /Only the Space owner/);
+  assert.match(await server.admin(OWNER, "price elma 5"), /Elma now costs 5/);
+  assert.match(await server.admin(OWNER, "cooldown 0"), /wait 0 min/);
   assert.equal((await server.call(EMRE, "claim")).ok, true, "no cooldown any more");
-  assert.match(await server.coin(OWNER, `reset @${ADA}`), /reset/);
+  assert.match(await server.admin(OWNER, `reset @${ADA}`), /reset/);
   assert.match(await server.coin(ADA, "balance"), /You have 0 coins and 0 elma/);
   const state = server.lastState();
   assert.equal(state.config.prices.elma, 5);
@@ -208,7 +230,7 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
 
 test("concurrent spends never double-spend", async (t) => {
   const server = await started(t);
-  await server.coin(OWNER, `grant @${ADA} 20`);
+  await server.admin(OWNER, `grant @${ADA} 20`);
   await server.call(EMRE, "info");
   await server.call(EMRE, "claim");
   const spends = await Promise.all([
@@ -245,4 +267,52 @@ test("a restarted bot resumes the ledger and the card", async (t) => {
   const again = await second.call(ADA, "claim");
   assert.equal(again.code, "cooldown", "the cooldown survived the restart");
   assert.match(await second.coin(ADA, "balance"), /You have 10 coins/);
+});
+
+test("a transfer the AI ran waits for the invoker's own Confirm", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 50`);
+  // The AI's command line names Emre by id; nothing moves yet.
+  const card = await server.command(ADA, `transfer @${EMRE} 30`, [], { via: "ai" });
+  const buttons = card.components[0].buttons;
+  assert.match(card.text, /Nothing moves until you confirm/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 50);
+  // Someone else cannot press it; the invoker can, once.
+  assert.match(await server.press(EMRE, buttons[0].custom_id), /Only the member/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 50);
+  assert.match(await server.press(ADA, buttons[0].custom_id), /Sent 30 coins: you have 20/);
+  assert.match(await server.press(ADA, buttons[0].custom_id), /already decided/);
+  assert.equal(server.kv.get(`sc:s:a:${EMRE}`).balance, 30);
+
+  // Cancel moves nothing; a newer request replaces an older card.
+  const older = await server.command(ADA, "buy elma 1", [], { via: "ai" });
+  const newer = await server.command(ADA, `transfer @${EMRE} 5`, [], { via: "ai" });
+  assert.match(await server.press(ADA, older.components[0].buttons[0].custom_id), /already decided/);
+  assert.match(await server.press(ADA, newer.components[0].buttons[1].custom_id), /Cancelled/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 20);
+
+  // The AI's `@Name` never becomes a mention's account: ids only.
+  assert.match(await server.coin(ADA, "transfer @Emre 1", [BOT, EMRE], { via: "ai" }), /^Usage/);
+  // /coinadmin is never the AI's, even for the Space owner.
+  assert.match(await server.coin(OWNER, `grant @${ADA} 1`, [], { name: "coinadmin", via: "ai" }), /by typing it/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 20);
+});
+
+test("a transfer interrupted between its writes is finished from its journal", async (t) => {
+  const kv = new Map();
+  kv.set("scj:s", { v: 1, accounts: {
+    [ADA]: { balance: 5, elma: 0, last_claim_ms: 0, addr: null, addr_instance: null, name: "Ada" },
+    [EMRE]: { balance: 15, elma: 0, last_claim_ms: 0, addr: null, addr_instance: null, name: "Emre" },
+  } });
+  // The crash came after Ada's write and before Emre's.
+  kv.set(`sc:s:a:${ADA}`, { v: 1, balance: 5, elma: 0, last_claim_ms: 0 });
+  kv.set(`sc:s:a:${EMRE}`, { v: 1, balance: 5, elma: 0, last_claim_ms: 0 });
+  const server = new FakeServer({ kv });
+  t.after(() => server.close());
+  await boot(server);
+  assert.match(await server.coin(EMRE, "balance"), /You have 15 coins/);
+  assert.equal(kv.has("scj:s"), false);
+  // A finished transfer leaves no journal behind.
+  assert.match(await server.coin(EMRE, `transfer @${ADA} 5`), /you have 10/);
+  assert.equal(kv.has("scj:s"), false);
 });
