@@ -539,4 +539,60 @@ mod tests {
         processor.reset_ai_noise_suppression();
         assert_eq!(processor.voice_probability(), None, "nothing to reset");
     }
+
+    /// Round-2 review question: does RNNoise after AGC2 stack its own attenuation on the WebRTC
+    /// chain's? A measurement, run by hand (`--ignored --nocapture`): the same voiced, noisy
+    /// signal through the default chain with the AI noise suppression off and on; the level of
+    /// the last second of each, in dBFS.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn measure_rnnoise_after_agc_level() {
+        let run = |ai: bool| {
+            let config = VoiceProcessingConfig {
+                ai_noise_suppression: ai,
+                ..VoiceProcessingConfig::default()
+            };
+            let mut processor = VoiceProcessor::new(config, 48_000, AudioChannels::Mono).unwrap();
+            let mut seed = 0x1234_5678_u32;
+            let mut noise = move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed as f32 / u32::MAX as f32) * 2.0 - 1.0
+            };
+            let mut energy = 0.0_f64;
+            let mut count = 0_u64;
+            for block_index in 0..500 {
+                let mut block = vec![0.0_f32; PROCESSING_BLOCK_SAMPLES];
+                for (sample_index, sample) in block.iter_mut().enumerate() {
+                    let t =
+                        (block_index * PROCESSING_BLOCK_SAMPLES + sample_index) as f32 / 48_000.0;
+                    // A voiced 180 Hz tone with harmonics, gated 300 ms on / 200 ms off, in noise.
+                    let voiced = (t % 0.5) < 0.3;
+                    let tone = (0..6)
+                        .map(|h| {
+                            ((h + 1) as f32 * 180.0 * std::f32::consts::TAU * t).sin()
+                                / (h + 1) as f32
+                        })
+                        .sum::<f32>();
+                    *sample = if voiced { 0.08 * tone } else { 0.0 } + 0.01 * noise();
+                }
+                processor.process_capture_10ms(&mut block).unwrap();
+                if block_index >= 400 {
+                    energy += block
+                        .iter()
+                        .map(|s| f64::from(*s) * f64::from(*s))
+                        .sum::<f64>();
+                    count += block.len() as u64;
+                }
+            }
+            10.0 * (energy / count as f64).log10()
+        };
+        let off = run(false);
+        let on = run(true);
+        println!(
+            "RNNoise after AGC2: off {off:.1} dBFS, on {on:.1} dBFS, difference {:.1} dB",
+            on - off
+        );
+    }
 }
