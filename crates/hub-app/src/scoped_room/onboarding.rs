@@ -335,12 +335,37 @@ impl ScopedRoomUseCases {
             ));
         }
         let action = onboarding_action(draft, state.onboarding().map(|(_, set)| set), now_ms)?;
+        // Offering a role is granting it (hostile audit of land/c2): the
+        // author needs `manage_roles` and every bit the role carries, its
+        // override allows included, and `manage_channels` for a role an access
+        // grant names, as the governance rule asks.
+        let held = state
+            .permission_of(account_id)
+            .unwrap_or(RoomPermissions::NONE);
+        let mut granted = RoomPermissions::NONE;
         for role_id in action.self_roles.as_slice() {
             let Some(role) = state.role(*role_id) else {
                 return Err(ScopedRoomError::OnboardingInvalid);
             };
-            if !ONBOARDING_SELF_ROLE_PERMISSIONS.contains(role.permissions) {
+            let (allow, access) = state.role_channel_extras(*role_id);
+            if !ONBOARDING_SELF_ROLE_PERMISSIONS.contains(role.permissions.union(allow)) {
                 return Err(ScopedRoomError::OnboardingInvalid);
+            }
+            granted = granted.union(role.permissions).union(allow);
+            if access {
+                granted = granted.union(RoomPermissions::MANAGE_CHANNELS);
+            }
+        }
+        if !action.self_roles.as_slice().is_empty() {
+            if !held.contains(RoomPermissions::MANAGE_ROLES) {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::RolePermissionDenied,
+                ));
+            }
+            if !held.contains(granted) {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::RoleGrantExceedsAuthor,
+                ));
             }
         }
         let control = RoomScopedControlAction::onboarding_set(&action)?;
@@ -400,7 +425,10 @@ impl ScopedRoomUseCases {
         let Some((_, onboarding)) = state.onboarding() else {
             return Err(ScopedRoomError::OnboardingChanged);
         };
-        if !onboarding.enabled || accepted_version < onboarding.required_version {
+        // An acceptance names exactly the version asked: an older one does
+        // not finish it, and one past it has no effect (hostile audit of
+        // land/c2).
+        if !onboarding.enabled || accepted_version != onboarding.required_version {
             return Err(ScopedRoomError::OnboardingChanged);
         }
         let roles = match answers {
@@ -408,9 +436,12 @@ impl ScopedRoomUseCases {
             None => Vec::new(),
         };
         for role_id in &roles {
-            let allowed = state
-                .role(*role_id)
-                .is_some_and(|role| ONBOARDING_SELF_ROLE_PERMISSIONS.contains(role.permissions));
+            let allowed = state.role(*role_id).is_some_and(|role| {
+                ONBOARDING_SELF_ROLE_PERMISSIONS.contains(
+                    role.permissions
+                        .union(state.role_channel_extras(*role_id).0),
+                )
+            });
             if !allowed {
                 return Err(ScopedRoomError::OnboardingInvalid);
             }

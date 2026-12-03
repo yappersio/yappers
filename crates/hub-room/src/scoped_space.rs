@@ -781,6 +781,11 @@ pub enum ScopedRejectReason {
     /// the same membership in its causal past.
     #[error("the membership already accepted this onboarding version")]
     OnboardingAlreadyAccepted,
+    /// Space onboarding (hostile audit of land/c2): an acceptance naming a
+    /// version no onboarding in force for it asks -- none is on, or it names a
+    /// later version than the one required.
+    #[error("no onboarding in force asks the version the acceptance names")]
+    OnboardingNotAsked,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.

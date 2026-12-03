@@ -210,8 +210,20 @@ impl SubjectId {
             Self::Assign(membership, role_id) => {
                 vec![Watch::AssignOf(membership), Watch::RoleHolders(role_id)]
             }
+            Self::Access(channel_id, GranteeId::Role(role_id)) => {
+                vec![Watch::AccessOf(channel_id), Watch::RoleTargets(role_id)]
+            }
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
+            Self::Override(channel_id, RoomPermissionOverrideTarget::Role { role_id }) => {
+                vec![Watch::OverridesOf(channel_id), Watch::RoleTargets(role_id)]
+            }
             Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
+            Self::CategoryOverride(category_id, RoomPermissionOverrideTarget::Role { role_id }) => {
+                vec![
+                    Watch::CategoryOverridesOf(category_id),
+                    Watch::RoleTargets(role_id),
+                ]
+            }
             Self::CategoryOverride(category_id, _) => {
                 vec![Watch::CategoryOverridesOf(category_id)]
             }

@@ -108,6 +108,11 @@ pub(super) enum Watch {
     /// Every `ADMIN_APPOINTED` of the Space: whom a prune spares as an Admin (hostile audit
     /// GV-1), so an appointment arriving later wakes the prunes that read it.
     AdminAppointments,
+    /// Every channel or category override targeting one role and every access
+    /// grant or revocation naming it (hostile audit of land/c2): what an
+    /// onboarding offering the role and a self-assignment of it read of what
+    /// the role carries beyond its mask.
+    RoleTargets(RoomOperationId),
 }
 
 impl Watch {

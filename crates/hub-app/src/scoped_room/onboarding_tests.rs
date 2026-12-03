@@ -1283,3 +1283,180 @@ fn repeated_acceptances_of_one_version_keep_one_record() {
         1
     );
 }
+
+/// Hostile audit of land/c2: a `manage_space` holder without `manage_roles`
+/// and `manage_channels` cannot offer a role that carries a private
+/// channel's access grant: offering a role is granting it, so the
+/// onboarding's author needs every bit the role carries, its access grants
+/// included. The owner, who holds them, still offers it.
+#[test]
+fn offering_a_role_needs_every_bit_and_access_grant_it_carries() {
+    let owner = TestAccount::create("ob-offer-owner");
+    let manager = TestAccount::create("ob-offer-manager");
+    let (room_id, channel_id) = room_with_members(&owner, &[&manager], 1_000);
+    let keeper = role(
+        &owner,
+        room_id,
+        "Keeper",
+        RoomPermissions::MANAGE_SPACE,
+        2_000,
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, keeper, manager.account_id(), 2_010)
+        .expect("the owner makes the manager a Keeper");
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_020);
+    let vault = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "vault",
+            &[(
+                RoomChannelAccessGrantee::Role { role_id: elf },
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            2_100,
+        )
+        .expect("create the elves' private channel");
+    sync_governance(&owner, &manager, room_id, channel_id);
+    sync_governance(&owner, &manager, room_id, vault);
+    let offered = manager.app.scoped_rooms().set_onboarding(
+        manager.device(),
+        room_id,
+        &offering(&[("Elf", elf)]),
+        ON_AT,
+    );
+    assert!(offered.is_err(), "{offered:?}");
+    import_scope(&manager, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(state.onboarding().is_none());
+    set(
+        &owner,
+        room_id,
+        &offering(&[("Elf", elf)]),
+        ON_AT + 10 * STEP,
+    );
+}
+
+/// Hostile audit of land/c2: a self-assignment gains no channel override
+/// beyond taking part. A role offered while plain that later carries an
+/// override allowing more than `ONBOARDING_SELF_ROLE_PERMISSIONS` is never
+/// self-assigned with effect on any device.
+#[test]
+fn a_self_assigned_role_carrying_a_wider_override_has_no_effect() {
+    let owner = TestAccount::create("ob-override-owner");
+    let member = TestAccount::create("ob-override-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
+    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room_id,
+            channel_id,
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id: elf },
+            RoomPermissions::PIN_MESSAGES,
+            RoomPermissions::NONE,
+            ON_AT + 10 * STEP,
+        )
+        .expect("the owner lets Elves pin in general");
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let version = required_version(&member, room_id);
+    let answers = answers_for(&member, room_id, &[elf]);
+    let _ = member.app.scoped_rooms().accept_onboarding(
+        member.device(),
+        room_id,
+        version,
+        &answers,
+        ON_AT + 200 * STEP,
+    );
+    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(!state.member_roles(member.account_id()).contains(&elf));
+}
+
+/// Hostile audit of land/c2: acceptances are latest-state. One naming a
+/// version no onboarding in force asks has no effect (an honest client
+/// refuses to write it), so a modified client climbing the version on every
+/// record leaves one acceptance, whatever it signs.
+#[test]
+fn acceptances_beyond_the_required_version_leave_one_record() {
+    let owner = TestAccount::create("ob-climb-owner");
+    let member = TestAccount::create("ob-climb-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    set(&owner, room_id, &draft(true), ON_AT);
+    let acceptance = join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let ahead = required_version(&member, room_id) + 1;
+    assert!(matches!(
+        member.app.scoped_rooms().accept_onboarding(
+            member.device(),
+            room_id,
+            ahead,
+            &[],
+            ON_AT + 150 * STEP
+        ),
+        Err(ScopedRoomError::OnboardingChanged)
+    ));
+    accept(&member, room_id, &[], ON_AT + 200 * STEP);
+    let authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let mut climbing: Vec<SignedRoomScopedOperation> = Vec::new();
+    for version in 2..200_u32 {
+        let control = RoomScopedControlAction::onboarding_accepted(
+            &hub_core::room_onboarding::RoomOnboardingAcceptedAction {
+                version: WireVersion::new(),
+                membership_operation_id: acceptance.unsigned.operation_id,
+                accepted_version: version,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        match governance::sign(
+            &member.app,
+            member.device(),
+            authoring::space_scope(room_id),
+            &authority,
+            &control,
+            &climbing,
+            ON_AT + 300 * STEP + u64::from(version),
+        ) {
+            Ok(operation) => climbing.push(operation),
+            Err(_) => break,
+        }
+    }
+    let mut all =
+        authoring::fetch_scope_operations(member.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    all.extend(climbing);
+    let _ = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, all, Vec::new());
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state
+            .moderation()
+            .onboarding_acceptances(acceptance.unsigned.operation_id)
+            .len(),
+        1
+    );
+    assert!(!state.onboarding_pending(member.account_id(), ON_AT + 1_000 * STEP));
+}

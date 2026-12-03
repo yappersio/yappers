@@ -12905,6 +12905,87 @@ fn a_channel_creation_dated_before_what_it_names_is_refused() {
     let _ = (member, third);
 }
 
+/// Hostile audit of land/c2 (channel-creation backdating): a creation dated,
+/// beyond the slack, before the newest record of its author device's own Space
+/// chain that its anchor holds is refused -- even where that record is no
+/// anchor head because the chain stepped its clock back after it (H4) -- so a
+/// device cannot date a burst back out of the creation rate's window while
+/// standing on its current Space view. One dated after that record stands.
+#[test]
+fn a_channel_creation_dated_before_its_devices_own_anchored_record_is_refused() {
+    fn anchored_creation(
+        story: &mut Story<'_>,
+        author: usize,
+        heads: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        story.tick();
+        let channel = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: story.builder.room,
+            nonce: story.builder.nonce(),
+        };
+        let channel_id = derive_room_channel_id(&channel).unwrap();
+        let action = RoomChannelCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomChannelCreatedKind::GENESIS,
+            channel_type: RoomChannelType::TEXT,
+            channel,
+            name: RoomChannelName::new("backdated".to_string()).unwrap(),
+            icon: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_created(&action)
+            .unwrap()
+            .anchored(space_anchor(heads));
+        let draft = Draft {
+            scope: super::channel_scope(story.builder.room, channel_id),
+            authority: super::space_authority(story.builder.room),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: governance_payload(&control),
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        story.sign(author, draft, Vec::new(), None)
+    }
+    let wait = |minutes| {
+        RoomScopedControlAction::new_member_wait_set(&RoomNewMemberWaitSetAction {
+            version: WireVersion::new(),
+            minutes,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = Story::new(&cast, 458, member_bits());
+    let (member, third) = join_both(&mut story);
+    let year = 2 * 365 * 24 * 3_600_000_usize;
+    story.builder.step += year;
+    let late = story.space_record(0, &wait(10), vec![member, third]);
+    // The owner's chain steps its clock back a year: its next record, after
+    // `late` on the chain, is dated before it.
+    story.builder.step -= year;
+    let stepped = story.space_record(0, &wait(20), Vec::new());
+    let backdated = anchored_creation(&mut story, 0, vec![stepped]);
+    story.builder.step += year + 20;
+    let honest = anchored_creation(&mut story, 0, vec![stepped]);
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    for order in [inputs, reversed] {
+        let mut evaluator = GovernanceEvaluator::new(story.room(), story.builder.clock() + 1);
+        let report = evaluator.insert(order);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        assert_eq!(verdict(&evaluator, late), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent,
+            ))
+        );
+        assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    }
+}
+
 /// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device): 2,100 creations by one
 /// device spread over time all keep their effect -- the rate frees with time.
 #[test]
