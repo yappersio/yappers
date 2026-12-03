@@ -1627,6 +1627,8 @@ type DecodedRecords = BTreeMap<RecordPlace, Option<DecodedRelationshipRecord>>;
 
 struct DecodedDocument {
     used: u64,
+    /// The saved bytes of the revision decoded: what the entry counts toward the bound.
+    weight: usize,
     heads: Vec<[u8; 32]>,
     records: Arc<DecodedRecords>,
     /// Each record's place by its change hash: a newer revision without a change (ADR 0065
@@ -1636,10 +1638,63 @@ struct DecodedDocument {
 
 /// M19 3.2: each pair document's decoded records at its last heads. Like the loaded documents
 /// it is keyed by the exact heads, so a stale entry is never used, and a newer revision decodes
-/// only the records past them; a revision pruned of some records drops theirs. A memory cache; the least recently used pair leaves first.
-static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
-    Mutex::new((0, BTreeMap::new()));
-const DECODED_DOCUMENTS_HELD: usize = 1_024;
+/// only the records past them; a revision pruned of some records drops theirs. A memory cache
+/// bounded by the saved bytes of the documents it decoded; the least recently used pair leaves
+/// first, in O(log n).
+static DECODED_DOCUMENTS: Mutex<DecodedDocuments> = Mutex::new(DecodedDocuments {
+    used: 0,
+    bytes: 0,
+    entries: BTreeMap::new(),
+    order: BTreeMap::new(),
+});
+/// bound: live -- an in-memory cache bounded by the bytes it decoded; the least recently used
+/// pair leaves first.
+const DECODED_DOCUMENTS_BYTES: usize = 128 * 1024 * 1024;
+
+struct DecodedDocuments {
+    used: u64,
+    bytes: usize,
+    entries: BTreeMap<[u8; 68], DecodedDocument>,
+    /// Every pair held, by when it was last used: the first is the next to leave.
+    order: BTreeMap<u64, [u8; 68]>,
+}
+
+impl DecodedDocuments {
+    fn touch(&mut self, key: &[u8; 68]) -> Option<&DecodedDocument> {
+        self.used += 1;
+        let used = self.used;
+        let decoded = self.entries.get_mut(key)?;
+        self.order.remove(&decoded.used);
+        self.order.insert(used, *key);
+        decoded.used = used;
+        Some(decoded)
+    }
+
+    fn remove(&mut self, key: &[u8; 68]) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.order.remove(&removed.used);
+            self.bytes = self.bytes.saturating_sub(removed.weight);
+        }
+    }
+
+    fn insert(&mut self, key: [u8; 68], mut decoded: DecodedDocument) {
+        self.remove(&key);
+        while self.bytes.saturating_add(decoded.weight) > DECODED_DOCUMENTS_BYTES {
+            let Some(oldest) = self.order.first_key_value().map(|(_, key)| *key) else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        if decoded.weight > DECODED_DOCUMENTS_BYTES {
+            return;
+        }
+        self.used += 1;
+        decoded.used = self.used;
+        self.order.insert(decoded.used, key);
+        self.bytes += decoded.weight;
+        self.entries.insert(key, decoded);
+    }
+}
 
 /// Drops every pair's decoded records, so nothing of an account that left stays in this
 /// process (an account swap).
@@ -1647,7 +1702,12 @@ pub(crate) fn forget_decoded_relationship_records() {
     let mut held = DECODED_DOCUMENTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    held.1.clear();
+    *held = DecodedDocuments {
+        used: 0,
+        bytes: 0,
+        entries: BTreeMap::new(),
+        order: BTreeMap::new(),
+    };
 }
 
 fn decoded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
@@ -1684,7 +1744,7 @@ fn grouped_pair_records(
     #[cfg(test)]
     if peer_reduction::pair_view_cache_bypassed() {
         let mut relationship =
-            RelationshipDocument::load_at(descriptor.clone(), &document.heads, &document.bytes)?;
+            RelationshipDocument::load_uncached(descriptor.clone(), &document.bytes)?;
         if relationship.heads() != document.heads {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
@@ -1695,10 +1755,7 @@ fn grouped_pair_records(
         let mut held = DECODED_DOCUMENTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.0 += 1;
-        let used = held.0;
-        held.1.get_mut(&key).map(|decoded| {
-            decoded.used = used;
+        held.touch(&key).map(|decoded| {
             (
                 decoded.heads.clone(),
                 Arc::clone(&decoded.records),
@@ -1743,22 +1800,11 @@ fn grouped_pair_records(
             let mut held = DECODED_DOCUMENTS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            held.0 += 1;
-            let used = held.0;
-            if held.1.len() >= DECODED_DOCUMENTS_HELD
-                && !held.1.contains_key(&key)
-                && let Some(oldest) = held
-                    .1
-                    .iter()
-                    .min_by_key(|(_, decoded)| decoded.used)
-                    .map(|(key, _)| *key)
-            {
-                held.1.remove(&oldest);
-            }
-            held.1.insert(
+            held.insert(
                 key,
                 DecodedDocument {
-                    used,
+                    used: 0,
+                    weight: document.bytes.len().max(1),
                     heads: document.heads.clone(),
                     records: Arc::clone(&decoded),
                     places: Arc::new(places),

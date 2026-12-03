@@ -487,6 +487,7 @@ pub(super) fn reduce_pair_view(
         authority.local_manifests,
         authority.peers,
         descriptor,
+        evicted,
     )?;
     let reductions = reduce_relationship_lanes(
         local_account,
@@ -550,7 +551,7 @@ pub(super) fn reduce_pair_view(
         }
     };
     let view = Arc::new(view);
-    if !bypass {
+    if !bypass && !request_nodes.transient {
         store.account_views().remember_request_verdicts(
             local_account,
             peer_account,

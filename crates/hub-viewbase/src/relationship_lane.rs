@@ -666,6 +666,14 @@ pub fn relationship_signature_verifications() -> u64 {
     SIGNATURE_VERIFICATIONS.with(std::cell::Cell::get)
 }
 
+/// Drops every remembered signature verification, so nothing of an account that left stays in
+/// this process (an account swap).
+pub fn forget_verified_relationship_signatures() {
+    if let Ok(mut set) = VERIFIED_SIGNATURES.lock() {
+        set.clear();
+    }
+}
+
 fn verify_signature_once(
     signing_key: hub_core::wire::Ed25519PublicKey,
     event: &SignedRelationshipEvent,
