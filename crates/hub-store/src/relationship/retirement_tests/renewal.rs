@@ -271,3 +271,69 @@ fn a_strangers_own_lane_event_never_escapes_being_forgotten() {
     );
     crate::relationship::audit(&store.database()).unwrap();
 }
+
+/// Round-1 leftover 4C3: a lane reduction whose epoch has no index rows left (its events
+/// already gone) is still the stranger's, and goes with the pair: nothing of the peer's lane
+/// state outlives the forget.
+#[test]
+fn forgetting_a_stranger_drops_its_orphaned_epoch_reductions() {
+    use redb::{ReadableDatabase, ReadableTable};
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let reductions = |store: &Store| {
+        let read = store.database().begin_read().unwrap();
+        let table = read
+            .open_table(crate::schema::RELATIONSHIP_LANE_REDUCTION)
+            .unwrap();
+        table
+            .iter()
+            .unwrap()
+            .map(|row| row.unwrap().0.value().to_vec())
+            .collect::<Vec<_>>()
+    };
+    let before = reductions(&store);
+    let request = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &request, false);
+    let withdrawal = f.event(1, None, 7);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce(std::slice::from_ref(&withdrawal)))
+        .unwrap();
+    let added: Vec<Vec<u8>> = reductions(&store)
+        .into_iter()
+        .filter(|key| !before.contains(key))
+        .collect();
+    assert_eq!(added.len(), 1, "the stranger's event reduced one epoch");
+    // An earlier epoch of the same lane whose events are already gone: only its reduction stays.
+    {
+        let write = crate::durable_write(&store.database()).unwrap();
+        {
+            let mut table = write
+                .open_table(crate::schema::RELATIONSHIP_LANE_REDUCTION)
+                .unwrap();
+            let value = table
+                .get(added[0].as_slice())
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            let mut orphan = added[0].clone();
+            let epoch_at = orphan.len() - 4;
+            let epoch = u32::from_be_bytes(orphan[epoch_at..].try_into().unwrap());
+            orphan[epoch_at..].copy_from_slice(&(epoch + 1).to_be_bytes());
+            table.insert(orphan.as_slice(), value.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+    }
+    assert!(
+        store
+            .relationships()
+            .forget_stranger_pair(f.peer, f.account())
+            .unwrap()
+    );
+    assert_eq!(
+        reductions(&store),
+        before,
+        "no reduction of the stranger's lane stays, orphaned or not"
+    );
+}
