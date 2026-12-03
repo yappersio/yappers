@@ -4,9 +4,11 @@
 //! Opus encoder's discontinuous transmission then leaves unsent, so a quiet
 //! room, a fan or a keyboard costs no bandwidth.
 //!
-//! A frame passes when it is at least as loud as the user's sensitivity says
-//! and, while the AI noise suppression runs, when its voice probability says
-//! it is a voice. Speech has gaps, so once a frame passed the gate stays open
+//! A frame passes when it is at least as loud as the user's sensitivity says.
+//! The AI noise suppression's voice probability never closes it: a fricative,
+//! a whisper or a quiet speaker scores low, and cutting those chops syllables
+//! (measured: a third of a quiet Turkish speaker's frames); no mature voice app
+//! gates on it (docs/audio/reference-pipelines-2026-12-02.md). Speech has gaps, so once a frame passed the gate stays open
 //! for [`GATE_HOLD_FRAMES`] more, and a word's tail is never cut. Both edges
 //! are ramped ([`GATE_ATTACK_SAMPLES`], [`GATE_RELEASE_SAMPLES`]): a frame
 //! replaced by silence while the waveform still moves clicks at the receiver.
@@ -25,8 +27,8 @@ pub const GATE_ATTACK_SAMPLES: usize = 240;
 /// still leaves after the hold ends, and the waveform reaches silence in steps
 /// too small to hear.
 pub const GATE_RELEASE_SAMPLES: usize = 4_800;
-/// Lowest voice probability of the AI noise suppression that still counts as
-/// a voice. RNNoise answers close to `1.0` for speech and close to `0.0` for
+/// Lowest voice probability of the AI noise suppression that counts as speech
+/// for the speaking indicator (never for the gate). RNNoise answers close to `1.0` for speech and close to `0.0` for
 /// noise; the bar is low because a fricative or a whisper scores low too and
 /// the hold covers the words' gaps.
 pub(crate) const MIN_VOICE_PROBABILITY: f32 = 0.3;
@@ -68,13 +70,9 @@ impl VoiceGate {
         self.threshold = threshold_of(sensitivity);
     }
 
-    /// Whether the frame of this `level` passes; `voice_probability` is the
-    /// AI noise suppression's, `None` while it is off.
-    pub fn admit(&mut self, level: f32, voice_probability: Option<f32>) -> bool {
-        let loud_enough = level >= self.threshold;
-        let voiced =
-            voice_probability.is_none_or(|probability| probability >= MIN_VOICE_PROBABILITY);
-        if loud_enough && voiced {
+    /// Whether the frame of this `level` passes.
+    pub fn admit(&mut self, level: f32) -> bool {
+        if level >= self.threshold {
             self.hold = GATE_HOLD_FRAMES;
             return true;
         }
@@ -133,41 +131,39 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_open_gate_passes_every_level_but_closes_on_noise() {
+    fn a_wide_open_gate_passes_every_level() {
         let mut gate = VoiceGate::new(0);
-        assert!(gate.admit(0.0, None), "sensitivity 0 lets silence through");
-        assert!(gate.admit(0.01, None));
-
-        let mut gate = VoiceGate::new(0);
-        assert!(!gate.admit(0.9, Some(0.05)), "loud noise is not a voice");
+        assert!(gate.admit(0.0), "sensitivity 0 lets silence through");
+        assert!(gate.admit(0.01));
+        assert!(gate.admit(0.9));
     }
 
     #[test]
     fn the_threshold_holds_back_quieter_frames() {
         let mut gate = VoiceGate::new(40);
-        assert!(!gate.admit(0.39, None));
-        assert!(gate.admit(0.4, None));
+        assert!(!gate.admit(0.39));
+        assert!(gate.admit(0.4));
         gate.set_sensitivity(80);
         // The hold of the frame that passed still runs.
-        assert!(gate.admit(0.5, None));
+        assert!(gate.admit(0.5));
     }
 
     #[test]
     fn a_voice_keeps_the_gate_open_through_its_gaps_and_no_longer() {
         let mut gate = VoiceGate::new(50);
-        assert!(gate.admit(0.8, Some(0.9)));
+        assert!(gate.admit(0.8));
         for frame in 0..GATE_HOLD_FRAMES {
-            assert!(gate.admit(0.1, Some(0.02)), "hold frame {frame}");
+            assert!(gate.admit(0.1), "hold frame {frame}");
         }
-        assert!(!gate.admit(0.1, Some(0.02)), "the hold is over");
-        assert!(gate.admit(0.8, Some(0.9)), "the next word opens it again");
+        assert!(!gate.admit(0.1), "the hold is over");
+        assert!(gate.admit(0.8), "the next word opens it again");
     }
 
     #[test]
     fn a_closed_gate_stays_closed_on_silence() {
         let mut gate = VoiceGate::new(10);
         for _ in 0..100 {
-            assert!(!gate.admit(0.0, Some(0.0)));
+            assert!(!gate.admit(0.0));
         }
     }
 }
