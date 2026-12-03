@@ -1951,8 +1951,91 @@ impl<'store> WebxdcStateRepository<'store> {
         cutoff_ms: u64,
     ) -> Result<u64, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        let Some(record) = instance_in_write(&write, account, instance)? else {
-            return Ok(0);
+        let removed = purge_author_updates_in_write(
+            &write,
+            seal_key,
+            account,
+            instance,
+            author_account,
+            purge,
+            since_ms,
+            cutoff_ms,
+        )?;
+        write.commit()?;
+        Ok(removed.unwrap_or(0))
+    }
+
+    /// YI-2 (review): brings `instance`'s purge markers to the Space's purges in one write --
+    /// `lifted` markers removed, `added` purges applied ([`Self::purge_author_updates`]) -- and
+    /// records `fingerprint` as followed in that same write, so an instance quarantined and
+    /// rebuilt meanwhile is never taken as following purges it holds no marker of. Nothing is
+    /// written for an instance this device does not hold. Returns whether the instance's log
+    /// must be judged again: a marker was lifted, or a purge removed an update (freeing its
+    /// author's share); a purge that touched nothing requeues nothing.
+    #[allow(clippy::type_complexity)]
+    pub fn follow_author_purges(
+        &self,
+        seal_key: &hub_crypto::WebxdcStorageKey,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        lifted: &[(AccountId, RoomOperationId)],
+        added: &[(AccountId, RoomOperationId, u64, u64)],
+        fingerprint: [u8; 32],
+    ) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        if instance_in_write(&write, account, instance)?.is_none() {
+            return Ok(false);
+        }
+        let mut requeue = false;
+        for (author, purge) in lifted {
+            requeue |= lift_author_purge_in_write(&write, account, instance, *author, *purge)?;
+        }
+        for (author, purge, since, cutoff) in added {
+            let removed = purge_author_updates_in_write(
+                &write, seal_key, account, instance, *author, *purge, *since, *cutoff,
+            )?;
+            requeue |= removed.is_some_and(|removed| removed > 0);
+        }
+        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
+            update_prefix(account, instance).as_slice(),
+            fingerprint.as_slice(),
+        )?;
+        write.commit()?;
+        Ok(requeue)
+    }
+
+    /// YI-2 moderation: removes the marker of `purge` of `author_account` in `instance` (the
+    /// purge was voided), so the updates only it covered are judged again when delivered.
+    /// Returns whether one was there.
+    pub fn lift_author_purge(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_account: AccountId,
+        purge: RoomOperationId,
+    ) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let lifted = lift_author_purge_in_write(&write, account, instance, author_account, purge)?;
+        write.commit()?;
+        Ok(lifted)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn purge_author_updates_in_write(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    purge: RoomOperationId,
+    since_ms: u64,
+    cutoff_ms: u64,
+) -> Result<Option<u64>, WebxdcStateError> {
+    {
+        let write = write;
+        let Some(record) = instance_in_write(write, account, instance)? else {
+            return Ok(None);
         };
         let mut window = [0_u8; 16];
         window[..8].copy_from_slice(&since_ms.to_be_bytes());
@@ -1999,7 +2082,7 @@ impl<'store> WebxdcStateRepository<'store> {
         if let Some(peer) = record.dm_peer() {
             for (_, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
                 crate::message_archive::remove_app_update_in_write(
-                    &write,
+                    write,
                     account,
                     peer,
                     *instance,
@@ -2038,7 +2121,7 @@ impl<'store> WebxdcStateRepository<'store> {
         for share_key in touched {
             let (charged, highest) = kept.get(&share_key).copied().unwrap_or_default();
             write_author_share_in_write(
-                &write,
+                write,
                 &share_key,
                 AuthorShare {
                     charged,
@@ -2047,36 +2130,30 @@ impl<'store> WebxdcStateRepository<'store> {
                 },
             )?;
         }
-        write.commit()?;
-        Ok(removed)
+        Ok(Some(removed))
     }
+}
 
-    /// YI-2 moderation: removes the marker of `purge` of `author_account` in `instance` (the
-    /// purge was voided), so the updates only it covered are judged again when delivered.
-    /// Returns whether one was there.
-    pub fn lift_author_purge(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        author_account: AccountId,
-        purge: RoomOperationId,
-    ) -> Result<bool, WebxdcStateError> {
-        let write = crate::durable_write(&self.store.database())?;
-        let lifted = {
-            let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
-            let lifted = purges
-                .remove(author_purge_key(account, instance, author_account, purge).as_slice())?
-                .is_some();
-            if lifted {
-                // The markers changed: they follow no fingerprint until the caller marks one.
-                purges.remove(update_prefix(account, instance).as_slice())?;
-            }
-            lifted
-        };
-        write.commit()?;
-        Ok(lifted)
+/// [`WebxdcStateRepository::lift_author_purge`] in `write`.
+fn lift_author_purge_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    purge: RoomOperationId,
+) -> Result<bool, WebxdcStateError> {
+    let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+    let lifted = purges
+        .remove(author_purge_key(account, instance, author_account, purge).as_slice())?
+        .is_some();
+    if lifted {
+        // The markers changed: they follow no fingerprint until the caller marks one.
+        purges.remove(update_prefix(account, instance).as_slice())?;
     }
+    Ok(lifted)
+}
 
+impl WebxdcStateRepository<'_> {
     /// YI-2 moderation: every purge marker of `instance`, as (author, purge, since, cutoff).
     pub fn author_purges(
         &self,
@@ -2128,23 +2205,6 @@ impl<'store> WebxdcStateRepository<'store> {
         let table = read.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
         let held = table.get(update_prefix(account, instance).as_slice())?;
         Ok(held.is_some_and(|value| value.value() == fingerprint.as_slice()))
-    }
-
-    /// YI-2 moderation: records that `instance`'s purge markers now follow the purges whose
-    /// fingerprint is `fingerprint` ([`Self::author_purges_follow`]).
-    pub fn mark_author_purges_followed(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        fingerprint: [u8; 32],
-    ) -> Result<(), WebxdcStateError> {
-        let write = crate::durable_write(&self.store.database())?;
-        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
-            update_prefix(account, instance).as_slice(),
-            fingerprint.as_slice(),
-        )?;
-        write.commit()?;
-        Ok(())
     }
 
     /// Y7 (review 5.10): marks the instance as needing a newer Yappers: an update, or its

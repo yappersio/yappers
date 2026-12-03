@@ -350,31 +350,33 @@ impl ScopedRoomUseCases {
         if webxdc.author_purges_follow(record.account, &record.instance, &fingerprint)? {
             return Ok(());
         }
-        let mut requeue = false;
+        let mut lifted = Vec::new();
         for (author, purge, _, _) in webxdc.author_purges(record.account, &record.instance)? {
             if wanted.remove(&(author, purge)).is_none() {
-                requeue |=
-                    webxdc.lift_author_purge(record.account, &record.instance, author, purge)?;
+                lifted.push((author, purge));
             }
         }
-        for ((author, purge), (since, cutoff)) in wanted {
-            webxdc.purge_author_updates(
-                key,
-                record.account,
-                &record.instance,
-                author,
-                purge,
-                since,
-                cutoff,
-            )?;
-            requeue = true;
+        let added: Vec<_> = wanted
+            .into_iter()
+            .map(|((author, purge), (since, cutoff))| (author, purge, since, cutoff))
+            .collect();
+        // Review: markers and the fingerprint they follow change in one write, and only an
+        // instance a purge touched is queued again.
+        let requeue = webxdc.follow_author_purges(
+            key,
+            record.account,
+            &record.instance,
+            &lifted,
+            &added,
+            fingerprint,
+        )?;
+        if !added.is_empty() {
             self.app
                 .publish_webxdc_update(record.account, &record.instance);
         }
         if requeue {
             index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
         }
-        webxdc.mark_author_purges_followed(record.account, &record.instance, fingerprint)?;
         Ok(())
     }
 
