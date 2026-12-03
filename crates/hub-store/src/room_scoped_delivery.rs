@@ -125,9 +125,7 @@ impl PendingRaises {
             let key = encode_key(chain);
             let current = table
                 .get(key.as_slice())?
-                .map(|value| decode_value(value.value()))
-                .transpose()
-                .map_err(|_| StoreError::Corrupt("delivery watermark row is invalid"))?;
+                .and_then(|value| decode_value(value.value()));
             if current.is_some_and(|current| current >= raise.seq) {
                 continue;
             }
@@ -305,8 +303,7 @@ impl Store {
         for chain in chains {
             let stored = table
                 .get(encode_key(chain).as_slice())?
-                .map(|value| decode_value(value.value()))
-                .transpose()?;
+                .and_then(|value| decode_value(value.value()));
             let held = pending.raises.get(chain).map(|raise| raise.seq);
             if let Some(seq) = stored.max(held) {
                 watermarks.insert(*chain, seq);
@@ -351,8 +348,7 @@ impl Store {
         for (chain, seq) in highest {
             let stored = table
                 .get(encode_key(&chain).as_slice())?
-                .map(|value| decode_value(value.value()))
-                .transpose()?;
+                .and_then(|value| decode_value(value.value()));
             let held = pending.raises.get(&chain).map(|raise| raise.seq);
             if stored.max(held).is_some_and(|current| current >= seq) {
                 continue;
@@ -444,28 +440,28 @@ fn encode_value(seq: u64, stamp: u64) -> [u8; VALUE_BYTES] {
     value
 }
 
-fn decode_stamp(encoded: &[u8]) -> Result<u64, RoomScopedDeliveryError> {
-    decode_value(encoded)?;
-    let mut stamp = [0_u8; 8];
-    stamp.copy_from_slice(&encoded[10..]);
-    Ok(u64::from_be_bytes(stamp))
-}
-
-fn decode_value(encoded: &[u8]) -> Result<u64, RoomScopedDeliveryError> {
-    let encoded: &[u8; VALUE_BYTES] = encoded
-        .try_into()
-        .map_err(|_| RoomScopedDeliveryError::Corrupt)?;
+/// The sequence of a stored row, `None` when the row does not decode. Review MAJOR 1
+/// (3cb908535): the table is a lossy hint, so a row that does not decode (an older layout, or
+/// damage) reads as absent; the next raise of its chain overwrites it and a full table evicts it
+/// first.
+fn decode_value(encoded: &[u8]) -> Option<u64> {
+    let encoded: &[u8; VALUE_BYTES] = encoded.try_into().ok()?;
     let mut version = [0_u8; 2];
     version.copy_from_slice(&encoded[..2]);
     if u16::from_be_bytes(version) != VALUE_VERSION {
-        return Err(RoomScopedDeliveryError::Corrupt);
+        return None;
     }
     let mut seq = [0_u8; 8];
     seq.copy_from_slice(&encoded[2..10]);
-    match u64::from_be_bytes(seq) {
-        0 => Err(RoomScopedDeliveryError::Corrupt),
-        seq => Ok(seq),
-    }
+    Some(u64::from_be_bytes(seq)).filter(|seq| *seq != 0)
+}
+
+/// The local time a stored row last rose, `None` when the row does not decode.
+fn decode_stamp(encoded: &[u8]) -> Option<u64> {
+    decode_value(encoded)?;
+    let mut stamp = [0_u8; 8];
+    stamp.copy_from_slice(&encoded[10..]);
+    Some(u64::from_be_bytes(stamp))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -474,8 +470,6 @@ pub enum RoomScopedDeliveryError {
     InvalidWatermark,
     #[error("room-scoped delivery watermark call names too many chains")]
     TooManyChains,
-    #[error("room-scoped delivery watermark table is corrupt")]
-    Corrupt,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -590,6 +584,45 @@ mod tests {
             author_device_id: DeviceId::from_bytes([device; 32]),
             author_device_generation: 1,
         }
+    }
+
+    /// Review MAJOR 1 (3cb908535): the table is a lossy hint, so a row that does not decode (the
+    /// older ten-byte layout, or damage) reads as absent and the next raise overwrites it; the
+    /// flush and the delivered tick never fail on it.
+    #[test]
+    fn an_unreadable_watermark_row_reads_as_absent_and_is_overwritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let old = chain(7, 8, 9);
+        let mut ten_bytes = [0_u8; 10];
+        ten_bytes[..2].copy_from_slice(&1_u16.to_be_bytes());
+        ten_bytes[2..].copy_from_slice(&5_u64.to_be_bytes());
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
+            .unwrap()
+            .insert(encode_key(&old).as_slice(), ten_bytes.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        assert!(
+            store
+                .room_scoped_delivery_watermarks(&[old])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .raise_room_scoped_delivery_watermarks(&[(old, 3)])
+                .unwrap(),
+            vec![old]
+        );
+        assert!(store.flush_relayed_admissions().unwrap());
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            store.room_scoped_delivery_watermarks(&[old]).unwrap()[&old],
+            3
+        );
     }
 
     #[test]
