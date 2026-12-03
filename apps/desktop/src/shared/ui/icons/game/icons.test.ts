@@ -73,6 +73,8 @@ describe("the fantasy icon registry", () => {
       expect(icon.name).toBe(entry.name);
       expect(icon.category).toBe(entry.category);
       expect(icon.tags).toEqual(entry.tags);
+      const frame = (entry as { frame?: number[] }).frame;
+      expect(icon.viewBox).toBe(frame === undefined ? undefined : `${frame.join(" ")} ${frame[2]}`);
     }
   });
 });

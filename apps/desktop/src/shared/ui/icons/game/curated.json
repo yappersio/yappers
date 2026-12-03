@@ -732,6 +732,7 @@
       "source": "lorc/raven.svg",
       "category": "creatures",
       "name": "Raven",
+      "frame": [52, 0, 512],
       "tags": ["crow", "bird", "dark", "kuzgun", "karga"]
     },
     {
@@ -1737,6 +1738,7 @@
       "source": "skoll/chess-queen.svg",
       "category": "play",
       "name": "Chess queen",
+      "frame": [15, 47, 482],
       "tags": [
         "chess", "board", "strategy", "satranc", "vezir", "game", "games", "play", "tabletop",
         "oyun", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
@@ -1748,6 +1750,7 @@
       "source": "skoll/chess-knight.svg",
       "category": "play",
       "name": "Chess knight",
+      "frame": [44, 78, 425],
       "tags": [
         "chess", "board", "strategy", "satranc", "game", "games", "play", "tabletop", "oyun",
         "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
@@ -1759,6 +1762,7 @@
       "source": "skoll/chess-pawn.svg",
       "category": "play",
       "name": "Chess pawn",
+      "frame": [71, 123, 370],
       "tags": [
         "chess", "board", "strategy", "satranc", "piyon", "game", "games", "play", "tabletop",
         "oyun", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
@@ -1781,6 +1785,7 @@
       "source": "delapouite/gamepad.svg",
       "category": "play",
       "name": "Gamepad",
+      "frame": [26, 26, 460],
       "tags": [
         "controller", "console", "gaming", "oyun", "kolu", "game", "games", "play", "tabletop",
         "board", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
@@ -1893,6 +1898,7 @@
       "source": "lorc/anvil-impact.svg",
       "category": "craft",
       "name": "Anvil strike",
+      "frame": [-2, 24, 512],
       "tags": ["blacksmith", "forge", "sparks", "orse"]
     },
     {
@@ -2329,6 +2335,7 @@
       "source": "delapouite/observatory.svg",
       "category": "places",
       "name": "Observatory",
+      "frame": [23, 53, 460],
       "tags": [
         "stars", "telescope", "dome", "gozlemevi", "study", "school", "learn", "homework", "exam",
         "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
@@ -2355,6 +2362,7 @@
       "source": "delapouite/stone-bridge.svg",
       "category": "places",
       "name": "Stone bridge",
+      "frame": [0, 112, 512],
       "tags": [
         "arch", "river", "crossing", "kopru", "city", "town", "urban", "street", "sehir", "kasaba",
         "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
@@ -2646,6 +2654,7 @@
       "source": "delapouite/present.svg",
       "category": "food",
       "name": "Present",
+      "frame": [42, 61, 428],
       "tags": [
         "gift", "surprise", "birthday", "hediye", "event", "events", "calendar", "date", "schedule",
         "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program", "parti",
@@ -2783,6 +2792,7 @@
       "source": "delapouite/speaker.svg",
       "category": "play",
       "name": "Speaker",
+      "frame": [68, 68, 376],
       "tags": [
         "speaker", "loudspeaker", "audio", "sound", "volume", "voice", "hoparlor", "ses",
         "lautsprecher", "ton", "stimme", "lautstarke", "altavoz", "sonido", "volumen", "voz",
@@ -2856,6 +2866,7 @@
       "source": "delapouite/calendar.svg",
       "category": "objects",
       "name": "Calendar",
+      "frame": [34, 13, 444],
       "tags": [
         "calendar", "date", "schedule", "event", "events", "agenda", "planner", "takvim", "tarih",
         "program", "etkinlik", "kalender", "datum", "termin", "veranstaltung", "calendario",
@@ -3002,6 +3013,7 @@
       "source": "delapouite/keyboard.svg",
       "category": "craft",
       "name": "Keyboard",
+      "frame": [0, -74, 512],
       "tags": [
         "keyboard", "code", "coding", "programming", "dev", "developer", "typing", "klavye", "kod",
         "kodlama", "yazilim", "programlama", "gelistirici", "tastatur", "programmieren",

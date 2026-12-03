@@ -33,6 +33,12 @@ export interface GameIconDef {
   readonly tags: readonly string[];
   /** The artist's name, as credited in About (see `credits.ts`). */
   readonly author: string;
+  /**
+   * The box the paths are drawn in, when it is not "0 0 512 512": a drawing that sits far off
+   * centre or fills much less of its box than the rest is framed so every icon has the same
+   * optical size and centre (curated.json's `frame`).
+   */
+  readonly viewBox?: string;
 }
 
 /** Every icon by its kebab-case id, in the order of `curated.json`. */
