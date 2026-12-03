@@ -35,7 +35,7 @@ export const YAPP_THEME_TOKENS: Readonly<Record<string, string>> = {
   "font-body": "--hub-font-ui",
   "font-heading": "--hub-font-display",
   "control-height": "--hub-control-md",
-  "text-size": "--hub-type-body-size",
+  "text-size": "--hub-font-size-base",
   "space-1": "--hub-space-1",
   "space-2": "--hub-space-2",
   "space-3": "--hub-space-3",

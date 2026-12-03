@@ -24,10 +24,6 @@
   --hub-teal-500: #4b747a;
   --hub-cyan-200: #addde3;
 
-  --hub-font-display: "Monda", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --hub-font-heading: var(--hub-font-display);
-  --hub-font-body: "Fira Code", "Cascadia Code", "Segoe UI", ui-monospace, monospace;
-  --hub-font-weight-medium: 600;
 
   --hub-surface-field: var(--hub-surface-content);
   --hub-border-subtle: var(--hub-border-quiet);
@@ -71,28 +67,12 @@
     blur(var(--hub-material-blur-floating))
     saturate(128%);
 
-  --hub-type-display-size: 42px;
-  --hub-type-display-line: 48px;
-  --hub-type-page-size: 30px;
-  --hub-type-page-line: 36px;
-  --hub-type-section-size: 22px;
-  --hub-type-section-line: 28px;
-  --hub-type-panel-size: 17px;
-  --hub-type-panel-line: 24px;
-  --hub-type-body-size: 15px;
-  --hub-type-body-line: 24px;
-  --hub-type-control-size: 13px;
-  --hub-type-control-line: 18px;
-  --hub-type-caption-size: 11px;
-  --hub-type-caption-line: 16px;
-  --hub-type-heading-line: 1.3;
 }
 
 :root[data-hub-density="compact"] {
   --hub-control-compact: 32px;
   --hub-control-default: 38px;
   --hub-control-large: 42px;
-  --hub-type-body-line: 21px;
 }
 
 :root[data-hub-scheme="dark"] {

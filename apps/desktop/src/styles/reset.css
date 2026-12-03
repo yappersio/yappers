@@ -107,6 +107,18 @@ a {
   text-decoration: none;
 }
 
+/* Nothing is a system default (design-system 6.2): a heading takes its look's role from
+   data-type or its component's stylesheet, never the browser's 2em bold. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font: inherit;
+  letter-spacing: inherit;
+}
+
 button,
 input,
 textarea,

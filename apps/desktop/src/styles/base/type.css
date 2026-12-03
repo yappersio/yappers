@@ -144,6 +144,15 @@ body {
   --_c: var(--hub-type-kicker-case);
 }
 
+/* Codes, links and ids people copy or type (design-system 3.6): the look's mono face. */
+[data-type="code"] {
+  --_t: var(--hub-type-code);
+  --_s: var(--hub-type-code-stretch);
+  --_k: var(--hub-type-code-tracking);
+  --_c: var(--hub-type-code-case);
+  font-variant-ligatures: none;
+}
+
 [data-type="brand"] {
   --_t: var(--hub-type-brand);
   --_s: var(--hub-type-brand-stretch);

@@ -1,7 +1,7 @@
 :root {
-  font-family: var(--hub-font-body);
-  font-size: var(--hub-type-body-size);
-  line-height: var(--hub-type-body-line);
+  font-family: var(--hub-font-ui);
+  font-size: var(--hub-font-size-base);
+  line-height: var(--hub-line-base);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -31,23 +31,4 @@ textarea {
 
 button {
   white-space: nowrap;
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6,
-.brand {
-  font-family: var(--hub-font-display);
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-  line-height: var(--hub-type-heading-line);
 }
