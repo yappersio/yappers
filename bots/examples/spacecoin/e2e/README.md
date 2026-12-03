@@ -13,18 +13,19 @@ and `spacecoin` under `yappers-server`'s headless runtime in one Space:
    server (stdio transport) lists `run_command`, reads the message and runs `/chess <owner>`:
    a game starts with the member as invoker; a second run answers `already_ran`.
 3. Spacecoin held by the bot: `/coin start`; card claim (10), second claim `cooldown`; the
-   owner claims; a card transfer of 4 by the owner's wallet code (asked: the owner's name, then
-   confirmed) and `/coin transfer @owner 3`; purchase refused `insufficient`; a member's
-   `/coinadmin grant` dropped by the host; the owner's grant 100; card purchase of 2 elma
-   (53 coins, 2 elma); the owner's own `info` says 17; no update carries a balance or an
-   account id.
-4. Spacecoin held by a person (no bot): the owner posts the Yapp; the member's claim waits
-   (no answer) until the holder's pass; then it answers 10; a second claim answers `cooldown`;
-   a purchase answers `insufficient`; the owner claims and grants 100 with its own request
-   updates; the member buys 2 elma and pays the owner 7 in one pass (53 / 2 elma); the member's
-   forged answer is ignored; no update carries a balance. Requests and the holder are
-   `spacecoin-cli.mjs` (the Yapp's own `host.js` under node, a key file per device, a ledger
-   file for the holder) over each device's update log.
+   owner claims; a card transfer of 4 by the owner's 12-character wallet code (asked: the
+   owner's name and code, then confirmed) and `/coin transfer @owner 3` (answered to the member
+   alone); purchase refused `insufficient`; a member's `/coinadmin grant` dropped by the host;
+   the owner's grant 100; card purchase of 2 elma (53 coins, 2 elma); the owner's own `info`
+   says 17; no update carries a balance, an account id, an address or a name.
+4. Spacecoin held by a person (no bot): the owner posts the Yapp; the holder's first pass
+   announces the key requests are sealed to; the member's claim waits (no answer) until the
+   holder's next pass; then it answers 10; a second claim answers `cooldown`; a purchase
+   answers `insufficient`; the owner claims and grants 100 with its own request updates; the
+   member buys 2 elma and pays the owner 7 in one pass (53 / 2 elma); the member's forged answer
+   is ignored; no update carries a balance, and every request is an id, a key and ciphertext of
+   one size. Requests and the holder are `spacecoin-cli.mjs` (the Yapp's own `host.js` under
+   node, a key file per device, a ledger file for the holder) over each device's update log.
 
 ```sh
 cargo build --release -p yappers-swarm
@@ -56,12 +57,16 @@ A presses **Allow AI** on the card. Then:
 - B: "@chess-bot open a chess game for me and @A" (mention both). Then on the server:
 
   ```sh
+  export YAPPERS_MCP_TOKEN=ymcp_...                   # never on the command line
   node bots/examples/spacecoin/e2e/mcp-run-command.mjs \
-    --url http://127.0.0.1:8765/bots/chess-bot/mcp --token ymcp_... \
+    --url http://127.0.0.1:8765/bots/chess-bot/mcp \
     --space <S id> --channel <C id> --match "open a chess game" \
     --command "/chess <A's account id>"                # expect: status sent, invoker = B
   # the same again with --expect already_ran
   ```
+
+  The command's arguments must be the member's own: every word after `/chess` appears in B's
+  message or is a member B mentioned (`/chess <someone B did not mention>` is refused).
 
 - A: `/coin start`. B: Claim in the card (+10), Claim again (wait shown), Send 4 to A's code
   (shown in A's card) and Confirm,

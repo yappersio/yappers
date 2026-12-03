@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // A small MCP client over streamable HTTP with the bot's bearer token, for the end-to-end
 // scenario: find a member's newest message containing `--match` in a channel and call
-// `run_command` for it.
+// `run_command` for it. The token comes from the environment, never the command line (which
+// other users of the machine can read):
 //
-//   node mcp-run-command.mjs --url http://127.0.0.1:8765/bots/chess-bot/mcp --token ymcp_... \
+//   YAPPERS_MCP_TOKEN=ymcp_... node mcp-run-command.mjs \
+//     --url http://127.0.0.1:8765/bots/chess-bot/mcp \
 //     --space <id> --channel <id> --match "open a chess game" --command "/chess <account id>" \
 //     [--expect ok|already_ran|<code>]
 //
@@ -78,12 +80,15 @@ function args(argv) {
   return out;
 }
 
-export async function main(argv) {
+export async function main(argv, env = process.env, out = process.stdout) {
   const options = args(argv);
-  for (const required of ["url", "token", "space", "channel", "match", "command"]) {
+  if ("token" in options) throw new Error("pass the token in YAPPERS_MCP_TOKEN, not --token");
+  const token = env.YAPPERS_MCP_TOKEN;
+  if (!token) throw new Error("YAPPERS_MCP_TOKEN is required");
+  for (const required of ["url", "space", "channel", "match", "command"]) {
     if (!options[required]) throw new Error(`--${required} is required`);
   }
-  const client = new McpHttp(options.url, options.token);
+  const client = new McpHttp(options.url, token);
   await client.initialize();
   const read = await client.tool("read_messages", { space: options.space, channel: options.channel, limit: 50 });
   if (!read.ok) throw new Error(`read_messages refused: ${JSON.stringify(read.value)}`);
@@ -95,7 +100,7 @@ export async function main(argv) {
     message_id: asking.id,
     command: options.command,
   });
-  process.stdout.write(`${JSON.stringify({ message_id: asking.id, ...ran })}\n`);
+  out.write(`${JSON.stringify({ message_id: asking.id, ...ran })}\n`);
   const expect = options.expect ?? "ok";
   const got = ran.ok ? "ok" : ran.value?.code;
   return got === expect ? 0 : 1;

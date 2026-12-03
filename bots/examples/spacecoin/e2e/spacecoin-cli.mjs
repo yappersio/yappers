@@ -5,8 +5,9 @@
 //
 //   node spacecoin-cli.mjs host     {"deployer", "updates", "ledger_file", "host_key"?, "now"?}
 //        -> {"updates": [to publish], "pending": n, "role"}  (the ledger stays in ledger_file)
-//   node spacecoin-cli.mjs request  {"key_file", "kind", "params"?, "name"?}
-//        -> {"payload"}  (the member device's key stays in key_file)
+//   node spacecoin-cli.mjs request  {"key_file", "kind", "params"?, "name"?, "deployer", "updates"}
+//        -> {"payload"}  (sealed to the holder the log announces; the device's key stays in
+//           key_file)
 //   node spacecoin-cli.mjs answers  {"key_file", "self_addr", "deployer", "updates"}
 //        -> {"answers": [what this member's device can open]}
 //
@@ -40,7 +41,7 @@ export async function hostPass({ deployer, updates, ledger_file: file, host_key:
   const host = new PageHost({ deployer, storage: new FileStorage(file), hostKey });
   for (const update of stored(updates)) host.receive(update);
   host.ready();
-  host.start();
+  await host.start();
   const pending = host.pending();
   const out = await host.process(now);
   // The scenario publishes them at once; a failed publish fails the run.
@@ -55,9 +56,12 @@ async function keyPair(file) {
   return made;
 }
 
-export async function memberRequest({ key_file: file, kind, params = {}, name = "Member" }) {
-  const side = new MemberSide({ selfAddr: "", deployer: "", storage: new FileStorage(`${file}.store`), keyPair: await keyPair(file) });
-  return { payload: side.request(kind, params, name) };
+export async function memberRequest({ key_file: file, kind, params = {}, name = "Member", deployer, updates = [] }) {
+  const side = new MemberSide({ selfAddr: "", deployer, storage: new FileStorage(`${file}.store`), keyPair: await keyPair(file) });
+  for (const update of stored(updates)) await side.receive(update);
+  const payload = await side.request(kind, params, name);
+  if (!payload) throw new Error("no holder announced itself in the log yet");
+  return { payload };
 }
 
 export async function memberAnswers({ key_file: file, self_addr: selfAddr, deployer, updates }) {
