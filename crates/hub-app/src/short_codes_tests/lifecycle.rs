@@ -395,7 +395,6 @@ async fn two_racing_creates_at_the_limit_keep_the_book_readable() {
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
     assert!(results.contains(&Err(ShortCodeUseError::TooManyCodes)));
 
-    drop(codes);
     let LocalAccount { directory, app, .. } = alice;
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
@@ -434,7 +433,6 @@ async fn a_damaged_book_keeps_its_publisher_seed_and_works_again() {
         .unwrap()
         .to_vec();
     bytes.extend_from_slice(&[0xff; 3]);
-    drop(codes);
     let LocalAccount { directory, app, .. } = alice;
     drop(app);
     files
