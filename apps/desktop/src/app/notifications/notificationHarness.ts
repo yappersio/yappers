@@ -296,7 +296,7 @@ export function createHarness(options: HarnessOptions = {}) {
         transmitHeld: false,
         inputDeviceId: null,
         outputDeviceId: null,
-        aiNoiseSuppression: true,
+        aiNoiseSuppression: false,
         inputSensitivity: 0,
         call: { forwarded: false, relayingFor: 0, notice: null },
       };

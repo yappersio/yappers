@@ -4,8 +4,11 @@
 //! AI noise suppression is RNNoise, through the `nnnoiseless` crate (test
 //! round 1, T17).
 //!
-//! [`VoiceProcessor`] wraps a `sonora::AudioProcessing` pipeline and, ahead
-//! of it, RNNoise. Callers push the mixed playback (far-end reference)
+//! [`VoiceProcessor`] wraps a `sonora::AudioProcessing` pipeline and, after
+//! it, RNNoise when the AI noise suppression is on: AEC3, the WebRTC noise
+//! suppression and AGC2 always see the raw microphone first, and RNNoise
+//! never runs before the echo canceller, whose linear echo model a denoised
+//! signal breaks (docs/audio/ses-motoru-onemli.md). Callers push the mixed playback (far-end reference)
 //! through [`VoiceProcessor::process_render_10ms`] and the microphone signal
 //! (near-end) through [`VoiceProcessor::process_capture_10ms`], one 10 ms
 //! block at a time, matching the block size both stages are built around.
@@ -67,10 +70,10 @@ pub struct VoiceProcessingConfig {
     /// Enables noise suppression at the given aggressiveness; disabled
     /// entirely when `None`.
     pub noise_suppression: Option<NoiseSuppressionLevel>,
-    /// Runs RNNoise on the microphone signal before the rest of the
-    /// pipeline (48 kHz only). While it runs, the noise suppression above
-    /// drops to [`NoiseSuppressionLevel::Low`], so the voice is not
-    /// processed twice.
+    /// Runs RNNoise on the APM's output, after echo cancellation, noise
+    /// suppression and AGC2 (48 kHz only; off by default). The noise
+    /// suppression above keeps its own level: RNNoise is an extra stage, never
+    /// a stand-in run ahead of the echo canceller.
     pub ai_noise_suppression: bool,
     /// Enables AGC2 (adaptive digital gain and limiter).
     pub automatic_gain_control: bool,
@@ -292,10 +295,10 @@ impl VoiceProcessor {
         Ok(())
     }
 
-    /// Processes one 10 ms microphone block in place: the AI noise
-    /// suppression, echo cancellation, noise suppression, AGC2, and the
-    /// high-pass filter, per whichever stages [`VoiceProcessingConfig`]
-    /// enabled. No allocation.
+    /// Processes one 10 ms microphone block in place: the APM (its high-pass
+    /// filter, echo cancellation, noise suppression and AGC2, in WebRTC's own
+    /// order), then the AI noise suppression, per whichever stages
+    /// [`VoiceProcessingConfig`] enabled. No allocation.
     pub fn process_capture_10ms(
         &mut self,
         near_end: &mut [f32],
@@ -306,13 +309,14 @@ impl VoiceProcessor {
                 actual: near_end.len(),
             });
         }
-        if let Some(ai) = &mut self.ai {
-            ai.denoise(near_end);
-        }
         let input: &[f32] = near_end;
         self.apm
             .process_capture_f32(&[input], &mut [self.capture_scratch.as_mut_slice()])?;
         near_end.copy_from_slice(&self.capture_scratch);
+        // RNNoise only after the echo canceller has seen the raw signal.
+        if let Some(ai) = &mut self.ai {
+            ai.denoise(near_end);
+        }
         Ok(())
     }
 
@@ -416,7 +420,7 @@ fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
         },
         echo_canceller: config.echo_cancellation.then(EchoCanceller::default),
         noise_suppression: config.noise_suppression.map(|level| NoiseSuppression {
-            level: map_ns_level(sonora_noise_level(level, config.ai_noise_suppression)),
+            level: map_ns_level(level),
             ..NoiseSuppression::default()
         }),
         gain_controller2: config.automatic_gain_control.then(|| GainController2 {
@@ -425,19 +429,6 @@ fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
         }),
         high_pass_filter: config.high_pass_filter.then(HighPassFilter::default),
         ..sonora::Config::default()
-    }
-}
-
-/// The level Sonora's own noise suppression runs at: the configured one, or
-/// the lowest while the AI noise suppression has cleaned the voice already.
-const fn sonora_noise_level(
-    level: NoiseSuppressionLevel,
-    ai_noise_suppression: bool,
-) -> NoiseSuppressionLevel {
-    if ai_noise_suppression {
-        NoiseSuppressionLevel::Low
-    } else {
-        level
     }
 }
 
@@ -459,18 +450,11 @@ mod tests {
         assert_eq!(DenoiseState::FRAME_SIZE, PROCESSING_BLOCK_SAMPLES);
     }
 
+    /// ses-motoru-onemli: the WebRTC noise suppression runs at its configured level whether
+    /// or not the AI noise suppression is on; RNNoise no longer stands in for it (it runs
+    /// after the APM, never before AEC3).
     #[test]
-    fn the_ai_noise_suppression_drops_sonoras_to_low() {
-        for level in [
-            NoiseSuppressionLevel::Low,
-            NoiseSuppressionLevel::Moderate,
-            NoiseSuppressionLevel::High,
-            NoiseSuppressionLevel::VeryHigh,
-        ] {
-            assert_eq!(sonora_noise_level(level, true), NoiseSuppressionLevel::Low);
-            assert_eq!(sonora_noise_level(level, false), level);
-        }
-
+    fn the_ai_noise_suppression_leaves_the_webrtc_level_alone() {
         let apm_level = |config: VoiceProcessingConfig| {
             build_apm_config(config)
                 .noise_suppression
@@ -490,7 +474,7 @@ mod tests {
                 ai_noise_suppression: true,
                 ..moderate
             }),
-            Some(SonoraNoiseSuppressionLevel::Low)
+            Some(SonoraNoiseSuppressionLevel::Moderate)
         );
         assert_eq!(
             apm_level(VoiceProcessingConfig {

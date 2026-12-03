@@ -146,7 +146,7 @@ export function voiceBackend(context) {
       transmitHeld: voice.transmitHeld,
       inputDeviceId: voice.inputDeviceId,
       outputDeviceId: voice.outputDeviceId,
-      aiNoiseSuppression: voice.aiNoiseSuppression ?? true,
+      aiNoiseSuppression: voice.aiNoiseSuppression ?? false,
       inputSensitivity: voice.inputSensitivity ?? 0,
       call: { forwarded: false, relayingFor: 0, notice: null, ...voice.call },
     };

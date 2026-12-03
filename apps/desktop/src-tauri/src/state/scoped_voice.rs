@@ -41,7 +41,8 @@
 //! ## Settings
 //!
 //! The selected devices, whether push-to-talk is on, whether the AI noise
-//! suppression is on (on by default) and the voice gate's sensitivity persist
+//! suppression is on (off by default: the WebRTC chain alone, Chrome-style) and the voice
+//! gate's sensitivity persist
 //! in `voice-settings.json` in the data directory: they name this machine's
 //! devices and tune its microphone, so they belong to it rather than to the
 //! account's preferences. The last two tune the capture chain of every voice
@@ -125,7 +126,7 @@ const ATTACH_ATTEMPTS: usize = 10;
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// What persists of voice (see the module doc's "Settings"). A missing field
-/// is its default: the AI noise suppression on, the gate wide open.
+/// is its default ([`VoiceTuning::default`]): the AI noise suppression off, the gate wide open.
 /// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
 /// adding a setting never resets the others.
 #[derive(Debug, Serialize, Deserialize)]
