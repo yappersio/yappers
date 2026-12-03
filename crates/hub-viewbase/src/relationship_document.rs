@@ -129,12 +129,21 @@ static LOADED_DOCUMENTS: Mutex<LoadedDocuments> = Mutex::new(LoadedDocuments {
     entries: BTreeMap::new(),
     order: BTreeMap::new(),
 });
-/// The saved bytes of every revision held, in all; past it the least recently used revisions
-/// leave first (review: bounded by bytes, never by a count of up to 16 MiB documents).
+/// The estimated memory of every revision held, in all; past it the least recently used
+/// revisions leave first (review: bounded by bytes, never by a count of up to 16 MiB
+/// documents). Phones hold a quarter of it.
 ///
-/// bound: live -- an in-memory cache bounded by the bytes it holds; the least recently used
+/// bound: live -- an in-memory cache bounded by the memory it holds; the least recently used
 /// revision leaves first.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const LOADED_DOCUMENTS_BYTES: usize = 256 * 1024 * 1024;
+/// bound: live -- an in-memory cache bounded by the memory it holds; the least recently used
+/// revision leaves first.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const LOADED_DOCUMENTS_BYTES: usize = 64 * 1024 * 1024;
+/// Review of eaf8d5827: a loaded Automerge document, with its decoded records, takes several
+/// times its saved (compressed) bytes in memory; a revision counts this estimate of it.
+const LOADED_MEMORY_PER_SAVED_BYTE: usize = 8;
 /// How many revisions of one document stay loaded.
 ///
 /// bound: live -- an in-memory cache of one document's revisions; the oldest leaves first.
@@ -162,7 +171,10 @@ struct LoadedDocument {
 
 impl LoadedDocument {
     fn weight(&self) -> usize {
-        self.metrics.document_bytes.max(1)
+        self.metrics
+            .document_bytes
+            .saturating_mul(LOADED_MEMORY_PER_SAVED_BYTE)
+            .max(1)
     }
 }
 
@@ -1954,7 +1966,7 @@ mod tests {
             entries: BTreeMap::new(),
             order: BTreeMap::new(),
         };
-        let half = LOADED_DOCUMENTS_BYTES / 2;
+        let half = LOADED_DOCUMENTS_BYTES / 2 / LOADED_MEMORY_PER_SAVED_BYTE;
         for index in 0_u8..5 {
             let used = held.touch();
             held.insert(

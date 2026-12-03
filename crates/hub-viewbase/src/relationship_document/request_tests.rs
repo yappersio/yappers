@@ -181,19 +181,21 @@ fn a_held_instance_saving_other_bytes_never_refuses_a_write() {
     forget_loaded(&descriptor);
     // This process holds the forward instance, loaded from its bytes.
     RelationshipDocument::load(descriptor.clone(), &held.bytes).unwrap();
-    if held.bytes != stored.bytes {
-        // The store holds the backward bytes: a write on top of them goes through.
-        prepare_relationship_document_publication(
-            descriptor.clone(),
-            Some(RelationshipDocumentBaseline {
-                revision: 1,
-                heads: &stored.heads,
-                bytes: &stored.bytes,
-            }),
-            &[],
-        )
-        .expect("the stored bytes replace the held instance");
-    }
+    assert_ne!(
+        held.bytes, stored.bytes,
+        "the two orders save different bytes at the same heads, the case under test"
+    );
+    // The store holds the backward bytes: a write on top of them goes through.
+    prepare_relationship_document_publication(
+        descriptor.clone(),
+        Some(RelationshipDocumentBaseline {
+            revision: 1,
+            heads: &stored.heads,
+            bytes: &stored.bytes,
+        }),
+        &[],
+    )
+    .expect("the stored bytes replace the held instance");
     // A stored row whose heads differ is still refused.
     let mut fewer = RelationshipDocument::new(descriptor.clone()).unwrap();
     fewer.apply_record(&records[0]).unwrap();

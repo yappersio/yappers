@@ -1627,7 +1627,7 @@ type DecodedRecords = BTreeMap<RecordPlace, Option<DecodedRelationshipRecord>>;
 
 struct DecodedDocument {
     used: u64,
-    /// The saved bytes of the revision decoded: what the entry counts toward the bound.
+    /// The estimated memory of the revision decoded: what the entry counts toward the bound.
     weight: usize,
     heads: Vec<[u8; 32]>,
     records: Arc<DecodedRecords>,
@@ -1647,9 +1647,17 @@ static DECODED_DOCUMENTS: Mutex<DecodedDocuments> = Mutex::new(DecodedDocuments 
     entries: BTreeMap::new(),
     order: BTreeMap::new(),
 });
-/// bound: live -- an in-memory cache bounded by the bytes it decoded; the least recently used
+/// bound: live -- an in-memory cache bounded by the memory it decoded; the least recently used
 /// pair leaves first.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const DECODED_DOCUMENTS_BYTES: usize = 128 * 1024 * 1024;
+/// bound: live -- an in-memory cache bounded by the memory it decoded; the least recently used
+/// pair leaves first. Phones hold a quarter of it.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const DECODED_DOCUMENTS_BYTES: usize = 32 * 1024 * 1024;
+/// Review of eaf8d5827: decoded records and their index take several times the saved
+/// (compressed) bytes they came from; an entry counts this estimate of its memory.
+const DECODED_MEMORY_PER_SAVED_BYTE: usize = 4;
 
 struct DecodedDocuments {
     used: u64,
@@ -1804,7 +1812,11 @@ fn grouped_pair_records(
                 key,
                 DecodedDocument {
                     used: 0,
-                    weight: document.bytes.len().max(1),
+                    weight: document
+                        .bytes
+                        .len()
+                        .saturating_mul(DECODED_MEMORY_PER_SAVED_BYTE)
+                        .max(1),
                     heads: document.heads.clone(),
                     records: Arc::clone(&decoded),
                     places: Arc::new(places),
