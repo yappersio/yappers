@@ -2595,6 +2595,11 @@ mod platform {
             /// place cannot be read is refused.
             fn foreground_on_monitor(&self, monitor: super::super::MonitorRect) -> bool {
                 use x11rb::protocol::xproto::ConnectionExt as _;
+                // Under Wayland, X11 sees only XWayland windows and not the
+                // real focus: refuse.
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    return false;
+                }
                 self.with(|connection, root| {
                     let focus = connection.get_input_focus().ok()?.reply().ok()?.focus;
                     if focus <= 1 {

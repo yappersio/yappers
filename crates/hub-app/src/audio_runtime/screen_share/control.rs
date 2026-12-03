@@ -226,10 +226,11 @@ pub trait WindowJudge: Send + Sync {
     fn foreground_is_app(&self) -> bool;
     /// Whether the foreground window lies on `monitor`, the shared one: keys
     /// and text reach the focused window, so they go only to one the
-    /// controller can see. A platform that cannot tell answers `true`.
+    /// controller can see. A platform that cannot tell answers `false`, so
+    /// it injects no key or text: fail closed.
     fn foreground_on_monitor(&self, monitor: MonitorRect) -> bool {
         let _ = monitor;
-        true
+        false
     }
     /// Whether the window at this absolute point is the shell's taskbar or
     /// Start window, refused a click while shortcuts are off. A platform that
@@ -3360,6 +3361,36 @@ mod tests {
         assert!(injector.released().iter().any(|event| {
             event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
         }));
+    }
+
+    /// Review of land/c2: a window judge that cannot place the focused
+    /// window injects no key or text.
+    #[test]
+    fn a_judge_that_cannot_place_focus_injects_no_key() {
+        struct Blind;
+        impl WindowJudge for Blind {
+            fn app_window_at(&self, _x: i32, _y: i32) -> bool {
+                false
+            }
+            fn foreground_is_app(&self) -> bool {
+                false
+            }
+        }
+        let injector = Arc::new(FakeInjector::new());
+        let control = RemoteControl::new(
+            Arc::clone(&injector) as Arc<dyn InputInjector>,
+            Arc::new(Blind) as Arc<dyn WindowJudge>,
+            Arc::new(FakeIdle::default()) as Arc<dyn IdleSource>,
+        );
+        control.set_monitor(Some(MonitorRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        }));
+        let report = control.inject(&[text("typed")], false);
+        assert!(report.off_monitor);
+        assert!(injector.recorded().is_empty());
     }
 
     /// Hostile audit of land/c2: with shortcuts off, a click on the shell's
