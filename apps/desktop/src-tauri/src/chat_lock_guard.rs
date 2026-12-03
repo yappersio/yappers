@@ -855,6 +855,15 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "the raw body is the caller's own outgoing share frames; it names no chat.",
     ),
     (
+        "save_sticker_pack",
+        "the raw body is the pack maker's own zip and the header only its pack id; it names no \
+         chat and reads no message.",
+    ),
+    (
+        "sticker_pack_file_open",
+        "the raw body is a pack zip the person picked; it names no chat and reads no message.",
+    ),
+    (
         "screen_share_report_media_error",
         "media error metadata only; no message content.",
     ),
