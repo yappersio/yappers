@@ -799,12 +799,12 @@ fn release_replaced_images_at(
                 }
             }
             Err(error) => {
-                // Not waited for, so not kept for good either.
+                // Kept: releasing it now could pull an image members still fetch before the
+                // replacement settles. Without a note it stays held, which only costs space.
                 tracing::debug!(
                     ?error,
-                    "covers: a replaced Space image upload was not noted"
+                    "covers: a replaced Space image upload was not noted; it is kept"
                 );
-                removals.push(upload_removal(&release, now_ms));
             }
         }
     }
