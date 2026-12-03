@@ -231,9 +231,11 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           </span>
           <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
             {activityLabel !== null ? (
-              <span data-scope="space-members" data-part="sub-activity" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-activity" title={activityLabel}>
-                {activityLabel}
-              </span>
+              <HubTooltip kind="truncation" content={activityLabel}>
+                <span data-scope="space-members" data-part="sub-activity" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-activity">
+                  {activityLabel}
+                </span>
+              </HubTooltip>
             ) : (
               pills.length === 0 && (
                 <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
