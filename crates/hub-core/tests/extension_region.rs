@@ -193,17 +193,29 @@ fn a_critical_field_before_an_ignorable_one_makes_the_body_unknown() {
     ));
 }
 
-/// A DM content body allows 1,024 region bytes: an edit of "x" whose region is
-/// one unknown field of 1,022 bytes (1,027 region bytes) is refused.
+/// A DM content body allows 1,024 region bytes. An edit of "x" whose region is
+/// one unknown field 4 (field 2 is the edit's known `revision`) is held to it:
+/// a 1,019-byte value fills the region to exactly 1,024 bytes (2 length, 1
+/// field, 2 value length, 1,019 value) and is read; a 1,020-byte value makes
+/// 1,025 region bytes and is refused.
 #[test]
 fn a_dm_edit_region_is_held_to_its_byte_cap() {
-    let mut edit = vec![0x01];
-    edit.extend(TARGET);
-    edit.extend([0x01, b'x']);
-    edit.extend([0x81, 0x08, 0x02, 0xfe, 0x07]);
-    edit.extend([0xcc; 1_022]);
+    let edit = |region_len: [u8; 2], value_len: [u8; 2], value: usize| {
+        let mut edit = vec![0x01];
+        edit.extend(TARGET);
+        edit.extend([0x01, b'x']);
+        edit.extend(region_len);
+        edit.push(0x04);
+        edit.extend(value_len);
+        edit.extend(std::iter::repeat_n(0xcc, value));
+        edit
+    };
+    let at_cap = edit([0xfe, 0x07], [0xfb, 0x07], 1_019);
+    let read = decode_canonical_body::<DirectMessageEdit>(&at_cap).unwrap();
+    assert_eq!(read.ext.unknown.len(), 1);
+    assert_eq!(encode_canonical_body(&read).unwrap(), at_cap);
     assert!(matches!(
-        decode_canonical_body::<DirectMessageEdit>(&edit),
-        Err(CanonicalWireError::ExtensionTooLarge { bytes: 1_027, .. })
+        decode_canonical_body::<DirectMessageEdit>(&edit([0xff, 0x07], [0xfc, 0x07], 1_020)),
+        Err(CanonicalWireError::ExtensionTooLarge { bytes: 1_025, .. })
     ));
 }
