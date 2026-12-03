@@ -75,10 +75,33 @@ pub fn choose<Id: Ord + Copy>(choices: &[Choice<Id>]) -> (Option<Choice<Id>>, u6
         .iter()
         .filter(|choice| choice.revision <= MAX_REVISION)
         .collect();
-    let replaced: std::collections::BTreeSet<Id> = counting
+    let mut replaced: std::collections::BTreeSet<Id> = counting
         .iter()
         .flat_map(|choice| choice.supersedes.iter().copied())
         .collect();
+    // H22 (review): a revoked writer's choice is re-signed by a retirement adoption with the same
+    // body one millisecond later. The copy and its original are one choice: naming either
+    // replaces both, so a choice made without the copy still replaces it.
+    loop {
+        let copies: Vec<Id> = counting
+            .iter()
+            .filter(|choice| !replaced.contains(&choice.operation_id))
+            .filter(|choice| {
+                counting.iter().any(|other| {
+                    replaced.contains(&other.operation_id)
+                        && other.revision == choice.revision
+                        && other.enabled == choice.enabled
+                        && other.supersedes == choice.supersedes
+                        && other.created_at_ms.abs_diff(choice.created_at_ms) == 1
+                })
+            })
+            .map(|choice| choice.operation_id)
+            .collect();
+        if copies.is_empty() {
+            break;
+        }
+        replaced.extend(copies);
+    }
     let rank = |choice: &Choice<Id>| (choice.revision, choice.created_at_ms, choice.operation_id);
     let chosen = counting
         .iter()
@@ -235,5 +258,24 @@ mod tests {
         assert_eq!(z.supersedes, vec![2, 8]);
         let (chosen, _) = choose(&[pinned, z]);
         assert_eq!(chosen.map(|c| c.operation_id), Some(3));
+    }
+
+    /// H22 (review): a retirement adoption's copy of a choice (same body, one millisecond
+    /// later) is replaced whenever its original is, and the other way round, so a later choice
+    /// made by a device that never held the copy still wins, even over a choice pinned at the
+    /// bound decades ahead.
+    #[test]
+    fn a_choice_replacing_the_original_replaces_its_adopted_copy() {
+        let far = 4_000_000_000_000;
+        let original = choice(8, MAX_REVISION, far, false);
+        let copy = choice(9, MAX_REVISION, far + 1, false);
+        for named in [8, 9] {
+            let later = Choice {
+                supersedes: vec![named],
+                ..choice(2, MAX_REVISION, 20, true)
+            };
+            let (chosen, _) = choose(&[original.clone(), copy.clone(), later]);
+            assert_eq!(chosen.map(|c| c.operation_id), Some(2), "named {named}");
+        }
     }
 }
