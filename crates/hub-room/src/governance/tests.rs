@@ -8815,7 +8815,11 @@ fn checkpoint_chain_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
             digest.covered_root = [0x5a; 32];
         }
         let control = if round == 6 {
-            checkpoint_control_with_rules(&digest, previous, 2)
+            checkpoint_control_with_rules(
+                &digest,
+                previous,
+                hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+            )
         } else {
             checkpoint_control(&digest, previous)
         };
@@ -10265,6 +10269,10 @@ fn the_scale_fixtures_keep_their_verdicts() {
     // moved the concurrent one again on merge. The label-keyed
     // pins did not move, and the 20-member control, which has no checkpoint,
     // did not move either, so no verdict of a non-checkpoint record changed.
+    // GOVERNANCE_RULES_VERSION 2 (never-brick rules) moved both checkpoint
+    // fixtures' id-keyed pins again: every checkpoint action carries `rules`,
+    // so every checkpoint id moved. The label-keyed pins, which cover every
+    // record's verdict, did not move: no verdict changed.
     for (name, inputs, expected, expected_labels) in [
         (
             "20-member many writers",
@@ -10275,13 +10283,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "7e2f740d284af7dc8a0c4818949e9bba391ee2a43d4934d64b5c8841afddf2fb",
+            "7c6e4d53b2a9ead74318b9e58f796ff34073cda7beb0ee09f65aa00743e4cb35",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "d1b31d5a5e455fbad198c977d6ba4a5de96ad97789918b27ca271c637b789468",
+            "cbc178d1cbf41651683698f7648d48b998c87ae1399fb192f6fc93ed9f9f552b",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
