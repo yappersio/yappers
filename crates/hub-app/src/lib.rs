@@ -426,9 +426,8 @@ pub use deadhand::{
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use deadhand::{WIPE_GRACE_MS, set_deadhand_test_monotonic_ms};
-// The test hooks move the deadhand's clock: never in an optimised (shipping) build.
-#[cfg(all(feature = "test-hooks", not(debug_assertions)))]
-compile_error!("hub-app's test-hooks feature is for debug test builds only");
+// The test hooks move the deadhand's clock: the shipping build never enables them
+// (`scripts/check-no-test-hooks.sh`, run by the release workflow).
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
@@ -1369,7 +1368,7 @@ impl HubApp {
         let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
         // The maintenance runtime runs what this one page leaves to its end.
         self.dm_pin_cleanup_wake.notify_one();
-        crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
+        crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true, false)
             .map_or(0, |reconciled| reconciled.removed)
     }
 

@@ -11,11 +11,18 @@ pub(crate) struct Reconciled {
     pub(crate) more: bool,
 }
 
+/// How many incoming DMs whose files went one pass sweeps the received-sticker marks of.
+const STICKER_SWEEP_PAGE: usize = 64;
+
+/// One cleanup pass. `startup` is the maintenance's first pass, the only one that reads every
+/// received-sticker mark; every other pass reads the marks of the incoming DMs whose archived
+/// files went since the last one, by delivery.
 pub(crate) fn reconcile(
     app: &HubApp,
     device: &DeviceKeyBundle,
     account: AccountId,
     now_ms: u64,
+    startup: bool,
 ) -> Result<Reconciled, ()> {
     let current = app.current_manifest_authority(account).map_err(|_| ())?;
     if !current
@@ -45,8 +52,24 @@ pub(crate) fn reconcile(
     };
     let report = result.map_err(|_| ())?;
     // Received stickers whose messages went (expired, deleted, cleared) leave no plaintext.
-    if let Err(error) = crate::sticker_store::sweep_received_stickers(app, account) {
-        tracing::debug!(?error, "received sticker marks could not be swept");
+    let mut more = report.more;
+    match app
+        .store()
+        .content_pins()
+        .take_removed_incoming_dm_deliveries(account, STICKER_SWEEP_PAGE)
+    {
+        Ok((deliveries, left)) => {
+            more |= left;
+            let sweep = if startup {
+                crate::sticker_store::ReceivedStickerSweep::Every
+            } else {
+                crate::sticker_store::ReceivedStickerSweep::Deliveries(&deliveries)
+            };
+            if let Err(error) = crate::sticker_store::sweep_received_stickers(app, account, sweep) {
+                tracing::warn!(?error, "received sticker marks could not be swept");
+            }
+        }
+        Err(error) => tracing::warn!(?error, "removed incoming DMs could not be read"),
     }
     // Close the registration race: a source that settled before it was registered wakes this
     // queue now. Only sources of this batch's affected hashes are checked.
@@ -64,7 +87,7 @@ pub(crate) fn reconcile(
     Ok(Reconciled {
         removed: report.removed,
         pending: report.pending,
-        more: report.more,
+        more,
     })
 }
 
@@ -82,13 +105,14 @@ pub(crate) fn maybe_reconcile(
     account: AccountId,
     now_ms: u64,
     force: bool,
+    startup: bool,
 ) -> Result<Reconciled, ()> {
     use std::sync::atomic::Ordering;
     let requested = app.dm_pin_cleanup_requested.swap(false, Ordering::AcqRel);
     if !force && !requested {
         return Ok(Reconciled::default());
     }
-    let result = reconcile(app, device, account, now_ms);
+    let result = reconcile(app, device, account, now_ms, startup);
     if result.is_err() {
         app.dm_pin_cleanup_requested.store(true, Ordering::Release);
     }

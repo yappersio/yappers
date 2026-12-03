@@ -614,13 +614,10 @@ impl DesktopState {
         &self,
         sticker: &hub_app::ImportedSticker,
     ) -> Result<StoredStickerDto, DesktopStateError> {
-        let folders = self.sticker_folders();
-        let (id, created) = folders
-            .write_sticker_reporting(&sticker.bytes)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         // Stored by the person: no longer only the received messages' to drop.
-        folders
-            .adopt_sticker(&id)
+        let (_, created) = self
+            .sticker_folders()
+            .store_personal_sticker(&sticker.bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         Ok(StoredStickerDto {
             sticker: ExpressionsStickerDto {
@@ -642,8 +639,8 @@ impl DesktopState {
         &self,
         stickers: &[hub_app::ImportedSticker],
     ) -> Result<(), DesktopStateError> {
-        self.store_catalog_stickers_with(stickers, |folders, sticker| {
-            folders.write_sticker(&sticker.bytes)
+        self.store_catalog_stickers_with(stickers, |staging, sticker| {
+            staging.write_staged_sticker(&sticker.bytes)
         })
         .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
@@ -672,7 +669,13 @@ impl DesktopState {
             hub_app::StickerPackFolders::with_key(&staging_root, self.app.store().data_key());
         let mut pending = Vec::new();
         let mut queued = std::collections::BTreeSet::new();
-        let outcome = (|| {
+        let ids = stickers
+            .iter()
+            .map(|sticker| sticker.sticker_id)
+            .collect::<Vec<_>>();
+        // The existence checks, the moves and the pack's hold on every file (none stays the
+        // received messages' alone) are one step under the sticker lock.
+        let outcome = folders.hold_stickers(&ids, || {
             for sticker in stickers {
                 let name = format!("{}.webp", encode_id(&sticker.sticker_id));
                 let destination = folders.stickers.join(&name);
@@ -696,7 +699,7 @@ impl DesktopState {
                 moved.push(to.clone());
             }
             Ok(())
-        })();
+        });
         let _ = std::fs::remove_dir_all(&staging_root);
         outcome
     }
@@ -1214,7 +1217,7 @@ mod tests {
             if writes == 3 {
                 return Err(std::io::Error::other("injected store failure"));
             }
-            folders.write_sticker(&sticker.bytes)
+            folders.write_staged_sticker(&sticker.bytes)
         });
         assert!(result.is_err());
         let blobs = std::fs::read_dir(state.sticker_root()).unwrap().count();
@@ -1225,6 +1228,28 @@ mod tests {
         assert_eq!(
             std::fs::read_dir(state.sticker_root()).unwrap().count(),
             stickers.len()
+        );
+    }
+
+    /// Review M2: a sticker first kept for a received DM, then installed with a catalog pack,
+    /// is the pack's too: the DM expiring leaves the pack's file.
+    #[test]
+    fn a_catalog_pack_keeps_a_sticker_a_received_dm_brought_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let stickers = bundled_stickers(1);
+        let folders = state.sticker_folders();
+        folders
+            .write_received_sticker(&stickers[0].bytes, &[1; 16])
+            .unwrap();
+        state.store_catalog_stickers(&stickers).unwrap();
+        assert_eq!(folders.sweep_received(|_| false).unwrap(), 0);
+        assert_eq!(
+            folders.sticker(
+                &stickers[0].sticker_id,
+                hub_core::sticker::STICKER_MAX_BYTES as usize,
+            ),
+            Some(stickers[0].bytes.clone())
         );
     }
 

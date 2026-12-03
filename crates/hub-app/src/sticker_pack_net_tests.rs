@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub_core::{
@@ -237,6 +238,67 @@ fn a_sticker_a_received_message_needs_is_never_removed() {
             .to_string_lossy()
             .ends_with(".webp")
     }));
+}
+
+/// Review M2: a personal delete hands a file back to the received messages only when it was
+/// theirs alone before the person stored it; one a pack also holds stays when they go.
+#[test]
+fn a_personal_delete_hands_back_only_what_was_received_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let received = sticker(24, 21);
+    let packed = sticker(24, 22);
+    let delivery = [1_u8; 16];
+    let received_id = folders
+        .write_received_sticker(&received, &delivery)
+        .unwrap();
+    let packed_id = folders.write_received_sticker(&packed, &delivery).unwrap();
+    // A pack holds the second file too, then the person stores both as their own.
+    folders.hold_stickers(&[packed_id], || Ok(())).unwrap();
+    folders.store_personal_sticker(&received).unwrap();
+    folders.store_personal_sticker(&packed).unwrap();
+    assert!(!folders.remove_sticker(&received_id).unwrap());
+    assert!(!folders.remove_sticker(&packed_id).unwrap());
+
+    assert_eq!(folders.sweep_received(|_| false).unwrap(), 1);
+    assert_eq!(folders.sticker(&received_id, received.len()), None);
+    assert_eq!(
+        folders.sticker(&packed_id, packed.len()),
+        Some(packed),
+        "the pack's file stays"
+    );
+}
+
+/// Review M2: a personal save and a sweep of the received messages that kept the same file
+/// never interleave: whichever runs first, the person's sticker is there afterwards.
+#[test]
+fn a_personal_save_racing_a_sweep_keeps_the_sticker() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = Arc::new(folders_in(root.path()));
+    for round in 0..24_u8 {
+        let bytes = Arc::new(sticker(24, round.wrapping_mul(9)));
+        let id = folders
+            .write_received_sticker(&bytes, &[round; 16])
+            .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let saver = {
+            let (folders, bytes, barrier) = (folders.clone(), bytes.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                folders.store_personal_sticker(&bytes).unwrap();
+            })
+        };
+        barrier.wait();
+        // The message expired: nothing needs the file but the personal save.
+        folders.sweep_received(|_| false).unwrap();
+        saver.join().unwrap();
+        assert_eq!(
+            folders.sticker(&id, bytes.len()).as_deref(),
+            Some(bytes.as_slice()),
+            "round {round}: the saved sticker is kept"
+        );
+        assert!(folders.remove_sticker(&id).unwrap());
+    }
 }
 
 #[test]

@@ -98,7 +98,7 @@ async fn run(
     shutdown: Arc<AtomicBool>,
 ) {
     let _ = repair(Arc::clone(&app), Arc::clone(&device), &shutdown).await;
-    let first = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
+    let first = reconcile(Arc::clone(&app), Arc::clone(&device), true, true).await;
     let mut attempts = 0;
     let mut retry_at = next_retry(first.as_ref().ok(), &mut attempts, config.retry_base);
     let _ = startup.send(settle_startup_result(
@@ -120,7 +120,7 @@ async fn run(
             },
             () = sleep_until(retry_at) => {}
         }
-        let result = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
+        let result = reconcile(Arc::clone(&app), Arc::clone(&device), true, false).await;
         if let Err(error) = &result {
             tracing::warn!(?error, "DM attachment pin maintenance deferred");
         }
@@ -252,12 +252,15 @@ async fn reconcile(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
     force: bool,
+    startup: bool,
 ) -> Result<Reconciled, DmAttachmentMaintenanceRuntimeError> {
     tokio::task::spawn_blocking(move || {
         let account = require_current_device(&app, &device)?;
         let now_ms = hub_core::time::unix_now_ms()
             .map_err(|_| DmAttachmentMaintenanceRuntimeError::Clock)?;
-        match crate::dm_pin_reconciliation::maybe_reconcile(&app, &device, account, now_ms, force) {
+        match crate::dm_pin_reconciliation::maybe_reconcile(
+            &app, &device, account, now_ms, force, startup,
+        ) {
             Ok(reconciled) => Ok(reconciled),
             Err(()) => {
                 // A device/authority change during the scan is fatal, rather than

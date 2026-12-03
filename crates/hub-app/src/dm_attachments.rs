@@ -883,6 +883,14 @@ pub async fn direct_message_sticker_bytes(
     if let Some(bytes) = crate::local_sticker_bytes(app, &marker.sticker_id)
         && sticker_bytes_match_marker(&bytes, &marker)
     {
+        // The file is another holder's (a pack, a personal sticker, an earlier message): this
+        // message needs it too while it is kept, without making it the messages' own.
+        if direction == LocalMessageDirection::Incoming
+            && let Err(error) =
+                crate::sticker_store::note_received_sticker(app, &marker.sticker_id, delivery_id)
+        {
+            tracing::warn!(?error, "a received DM sticker's mark was not kept");
+        }
         return Ok(bytes);
     }
     let bytes = preview_direct_message_attachment(
