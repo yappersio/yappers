@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+# The `storage browse` terminal browser: crossterm's keys, ratatui's drawing.
+crossterm.workspace = true
 data-encoding.workspace = true
 hub-app.workspace = true
 hub-core.workspace = true
@@ -24,6 +26,7 @@ hub-desktop = { path = "../desktop/src-tauri", default-features = false }
 hub-bot-host = { workspace = true, features = ["host", "mcp"] }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net.workspace = true
+ratatui.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json.workspace = true

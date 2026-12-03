@@ -431,12 +431,18 @@ impl Fixture {
         let prepared = self.prepared();
         let applied = prepared.applied_checkpoint.as_ref();
         let heads = &prepared.base.profile().heads;
-        let (checkpoint, head_ids) =
-            prepare_rotating_account_checkpoint(applied, &prepared.sources, heads).unwrap();
+        let (checkpoint, head_ids) = prepare_rotating_account_checkpoint(
+            applied,
+            &prepared.sources,
+            heads,
+            &prepared.revoked,
+        )
+        .unwrap();
         let current = rotating_current_set(
             &prepared.sources,
             heads,
             applied.map(AppliedAccountCheckpoint::operation_id),
+            &prepared.revoked,
         );
         let generation = self.core_generations().last().unwrap() + 1;
         let operation = self.sibling_operation(
@@ -707,11 +713,12 @@ fn a_device_does_not_rotate_past_a_checkpoint_it_cannot_read() {
         prepared.applied_checkpoint.as_ref(),
         &prepared.sources,
         &prepared.base.profile().heads,
+        &prepared.revoked,
     )
     .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
     fixture.deliver(3, std::slice::from_ref(&unreadable));
     // A rotation would be due without the unreadable checkpoint: two events supersede the applied
@@ -816,11 +823,12 @@ fn a_frozen_out_author_does_not_block_rotation_with_an_unreadable_checkpoint() {
         prepared.applied_checkpoint.as_ref(),
         &prepared.sources,
         &prepared.base.profile().heads,
+        &prepared.revoked,
     )
     .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
 
     // Freeze the sibling at its declaration: the unreadable checkpoint above it is FreezeExcluded
@@ -874,6 +882,7 @@ fn a_malformed_checkpoint_body_does_not_stop_rotation() {
         prepared.applied_checkpoint.as_ref(),
         &prepared.sources,
         &prepared.base.profile().heads,
+        &prepared.revoked,
     )
     .unwrap();
     let mut truncated = encode_canonical_body(&checkpoint).unwrap();
@@ -971,11 +980,12 @@ fn a_device_holding_only_the_rotation_containers_reports_an_unreadable_checkpoin
         prepared.applied_checkpoint.as_ref(),
         &prepared.sources,
         &prepared.base.profile().heads,
+        &prepared.revoked,
     )
     .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     let unreadable = fixture.sibling_payload_operation(&mut sibling, 3, checkpoint_payload(body));
 
     // A second store seeded with the same identity receives only the two containers; the
@@ -1043,11 +1053,12 @@ fn an_active_authors_unaccepted_unreadable_checkpoint_is_silent() {
         prepared.applied_checkpoint.as_ref(),
         &prepared.sources,
         &prepared.base.profile().heads,
+        &prepared.revoked,
     )
     .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     // A gap above the lower checkpoint's covered head: no checkpoint vouches for the missing
     // predecessor, so the author's final source buffers the operation.
     let descriptor =
@@ -1532,11 +1543,23 @@ fn two_sibling_rotations(fixture: &Fixture, sibling: &mut Sibling) -> SignedOp {
     newest
 }
 
+/// The sibling's state stands: the ended incarnation `block` names stays ended, by the original
+/// record or, once the sibling is revoked and retired (H22), by a live device's verbatim copy.
 fn holds_state(prepared: &PreparedAccountViewPublication, block: &SignedOp) {
+    let left = decode_canonical_body::<hub_core::domain::AccountOperationPayload>(
+        block.unsigned.id_body.payload.as_slice(),
+    )
+    .and_then(|payload| {
+        decode_canonical_body::<hub_core::domain::SpaceDirectoryLeft>(
+            payload.operation_body.as_slice(),
+        )
+    })
+    .unwrap();
     assert!(
         prepared
             .base
-            .accepts_source_operation(block.unsigned.operation_id),
+            .space_directory()
+            .has_left(left.room_id, left.membership_operation_id),
         "the ended incarnation stands"
     );
     assert_eq!(
@@ -2592,4 +2615,65 @@ fn test_origin_catalog(account: AccountId) -> DocumentCatalog {
             .collect::<Vec<_>>(),
     )
     .unwrap()
+}
+
+/// H22: a removed sibling's still-current records (its only Joined record of a live Space, its
+/// feature declaration) do not keep it covered. The maintenance pass re-signs the Joined record
+/// under this device, rotates and retires the sibling; the Space stays listed, the next rotation
+/// carries the retired entry once more and the one after drops it, and the sibling's operations
+/// are never accepted again.
+#[test]
+fn a_removed_siblings_records_are_adopted_and_the_sibling_retires() {
+    let fixture = Fixture::new("h22-retire-sibling");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let joined = fixture.sibling_operation(
+        &mut sibling,
+        1,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        encode_canonical_body(&SpaceDirectoryJoined {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([81; 32]),
+            membership_operation_id: RoomOperationId::from_bytes([82; 32]),
+            bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    fixture.deliver(1, std::slice::from_ref(&joined));
+    let selector = (sibling.key.device_id(), sibling.key.generation());
+    assert_eq!(fixture.prepared().base.space_directory().entries().len(), 1);
+    fixture.revoke(&sibling, &joined);
+
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let mut first_retired = None;
+    for round in 0..3 {
+        fixture.edit(device, &format!("edit {round}"));
+        fixture.edit(device, &format!("edit {round} again"));
+        fixture
+            .maintain(device)
+            .rotated
+            .unwrap_or_else(|| panic!("rotation {round} is written"));
+        let prepared = fixture.prepared();
+        assert_eq!(prepared.base.space_directory().entries().len(), 1);
+        assert!(
+            !prepared
+                .base
+                .accepts_source_operation(joined.unsigned.operation_id)
+        );
+        let checkpoint = prepared.applied_checkpoint.as_ref().unwrap().checkpoint();
+        assert!(checkpoint.covered_head(selector.0, selector.1).is_none());
+        let listed = checkpoint.retired_head(selector.0, selector.1).is_some();
+        match first_retired {
+            None => {
+                assert!(
+                    listed,
+                    "the first rotation after the removal retires the sibling"
+                );
+                first_retired = Some(round);
+            }
+            Some(first) => assert_eq!(listed, round == first + 1, "round {round}"),
+        }
+    }
 }

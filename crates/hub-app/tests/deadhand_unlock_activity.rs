@@ -83,11 +83,19 @@ async fn a_saved_relock_moves_the_wipe_deadline_positive_control() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
     assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
-    // The real implementation still arms and becomes due at the renewed
-    // period plus its grace; no deletion is performed by this predicate.
+    // The real implementation still arms at the renewed period; no deletion is performed by
+    // this predicate. Its grace passes on the monotonic clock within one run (CLK-A7), so the
+    // wipe comes at a later start, a grace on the wall clock past the last check of that run.
     assert!(!app.deadhand_inactivity_due(RELOCK_AT + 3 * DAY_MS));
-    assert!(app.deadhand_inactivity_due(RELOCK_AT + 4 * DAY_MS));
+    assert!(!app.deadhand_inactivity_due(RELOCK_AT + 4 * DAY_MS));
     assert!(!directory.path().join("deadhand.wipe").exists());
+    drop(app);
+    assert_eq!(
+        hub_app::deadhand_start(directory.path(), RELOCK_AT + 5 * DAY_MS, &[], None)
+            .await
+            .unwrap(),
+        hub_app::DeadhandStart::InactivityWipe
+    );
 }
 
 #[tokio::test]
@@ -153,7 +161,14 @@ async fn an_acknowledged_unlock_survives_crash_without_a_status_read_or_retry() 
     assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
     std::fs::remove_dir(&staging).unwrap();
     assert!(!app.deadhand_inactivity_due(UNLOCK_AT + 3 * DAY_MS));
-    assert!(app.deadhand_inactivity_due(UNLOCK_AT + 4 * DAY_MS));
+    // Armed; the grace passes at a later start (CLK-A7: never on a wall jump within a run).
+    drop(app);
+    assert_eq!(
+        hub_app::deadhand_start(directory.path(), UNLOCK_AT + 4 * DAY_MS, &[], None)
+            .await
+            .unwrap(),
+        hub_app::DeadhandStart::InactivityWipe
+    );
 }
 
 #[tokio::test]

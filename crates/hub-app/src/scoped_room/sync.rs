@@ -3199,6 +3199,14 @@ async fn handle_inbound_frame(
                 page,
                 authority_relay,
             )?;
+            tracing::debug!(
+                target: super::diag::JOIN,
+                room = %crate::latency_trace::Short(room_id.as_bytes()),
+                peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+                account = %crate::latency_trace::Short(account_id.as_bytes()),
+                persisted,
+                "authority request: answer page"
+            );
             if persisted {
                 readmit_after_authority(
                     app,
@@ -3217,6 +3225,13 @@ async fn handle_inbound_frame(
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce } => {
+            tracing::debug!(
+                target: super::diag::JOIN,
+                room = %crate::latency_trace::Short(room_id.as_bytes()),
+                peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+                account = %crate::latency_trace::Short(account_id.as_bytes()),
+                "authority request: peer answered unavailable"
+            );
             handle_authority_unavailable(account_id, nonce, authority_relay);
             Ok(LoopControl::Continue)
         }
@@ -3546,6 +3561,7 @@ async fn handle_inbound_frame(
             {
                 Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                     // No window was sent; retry after the owned index work settles.
+                    pull_diag(room_id, peer_account_id, topic, "serve_pending", 0, false);
                     peer.served.remove(&topic);
                     send_pull_end(queue, topic, 0, false)?;
                 }
@@ -3932,17 +3948,34 @@ fn serve_authority_request_now(
     nonce: RoomScopedAuthorityRequestNonce,
 ) -> Result<(), ScopedSyncError> {
     let space_state = governance::state(app, room_id)?;
-    if !space_state.is_member(peer_account_id) || !space_state.founded_here(account_id) {
+    let note = |answer: &'static str| {
+        tracing::debug!(
+            target: super::diag::JOIN,
+            room = %crate::latency_trace::Short(room_id.as_bytes()),
+            peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+            account = %crate::latency_trace::Short(account_id.as_bytes()),
+            answer,
+            "authority request served"
+        );
+    };
+    if !space_state.is_member(peer_account_id) {
+        note("unavailable_peer_not_member");
+        return send_authority_unavailable(queue, account_id, nonce);
+    }
+    if !space_state.founded_here(account_id) {
+        note("unavailable_account_not_founded_here");
         return send_authority_unavailable(queue, account_id, nonce);
     }
 
     let authority = match app.scoped_rooms().resolve_authority(room_id, account_id) {
         Ok(authority) => authority,
         Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+            note("unavailable_not_held");
             return send_authority_unavailable(queue, account_id, nonce);
         }
         Err(other) => return Err(ScopedSyncError::App(other)),
     };
+    note("pages_sent");
 
     send_authority_response_pages(queue, account_id, nonce, &authority)
 }
@@ -4054,6 +4087,11 @@ pub(super) fn request_authority_if_needed(
     }
     let attempts = authority_relay.attempts.entry(account_id).or_insert(0);
     if *attempts >= SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS {
+        tracing::debug!(
+            target: super::diag::JOIN,
+            account = %crate::latency_trace::Short(account_id.as_bytes()),
+            "authority request: attempts spent on this session, not asked"
+        );
         return Ok(());
     }
     if authority_relay.requests.len() >= ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION {
@@ -4073,6 +4111,12 @@ pub(super) fn request_authority_if_needed(
         return Ok(());
     }
     *attempts += 1;
+    tracing::debug!(
+        target: super::diag::JOIN,
+        account = %crate::latency_trace::Short(account_id.as_bytes()),
+        attempt = *attempts,
+        "authority request: asked"
+    );
     authority_relay
         .requests
         .insert(account_id, PendingAuthorityRequest::new(nonce));
@@ -5771,6 +5815,16 @@ fn send_topic_pull(
             .collect()
     };
     let last = pages.len() - 1;
+    tracing::debug!(
+        target: super::diag::JOIN,
+        topic = %crate::latency_trace::Short(topic.as_bytes()),
+        part = ?part,
+        tips = tips.len(),
+        window,
+        objects_from = ?objects_from,
+        objects_until = ?objects_until,
+        "topic pull: asked"
+    );
     for (index, page) in pages.into_iter().enumerate() {
         let tips_page = u16::try_from(index)
             .map_err(|_| ScopedSyncError::Protocol("topic pull tips page count overflowed"))?;
@@ -5876,8 +5930,27 @@ fn handle_topic_pull_end(
     complete: bool,
 ) {
     let Some(pull) = peer.pulls.get_mut(&topic) else {
+        pull_diag(
+            room_id,
+            peer_account_id,
+            topic,
+            "end_of_unknown_pull",
+            usize::from(sent),
+            complete,
+        );
         return;
     };
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        topic = %crate::latency_trace::Short(topic.as_bytes()),
+        part = ?pull.part,
+        sent,
+        complete,
+        stored = pull.stored,
+        "topic pull: window ended"
+    );
     if sent == 0 && !complete {
         peer.pulls.remove(&topic);
         repair.release_pull(&topic);
@@ -6158,6 +6231,19 @@ fn serve_topic_pull(
     } else {
         pull
     };
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        topic = %crate::latency_trace::Short(topic.as_bytes()),
+        part = ?pull.part,
+        tips = pull.tips.as_slice().len(),
+        tips_page = pull.tips_page,
+        window = pull.window,
+        continuation = pull.continuation,
+        objects_from = ?pull.objects_from,
+        "topic pull: request served"
+    );
     if pull.continuation {
         match pulls.get(&topic) {
             None => return send_pull_end(queue, topic, 0, false),
@@ -6435,10 +6521,26 @@ fn serve_pull_window(
         }
     }
     if scopes.is_empty() {
+        pull_diag(
+            room_id,
+            peer_account_id,
+            topic,
+            "serve_refused_topic_not_visible",
+            0,
+            false,
+        );
         pulls.remove(&topic);
         return send_pull_end(queue, topic, 0, false);
     }
     let Some(served) = pulls.get_mut(&topic) else {
+        pull_diag(
+            room_id,
+            peer_account_id,
+            topic,
+            "serve_no_such_pull",
+            0,
+            false,
+        );
         return send_pull_end(queue, topic, 0, false);
     };
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
@@ -6471,12 +6573,51 @@ fn serve_pull_window(
             _ => 0,
         };
         if !queue.enqueue_bulk(frame)? {
+            pull_diag(
+                room_id,
+                peer_account_id,
+                topic,
+                "serve_writer_refused",
+                queued,
+                false,
+            );
             pulls.remove(&topic);
             return send_pull_end(queue, topic, pull_window(queued), false);
         }
         queued += carried;
     }
+    pull_diag(
+        room_id,
+        peer_account_id,
+        topic,
+        "serve_window",
+        queued,
+        complete,
+    );
     send_pull_end(queue, topic, pull_window(queued), complete)
+}
+
+/// Rank 59 diagnostics: one topic pull event on this session, served or
+/// asked: what happened, how many operations it carried and whether the
+/// pull is complete.
+fn pull_diag(
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    topic: RoomScopeId,
+    what: &'static str,
+    operations: usize,
+    complete: bool,
+) {
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        topic = %crate::latency_trace::Short(topic.as_bytes()),
+        what,
+        operations,
+        complete,
+        "topic pull"
+    );
 }
 
 /// ADR 0055 plan slice S46g: the operations of the pull `served` of the

@@ -542,6 +542,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
     let mut sweeps = SweepClock::new(config.interval);
+    let mut undelivered = crate::undelivered::UndeliveredSweep::default();
     let mut request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
     let mut request_jobs = tokio::task::JoinSet::new();
     let mut request_pending = true;
@@ -782,6 +783,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 // row); a row already due that this sweep could not take keeps the idle backoff.
                 let now_ms = unix_now_ms_saturating();
                 for local in selector.locals.keys() {
+                    // Never-brick R4: one bounded page of the 30-day give-up per sweep.
+                    undelivered.step(&app, *local, now_ms, tokio::time::Instant::now());
                     match app.store().outbox().earliest_pending_retry_at(*local) {
                         Ok(Some(retry_at_ms)) if retry_at_ms > now_ms => sweeps.retry_at(retry_at_ms),
                         Ok(_) => {}

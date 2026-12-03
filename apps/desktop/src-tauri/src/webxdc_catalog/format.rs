@@ -182,6 +182,13 @@ pub(crate) fn verify_catalog(
     if file.generation < min_generation {
         return Err(CatalogError::Stale);
     }
+    // A generation far past the floor (a publishing mistake such as `u64::MAX`) is refused
+    // instead of raising the floor for good (never-brick D05).
+    if file.generation
+        > min_generation.saturating_add(crate::sticker_catalog::format::MAX_GENERATION_JUMP)
+    {
+        return Err(CatalogError::Stale);
+    }
     if file.apps.len() > MAX_CATALOG_APPS {
         return Err(CatalogError::TooManyApps);
     }

@@ -10,7 +10,9 @@
 //! starts from the same bytes. Yappers never parses the blob beyond its size and hash.
 
 use hub_core::{
-    channel_message_payload::ChannelMessageAttachmentReference, webxdc_records::APP_CARRY_MAX_BYTES,
+    channel_message_payload::ChannelMessageAttachmentReference,
+    ids::{RoomChannelId, RoomId, RoomOperationId},
+    webxdc_records::APP_CARRY_MAX_BYTES,
 };
 use hub_crypto::{DeviceKeyBundle, WebxdcStorageKey};
 use hub_net::FilesystemBlobStore;
@@ -19,24 +21,38 @@ use hub_store::{WebxdcCarrySource, WebxdcInstance, WebxdcPlace};
 use super::projection::MessageBodyRead;
 use super::{ScopedRoomError, ScopedRoomUseCases};
 
+/// Where an instance's carried state is to be found, as [`ScopedRoomUseCases::channel_app_carry_files`]
+/// reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelAppCarryFiles {
+    /// The instance has no carry, or its carry is applied.
+    Ready,
+    /// The message the carry names is not here, deleted, or not opened yet.
+    Waiting,
+    /// The carry is one of these files of message `message` in `channel_id` of `room_id`.
+    Files {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message: RoomOperationId,
+        files: Vec<ChannelMessageAttachmentReference>,
+    },
+}
+
 impl ScopedRoomUseCases {
-    /// Fetches and applies `record`'s carried state when it waits for one (see the module
-    /// doc). Returns whether the instance is ready: it has no carry, or its carry is applied.
-    /// A blob not downloaded yet is [`ScopedRoomError::AppBundleNotDownloaded`], like a
-    /// bundle; one whose size or hash differs is [`ScopedRoomError::AppBundleMismatch`].
-    pub async fn load_channel_app_carry(
+    /// The files `record`'s carried state is to come from (see the module doc): a host
+    /// fetches them like the bundle when they are not on this device yet
+    /// ([`Self::load_channel_app_carry`] reads only local blobs).
+    pub fn channel_app_carry_files(
         &self,
         device: &DeviceKeyBundle,
-        blobs: &FilesystemBlobStore,
         record: &WebxdcInstance,
-        now_ms: u64,
-    ) -> Result<bool, ScopedRoomError> {
+    ) -> Result<ChannelAppCarryFiles, ScopedRoomError> {
         let webxdc = self.app.store().webxdc_state();
         let Some(held) = webxdc.instance(record.account, &record.instance)? else {
             return Err(ScopedRoomError::AppInstanceNotFound);
         };
         let Some(carry) = held.mode.carry.filter(|carry| !carry.applied) else {
-            return Ok(true);
+            return Ok(ChannelAppCarryFiles::Ready);
         };
         if carry.size > APP_CARRY_MAX_BYTES {
             return Err(ScopedRoomError::AppBundleTooLarge);
@@ -62,29 +78,66 @@ impl ScopedRoomUseCases {
             _ => return Err(ScopedRoomError::AppInstanceNotFound),
         };
         let Some(resolved) = self.resolve_message(room_id, channel_id, message)? else {
-            return Ok(false);
+            return Ok(ChannelAppCarryFiles::Waiting);
         };
         if resolved.deleted {
-            return Ok(false);
+            return Ok(ChannelAppCarryFiles::Waiting);
         }
         let MessageBodyRead::Opened(body) =
             self.open_message_body(device, room_id, channel_id, &resolved.create)?
         else {
-            return Ok(false);
+            return Ok(ChannelAppCarryFiles::Waiting);
         };
-        let candidates: Vec<ChannelMessageAttachmentReference> = body
+        let files = body
             .payload
             .attachments
             .as_slice()
             .iter()
-            // The stored file size includes its container's framing: the blob's own size
-            // and hash are checked on the bytes read.
             .filter(|file| match carry.source {
                 WebxdcCarrySource::Attachment { content_id } => file.content_id == content_id,
                 WebxdcCarrySource::Message { .. } => true,
             })
             .cloned()
             .collect();
+        Ok(ChannelAppCarryFiles::Files {
+            room_id,
+            channel_id,
+            message,
+            files,
+        })
+    }
+
+    /// Fetches and applies `record`'s carried state when it waits for one (see the module
+    /// doc). Returns whether the instance is ready: it has no carry, or its carry is applied.
+    /// A blob not downloaded yet is [`ScopedRoomError::AppBundleNotDownloaded`], like a
+    /// bundle; one whose size or hash differs is [`ScopedRoomError::AppBundleMismatch`].
+    pub async fn load_channel_app_carry(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        record: &WebxdcInstance,
+        now_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        let (room_id, channel_id, candidates) =
+            match self.channel_app_carry_files(device, record)? {
+                ChannelAppCarryFiles::Ready => return Ok(true),
+                ChannelAppCarryFiles::Waiting => return Ok(false),
+                ChannelAppCarryFiles::Files {
+                    room_id,
+                    channel_id,
+                    files,
+                    ..
+                } => (room_id, channel_id, files),
+            };
+        let webxdc = self.app.store().webxdc_state();
+        let Some(carry) = webxdc
+            .instance(record.account, &record.instance)?
+            .and_then(|held| held.mode.carry)
+        else {
+            return Ok(true);
+        };
+        // The stored file size includes its container's framing: the blob's own size and
+        // hash are checked on the bytes read.
         for file in candidates {
             let bytes = match self
                 .preview_scoped_attachment(

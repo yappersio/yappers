@@ -193,6 +193,64 @@ export function installTauriMock(initial) {
   let activityPages = structuredClone(initial.activityPages ?? []);
   let conversationPages = structuredClone(initial.conversationPages ?? []);
   let settings = structuredClone(initial.settings);
+  let storageWorld = {
+    capturedAtMs: Date.now(),
+    totalBytes: 3_355_443,
+    partial: false,
+    byScope: [
+      { key: "dm:aiko", name: "Aiko", files: 2, bytes: 1_572_864 },
+      { key: "space:tokyo", name: "Tokyo Crew · #general", files: 3, bytes: 1_782_579 },
+      { key: "device", name: "This device", files: 3, bytes: 262_144 },
+    ],
+    byKind: [
+      { kind: "attachments", files: 4, bytes: 2_097_152 },
+      { kind: "stickers", files: 1, bytes: 262_144 },
+      { kind: "avatars_covers", files: 1, bytes: 524_288 },
+      { kind: "yapp_state", files: 2, bytes: 471_859 },
+      { kind: "caches", files: 1, bytes: 0 },
+    ],
+    files: [
+      { key: "dm:dm-aiko:delivery-one:content-one", scopeKey: "dm:aiko", kind: "attachments",
+        chat: "Aiko", name: "trip-plan.fig", mediaType: "application/octet-stream",
+        bytes: 1_048_576, dateMs: Date.now() - 2 * 86_400_000, ownUpload: false,
+        lastKnownHolder: true, unshared: false, removable: true, canDelete: false, needsConfirmation: true },
+      { key: "dm:dm-aiko:delivery-two:content-two", scopeKey: "dm:aiko", kind: "attachments",
+        chat: "Aiko", name: "IMG_2041.HEIC", mediaType: "image/heic",
+        bytes: 524_288, dateMs: Date.now() - 12 * 86_400_000, ownUpload: true,
+        lastKnownHolder: true, unshared: false, removable: true, canDelete: false, needsConfirmation: true },
+      { key: "space:room-tokyo:channel-general:message-one:origin-one:content-three",
+        scopeKey: "space:tokyo", kind: "attachments", chat: "Tokyo Crew · #general",
+        name: "Tokyo itinerary.pdf", mediaType: "application/pdf", bytes: 786_432,
+        dateMs: Date.now() - 5 * 86_400_000, ownUpload: false, lastKnownHolder: false,
+        unshared: false, removable: true, canDelete: true, needsConfirmation: false },
+      { key: "space:room-tokyo:channel-general:message-two:origin-two:content-four",
+        scopeKey: "space:tokyo", kind: "attachments", chat: "Tokyo Crew · #general",
+        name: "night-market.jpg", mediaType: "image/jpeg", bytes: 996_147,
+        dateMs: Date.now() - 40 * 86_400_000, ownUpload: false, lastKnownHolder: false,
+        unshared: true, removable: true, canDelete: true, needsConfirmation: false },
+      { key: "device:sticker", scopeKey: "device", kind: "stickers", chat: "This device",
+        name: "wave.webp", mediaType: "image/webp", bytes: 262_144,
+        dateMs: Date.now() - 70 * 86_400_000, ownUpload: true, lastKnownHolder: true,
+        unshared: false, removable: false, canDelete: false, needsConfirmation: false },
+      { key: "device:avatar", scopeKey: "device", kind: "avatars_covers", chat: "This device",
+        name: "aiko.webp", mediaType: "image/webp", bytes: 524_288,
+        dateMs: Date.now() - 20 * 86_400_000, ownUpload: true, lastKnownHolder: true,
+        unshared: false, removable: false, canDelete: false, needsConfirmation: false },
+      { key: "device:cache", scopeKey: "device", kind: "caches", chat: "This device",
+        name: "pack.manifest", mediaType: "", bytes: 1_024,
+        dateMs: Date.now() - 90 * 86_400_000, ownUpload: true, lastKnownHolder: true,
+        unshared: false, removable: false, canDelete: false, needsConfirmation: false },
+    ],
+    yapps: [
+      { instance: "11".repeat(16), name: "Checklist", scopeKey: "dm:aiko", chat: "Aiko",
+        bytes: 262_144, updatedAtMs: Date.now() - 86_400_000, declaredQuotaBytes: 1_048_576,
+        effectiveQuotaBytes: 1_048_576 },
+      { instance: "22".repeat(16), name: "Packing list", scopeKey: "space:tokyo",
+        chat: "Tokyo Crew · #general", bytes: 209_715, updatedAtMs: Date.now() - 4 * 86_400_000,
+        declaredQuotaBytes: null, effectiveQuotaBytes: 5_242_880 },
+    ],
+    unsharedScopes: [],
+  };
   const resourceBinding = () => ({ accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
     localDeviceGeneration: snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1" });
   function checkResourceDraft(input) {
@@ -892,6 +950,38 @@ export function installTauriMock(initial) {
         case "get_content_resource_settings":
           contentSettingsCalls += 1;
           return { ...structuredClone(settings), binding: resourceBinding() };
+        case "storage_snapshot":
+          return structuredClone(storageWorld);
+        case "storage_delete": {
+          const keys = new Set((args.input?.items ?? []).map((item) => item.key));
+          const removed = storageWorld.files.filter((file) => keys.has(file.key));
+          storageWorld.files = storageWorld.files.filter((file) => !keys.has(file.key));
+          storageWorld.totalBytes -= removed.reduce((sum, file) => sum + file.bytes, 0);
+          return { removed: removed.length, failed: 0 };
+        }
+        case "storage_unshare": {
+          const input = args.input ?? {};
+          if (input.kind === "chat") {
+            storageWorld.unsharedScopes = input.unshared
+              ? [...new Set([...storageWorld.unsharedScopes, input.key])]
+              : storageWorld.unsharedScopes.filter((key) => key !== input.key);
+          } else {
+            const file = storageWorld.files.find((entry) => entry.key === input.key);
+            if (file) file.unshared = Boolean(input.unshared);
+          }
+          return null;
+        }
+        case "storage_prune": {
+          const cutoff = Date.now() - (args.input?.olderThanAgeMs ?? 0);
+          const removable = storageWorld.files.filter((file) =>
+            file.canDelete && file.dateMs <= cutoff &&
+            (!args.input?.scopeKey || file.scopeKey === args.input.scopeKey));
+          const keys = new Set(removable.map((file) => file.key));
+          storageWorld.files = storageWorld.files.filter((file) => !keys.has(file.key));
+          storageWorld.totalBytes -= removable.reduce((sum, file) => sum + file.bytes, 0);
+          return { removed: removable.length, failed: 0,
+            freedBytes: removable.reduce((sum, file) => sum + file.bytes, 0) };
+        }
         case "storage_compaction_status":
           return structuredClone(storageCompaction);
         case "request_storage_compaction":

@@ -17,8 +17,9 @@ use hub_core::{
     },
     ids::{DeviceId, OperationId},
     limits::{
-        ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
-        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, SMALL_EXTENSION_BYTES,
+        ACCOUNT_CHECKPOINT_BODY_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
+        ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, ACCOUNT_CHECKPOINT_RETIRED_HEADS,
+        SMALL_EXTENSION_BYTES,
     },
     wire::{AccountOperationKind, WireVersion},
 };
@@ -169,25 +170,90 @@ fn checkpoint_of_512_covered_heads_fills_its_core_bound() {
     assert!(BoundedVec::<_, ACCOUNT_CHECKPOINT_COVERED_HEADS>::new(too_many).is_err());
 }
 
-/// ap5-covered-lifetime.md: 512 heads fit the account operation body with the extension region,
-/// including the proof-only bitmap and the reserved retired field a later build may add.
+/// ap5-covered-lifetime.md: 512 heads fit the account operation body with the extension region;
+/// the whole-body bound stays 40,782 bytes with the retired list (H22).
 #[test]
 fn the_covered_cap_and_its_extension_region_fit_an_account_operation_body() {
     assert_eq!(ACCOUNT_CHECKPOINT_COVERED_HEADS, 512);
+    assert_eq!(ACCOUNT_CHECKPOINT_RETIRED_HEADS, 512);
     assert_eq!(ACCOUNT_CHECKPOINT_BYTES, 40_526);
     assert_eq!(ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES, 64);
-
-    // Worst entries this build writes or reserves: the proof-only bitmap (field 1, its length
-    // prefix and one bit per head), and the retired commitment (field 3, a worst-case u32 count
-    // and a 32-byte root).
-    let proof_only = 2 + ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES;
-    let retired = 2 + 4 + 32;
-    assert!(proof_only + retired <= SMALL_EXTENSION_BYTES);
+    // The proof-only bitmap (field 1, its length prefix and one bit per head) still fits the
+    // region a full core leaves.
+    const _: () = assert!(2 + ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES <= SMALL_EXTENSION_BYTES);
     assert_eq!(
-        ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES,
-        40_782,
+        ACCOUNT_CHECKPOINT_BODY_BYTES, 40_782,
         "the checkpoint and its whole region fit the 49,152-byte body"
     );
+    assert_eq!(
+        ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES,
+        ACCOUNT_CHECKPOINT_BODY_BYTES
+    );
+}
+
+/// A worst-case head of selector `index`: every varint at its widest.
+fn wide_head(index: usize) -> AccountCheckpointCoveredHead {
+    let mut device = [0_u8; 32];
+    device[..2].copy_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
+    AccountCheckpointCoveredHead {
+        device_id: DeviceId::from_bytes(device),
+        device_generation: u32::MAX,
+        source_seq: u64::MAX,
+        operation_id: OperationId::from_bytes([0xee; 32]),
+    }
+}
+
+/// H22: 512 retired heads beside one covered head fit the unchanged body bound; covered and
+/// retired heads share it, so a body past it is refused.
+#[test]
+fn a_full_retired_list_beside_a_live_writer_fits_the_body_bound() {
+    let retired: Vec<_> = (0..ACCOUNT_CHECKPOINT_RETIRED_HEADS)
+        .map(wide_head)
+        .collect();
+    let mut value = checkpoint(
+        Some(OperationId::from_bytes([1; 32])),
+        vec![wide_head(0xffff)],
+        u64::MAX,
+        TWO_DIGEST,
+    );
+    value.ext.retired = Some(BoundedVec::new(retired.clone()).unwrap());
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert!(encoded.len() <= ACCOUNT_CHECKPOINT_BODY_BYTES);
+    assert_eq!(
+        decode_canonical_body::<AccountCheckpoint>(&encoded).unwrap(),
+        value
+    );
+
+    let mut too_many = retired;
+    too_many.push(wide_head(ACCOUNT_CHECKPOINT_RETIRED_HEADS));
+    assert!(BoundedVec::<_, ACCOUNT_CHECKPOINT_RETIRED_HEADS>::new(too_many).is_err());
+
+    // Ten covered heads beside a full retired list pass the body bound and are refused.
+    value.covered = BoundedVec::new((0x1000..0x100a).map(wide_head).collect()).unwrap();
+    assert!(matches!(
+        encode_canonical_body(&value),
+        Err(CanonicalWireError::BodyTooLarge { .. })
+    ));
+}
+
+#[test]
+fn retired_heads_must_be_sorted_unique_nonzero_and_not_covered() {
+    for retired in [
+        Vec::new(),
+        vec![head(7, 1, 1, 1), head(5, 1, 1, 1)],
+        vec![head(5, 1, 1, 1), head(5, 1, 2, 2)],
+        vec![head(5, 0, 1, 1)],
+        vec![head(5, 1, 0, 1)],
+        // `first()` covers device 3 generation 1.
+        vec![head(3, 1, 5, 4)],
+    ] {
+        let mut value = first();
+        value.ext.retired = Some(BoundedVec::new(retired).unwrap());
+        assert!(matches!(
+            encode_canonical_body(&value),
+            Err(CanonicalWireError::InvalidShape { .. })
+        ));
+    }
 }
 
 #[test]
@@ -219,38 +285,60 @@ fn checkpoint_region_keeps_ignorable_fields_and_refuses_critical_ones() {
     );
     assert_eq!(encode_canonical_body(&read).unwrap(), with_field);
 
-    // A critical field 3 makes the checkpoint unknown to this build, never malformed.
-    base.extend([0x03, 0x03, 0x01, 0xaa]);
+    // A critical field 5, which this build does not know, makes the checkpoint unknown to this
+    // build, never malformed.
+    base.extend([0x03, 0x05, 0x01, 0xaa]);
     assert!(matches!(
         decode_canonical_body::<AccountCheckpoint>(&base),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
     ));
 }
 
-/// ap5-covered-lifetime.md: field 3 is reserved for retired selectors. This build never writes it,
-/// and a checkpoint carrying it is unknown to this build rather than malformed.
+/// H22: field 3 lists the retired selectors. It stays odd, so a build that does not know it
+/// refuses the checkpoint as unknown; this build reads it, and an unknown critical field (5)
+/// is still unknown rather than malformed.
 #[test]
-fn a_checkpoint_with_the_reserved_retired_field_is_unknown_and_critical() {
+fn the_retired_field_round_trips_and_stays_critical() {
     assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED, 3);
     assert_eq!(ACCOUNT_CHECKPOINT_EXT_RETIRED % 2, 1, "critical");
 
-    let written = encode_canonical_body(&proof_only_checkpoint()).unwrap();
-    let decoded = decode_canonical_body::<AccountCheckpoint>(&written).unwrap();
-    assert!(
-        decoded.ext.unknown.is_empty(),
-        "this build writes no unknown extension field"
+    let mut value = first();
+    value.ext.retired = Some(BoundedVec::new(vec![head(5, 2, 7, 8)]).unwrap());
+    let encoded = encode_canonical_body(&value).unwrap();
+    // The core of `first()`, then the region: its length, field 3, the value length, and the
+    // value: a one-head list.
+    // An empty region is absent from the encoding, so the region follows the digest directly.
+    let mut golden = encode_canonical_body(&first()).unwrap();
+    let mut field = vec![0x01];
+    field.extend(head_bytes(5, &[0x02], &[0x07], 8));
+    let mut entries = vec![u8::try_from(ACCOUNT_CHECKPOINT_EXT_RETIRED).unwrap()];
+    entries.push(u8::try_from(field.len()).unwrap());
+    entries.extend(field);
+    golden.push(u8::try_from(entries.len()).unwrap());
+    golden.extend(entries);
+    assert_eq!(encoded, golden);
+    let decoded = decode_canonical_body::<AccountCheckpoint>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert!(decoded.ext.unknown.is_empty());
+    assert_eq!(
+        decoded.retired_head(DeviceId::from_bytes([5; 32]), 2),
+        Some(&head(5, 2, 7, 8))
     );
+    assert_eq!(decoded.retired_head(DeviceId::from_bytes([3; 32]), 1), None);
+
+    // A field-3 entry that is not a retired list is malformed, not unknown.
+    let mut malformed = encode_canonical_body(&first()).unwrap();
+    malformed.extend([0x02, 0x03, 0x00]);
+    assert!(matches!(
+        decode_canonical_body::<AccountCheckpoint>(&malformed),
+        Err(error) if !matches!(error, CanonicalWireError::Unknown(_))
+    ));
 
     let mut carrying = encode_canonical_body(&first()).unwrap();
-    carrying.extend([
-        0x02,
-        u8::try_from(ACCOUNT_CHECKPOINT_EXT_RETIRED).unwrap(),
-        0x00,
-    ]);
+    carrying.extend([0x02, 0x05, 0x00]);
     assert!(matches!(
         decode_canonical_body::<AccountCheckpoint>(&carrying),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(field)))
-            if field == ACCOUNT_CHECKPOINT_EXT_RETIRED
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
     ));
 }
 

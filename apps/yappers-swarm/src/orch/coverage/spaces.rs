@@ -9,7 +9,17 @@ pub(super) async fn space_pair(
     b: &PlanAccount,
     bid: &str,
 ) -> Result<(Value, Value), String> {
-    let input = json!({"name":"coverage"});
+    space_pair_with(exec, a, b, bid, json!({"name":"coverage"})).await
+}
+
+/// [`space_pair`] with its own `create_space` input (a join policy, say).
+pub(super) async fn space_pair_with(
+    exec: &Exec,
+    a: &PlanAccount,
+    b: &PlanAccount,
+    bid: &str,
+    input: Value,
+) -> Result<(Value, Value), String> {
     let created = call(exec, &a.devices[0], "create_space", input).await?;
     let space = created["spaceId"].clone();
     let channel = created["channels"][0]["channelId"].clone();

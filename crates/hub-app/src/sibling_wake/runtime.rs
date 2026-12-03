@@ -43,34 +43,26 @@ fn states(network: &PushNetwork) -> Snapshot {
         network.device.device_id(),
         network.device.generation(),
     );
-    let mut latest = BTreeMap::<Device, (u64, SiblingWakeState)>::new();
-    for op in &prepared.base.domain().decoded {
+    let records = prepared.base.domain().decoded.iter().filter_map(|op| {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
-            continue;
+            return None;
         };
         let body = &op.operation().unsigned.id_body;
-        let key = (body.author_device_id, body.author_device_generation);
-        if !authority
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .any(|d| (d.device_id, d.device_generation) == key)
-        {
-            continue;
-        }
-        if latest
-            .get(&key)
-            .is_none_or(|(seq, _)| *seq < body.source_seq)
-        {
-            latest.insert(key, (body.source_seq, state.clone()));
-        }
-    }
+        Some((
+            (body.author_device_id, body.author_device_generation),
+            body.source_seq,
+            state,
+        ))
+    });
+    let latest = crate::own_devices::latest_per_active_device(
+        records,
+        authority.manifest().id_body.active_devices.as_slice(),
+        None,
+    );
     Snapshot {
         interests: latest
             .into_iter()
-            .map(|(key, (_, state))| (key, state))
+            .map(|(key, (_, state))| (key, state.clone()))
             .collect(),
         reads: observed_reads(&prepared.base.domain().decoded),
         siblings,

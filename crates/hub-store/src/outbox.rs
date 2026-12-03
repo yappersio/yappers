@@ -171,6 +171,8 @@ struct DeliveryMeta {
     to_account: AccountId,
     active_revision: u32,
     created_at_ms: u64,
+    /// When this device queued it, by the store's queue clock (never-brick R4).
+    queued_at_ms: u64,
     /// The sender allocator's sequence at enqueue: the route's FIFO position.
     queue_seq: u64,
     attempt_count: u32,
@@ -225,6 +227,7 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
+mod give_up;
 mod mailbox;
 mod metadata;
 mod pending_index;
@@ -236,6 +239,9 @@ mod terminal;
 pub(crate) use audit::audit_delivery_history;
 pub(crate) use audit::audit_packet_allocators;
 use codec::*;
+pub use give_up::{
+    GiveUpCutoffs, GiveUpPage, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS, UNDELIVERED_CONTROL_AFTER_MS,
+};
 use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
@@ -675,6 +681,7 @@ mod tests {
             to_account,
             active_revision: 0,
             created_at_ms: terminal_at_ms,
+            queued_at_ms: terminal_at_ms,
             queue_seq: 1,
             attempt_count: 0,
             next_retry_at_ms: 0,
@@ -1693,5 +1700,434 @@ mod tests {
             },
         };
         crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
+    }
+
+    /// Sets the queue time `delivery_id`'s row holds.
+    fn set_queued_at(store: &Store, delivery_id: DeliveryId, queued_at_ms: u64) {
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::OUTBOX).unwrap();
+            let value = table
+                .get(delivery_id.as_bytes().as_slice())
+                .unwrap()
+                .unwrap();
+            let mut meta = decode_meta(value.value()).unwrap();
+            drop(value);
+            meta.queued_at_ms = queued_at_ms;
+            table
+                .insert(
+                    delivery_id.as_bytes().as_slice(),
+                    encode_meta(&meta).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+
+    /// Never-brick R4: messages pending past 30 days, and friend controls past a year, leave the
+    /// queue as `DeadLetter` and free the pending quota (a control younger than a year stays);
+    /// a late receipt still turns a given-up message into delivered; an ended friendship
+    /// cancels its pending messages. All page through the pending index.
+    #[test]
+    fn undelivered_deliveries_are_given_up_and_an_ended_route_is_cancelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        // Each delivery is queued at its own stamp on the queue clock.
+        let enqueue = |created_at_ms: u64, seed: u8, kind: PacketKind| {
+            let envelope = store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms,
+                                expires_at_ms: None,
+                                kind,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"never answered",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap()
+                .envelope;
+            set_queued_at(&store, envelope.delivery_id, created_at_ms);
+            envelope
+        };
+        let usage = || {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::OUTBOX_USAGE).unwrap();
+            decode_usage(table.get(USAGE_KEY).unwrap().unwrap().value())
+                .unwrap()
+                .count
+        };
+        let state = |id| store.outbox().status(id).unwrap().unwrap().state;
+        let old = [
+            enqueue(1_000, 100, PacketKind::GENERIC),
+            enqueue(2_000, 120, PacketKind::GENERIC),
+            enqueue(3_000, 140, PacketKind::GENERIC),
+        ];
+        let control = enqueue(1_000, 150, PacketKind::FRIEND_DECISION).delivery_id;
+        let fresh = enqueue(1_000 + UNDELIVERED_AFTER_MS, 160, PacketKind::GENERIC).delivery_id;
+        assert_eq!(usage(), 5);
+        let now = 3_000 + UNDELIVERED_AFTER_MS;
+        let month = GiveUpCutoffs {
+            queue_now_ms: now,
+            messages_before_ms: Some(now - UNDELIVERED_AFTER_MS),
+            controls_before_ms: None,
+        };
+        let first = store
+            .outbox()
+            .give_up_undelivered(local, month, now, None, 2)
+            .unwrap();
+        assert_eq!(first.given_up.len(), 2);
+        assert!(first.next_cursor.is_some());
+        let second = store
+            .outbox()
+            .give_up_undelivered(local, month, now, first.next_cursor, 3)
+            .unwrap();
+        assert_eq!(second.given_up.len(), 1);
+        for envelope in &old {
+            assert_eq!(state(envelope.delivery_id), OutboxState::DeadLetter);
+        }
+        assert_eq!(
+            state(control),
+            OutboxState::Pending,
+            "a control waits a year"
+        );
+        assert_eq!(state(fresh), OutboxState::Pending);
+        assert_eq!(usage(), 2, "the quota is free again");
+        audit_pending_index(&store.database()).unwrap();
+
+        // A year on, the control is given up too.
+        let year = 1_000 + UNDELIVERED_CONTROL_AFTER_MS + 60_000;
+        let late = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: year,
+                    messages_before_ms: None,
+                    controls_before_ms: Some(year - UNDELIVERED_CONTROL_AFTER_MS),
+                },
+                year,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(late.given_up, vec![(peer, control)]);
+        assert_eq!(state(fresh), OutboxState::Pending);
+
+        // The peer comes back and answers a given-up message: it was delivered after all.
+        let receipt = peer_device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: old[0].delivery_id,
+                delivery_revision: old[0].delivery_revision,
+                packet_id: old[0].packet_id,
+                sender_account: local,
+                receiver_account: peer,
+                receiving_device: peer_device.device_id(),
+                receiving_device_generation: peer_device.generation(),
+                recipient_manifest_id: peer_manifest.manifest_id,
+                receipt_seq: 1,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: now + 1,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
+        let applied = store
+            .outbox()
+            .apply_receipt_with_historical_authority(verified, &peer_manifest, now + 2)
+            .unwrap();
+        assert_eq!(applied.state, OutboxState::Delivered);
+        assert_eq!(state(old[0].delivery_id), OutboxState::Delivered);
+        assert_eq!(
+            store
+                .outbox()
+                .status(old[0].delivery_id)
+                .unwrap()
+                .unwrap()
+                .terminal_at_ms,
+            Some(now),
+            "the terminal time and its index row stay the give-up's"
+        );
+        store.outbox().audit(sender).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
+
+        let cancelled = store
+            .outbox()
+            .cancel_pending_route(local, peer, now, None, MAX_GIVE_UP_PAGE)
+            .unwrap();
+        assert_eq!(cancelled.given_up, vec![(peer, fresh)]);
+        assert_eq!(cancelled.next_cursor, None);
+        assert_eq!(state(fresh), OutboxState::Cancelled);
+        assert_eq!(usage(), 0);
+        audit_pending_index(&store.database()).unwrap();
+    }
+
+    /// Never-brick R4: the give-up measures a delivery's age from when this device queued it,
+    /// never from the message's own stamp: a message a wrong clock stamped a year back is not
+    /// given up at once, and one stamped a year ahead is not held a year too long.
+    #[test]
+    fn the_give_up_age_is_the_queue_time_not_the_message_stamp() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let enqueue = |created_at_ms: u64, seed: u8| {
+            store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"stamped by a wrong clock",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap()
+                .envelope
+                .delivery_id
+        };
+        const YEAR_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+        let wall = hub_core::time::unix_now_ms_saturating();
+        let back = enqueue(wall - YEAR_MS, 100);
+        let ahead = enqueue(wall + YEAR_MS, 120);
+        let state = |id| store.outbox().status(id).unwrap().unwrap().state;
+        // The queue clock now: nothing queued now is thirty days old by it.
+        let now = store.queue_clock().total_ms();
+        let early = GiveUpCutoffs {
+            queue_now_ms: now,
+            messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
+            controls_before_ms: None,
+        };
+        let page = store
+            .outbox()
+            .give_up_undelivered(local, early, now, None, MAX_GIVE_UP_PAGE)
+            .unwrap();
+        assert!(
+            page.given_up.is_empty(),
+            "a backward stamp is not given up early"
+        );
+        assert_eq!(state(back), OutboxState::Pending);
+        // Thirty days on, both are that old by their queue time.
+        let later = GiveUpCutoffs {
+            queue_now_ms: now + UNDELIVERED_AFTER_MS + 60_000,
+            messages_before_ms: Some(now + 60_000),
+            controls_before_ms: None,
+        };
+        let page = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                later,
+                now + UNDELIVERED_AFTER_MS,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(
+            page.given_up.len(),
+            2,
+            "a forward stamp is not held too long"
+        );
+        assert_eq!(state(ahead), OutboxState::DeadLetter);
+    }
+
+    /// Re-review 5: a device clock set forty days back is not taken as the queue time, so the
+    /// next sweep gives up nothing it just queued; and a delivery queued ahead of a queue clock
+    /// that started over is queued anew at the sweep's reading.
+    #[test]
+    fn a_clock_set_back_at_enqueue_does_not_dead_letter_fresh_messages() {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+        let temp = tempfile::tempdir().unwrap();
+        let wall = hub_core::time::unix_now_ms_saturating();
+        // The queue clock was last kept on a wall forty days ahead of this one: this wall is
+        // behind.
+        let kept = 40 * DAY_MS;
+        hub_core::time::persisted::write(
+            &temp.path().join("queue-clock"),
+            "hub.outbox-queue-clock.v1",
+            &[kept, wall + 40 * DAY_MS],
+        )
+        .unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: wall,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"written on a clock set back",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap()
+            .envelope
+            .delivery_id;
+        let now = store
+            .queue_clock()
+            .advance(hub_core::time::elapsed::Sample::now())
+            .total_ms;
+        assert!(now >= kept, "the queue clock never goes back");
+        assert!(
+            now < kept + DAY_MS,
+            "the wall clock set back credits no restart"
+        );
+        let page = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: now,
+                    messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
+                    controls_before_ms: now.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
+                },
+                wall,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert!(page.given_up.is_empty());
+        assert_eq!(
+            store.outbox().status(queued).unwrap().unwrap().state,
+            OutboxState::Pending
+        );
+
+        // A delivery queued ahead of the clock (its file was lost and it started over) is
+        // queued anew at the sweep's reading: it gives up a window from now, not years later.
+        set_queued_at(&store, queued, now + 400 * DAY_MS);
+        let cutoffs = GiveUpCutoffs {
+            queue_now_ms: now,
+            messages_before_ms: now.checked_sub(UNDELIVERED_AFTER_MS),
+            controls_before_ms: now.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
+        };
+        let page = store
+            .outbox()
+            .give_up_undelivered(local, cutoffs, wall, None, MAX_GIVE_UP_PAGE)
+            .unwrap();
+        assert!(page.given_up.is_empty());
+        let queued_at = |id: DeliveryId| {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::OUTBOX).unwrap();
+            decode_meta(
+                table
+                    .get(id.as_bytes().as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+            .queued_at_ms
+        };
+        assert_eq!(queued_at(queued), now);
+        let month_on = now + UNDELIVERED_AFTER_MS;
+        let page = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: month_on,
+                    messages_before_ms: Some(now),
+                    controls_before_ms: None,
+                },
+                wall,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(page.given_up, vec![(peer, queued)]);
     }
 }

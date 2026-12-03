@@ -15,8 +15,8 @@ export function accountsHandlers(world) {
     accounts_bind_ui() {
       const active = world.accounts.find((entry) => entry.active);
       return active === undefined
-        ? { slot: "", sessionId: "0" }
-        : { slot: active.slot, sessionId: "1" };
+        ? { slot: "", sessionId: "0", storageEpoch: 0 }
+        : { slot: active.slot, sessionId: "1", storageEpoch: 0 };
     },
     accounts_list() {
       return list(world);

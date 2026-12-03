@@ -63,37 +63,71 @@ fn own_scopes(
     // Public request grant zero is shared by unrelated strangers. Their peer
     // scopes isolate them; treating zero as one peer would discard everyone.
     if !(grant.is_zero() && limit.key == storage::CONTROLS.key) {
-        scopes.push((
-            storage::PoolLimit {
-                rows: MAX_QUARANTINE_PER_GRANT,
-                bytes: GRANT_BYTES,
-                ..limit
-            },
-            [
-                limit.key,
-                b"/grant/",
-                account.as_bytes(),
-                store.as_bytes(),
-                grant.as_bytes(),
-            ]
-            .concat(),
-        ));
+        scopes.push(grant_scope(limit, account, store, grant));
     }
     if let Some(peer) = peer {
-        scopes.push((
-            storage::PoolLimit {
-                rows: if limit.key == storage::CONTROLS.key {
-                    MAX_QUARANTINE_PER_GRANT
-                } else {
-                    MAX_QUARANTINE_PER_PEER
-                },
-                bytes: PEER_BYTES,
-                ..limit
-            },
-            [limit.key, b"/peer/", account.as_bytes(), peer.as_bytes()].concat(),
-        ));
+        scopes.push(peer_scope(limit, account, peer));
     }
     scopes
+}
+
+/// One grant's share of `limit`'s pool.
+fn grant_scope(
+    limit: storage::PoolLimit,
+    account: AccountId,
+    store: StoreId,
+    grant: GrantId,
+) -> (storage::PoolLimit, Vec<u8>) {
+    (
+        storage::PoolLimit {
+            rows: MAX_QUARANTINE_PER_GRANT,
+            bytes: GRANT_BYTES,
+            ..limit
+        },
+        [
+            limit.key,
+            b"/grant/",
+            account.as_bytes(),
+            store.as_bytes(),
+            grant.as_bytes(),
+        ]
+        .concat(),
+    )
+}
+
+/// One peer's share of `limit`'s pool.
+fn peer_scope(
+    limit: storage::PoolLimit,
+    account: AccountId,
+    peer: AccountId,
+) -> (storage::PoolLimit, Vec<u8>) {
+    (
+        storage::PoolLimit {
+            rows: if limit.key == storage::CONTROLS.key {
+                MAX_QUARANTINE_PER_GRANT
+            } else {
+                MAX_QUARANTINE_PER_PEER
+            },
+            bytes: PEER_BYTES,
+            ..limit
+        },
+        [limit.key, b"/peer/", account.as_bytes(), peer.as_bytes()].concat(),
+    )
+}
+
+/// The quarantine share of one grant or one peer a deferral waits for (CLK-A18).
+pub(crate) fn own_quarantine_scope(
+    account: AccountId,
+    store: StoreId,
+    scope: DeferredScope,
+) -> Option<(storage::PoolLimit, Vec<u8>)> {
+    match scope {
+        DeferredScope::QuarantineGrant(grant) => {
+            Some(grant_scope(storage::QUARANTINE, account, store, grant))
+        }
+        DeferredScope::QuarantinePeer(peer) => Some(peer_scope(storage::QUARANTINE, account, peer)),
+        _ => None,
+    }
 }
 pub(super) fn charge_row(
     tx: &WriteTransaction,
@@ -166,32 +200,37 @@ pub(crate) fn charge_control(
     limits.push(storage::kind_scope(storage::CONTROLS, row.kind.code()));
     storage::charge_many(tx, &limits, key_bytes, old, new)
 }
-/// MC-5: whether `row` overflows its own grant's or peer's share, rather than a pool its
-/// peer shares with others. Only an own-share overflow may turn into a REJECTED ACK; a shared
-/// pool that is full leaves the copy at the store to be fetched again later.
+/// MC-5: the share of `row`'s own grant or peer it overflows, if it does, rather than a pool
+/// its peer shares with others. Only an own-share overflow may turn into a REJECTED ACK; a
+/// shared pool that is full leaves the copy at the store to be fetched again later, and so does
+/// a full own share for a copy only dated ahead of this device's clock (CLK-A18).
 pub(super) fn own_scope_full(
     tx: &WriteTransaction,
     row: &ClientQuarantineRow,
     key_bytes: usize,
     old: Option<usize>,
     new: Option<usize>,
-) -> MailboxResult<bool> {
+) -> MailboxResult<Option<DeferredScope>> {
     let grant = row.copy.decode()?.header.decode()?.grant_id;
-    for (limit, key) in own_scopes(
-        storage::QUARANTINE,
-        row.account,
-        row.store,
-        grant,
-        row.ext.peer,
-    ) {
+    let mut scopes = vec![(
+        grant_scope(storage::QUARANTINE, row.account, row.store, grant),
+        DeferredScope::QuarantineGrant(grant),
+    )];
+    if let Some(peer) = row.ext.peer {
+        scopes.push((
+            peer_scope(storage::QUARANTINE, row.account, peer),
+            DeferredScope::QuarantinePeer(peer),
+        ));
+    }
+    for ((limit, key), scope) in scopes {
         match storage::updated(tx, limit, &key, key_bytes, old, new) {
-            Err(MailboxError::Capacity(_)) => return Ok(true),
+            Err(MailboxError::Capacity(_)) => return Ok(Some(scope)),
             other => {
                 other?;
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 pub(super) fn retry(row: &mut ClientQuarantineRow, now: u64) -> MailboxResult<()> {
     let deadline = row.copy.decode()?.header.decode()?.not_after;

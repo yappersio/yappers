@@ -31,8 +31,9 @@ use hub_viewbase::{
     account_document::AccountDocumentDescriptor,
     checkpoint::{
         RotatingCheckpointDocument, RotationDiagnostic, prepare_rotating_account_checkpoint,
-        reduce_verified_account_sources_with_rotation, reduction_anchor, rotating_current_set,
-        rotation_retention, rotation_trails,
+        reduce_store_admitted_account_sources_with_rotation,
+        reduce_verified_account_sources_with_rotation, reduction_anchor, retirement_adoptions,
+        revoked_selectors, rotating_current_set, rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -171,6 +172,26 @@ impl World {
         payload: Vec<u8>,
         generation: u32,
     ) -> SignedOp {
+        self.sign_payload_at(
+            device,
+            source_seq,
+            previous,
+            payload,
+            generation,
+            source_seq * 1_000,
+        )
+    }
+
+    /// [`Self::sign_payload`] at the signed time `created_at_ms`.
+    fn sign_payload_at(
+        &self,
+        device: usize,
+        source_seq: u64,
+        previous: Option<OperationId>,
+        payload: Vec<u8>,
+        generation: u32,
+        created_at_ms: u64,
+    ) -> SignedOp {
         let descriptor = self.core(generation);
         let id_body = OperationIdBody {
             ext: Default::default(),
@@ -189,7 +210,7 @@ impl World {
                 .manifest_id,
             source_seq,
             previous_operation_id: previous,
-            created_at_ms: source_seq * 1_000,
+            created_at_ms,
             carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
             payload: DomainOperationPayload::new(payload).unwrap(),
@@ -263,6 +284,17 @@ fn fold(
     documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
     anchor: u32,
 ) -> View {
+    fold_through(world, documents, anchor, false)
+}
+
+/// [`fold`] through either source admission: verified input, or the store-admitted path that
+/// skips the device signatures of operations the local journal admitted.
+fn fold_through(
+    world: &World,
+    documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
+    anchor: u32,
+    store_admitted: bool,
+) -> View {
     let bodies = document_bodies(world, documents);
     let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
     let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
@@ -296,15 +328,28 @@ fn fold(
             }
         }
     }
-    let reduced = reduce_verified_account_sources_with_rotation(
-        world.account_id,
-        &world.governance,
-        &chains,
-        &world.manifests,
-        &catalog,
-        &rotations,
-        anchor,
-    );
+    let reduced = if store_admitted {
+        reduce_store_admitted_account_sources_with_rotation(
+            world.account_id,
+            &world.governance,
+            &chains,
+            &chains,
+            &world.manifests,
+            &catalog,
+            &rotations,
+            anchor,
+        )
+    } else {
+        reduce_verified_account_sources_with_rotation(
+            world.account_id,
+            &world.governance,
+            &chains,
+            &world.manifests,
+            &catalog,
+            &rotations,
+            anchor,
+        )
+    };
     let diagnostics = reduced.rotation_diagnostics().to_vec();
     let (applied_checkpoint, reductions) = reduced.into_parts();
     let sources: Vec<_> = reductions
@@ -500,17 +545,58 @@ impl Device {
         )
     }
 
+    /// H22: re-signs every still-current record of a revoked writer under this device, as the
+    /// hub-app rotation does before it retires the writer. Returns how many it wrote.
+    fn adopt(&mut self, world: &World) -> usize {
+        self.adopt_first(world, usize::MAX)
+    }
+
+    /// [`Self::adopt`] that stops after `limit` copies, as an interrupted pass would.
+    fn adopt_first(&mut self, world: &World, limit: usize) -> usize {
+        let view = self.view(world);
+        let adoptions = retirement_adoptions(
+            &view.sources,
+            &view.reduction.profile().heads,
+            view.applied
+                .as_ref()
+                .map(AppliedAccountCheckpoint::operation_id),
+            &revoked_selectors(&world.governance),
+        );
+        let generation = view
+            .rotating()
+            .map_or(1, AppliedAccountCheckpoint::core_generation);
+        let adoptions: Vec<_> = adoptions.into_iter().take(limit).collect();
+        for adoption in &adoptions {
+            let source_seq = self.head.map_or(1, |(seq, _)| seq + 1);
+            let operation = world.sign_payload_at(
+                self.index,
+                source_seq,
+                self.head.map(|(_, id)| id),
+                adoption.payload_after(self.head.map(|(_, id)| id)).unwrap(),
+                generation,
+                adoption.created_at_ms,
+            );
+            self.head = Some((source_seq, operation.unsigned.operation_id));
+            self.store(generation, operation);
+        }
+        adoptions.len()
+    }
+
     /// Opens the next account-core generation: the checkpoint, then the current operations.
+    /// Revoked writers' current records are adopted first, so the rotation can retire them.
     fn rotate(&mut self, world: &World) -> SignedOp {
+        self.adopt(world);
+        let revoked = revoked_selectors(&world.governance);
         let view = self.view(world);
         let applied = view.applied.as_ref();
         let heads = &view.reduction.profile().heads;
         let (checkpoint, head_ids) =
-            prepare_rotating_account_checkpoint(applied, &view.sources, heads).unwrap();
+            prepare_rotating_account_checkpoint(applied, &view.sources, heads, &revoked).unwrap();
         let current = rotating_current_set(
             &view.sources,
             heads,
             applied.map(AppliedAccountCheckpoint::operation_id),
+            &revoked,
         );
         let anchor = self.anchor.get();
         let mut generation =
@@ -850,7 +936,13 @@ fn a_checkpoint_naming_a_head_nobody_signed_is_refused() {
     settle(&world, &mut devices, &[(0, 1)]);
     let view = devices[0].view(&world);
     let heads = view.reduction.profile().heads.clone();
-    let (honest, _) = prepare_rotating_account_checkpoint(None, &view.sources, &heads).unwrap();
+    let (honest, _) = prepare_rotating_account_checkpoint(
+        None,
+        &view.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     let invented = OperationId::from_bytes([0x77; 32]);
     let mut covered: Vec<_> = honest.covered.as_slice().to_vec();
     for head in &mut covered {
@@ -927,13 +1019,17 @@ fn a_checkpoint_this_build_cannot_read_is_reported_not_skipped() {
     );
 
     let heads = before.reduction.profile().heads.clone();
-    let (mut unreadable, _) =
-        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
-            .unwrap();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        before.applied.as_ref(),
+        &before.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    // Region: one zero-length critical field 3, which this build reserves and cannot read.
-    body.extend([0x02, 0x03, 0x00]);
+    // Region: one zero-length critical field 5, which this build does not know.
+    body.extend([0x02, 0x05, 0x00]);
     let unreadable = devices[0].author_payload_into(&world, 3, checkpoint_payload(body));
 
     let after = devices[0].view(&world);
@@ -1015,12 +1111,16 @@ fn a_device_holding_only_the_rotation_containers_reports_an_unreadable_checkpoin
         Some(lower.unsigned.operation_id)
     );
     let heads = before.reduction.profile().heads.clone();
-    let (mut unreadable, _) =
-        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
-            .unwrap();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        before.applied.as_ref(),
+        &before.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     let unreadable = devices[1].author_payload_into(&world, 3, checkpoint_payload(body));
 
     // Only the containers: generation two's covered head at source sequence three, and the
@@ -1065,12 +1165,16 @@ fn an_active_authors_unaccepted_unreadable_checkpoint_is_silent() {
 
     let before = devices[1].view(&world);
     let heads = before.reduction.profile().heads.clone();
-    let (mut unreadable, _) =
-        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
-            .unwrap();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        before.applied.as_ref(),
+        &before.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     // A gap above the lower checkpoint's covered head: no checkpoint vouches for the missing
     // predecessor, so the author's final source buffers the operation.
     let unreadable = world.sign_payload(
@@ -1134,12 +1238,16 @@ fn a_frozen_out_authors_unreadable_checkpoint_does_not_block_rotation() {
 
     let before = devices[0].view(&world);
     let heads = before.reduction.profile().heads.clone();
-    let (mut unreadable, _) =
-        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
-            .unwrap();
+    let (mut unreadable, _) = prepare_rotating_account_checkpoint(
+        before.applied.as_ref(),
+        &before.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     unreadable.ext = Default::default();
     let mut body = encode_canonical_body(&unreadable).unwrap();
-    body.extend([0x02, 0x03, 0x00]);
+    body.extend([0x02, 0x05, 0x00]);
     devices[1].author_payload_into(&world, 3, checkpoint_payload(body));
     sync(&world, &mut devices, 0, 1);
 
@@ -1200,9 +1308,13 @@ fn a_malformed_checkpoint_body_is_not_reported_and_does_not_block_rotation() {
 
     let before = devices[0].view(&world);
     let heads = before.reduction.profile().heads.clone();
-    let (checkpoint, _) =
-        prepare_rotating_account_checkpoint(before.applied.as_ref(), &before.sources, &heads)
-            .unwrap();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        before.applied.as_ref(),
+        &before.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     let mut truncated = encode_canonical_body(&checkpoint).unwrap();
     truncated.pop();
     devices[1].author_payload_into(&world, 3, checkpoint_payload(truncated));
@@ -1271,8 +1383,13 @@ fn proof_only_head_operations_are_not_folded() {
     settle(&world, &mut devices, &[(0, 1)]);
     let view = devices[0].view(&world);
     let heads = view.reduction.profile().heads.clone();
-    let (checkpoint, _) =
-        prepare_rotating_account_checkpoint(view.applied.as_ref(), &view.sources, &heads).unwrap();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        view.applied.as_ref(),
+        &view.sources,
+        &heads,
+        &revoked_selectors(&world.governance),
+    )
+    .unwrap();
     let proof_only = checkpoint
         .ext
         .proof_only
@@ -2095,6 +2212,889 @@ fn a_trailing_device_rotates_and_every_store_keeps_a_few_generations() {
         }
         assert_eq!(trailing_rotations, 3);
     }
+}
+
+/// H22: a revoked writer whose history is folded leaves the covered set for good. The sibling's
+/// rotations retire it, the next drops it from the retired list too, and its old operation, which
+/// a store keeping everything still holds, is never accepted again.
+#[test]
+fn a_revoked_writer_is_retired_and_never_returns() {
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    let revoked_edit = devices[2].edit_profile(&world, "from the old phone");
+    settle(&world, &mut devices, &pairs(3));
+    devices[0].edit_profile(&world, "current");
+    settle(&world, &mut devices, &pairs(3));
+    world.revoke(2, &revoked_edit);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    // The revoked device writes on after its removal; a sibling receives it.
+    let later = devices[2].edit_profile(&world, "after the removal");
+    devices[0].store(1, later.clone());
+    let remaining = &mut devices[..2];
+    settle(&world, remaining, &[(0, 1)]);
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[(0, 1)]);
+        assert_eq!(view.profile_name(), "current");
+        let applied = view.rotating().unwrap();
+        let checkpoint = applied.checkpoint();
+        assert!(
+            checkpoint.covered_head(revoked.0, revoked.1).is_none(),
+            "a folded revoked writer is never covered again"
+        );
+        if checkpoint.retired_head(revoked.0, revoked.1).is_some() {
+            assert!(
+                applied.prunes(&revoked_edit),
+                "a retired writer's rows may be pruned"
+            );
+        }
+        assert!(
+            !view
+                .reduction
+                .accepts_source_operation(revoked_edit.unsigned.operation_id),
+            "a retired writer's operation is never accepted again"
+        );
+        assert!(
+            !view
+                .reduction
+                .accepts_source_operation(later.unsigned.operation_id),
+            "a retired writer's later operation is refused"
+        );
+    }
+}
+
+/// H22: a checkpoint that retires a writer governance has not revoked is refused by every reader,
+/// through both source admissions, and the writer's operations stay. The same retirement of the
+/// revoked writer applies.
+#[test]
+fn a_checkpoint_retiring_a_live_writer_is_refused_and_its_operations_stay() {
+    for revoke in [false, true] {
+        let mut world = World::new(2);
+        let mut devices = vec![Device::new(0), Device::new(1)];
+        let bob = devices[1].edit_profile(&world, "bob");
+        settle(&world, &mut devices, &[(0, 1)]);
+        devices[0].edit_profile(&world, "alice");
+        settle(&world, &mut devices, &[(0, 1)]);
+        let below = devices[0].rotate(&world);
+        settle(&world, &mut devices, &[(0, 1)]);
+        if revoke {
+            world.revoke(1, &bob);
+        }
+        let view = devices[0].view(&world);
+        // The honest next checkpoint without revocation evidence covers both writers.
+        let (honest, _) = prepare_rotating_account_checkpoint(
+            view.applied.as_ref(),
+            &view.sources,
+            &view.reduction.profile().heads,
+            &Default::default(),
+        )
+        .unwrap();
+        let bob_head = *honest
+            .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+            .unwrap();
+        let alice_head = *honest
+            .covered_head(world.keys[0].device_id(), world.keys[0].generation())
+            .unwrap();
+        // The honest pins with alice's head and the previous checkpoint; bob is retired instead
+        // of covered.
+        let current = rotating_current_set(
+            &view.sources,
+            &view.reduction.profile().heads,
+            Some(below.unsigned.operation_id),
+            &revoked_selectors(&world.governance),
+        );
+        let mut forged = hand_checkpoint(
+            Some(below.unsigned.operation_id),
+            vec![alice_head],
+            &current,
+        );
+        forged.ext.retired = Some(BoundedVec::new(vec![bob_head]).unwrap());
+        let accepted: BTreeMap<_, _> = view
+            .sources
+            .iter()
+            .flat_map(SourceReduction::accepted)
+            .map(|accepted| {
+                (
+                    accepted.operation().unsigned.operation_id,
+                    accepted.operation().clone(),
+                )
+            })
+            .collect();
+        let forged_operation = devices[0].author_into(
+            &world,
+            3,
+            AccountOperationKind::ACCOUNT_CHECKPOINT,
+            &[],
+            encode_canonical_body(&forged).unwrap(),
+        );
+        for id in current.iter().chain([&alice_head.operation_id]) {
+            devices[0].store(3, accepted[id].clone());
+        }
+        for store_admitted in [false, true] {
+            let judged = fold_through(&world, &devices[0].documents, 1, store_admitted);
+            let applied = judged
+                .rotating()
+                .map(AppliedAccountCheckpoint::operation_id);
+            if revoke {
+                assert_eq!(applied, Some(forged_operation.unsigned.operation_id));
+                assert!(
+                    !judged
+                        .reduction
+                        .accepts_source_operation(bob.unsigned.operation_id)
+                );
+            } else {
+                assert_eq!(
+                    applied,
+                    Some(below.unsigned.operation_id),
+                    "the valid checkpoint below stays"
+                );
+                assert!(judged.diagnostics.iter().any(|diagnostic| matches!(
+                    diagnostic,
+                    RotationDiagnostic::InvalidRetirement { checkpoint }
+                        if *checkpoint == forged_operation.unsigned.operation_id
+                )));
+                assert!(
+                    judged
+                        .reduction
+                        .accepts_source_operation(bob.unsigned.operation_id)
+                );
+                assert_eq!(judged.profile_name(), "alice");
+            }
+        }
+    }
+}
+
+/// H22: a revoked writer's still-current records -- the first Joined of a live Space, a Left --
+/// are re-signed by the rotating sibling under its own selector with the same payload and signed
+/// time. Its profile edit is not (later edits name it by id): the writer stays covered until a
+/// sibling's edit supersedes it, then the next rotation retires it, and every device folds the same
+/// directory as before, whichever order the containers reach them in.
+#[test]
+fn a_revoked_writers_current_records_are_adopted_and_it_retires() {
+    let room = (
+        RoomId::from_bytes([61; 32]),
+        RoomOperationId::from_bytes([62; 32]),
+    );
+    let gone = AccountId::from_bytes([63; 32]);
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    devices[2].join(&world, room);
+    devices[2].leave_unjoined(&world, gone);
+    let frozen = devices[2].edit_profile(&world, "named on the old phone");
+    settle(&world, &mut devices, &pairs(3));
+    let before = devices[0].view(&world);
+    world.revoke(2, &frozen);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    let remaining = &mut devices[..2];
+    settle(&world, remaining, &[(0, 1)]);
+
+    remaining[0].rotate(&world);
+    let first = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(first.profile_name(), "named on the old phone");
+    assert!(
+        first
+            .rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_some(),
+        "its profile head keeps the writer covered"
+    );
+    remaining[1].edit_profile(&world, "renamed");
+    settle(&world, remaining, &[(0, 1)]);
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[(0, 1)]);
+        assert_eq!(view.profile_name(), "renamed");
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            before.reduction.space_directory().entries()
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+    }
+    // Siblings receiving the same containers in any order reach the same state.
+    let reference = remaining[0].view(&world).reduction.snapshot().clone();
+    let generations: Vec<u32> = remaining[0].documents.keys().copied().collect();
+    for order in [
+        generations.clone(),
+        generations.iter().rev().copied().collect(),
+    ] {
+        let mut sibling = Device::new(1);
+        sibling.documents.clear();
+        for generation in order {
+            for operation in remaining[0].documents[&generation].values() {
+                sibling.store(generation, operation.clone());
+            }
+            sibling.view(&world);
+        }
+        assert_eq!(sibling.view(&world).reduction.snapshot(), &reference);
+    }
+}
+
+/// H22: a revoked writer's Left record that a sibling's Joined record relists by id is re-signed
+/// as a pair: the Left copy, and a copy of the relisting Joined record naming it. A device holding
+/// both pairs folds the same directory, and so does one holding only the copies once the writer is
+/// retired.
+#[test]
+fn a_relisted_left_is_adopted_as_a_pair_and_its_writer_retires() {
+    let room = (
+        RoomId::from_bytes([71; 32]),
+        RoomOperationId::from_bytes([72; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "zero");
+    let mut rejoin = SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: room.0,
+        membership_operation_id: room.1,
+        bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    rejoin.ext.relists_left = Some(left.unsigned.operation_id);
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        encode_canonical_body(&rejoin).unwrap(),
+    );
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(listed.reduction.space_directory().entries().len(), 1);
+    assert!(!listed.reduction.space_directory().has_left(room.0, room.1));
+    world.revoke(1, &left);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let remaining = &mut devices[..1];
+
+    // Both pairs held: the same directory.
+    assert_eq!(
+        remaining[0].adopt(&world),
+        3,
+        "the Joined record and the Left pair"
+    );
+    let both = remaining[0].view(&world);
+    assert_eq!(
+        both.reduction.space_directory().entries(),
+        listed.reduction.space_directory().entries()
+    );
+    assert!(!both.reduction.space_directory().has_left(room.0, room.1));
+    assert_eq!(
+        remaining[0].adopt(&world),
+        0,
+        "nothing of the writer is current any more"
+    );
+
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(!view.reduction.space_directory().has_left(room.0, room.1));
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+        assert!(
+            !view
+                .reduction
+                .accepts_source_operation(left.unsigned.operation_id)
+        );
+    }
+}
+
+/// H22: a revoked writer's record whose copy would tie with another current record of its
+/// incarnation at the same signed time is not re-signed (the fold breaks such ties by operation
+/// id): the writer stays covered.
+#[test]
+fn a_record_tied_at_its_signed_time_keeps_its_writer_covered() {
+    let room = (
+        RoomId::from_bytes([73; 32]),
+        RoomOperationId::from_bytes([74; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    // Both first operations, so the same signed time; different bodies (the reasons differ), so
+    // neither is a copy of the other.
+    let left = devices[1].leave(&world, room);
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        &[],
+        encode_canonical_body(&SpaceDirectoryLeft {
+            version: WireVersion::new(),
+            room_id: room.0,
+            membership_operation_id: room.1,
+            reason: SpaceDirectoryLeftReason::REMOVED,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    settle(&world, &mut devices, &[(0, 1)]);
+    world.revoke(1, &left);
+    let remaining = &mut devices[..1];
+    assert_eq!(remaining[0].adopt(&world), 0);
+    for _ in 0..2 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert!(view.reduction.space_directory().has_left(room.0, room.1));
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+                .is_some()
+        );
+    }
+}
+
+/// H22 B1: a revoked writer's profile edit is never re-signed, so a sibling that was offline
+/// while the others rotated still writes an edit naming the original, and that edit stands.
+#[test]
+fn an_offline_siblings_edit_naming_a_revoked_writers_profile_stands() {
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    let original = devices[2].edit_profile(&world, "from the old phone");
+    settle(&world, &mut devices, &pairs(3));
+    world.revoke(2, &original);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    // Device one is away while device zero rotates. The profile edit is not re-signed, so the
+    // revoked writer stays covered and its edit stays the head.
+    devices[0].rotate(&world);
+    assert!(
+        devices[0]
+            .view(&world)
+            .rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_some()
+    );
+    assert_eq!(
+        devices[1].view(&world).reduction.profile().heads,
+        vec![original.unsigned.operation_id]
+    );
+    let edit = devices[1].edit_profile(&world, "written offline");
+    let remaining = &mut devices[..2];
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(view.profile_name(), "written offline");
+    assert!(
+        view.reduction
+            .accepts_source_operation(edit.unsigned.operation_id),
+        "the offline edit naming the original stands"
+    );
+    // Once superseded, the revoked writer retires.
+    remaining[0].rotate(&world);
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert!(
+        view.rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none()
+    );
+}
+
+/// A rotation keeps a Space a Joined record relisted over its Left record listed: the relisting
+/// record stays current with the incarnation's first and last Joined.
+#[test]
+fn a_rotation_keeps_a_relisted_space_listed() {
+    let room = (
+        RoomId::from_bytes([71; 32]),
+        RoomOperationId::from_bytes([72; 32]),
+    );
+    let world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    settle(&world, &mut devices, &[(0, 1)]);
+    let mut rejoin = SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: room.0,
+        membership_operation_id: room.1,
+        bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    rejoin.ext.relists_left = Some(left.unsigned.operation_id);
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        encode_canonical_body(&rejoin).unwrap(),
+    );
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(listed.reduction.space_directory().entries().len(), 1);
+    devices[0].rotate(&world);
+    let view = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(
+        view.reduction.space_directory().entries().len(),
+        1,
+        "the relisting Joined record stays current"
+    );
+}
+
+/// The read-receipt setting the account holds, chosen as every device chooses it (A8,
+/// [`hub_core::read_receipts::choose`]).
+fn read_receipts_setting(view: &View) -> Option<bool> {
+    let choices: Vec<_> = view
+        .reduction
+        .domain()
+        .decoded
+        .iter()
+        .filter_map(|operation| match operation.body() {
+            DecodedDomainBody::ReadReceipts(receipts) => Some(hub_core::read_receipts::Choice {
+                revision: receipts.revision(),
+                created_at_ms: operation.operation().unsigned.id_body.created_at_ms,
+                operation_id: operation.operation().unsigned.operation_id,
+                supersedes: receipts
+                    .ext
+                    .supersedes
+                    .as_ref()
+                    .map(|replaced| replaced.as_slice().to_vec())
+                    .unwrap_or_default(),
+                enabled: receipts.enabled,
+            }),
+            _ => None,
+        })
+        .collect();
+    hub_core::read_receipts::choose(&choices)
+        .0
+        .map(|choice| choice.enabled)
+}
+
+/// H22: a revoked device's own feature declaration never pins it, and its read-receipt setting,
+/// the account's newest, is re-signed at the sibling's time before the writer retires: the account
+/// keeps the setting.
+#[test]
+fn a_revoked_devices_declaration_is_dropped_and_its_newest_setting_kept() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let receipts = |enabled| {
+        encode_canonical_body(&hub_core::read_receipts::ReadReceipts {
+            version: WireVersion::new(),
+            enabled,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    devices[0].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(true),
+    );
+    devices[1].author(
+        &world,
+        AccountOperationKind::DEVICE_FEATURES,
+        &[],
+        encode_canonical_body(&hub_core::domain::DeviceFeatures {
+            version: WireVersion::new(),
+            features: 1,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    devices[1].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(false),
+    );
+    let frozen = devices[1].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(false),
+    );
+    let before = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(read_receipts_setting(&before), Some(false));
+    world.revoke(1, &frozen);
+    let remaining = &mut devices[..1];
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(read_receipts_setting(&view), Some(false));
+        let checkpoint = view.rotating().unwrap().checkpoint();
+        assert!(
+            checkpoint
+                .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+                .is_none()
+        );
+        assert!(
+            !view
+                .reduction
+                .device_features()
+                .contains_key(&(world.keys[1].device_id(), world.keys[1].generation()))
+        );
+    }
+}
+
+/// H22 after A8: the setting the retirement keeps is the one the account chose by revision, not
+/// the newest by signed time: a revoked device's choice of a higher revision outranks a sibling's
+/// older-revision record signed later, and stays the account's setting through rotations.
+#[test]
+fn a_retired_writers_setting_is_kept_by_the_accounts_choice_not_its_time() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let receipts = |enabled, revision| {
+        encode_canonical_body(&hub_core::read_receipts::ReadReceipts {
+            version: WireVersion::new(),
+            enabled,
+            ext: hub_core::read_receipts::ReadReceiptsExt {
+                revision: Some(revision),
+                ..Default::default()
+            },
+        })
+        .unwrap()
+    };
+    let frozen = devices[1].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(false, 2),
+    );
+    // Signed later, but of an older revision: the account's choice stays the revoked one's.
+    devices[0].edit_profile(&world, "start");
+    devices[0].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(true, 1),
+    );
+    let before = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(read_receipts_setting(&before), Some(false));
+    world.revoke(1, &frozen);
+    let remaining = &mut devices[..1];
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            read_receipts_setting(&view),
+            Some(false),
+            "the account's choice survives the retirement"
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+                .is_none()
+        );
+    }
+}
+
+/// The SPACE_DIRECTORY_JOINED body of `room` relisting `left`.
+fn relisting_body(room: (RoomId, RoomOperationId), left: &SignedOp) -> Vec<u8> {
+    let mut rejoin = SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: room.0,
+        membership_operation_id: room.1,
+        bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    rejoin.ext.relists_left = Some(left.unsigned.operation_id);
+    encode_canonical_body(&rejoin).unwrap()
+}
+
+/// H22: a pass interrupted after the Left copy: a device holding the original Left record, its
+/// copy and the relisting Joined record still lists the Space, the revoked Left record stays
+/// current so its writer stays covered, the next pass plans only the Joined copy naming the held
+/// Left copy, and then the writer retires with the Space still listed.
+#[test]
+fn an_interrupted_relisted_left_pair_is_completed_on_the_next_pass() {
+    let room = (
+        RoomId::from_bytes([75; 32]),
+        RoomOperationId::from_bytes([76; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "zero");
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    world.revoke(1, &left);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let revoked_set = revoked_selectors(&world.governance);
+    let remaining = &mut devices[..1];
+
+    // The Joined record copy is first, the Left copy second: stop right after the Left copy.
+    assert_eq!(remaining[0].adopt_first(&world, 2), 2);
+    let interrupted = remaining[0].view(&world);
+    assert_eq!(
+        interrupted.reduction.space_directory().entries(),
+        listed.reduction.space_directory().entries(),
+        "a device holding the Left record, its copy and the relisting record lists the Space"
+    );
+    assert!(
+        !interrupted
+            .reduction
+            .space_directory()
+            .has_left(room.0, room.1)
+    );
+    let current = rotating_current_set(
+        &interrupted.sources,
+        &interrupted.reduction.profile().heads,
+        None,
+        &revoked_set,
+    );
+    assert!(
+        current.contains(&left.unsigned.operation_id),
+        "the revoked Left record stays current while no Joined record relists its copy"
+    );
+    let next = retirement_adoptions(
+        &interrupted.sources,
+        &interrupted.reduction.profile().heads,
+        None,
+        &revoked_set,
+    );
+    assert_eq!(next.len(), 1, "only the Joined copy is planned again");
+    assert!(matches!(
+        next[0].relists,
+        hub_viewbase::checkpoint::AdoptionRelists::Copy(_)
+    ));
+
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+    }
+}
+
+/// H22: the revoked writer left and rejoined a Space itself, relisting its own Left record. The
+/// pair re-signs both (the relisting record's copy names the Left copy); no verbatim copy of the
+/// relisting record is made; the writer retires and the Space stays listed.
+#[test]
+fn a_revoked_writers_own_relisting_record_is_adopted_with_its_left_record() {
+    let room = (
+        RoomId::from_bytes([77; 32]),
+        RoomOperationId::from_bytes([78; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    let rejoin = devices[1].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    devices[0].edit_profile(&world, "zero");
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(listed.reduction.space_directory().entries().len(), 1);
+    world.revoke(1, &rejoin);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let remaining = &mut devices[..1];
+    assert_eq!(
+        remaining[0].adopt(&world),
+        3,
+        "the first Joined record, then the Left and relisting pair"
+    );
+    assert_eq!(remaining[0].adopt(&world), 0);
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+    }
+}
+
+/// H22: a revoked device's records that reached one sibling but not the rotating one are kept.
+/// S joins a Space; only B receives it; S is revoked; A rotates without ever holding S's record,
+/// so its checkpoint neither covers nor lists S. Every device applying that checkpoint, B too,
+/// keeps S's join, and B's own rotation then folds it and retires S with the Space still listed.
+#[test]
+fn a_revoked_writers_record_the_rotating_sibling_never_held_is_kept() {
+    let room = (
+        RoomId::from_bytes([79; 32]),
+        RoomOperationId::from_bytes([80; 32]),
+    );
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    devices[0].edit_profile(&world, "zero");
+    settle(&world, &mut devices, &pairs(3));
+    let joined = devices[2].join(&world, room);
+    sync(&world, &mut devices, 1, 2);
+    world.revoke(2, &joined);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    devices[0].rotate(&world);
+    assert!(
+        devices[0]
+            .view(&world)
+            .rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none(),
+        "the rotating sibling never held the record"
+    );
+    let remaining = &mut devices[..2];
+    sync(&world, remaining, 0, 1);
+    let after = remaining[1].view(&world);
+    assert_eq!(
+        after.reduction.space_directory().entries().len(),
+        1,
+        "the join stands under a checkpoint that never saw it"
+    );
+    assert!(
+        after
+            .reduction
+            .accepts_source_operation(joined.unsigned.operation_id)
+    );
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(view.reduction.space_directory().entries().len(), 1);
+    for _ in 0..3 {
+        remaining[1].rotate(&world);
+        let view = settle(&world, remaining, &[(0, 1)]);
+        assert_eq!(view.reduction.space_directory().entries().len(), 1);
+    }
+    let view = remaining[0].view(&world);
+    assert!(
+        view.rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none()
+    );
+}
+
+/// H22: once the retired entry is gone, a device that was offline the whole time re-injects the
+/// revoked writer's original records -- its Left and relisting Joined pair (already re-signed) and
+/// a superseded profile edit. They are admitted again as uncovered records but decide nothing: the
+/// profile and the directory are unchanged, and the next rotation retires the writer again.
+#[test]
+fn a_retired_writers_reinjected_records_decide_nothing_and_it_retires_again() {
+    let room = (
+        RoomId::from_bytes([81; 32]),
+        RoomOperationId::from_bytes([82; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    devices[1].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    let old_edit = devices[1].edit_profile(&world, "old");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "new");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let originals: Vec<SignedOp> = devices[1]
+        .history
+        .values()
+        .filter(|op| op.unsigned.id_body.author_device_id == world.keys[1].device_id())
+        .cloned()
+        .collect();
+    world.revoke(1, &old_edit);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let remaining = &mut devices[..1];
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        settle(&world, remaining, &[]);
+    }
+    // The fourth rotation is past the refusal window: from here a store that kept every operation
+    // (the settle oracle) holds the writer's old records as uncovered ones while this device
+    // pruned them, so the two differ in source heads until the records reach both. The projection
+    // is compared directly instead.
+    remaining[0].rotate(&world);
+    remaining[0].maintain(&world);
+    let before = remaining[0].view(&world);
+    let checkpoint = before.rotating().unwrap().checkpoint();
+    assert!(checkpoint.covered_head(revoked.0, revoked.1).is_none());
+    assert!(
+        checkpoint.retired_head(revoked.0, revoked.1).is_none(),
+        "the entry is gone"
+    );
+    assert!(
+        !before
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id)
+    );
+
+    // The offline device's copies arrive into the current generation.
+    let target = remaining[0].target(&world);
+    for operation in &originals {
+        remaining[0].store(target, operation.clone());
+    }
+    let readmitted = remaining[0].view(&world);
+    assert!(
+        readmitted
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id),
+        "the old records are admitted again as uncovered ones"
+    );
+    assert_eq!(readmitted.profile_name(), before.profile_name());
+    assert_eq!(
+        readmitted.reduction.space_directory().entries(),
+        before.reduction.space_directory().entries()
+    );
+    assert!(
+        !readmitted
+            .reduction
+            .space_directory()
+            .has_left(room.0, room.1)
+    );
+
+    remaining[0].rotate(&world);
+    remaining[0].maintain(&world);
+    let again = remaining[0].view(&world);
+    let checkpoint = again.rotating().unwrap().checkpoint();
+    assert!(checkpoint.covered_head(revoked.0, revoked.1).is_none());
+    assert!(
+        checkpoint.retired_head(revoked.0, revoked.1).is_some(),
+        "the next rotation retires the writer again"
+    );
+    assert!(
+        !again
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id)
+    );
+    assert_eq!(again.profile_name(), "new");
+    assert_eq!(
+        again.reduction.space_directory().entries(),
+        before.reduction.space_directory().entries()
+    );
 }
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;

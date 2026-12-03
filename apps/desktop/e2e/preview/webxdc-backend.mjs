@@ -91,6 +91,7 @@ function manifestOf(fileName) {
     homepage: "https://yappers.io/yapps/",
     categories: events ? ["social", "productivity"] : ["productivity"],
     l10n: {},
+    storageQuotaBytes: null,
     permissions: events ? ["notifications"] : [],
   };
 }

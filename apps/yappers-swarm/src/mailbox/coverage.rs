@@ -84,8 +84,7 @@ impl Stores {
         // The third store is available for an explicit switch, not initial signup.
         std::fs::write(
             &catalog,
-            serde_json::to_vec(&serde_json::json!({ "version": 1, "value": &sources[..2] }))
-                .map_err(|e| e.to_string())?,
+            serde_json::to_vec(&sources[..2]).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         let env = vec![

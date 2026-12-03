@@ -158,6 +158,10 @@ impl StickerCatalogError {
     }
 }
 
+/// How far one catalog may move the generation floor at once. Bound class: refuse of a new
+/// action (one bad publish); the floor is not moved, so a later normal publish is accepted.
+pub(crate) const MAX_GENERATION_JUMP: u64 = u32::MAX as u64;
+
 /// A verified catalog: its valid packs, the key that signed it and its signed
 /// generation.
 #[derive(Debug, PartialEq, Eq)]
@@ -196,6 +200,12 @@ pub(crate) fn verify_catalog(
     let file: CatalogFile =
         serde_json::from_slice(bytes).map_err(|_| StickerCatalogError::InvalidJson)?;
     if file.generation < min_generation {
+        return Err(StickerCatalogError::Stale);
+    }
+    // A generation far past the floor (a publishing mistake such as `u64::MAX`) is refused
+    // instead of raising the floor for good, so the next normal publish still works
+    // (never-brick D05).
+    if file.generation > min_generation.saturating_add(MAX_GENERATION_JUMP) {
         return Err(StickerCatalogError::Stale);
     }
     if file.packs.len() > MAX_CATALOG_PACKS {
@@ -497,6 +507,25 @@ mod tests {
             Err(StickerCatalogError::Stale)
         );
         assert!(verify_catalog(&newer, &newer_signature, &key, accepted.generation).is_ok());
+    }
+
+    /// D05 (never-brick): an absurd generation does not raise the floor for good.
+    #[test]
+    fn a_generation_far_past_the_floor_is_refused_and_leaves_the_floor() {
+        let key = [signing_key(7).verifying_key()];
+        let at = |generation: u64| {
+            signed_json(serde_json::json!({
+                "generation": generation,
+                "packs": [raw_pack("example")]
+            }))
+        };
+        let (absurd, absurd_signature) = at(u64::MAX);
+        assert_eq!(
+            verify_catalog(&absurd, &absurd_signature, &key, 3),
+            Err(StickerCatalogError::Stale)
+        );
+        let (next, next_signature) = at(4);
+        assert!(verify_catalog(&next, &next_signature, &key, 3).is_ok());
     }
 
     #[test]

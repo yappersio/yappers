@@ -3,10 +3,13 @@
 use super::*;
 
 /// The book's purpose name, bound into its sealing (ADR 0067).
-const BOOK_PURPOSE: &str = "short-codes";
+pub(super) const BOOK_PURPOSE: &str = "short-codes";
 
-/// The book at `path`, sealed under `files` (the short-code key). A book that does not open is
-/// a storage error, as a damaged one was.
+/// The book at `path`, sealed under `files` (the short-code key). A read that fails now (an I/O
+/// error) is a storage error and changes nothing. A damaged book never stops short codes for
+/// good (never-brick NET-5): one whose seal opens keeps its publisher seed and every entry read
+/// before the damage, and is written back at once; one whose seal does not open names nothing
+/// and starts empty. Either way the damaged file is kept beside it as `<name>.damaged`.
 pub(super) fn read_book(
     path: &std::path::Path,
     files: &SealedFiles,
@@ -14,9 +17,37 @@ pub(super) fn read_book(
     let bytes = match files.read(path, BOOK_PURPOSE) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(ShortCodeBook::default()),
+        // `InvalidData` is the seal not opening under this data folder's own short-code key:
+        // the bytes are damaged. It is never a key mismatch that could heal: the key lives with
+        // the folder (a lost key fails the whole store open first, which is Start fresh), no
+        // flow re-keys it in place, and salvage does not copy this file into another folder.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            tracing::warn!(%error, "short codes: the kept-codes book does not open; it starts empty");
+            if let Err(error) = std::fs::rename(path, damaged_path(path)) {
+                tracing::warn!(%error, "short codes: the damaged book was not kept aside");
+                return Err(ShortCodeUseError::Storage);
+            }
+            return Ok(ShortCodeBook::default());
+        }
         Err(_) => return Err(ShortCodeUseError::Storage),
     };
-    decode_book(&bytes).ok_or(ShortCodeUseError::Storage)
+    if let Some(book) = decode_book(&bytes) {
+        return Ok(book);
+    }
+    tracing::warn!("short codes: the kept-codes book is damaged; what it still names is kept");
+    let salvaged = salvage_book(&bytes);
+    if let Err(error) = std::fs::copy(path, damaged_path(path)) {
+        tracing::warn!(%error, "short codes: the damaged book was not copied aside");
+    }
+    write_book(path, files, &salvaged)?;
+    Ok(salvaged)
+}
+
+/// Where a damaged book is kept: beside it, `<name>.damaged` (the last one only).
+fn damaged_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".damaged");
+    path.with_file_name(name)
 }
 
 /// Seals `book` under `files` and replaces `path` with it atomically.
@@ -150,8 +181,31 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
     if bytes.len() > MAX_BOOK_BYTES {
         return None;
     }
-    let mut reader = Reader(bytes.strip_prefix(BOOK_MAGIC.as_slice())?);
     let mut book = ShortCodeBook::default();
+    decode_into(bytes, &mut book)?;
+    Some(book)
+}
+
+/// What a damaged book still names: its publisher seed (the permanent codes' key) and every
+/// entry read before the damage. Without a seed nothing in it can be used, so it is empty.
+///
+/// Edges: (1) damage inside the seed itself leaves nothing, and the permanent codes change.
+/// (2) damage inside the friend section drops the friend entry, so its permanent secret is
+/// lost and the permanent friend code changes even though the seed is kept; Space codes and
+/// retirements after the damage are lost too (their lookup tickets expire on their own).
+pub(super) fn salvage_book(bytes: &[u8]) -> ShortCodeBook {
+    let mut book = ShortCodeBook::default();
+    let _complete = decode_into(&bytes[..bytes.len().min(MAX_BOOK_BYTES)], &mut book);
+    if book.publisher.is_none() {
+        return ShortCodeBook::default();
+    }
+    book
+}
+
+/// Reads `bytes` into `book` section by section; `None` at the first damage, with what was read
+/// before it left in `book`.
+fn decode_into(bytes: &[u8], book: &mut ShortCodeBook) -> Option<()> {
+    let mut reader = Reader(bytes.strip_prefix(BOOK_MAGIC.as_slice())?);
     if reader.flag()? {
         let seed = Zeroizing::new(reader.array::<32>()?);
         book.publisher = Some(ShortCodePublisher::from_seed(seed));
@@ -189,10 +243,9 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
             short,
         });
     }
+    // At most `u8::MAX` by the encoding; the creation path keeps the live ones at
+    // `MAX_SPACE_CODES`, and a book holding more still reads (never-brick NET-5).
     let count = usize::from(reader.byte()?);
-    if count > MAX_SPACE_CODES {
-        return None;
-    }
     for _ in 0..count {
         let kind = match reader.byte()? {
             2 => ShortTicketKind::SpaceInvite,
@@ -257,7 +310,7 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
         || book.bot_add.is_some()
         || !book.space.is_empty()
         || !book.retirements.is_empty();
-    (reader.0.is_empty() && (book.publisher.is_some() || !has_codes)).then_some(book)
+    (reader.0.is_empty() && (book.publisher.is_some() || !has_codes)).then_some(())
 }
 
 /// A cursor over a kept-codes file.

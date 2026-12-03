@@ -1506,6 +1506,9 @@ pub(super) fn vote_fits_poll(choices: PollChoices, definition: &ArchivedPollDefi
     choices & !allowed == 0 && (definition.poll.multiple || choices.count_ones() <= 1)
 }
 
+/// A vote counts when it is signed no later than the effective end plus the skew. Accepted limit
+/// (CLK-A9, owner 2026-11-30): a DM poll's tally is advisory against a vote signed after the
+/// poll closed but dated before its end, which no device can tell from a late honest one.
 fn vote_before_end(
     voted_at_ms: u64,
     definition: &ArchivedPollDefinition,

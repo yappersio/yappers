@@ -266,6 +266,59 @@ fn deleting_highest_incoming_tip_rebuilds_exactly_once() {
     assert_eq!(second, 1);
 }
 
+/// CLK-A21 (verified invalid): a read floor written while the clock ran a year ahead is no
+/// floor once the clock is set back: the page drops it, so a message that arrives after the
+/// correction reads as unread by its archive order.
+#[test]
+fn a_read_floor_written_on_a_clock_ahead_hides_no_later_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(183);
+    let (account, peer) = (test_account(183), test_account(184));
+    let ahead = 25_000 + 365 * 24 * 60 * 60 * 1_000;
+    // Received and read while this device's clock ran a year ahead.
+    let delivery = bound_id_with_salt(peer, [1; 16]);
+    let MessageArchiveInsertOutcome::Inserted { archive_seq: first } = store
+        .message_archive()
+        .admit_copied(
+            &device,
+            account,
+            CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([0x5c; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([1; 32]),
+                created_at_ms: ahead,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &salted(
+                    delivery,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &text_body("ahead"),
+                ),
+            },
+            ahead,
+            &mut TestEntropy(1),
+        )
+        .unwrap()
+    else {
+        panic!("copied admission must insert");
+    };
+    store
+        .message_archive()
+        .mark_read_through_with_outcome_at(account, peer, first, ahead, false)
+        .unwrap();
+    let (second, _) = import_one(&store, &device, account, peer, 7, 20_000);
+    let page = store
+        .message_archive()
+        .page_at(account, peer, None, 10, 25_000)
+        .unwrap();
+    assert_eq!(page.read_through_created_at_ms, None);
+    assert_eq!(page.read_through_seq, Some(first));
+    assert!(second > first, "the later message is past the read mark");
+}
+
 /// Whether the conversation's stored tip row claims to be grounded.
 fn tip_grounded(store: &Store, account: AccountId, peer: AccountId) -> Option<bool> {
     let read = store.database().begin_read().unwrap();

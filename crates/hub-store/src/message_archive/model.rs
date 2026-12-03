@@ -225,6 +225,8 @@ pub struct ArchivedEdit {
     pub(super) edit_delivery_id: DeliveryId,
     pub(super) edit_packet_id: PacketId,
     pub(super) edited_at_ms: u64,
+    /// CLK-A17: the edit's revision of its DM, which it ranks by first.
+    pub(super) revision: u64,
     pub(super) admitted_at_ms: u64,
     pub(super) sealed: SealedLocalMessage,
 }
@@ -260,16 +262,29 @@ impl ArchivedEdit {
         self.edited_at_ms
     }
 
+    /// CLK-A17: the edit's revision of its DM.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     #[must_use]
     pub const fn sealed(&self) -> &SealedLocalMessage {
         &self.sealed
     }
 
-    /// Whether this edit wins over `other` of the same DM: the newer by edit time, then by edit
-    /// delivery.
+    /// Whether this edit wins over `other` of the same DM: the higher revision (CLK-A17), then
+    /// the newer by edit time, then by edit delivery.
     pub(super) fn supersedes(&self, other: &Self) -> bool {
-        (self.edited_at_ms, self.edit_delivery_id.as_bytes())
-            > (other.edited_at_ms, other.edit_delivery_id.as_bytes())
+        (
+            self.revision,
+            self.edited_at_ms,
+            self.edit_delivery_id.as_bytes(),
+        ) > (
+            other.revision,
+            other.edited_at_ms,
+            other.edit_delivery_id.as_bytes(),
+        )
     }
 
     /// The binding the text is sealed under; opened with `hub_crypto::open_local_message`.

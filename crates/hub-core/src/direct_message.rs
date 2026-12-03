@@ -1000,6 +1000,23 @@ pub const DIRECT_MESSAGE_EDIT_BYTES: usize = 16_404;
 /// `target` (16).
 pub const DIRECT_MESSAGE_DELETE_BYTES: usize = 1 + DeliveryId::BYTE_LEN;
 
+extensions! {
+    /// An edit's extension region. Every field a later build adds takes an even, ignorable
+    /// number.
+    pub struct DirectMessageEditExt {
+        /// CLK-A17: the edit's revision of its DM, one above the edit that won on its author's
+        /// device when it was written. Edits of one DM rank by revision first and by signed
+        /// time only within one, so an edit signed on a clock running ahead never outranks the
+        /// edits written after it, and those never wait for that clock to come round. Absent
+        /// reads as 0.
+        2 => revision: u64,
+    }
+}
+
+/// CLK-A17: the highest edit revision a receiver takes. One above it is refused, so an edit
+/// pinned at `u64::MAX` never outranks the next honest edit by saturation.
+pub const MAX_EDIT_REVISION: u64 = 1 << 32;
+
 /// An edit of the DM delivered as `target`: its new text, never empty or
 /// blank, and for a DM that carries files its new caption.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,7 +1024,7 @@ pub struct DirectMessageEdit {
     pub version: WireVersion,
     pub target: DeliveryId,
     pub text: DirectMessageText,
-    pub ext: OpaqueExtensions,
+    pub ext: DirectMessageEditExt,
 }
 
 impl DirectMessageEdit {

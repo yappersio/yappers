@@ -1348,6 +1348,7 @@ impl<'app> ShortCodes<'app> {
                 forget_seq,
             )
         };
+        let existing_kept = existing.is_some();
         let kept = match existing {
             Some(kept) => KeptSpaceCode {
                 ticket,
@@ -1379,6 +1380,7 @@ impl<'app> ShortCodes<'app> {
         lifecycle.note_sealed(kept.code, space_ticket_expiry(ticket_now));
         let shared = space_short_code(&kept);
         let mut revoked = false;
+        let mut full = false;
         let keep = kept.clone();
         self.update(|book| {
             if lifecycle.forgotten_since(forget_seq, room_id, operation_id) {
@@ -1397,7 +1399,20 @@ impl<'app> ShortCodes<'app> {
                 }
                 live
             });
-            book.space.push(keep);
+            // The live count read before the publish may be stale: another create could have
+            // kept a code meanwhile. Checked again here, under the book lock, so the book never
+            // holds more than `MAX_SPACE_CODES` live codes (never-brick NET-5); the code just
+            // published is retired instead.
+            let fresh = !existing_kept;
+            if fresh && book.space.len() >= MAX_SPACE_CODES {
+                full = true;
+                queue_retirements(
+                    book,
+                    [Retirement::of_space(&keep, space_ticket_expiry(ticket_now))],
+                );
+            } else {
+                book.space.push(keep);
+            }
             // An expired code's lookup ticket can still resolve until its own expiry: queue
             // its retirement now, as the republish pass does, or it can never be revoked.
             queue_retirements(
@@ -1407,12 +1422,16 @@ impl<'app> ShortCodes<'app> {
                     .map(|held| Retirement::of_space(held, space_ticket_expiry(ticket_now))),
             );
         })?;
-        if revoked {
+        if revoked || full {
             lifecycle.drop_sealed(&kept.code);
             if let Err(error) = self.retire_pending(registry, now_ms).await {
-                tracing::warn!(?error, "short codes: a revoked code was not retired yet");
+                tracing::warn!(?error, "short codes: a refused code was not retired yet");
             }
-            return Err(ShortCodeUseError::Revoked);
+            return Err(if revoked {
+                ShortCodeUseError::Revoked
+            } else {
+                ShortCodeUseError::TooManyCodes
+            });
         }
         Ok(shared)
     }

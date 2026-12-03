@@ -348,7 +348,7 @@ impl LocalJoin {
                 .checked_add(1)
                 .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
             flags,
-            created_at_ms: now_ms.max(last.created_at_ms.saturating_add(1)),
+            created_at_ms: super::space_presence::next_own_stamp(now_ms, last.created_at_ms),
             ext,
             ..last.clone()
         };
@@ -937,8 +937,12 @@ impl ScopedVoicePresence {
         let mut unsignable = false;
         if let Some(join) = local.as_mut().filter(|join| join.room_id == room_id) {
             let created_at_ms = join.state.unsigned.created_at_ms;
-            let change_due = now_ms >= created_at_ms.saturating_add(VOICE_CHANGE_INTERVAL_MS);
-            let heartbeat_due = now_ms >= created_at_ms.saturating_add(VOICE_HEARTBEAT_INTERVAL_MS);
+            // CLK-A11: a state signed on a clock since set back is due at once.
+            let ahead = super::space_presence::own_state_ahead(now_ms, created_at_ms);
+            let change_due =
+                ahead || now_ms >= created_at_ms.saturating_add(VOICE_CHANGE_INTERVAL_MS);
+            let heartbeat_due =
+                ahead || now_ms >= created_at_ms.saturating_add(VOICE_HEARTBEAT_INTERVAL_MS);
             let due = match &join.pending {
                 Some((flags, _)) if change_due => Some(*flags),
                 None if heartbeat_due => Some(join.state.unsigned.flags),
@@ -980,7 +984,7 @@ impl ScopedVoicePresence {
     /// When the Space's task next has work, in presence milliseconds: the
     /// soonest expiry of a state the book holds, this device's own live one
     /// excepted, or this device's next held-back change or heartbeat there.
-    fn next_due_ms(&self, room_id: RoomId) -> Option<u64> {
+    fn next_due_ms(&self, room_id: RoomId, now_ms: u64) -> Option<u64> {
         let presence = self.state();
         let room = presence.rooms.get(&room_id)?;
         let own = presence
@@ -996,7 +1000,13 @@ impl ScopedVoicePresence {
             } else {
                 VOICE_HEARTBEAT_INTERVAL_MS
             };
-            join.state.unsigned.created_at_ms.saturating_add(interval)
+            let created_at_ms = join.state.unsigned.created_at_ms;
+            // CLK-A11: never wait for a state signed on a clock since set back.
+            if super::space_presence::own_state_ahead(now_ms, created_at_ms) {
+                now_ms
+            } else {
+                created_at_ms.saturating_add(interval)
+            }
         });
         expiries.chain(local).min()
     }
@@ -1743,13 +1753,14 @@ async fn run_room(
                 return;
             };
             let presence = app.scoped_room_runtime.voice_presence();
-            let voice_due = presence.next_due_ms(room_id);
+            let now_ms = presence_now_ms();
+            let voice_due = now_ms.and_then(|now_ms| presence.next_due_ms(room_id, now_ms));
             let ring_due = app.scoped_room_runtime.group_calls().next_due(room_id);
             voice_due
                 .into_iter()
                 .chain(ring_due)
                 .min()
-                .zip(presence_now_ms())
+                .zip(now_ms)
                 .map(|(due_ms, now_ms)| {
                     tokio::time::Instant::now()
                         + Duration::from_millis(due_ms.saturating_sub(now_ms))

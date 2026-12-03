@@ -437,7 +437,7 @@ impl LocalPresence {
         activity: Option<PresenceActivity>,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let created_at_ms = own.map_or(now_ms, |own| {
-            now_ms.max(own.unsigned.created_at_ms.saturating_add(1))
+            next_own_stamp(now_ms, own.unsigned.created_at_ms)
         });
         self.sign(
             room_id,
@@ -1303,16 +1303,23 @@ impl RoomBook {
         publish_now
     }
 
-    /// When this device's next state in the Space is due, if it announces
-    /// itself there: at once without a current one, else a renewal after
-    /// its last.
-    fn renewal_due_ms(&self, sharing: Sharing, local: Option<&LocalPresence>) -> Option<u64> {
+    /// When this device's next state in the Space is due at `now_ms`, if it
+    /// announces itself there: at once without a current one, or when its
+    /// last was signed on a clock since set back (CLK-A11), else a renewal
+    /// after its last.
+    fn renewal_due_ms(
+        &self,
+        sharing: Sharing,
+        local: Option<&LocalPresence>,
+        now_ms: u64,
+    ) -> Option<u64> {
         let local = local.filter(|_| sharing.is_on() && self.started > 0)?;
         match &self.own {
             Some(own)
                 if own.unsigned.incarnation == local.incarnation
                     && own.unsigned.mirror() == self.mirror
-                    && !own.unsigned.flags.contains(PresenceFlags::OFFLINE) =>
+                    && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+                    && !own_state_ahead(now_ms, own.unsigned.created_at_ms) =>
             {
                 Some(own.unsigned.created_at_ms.saturating_add(self.renewal_ms()))
             }
@@ -2151,7 +2158,7 @@ impl ScopedSpacePresence {
             authored: None,
             cold,
         };
-        let due = room.renewal_due_ms(*sharing, local.as_ref());
+        let due = room.renewal_due_ms(*sharing, local.as_ref(), now_ms);
         if let (Some(due_ms), Some(local)) = (due, local.as_ref())
             && now_ms >= due_ms
         {
@@ -2626,7 +2633,7 @@ impl ScopedSpacePresence {
     /// When `room_id`'s task next has work, in presence milliseconds: the
     /// soonest expiry, floor, publication, tombstone sync, prune or renewal
     /// of its book; [`Self::next_timer`] names the gossip tree's.
-    fn next_due_ms(&self, room_id: RoomId) -> Option<u64> {
+    fn next_due_ms(&self, room_id: RoomId, now_ms: u64) -> Option<u64> {
         let book = self.state();
         let room = book.rooms.get(&room_id)?;
         let expiries = room.expiries.first().map(|(at, _)| *at).into_iter();
@@ -2640,7 +2647,7 @@ impl ScopedSpacePresence {
             .chain(publish)
             .chain(room.sync_due_ms())
             .chain(room.prune_at_ms)
-            .chain(room.renewal_due_ms(book.sharing, book.local.as_ref()))
+            .chain(room.renewal_due_ms(book.sharing, book.local.as_ref(), now_ms))
             .min()
     }
 
@@ -2680,7 +2687,7 @@ impl ScopedSpacePresence {
             effects.prune_at_ms = Some(now_ms);
         }
 
-        let due = room.renewal_due_ms(*sharing, local.as_ref());
+        let due = room.renewal_due_ms(*sharing, local.as_ref(), now_ms);
         let renewal_ms = room.renewal_ms();
         let renewal = match (due, local.as_ref()) {
             (Some(due_ms), Some(signer)) if now_ms >= due_ms => Some(signer.next(
@@ -3943,13 +3950,15 @@ async fn run_room(
             if !runtime.space_presence().runs(room_id, &wake) {
                 return;
             }
-            let presence_due = runtime.space_presence().next_due_ms(room_id);
+            let now_ms = presence_now_ms();
+            let presence_due =
+                now_ms.and_then(|now_ms| runtime.space_presence().next_due_ms(room_id, now_ms));
             let typing_due = runtime.typing().next_due_ms(room_id);
             let book_due = presence_due
                 .into_iter()
                 .chain(typing_due)
                 .min()
-                .zip(presence_now_ms())
+                .zip(now_ms)
                 .map(|(due_ms, now_ms)| {
                     tokio::time::Instant::now()
                         + Duration::from_millis(due_ms.saturating_sub(now_ms))
@@ -4286,6 +4295,25 @@ fn send_frames(queue: &WeakWriterQueue, frames: &[RoomScopedFrame]) {
         if let Err(error) = queue.enqueue_live(frame.clone()) {
             tracing::debug!(?error, "scoped space presence: a frame did not encode");
         }
+    }
+}
+
+/// CLK-A11: whether this device's own state signed at `at_ms` lies beyond the allowed skew ahead
+/// of `now_ms`: signed on a clock since set back. Peers refuse it, so it is renewed at once.
+pub(super) fn own_state_ahead(now_ms: u64, at_ms: u64) -> bool {
+    at_ms > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
+
+/// The time of this device's next ephemeral state (presence, typing, voice) after its last one,
+/// signed at `last_ms`: `now_ms`, or just after `last_ms` when that is later -- unless `last_ms`
+/// was signed on a clock since set back ([`own_state_ahead`]), when it is `now_ms`, so one state
+/// signed on a wrong clock never keeps the next ones in the future (CLK-A11). Within one
+/// incarnation or join a state supersedes by sequence, not time.
+pub(super) fn next_own_stamp(now_ms: u64, last_ms: u64) -> u64 {
+    if own_state_ahead(now_ms, last_ms) {
+        now_ms
+    } else {
+        now_ms.max(last_ms.saturating_add(1))
     }
 }
 
@@ -4782,7 +4810,7 @@ mod tests {
         let soonest = brute_min(&presence).unwrap();
 
         EXPIRY_READS.with(|reads| reads.set(0));
-        let due = presence.next_due_ms(room());
+        let due = presence.next_due_ms(room(), NOW);
         {
             let mut book = presence.state();
             let room = book.rooms.get_mut(&room()).unwrap();
@@ -5096,7 +5124,7 @@ mod tests {
         let presence = ScopedSpacePresence::default();
         let ahead = state(1, 1, 1, 1, PresenceFlags::NONE, NOW + 60_000);
         presence.admit(room(), vec![ahead], Vec::new(), NOW);
-        assert_eq!(presence.next_due_ms(room()), Some(NOW + EXPIRY_MS));
+        assert_eq!(presence.next_due_ms(room(), NOW), Some(NOW + EXPIRY_MS));
         presence.tick(room(), topic(), &nobody(), NOW + EXPIRY_MS);
         assert_eq!(
             shown(&presence, account(1), NOW + EXPIRY_MS),
@@ -5422,7 +5450,7 @@ mod tests {
         let effects = presence.admit(room(), vec![bob], Vec::new(), NOW + 100);
         assert!(effects.publish.is_empty(), "the second change waits");
         assert_eq!(
-            presence.next_due_ms(room()),
+            presence.next_due_ms(room(), NOW),
             Some(NOW + INVALIDATION_INTERVAL_MS)
         );
         let effects = presence.tick(room(), topic(), &nobody(), NOW + INVALIDATION_INTERVAL_MS);
@@ -5572,7 +5600,7 @@ mod tests {
         presence.load(room(), vec![seen.clone()], loaded_ms);
         assert_eq!(shown(&presence, account(1), loaded_ms), (false, Some(NOW)));
         let prune_ms = loaded_ms + LAST_SEEN_PRUNE_INTERVAL_MS;
-        assert_eq!(presence.next_due_ms(room()), Some(prune_ms));
+        assert_eq!(presence.next_due_ms(room(), NOW), Some(prune_ms));
 
         let past_ms = NOW + LAST_SEEN_RETENTION_MS + 1;
         assert_eq!(shown(&presence, account(1), past_ms), (false, None));
@@ -5586,9 +5614,36 @@ mod tests {
         assert_eq!(effects.prune_at_ms, Some(prune_ms));
         assert_eq!(presence.last_seen_of(room(), account(1)), None);
         assert_eq!(
-            presence.next_due_ms(room()),
+            presence.next_due_ms(room(), NOW),
             Some(prune_ms + LAST_SEEN_PRUNE_INTERVAL_MS)
         );
+    }
+
+    /// CLK-A11: this device's own state signed on a clock running a year ahead is renewed at
+    /// once when the clock is set back, at the corrected time and one sequence on, never held
+    /// until the wrong year comes round.
+    #[test]
+    fn a_clock_set_back_renews_own_presence_at_once() {
+        let presence = ScopedSpacePresence::default();
+        let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        presence.state().local = Some(LocalPresence {
+            device: Arc::new(device),
+            account_id: account(7),
+            incarnation: PresenceIncarnation::from_bytes([3; 16]),
+        });
+        let own = |presence: &ScopedSpacePresence| {
+            presence.state().rooms[&room()]
+                .own
+                .as_ref()
+                .map(|own| (own.unsigned.sequence, own.unsigned.created_at_ms))
+        };
+        let ahead_ms = NOW + 365 * 24 * 60 * 60 * 1_000;
+        presence.session_started(room(), account(8), ahead_ms, &mut Effects::default());
+        assert_eq!(own(&presence), Some((1, ahead_ms)));
+
+        assert_eq!(presence.next_due_ms(room(), NOW), Some(0));
+        presence.tick(room(), topic(), &nobody(), NOW);
+        assert_eq!(own(&presence), Some((2, NOW)));
     }
 
     /// Plan slice S44e: only the greeting of a session that started in a
@@ -5729,7 +5784,7 @@ mod tests {
         assert_eq!(stored, 100);
         assert!(!presence.wants(room(), &hidden(50).unsigned, false, NOW));
 
-        assert_eq!(presence.next_due_ms(room()), Some(0));
+        assert_eq!(presence.next_due_ms(room(), NOW), Some(0));
         assert!(presence.tick(room(), topic(), &nobody(), NOW).sync);
         presence.admit(room(), Vec::new(), vec![hidden(101)], NOW + 10);
         let second_ms = NOW + TOMBSTONE_SYNC_INTERVAL_MS;

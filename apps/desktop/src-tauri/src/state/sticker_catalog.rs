@@ -24,7 +24,7 @@ use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 
 use super::DesktopState;
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{SettingsFileError, read_settings_file, write_settings_file};
 
 const STICKER_CATALOG_SETTINGS_FILE: &str = "sticker-catalog.json";
 pub(crate) const STICKER_CATALOG_FLOOR_FILE: &str = "sticker-catalog-floor.json";
@@ -92,12 +92,19 @@ impl DesktopStickerCatalog {
     }
 
     /// The device floor, read fresh so another account's acceptance is seen
-    /// even while both states are open. A floor that cannot be read fails
-    /// closed instead of falling back to 0.
+    /// even while both states are open. A floor that cannot be read now (an
+    /// I/O error, a newer app's file) fails closed instead of falling back to
+    /// 0. A damaged floor reads as 0: the account's own generation still
+    /// guards it, and the next acceptance rewrites the file (never-brick D05).
     fn device_generation(&self) -> std::io::Result<u64> {
-        Ok(read_settings_file::<StoredFloor>(&self.floor_path)
-            .map_err(|error| std::io::Error::other(error.to_string()))?
-            .map_or(0, |floor| floor.generation))
+        match read_settings_file::<StoredFloor>(&self.floor_path) {
+            Ok(floor) => Ok(floor.map_or(0, |floor| floor.generation)),
+            Err(SettingsFileError::Parse(error)) => {
+                tracing::warn!(%error, "the sticker catalog device floor is damaged; it is rewritten");
+                Ok(0)
+            }
+            Err(error) => Err(std::io::Error::other(error.to_string())),
+        }
     }
 
     /// The effective floor: the higher of this account's generation and the
@@ -228,6 +235,28 @@ mod tests {
         assert_eq!(second.sticker_catalog_generation().unwrap(), 5);
         second.accept_sticker_catalog_generation(6).unwrap();
         assert_eq!(reopened.sticker_catalog_generation().unwrap(), 6);
+    }
+
+    /// D05 (never-brick): a damaged device floor file must not stop the catalog for good:
+    /// it reads as the account's own generation and the next acceptance rewrites it.
+    #[test]
+    fn a_damaged_device_floor_is_repaired_by_the_next_acceptance() {
+        let dir = tempfile::tempdir().unwrap();
+        let floor = dir.path().join(STICKER_CATALOG_FLOOR_FILE);
+        let catalog = DesktopStickerCatalog::open_paths(
+            dir.path().join(STICKER_CATALOG_SETTINGS_FILE),
+            floor.clone(),
+        );
+        catalog.accept_generation(4).unwrap();
+        std::fs::write(&floor, b"{ torn").unwrap();
+        assert_eq!(
+            catalog.generation().unwrap(),
+            4,
+            "the account floor still holds"
+        );
+        catalog.accept_generation(6).unwrap();
+        assert_eq!(catalog.generation().unwrap(), 6);
+        assert!(read_settings_file::<StoredFloor>(&floor).unwrap().is_some());
     }
 
     #[test]

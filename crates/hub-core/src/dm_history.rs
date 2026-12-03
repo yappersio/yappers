@@ -721,6 +721,9 @@ extensions! {
     pub struct DmHistoryEditExt {
         /// Routing/sealing context supplied by an authenticated current sibling.
         2 => direction: ActivityDirection,
+        /// CLK-A17: the edit's revision of its DM
+        /// ([`crate::direct_message::DirectMessageEditExt`]); absent reads as 0.
+        4 => revision: u64,
     }
 }
 

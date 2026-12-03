@@ -434,6 +434,8 @@ export interface SendYappResult {
   instance: string;
   /** The create operation id of the message that carries the Yapp. */
   message_id?: string;
+  /** The bot's own keyed address in this Yapp, as `yapp_update` names senders (`sender_addr`). */
+  self_addr?: string;
 }
 
 export interface SendPollOptions {

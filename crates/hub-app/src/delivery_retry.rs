@@ -2133,8 +2133,9 @@ impl<'app> DeliveryRetry<'app> {
             .inspect_err(|error| tracing::debug!(?error, "mailbox copy remains pending"))
     }
 
-    /// MBX-3: a pending generic packet whose frozen mailbox copy passed its deadline and
-    /// holds no receipt gets one deliberately new carrier with a fresh transport identity
+    /// MBX-3: a pending generic packet whose frozen mailbox copy passed its deadline (or was
+    /// frozen on a clock running ahead, CLK-A8) and holds no receipt gets one deliberately new
+    /// carrier with a fresh transport identity
     /// and deadline. The new outbox revision is durable, so a restart continues it; the old
     /// revision's material retires through the existing replacement lifecycle. `None` when
     /// the delivery ended, the copy is still live, or its own lifetime ended.
@@ -2161,12 +2162,7 @@ impl<'app> DeliveryRetry<'app> {
             .ok()
             .flatten()
             .is_some_and(|intent| {
-                intent.row.inner_hash.is_some()
-                    && now_ms >= hub_store::mailbox::send_intent::send_deadline(&intent.row)
-                    && intent
-                        .row
-                        .intrinsic_expiry_ms
-                        .is_none_or(|expiry| now_ms < expiry)
+                hub_store::mailbox::send_intent::carrier_needs_renewal(&intent.row, now_ms)
             });
         if !expired {
             return None;

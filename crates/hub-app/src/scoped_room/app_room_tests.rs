@@ -691,11 +691,37 @@ async fn carried_app(
             .unwrap()
             .waiting_for_state
     );
+    // Rank 61: the files a host fetches before the load reads them (the load reads only
+    // local blobs).
+    match scoped
+        .channel_app_carry_files(&account.device, &record)
+        .unwrap()
+    {
+        crate::ChannelAppCarryFiles::Files {
+            room_id: room,
+            channel_id: channel,
+            message,
+            files,
+        } => {
+            assert_eq!(
+                (room, channel, message),
+                (room_id, channel_id, carried.message)
+            );
+            assert_eq!(files.len(), 1, "the carry message holds its one state file");
+        }
+        other => panic!("the pending carry names no file: {other:?}"),
+    }
     assert!(
         scoped
             .load_channel_app_carry(&account.device, &carried.blobs, &record, 9_100)
             .await
             .expect("the carried state loads")
+    );
+    assert_eq!(
+        scoped
+            .channel_app_carry_files(&account.device, &record)
+            .unwrap(),
+        crate::ChannelAppCarryFiles::Ready
     );
     scoped.sync_channel_app(&account.device, &record).unwrap();
     record

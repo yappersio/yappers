@@ -362,3 +362,124 @@ async fn a_pending_retirement_survives_a_restart() {
     );
     assert_eq!(codes.retire_pending(&registry, NOW_MS + 3).await, Ok(0));
 }
+
+/// NET-5 (never-brick): two creates that both read 63 live codes before their publishes must
+/// not keep 65: the second is refused `TooManyCodes`, and the book still opens after a restart.
+#[tokio::test]
+async fn two_racing_creates_at_the_limit_keep_the_book_readable() {
+    let alice = local_account(ALICE_WORDS, "net5-race", 119).await;
+    let registry = Arc::new(GateRegistry::default());
+    let codes = alice.app.short_codes();
+    for room in 0..u8::try_from(super::super::MAX_SPACE_CODES - 1).unwrap() {
+        codes
+            .create_space_code(registry.as_ref(), &join_link_text(room), None, NOW_MS)
+            .await
+            .unwrap();
+    }
+    registry.hold.store(true, Ordering::Release);
+    let create = |room: u8| {
+        let app = Arc::clone(&alice.app);
+        let registry = Arc::clone(&registry);
+        tokio::spawn(async move {
+            app.short_codes()
+                .create_space_code(registry.as_ref(), &join_link_text(room), None, NOW_MS)
+                .await
+        })
+    };
+    let first = create(0xa0);
+    registry.entered.notified().await;
+    let second = create(0xa1);
+    registry.entered.notified().await;
+    registry.release();
+    let results = [first.await.unwrap(), second.await.unwrap()];
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(results.contains(&Err(ShortCodeUseError::TooManyCodes)));
+
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened.short_codes().has_codes().unwrap(),
+        "the book still opens"
+    );
+}
+
+/// NET-5 (never-brick): a book whose seal opens but whose contents are damaged keeps its
+/// publisher seed (so the permanent codes stay the same) and every entry read before the
+/// damage; the damaged file is kept aside and the book works again.
+#[tokio::test]
+async fn a_damaged_book_keeps_its_publisher_seed_and_works_again() {
+    let alice = local_account(ALICE_WORDS, "net5-salvage", 121).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    codes
+        .create_space_code(&registry, &join_link_text(0x57), None, NOW_MS)
+        .await
+        .unwrap();
+    let seed = codes
+        .book()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .publisher
+        .as_ref()
+        .unwrap()
+        .seed();
+    let path = codes.book_path();
+    let files = codes.sealed_files();
+    let mut bytes = files
+        .read(&path, super::super::book::BOOK_PURPOSE)
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    bytes.extend_from_slice(&[0xff; 3]);
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    files
+        .write(&path, super::super::book::BOOK_PURPOSE, &bytes)
+        .unwrap();
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let codes = reopened.short_codes();
+    let salvaged = codes
+        .book()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .publisher
+        .as_ref()
+        .unwrap()
+        .seed();
+    assert_eq!(*salvaged, *seed, "the publisher seed is kept");
+    assert!(path.with_file_name("short-codes.v1.damaged").is_file());
+    codes
+        .create_space_code(&registry, &join_link_text(0x58), None, NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        codes
+            .space_codes(RoomId::from_bytes([0x58; 32]), NOW_MS)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// NET-5: a book whose seal does not open is kept aside and short codes start again empty
+/// instead of failing every call.
+#[tokio::test]
+async fn a_book_that_does_not_open_is_kept_aside_and_codes_work_again() {
+    let alice = local_account(ALICE_WORDS, "net5-unsealed", 123).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let path = alice.app.short_codes().book_path();
+    std::fs::write(&path, b"not a sealed book").unwrap();
+    let codes = alice.app.short_codes();
+    codes
+        .create_space_code(&registry, &join_link_text(0x59), None, NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(path.with_file_name("short-codes.v1.damaged")).unwrap(),
+        b"not a sealed book"
+    );
+}
