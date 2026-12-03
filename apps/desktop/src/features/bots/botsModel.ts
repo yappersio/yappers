@@ -24,14 +24,13 @@ export function botAddableRooms(
   for (const space of spaces.spaces) {
     if (
       !space.archived &&
-      !space.updateRequired &&
       (space.isOwner || space.isAdmin || space.permissions.includes("invite"))
     ) {
       byId.set(space.spaceId, { id: space.spaceId, name: space.name, kind: "space" });
     }
   }
   for (const group of groups) {
-    if (group.canInvite && !group.archived && !group.updateRequired) {
+    if (group.canInvite && !group.archived) {
       byId.set(group.groupId, { id: group.groupId, name: group.name, kind: "group" });
     }
   }

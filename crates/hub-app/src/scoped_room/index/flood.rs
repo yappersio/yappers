@@ -24,18 +24,20 @@
 //!   the container's length is the plaintext's plus a fixed overhead,
 //!   checked when it opens, and the body's decoder refuses every byte past
 //!   its bounded fields.
-//! - **Two byte budgets per author.** Admission charges each object it
+//! - **Two byte rates per author.** Admission charges each object it
 //!   stores to `OBJECT_BUDGETS` twice: under (channel, author), at most
 //!   [`OBJECT_BUDGET_BYTES`] (32 MiB), and under (Space, author), at most
 //!   [`SPACE_OBJECT_BUDGET_BYTES`] (256 MiB), so a flood spread over many
-//!   channels stops too. Each is one latest-state counter; past either, the
-//!   object is not stored. A reclaim, a purge's or prune's deletion and an
-//!   unopened app room's drop credit both for each object the store held;
-//!   an index rebuild charges them again from the objects held, in the pass
-//!   that rebuilds. The budgets bound this device's storage only: an object
-//!   it does not store is held as a publication without its object, which a
-//!   device may fetch again once a budget has room. What shows does not
-//!   depend on them.
+//!   channels stops too. Each is one latest-state row, a level and the time
+//!   it was written, that drains over [`OBJECT_BUDGET_WINDOW_MS`] of this
+//!   device's clock (never-brick SP-2, owner decision 2026-11-29: no
+//!   lifetime per-member budget): a rate, not a count, so a prolific author
+//!   is never silenced for good. Past either, the object is not stored yet:
+//!   its publication joins the objectless list, and sync fetches it again on
+//!   a later pass, once the level has drained. A rate counts what comes in,
+//!   so nothing credits it back: a deletion makes no more intake safe. An
+//!   index rebuild resets the levels, never charging the history held. The
+//!   rates bound this device's intake only. What shows does not depend on them.
 //!
 //! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
@@ -77,6 +79,10 @@ pub(in crate::scoped_room) const OBJECT_BUDGET_BYTES: u64 = 32 * 1_024 * 1_024;
 /// channel budget alone multiplies.
 pub(in crate::scoped_room) const SPACE_OBJECT_BUDGET_BYTES: u64 = 256 * 1_024 * 1_024;
 
+/// The time a full budget takes to drain: one hour of this device's clock.
+/// Class: rate limit against a member's object flood; time frees it.
+pub(in crate::scoped_room) const OBJECT_BUDGET_WINDOW_MS: u64 = 60 * 60 * 1_000;
+
 /// The derive-key context of the Space budget's pseudo-topic.
 const SPACE_BUDGET_CONTEXT: &str = "hub.room-scoped-space-object-budget.v1";
 
@@ -88,7 +94,7 @@ fn space_budget_topic(room_id: RoomId) -> RoomScopeId {
     RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
 }
 
-/// One object an author's budgets are charged or credited for.
+/// One object an author's budgets are charged for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::scoped_room) struct ObjectCharge {
     pub(in crate::scoped_room) topic: RoomScopeId,
@@ -102,6 +108,26 @@ thread_local! {
     /// [`OBJECT_BUDGET_BYTES`], so a test reaches it with a few objects.
     pub(in crate::scoped_room) static BUDGET_OVERRIDE: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
+    /// Test-only: the clock the budgets drain by; it stands still unless a
+    /// test moves it.
+    pub(in crate::scoped_room) static BUDGET_CLOCK_MS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The clock the budgets drain by: this device's wall clock.
+fn budget_now_ms() -> u64 {
+    #[cfg(test)]
+    {
+        BUDGET_CLOCK_MS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            })
+    }
 }
 
 /// The budgets in force, channel and Space: [`OBJECT_BUDGET_BYTES`] and
@@ -350,8 +376,8 @@ impl IndexBatch<'_> {
 
     /// Reclaims the object of the stored revision `operation_id` (see the
     /// module doc): writes its reclaim row, which deletes the object when
-    /// the batch commits, and credits its author's budget when this store
-    /// held it.
+    /// the batch commits. A rate counts what comes in, so no budget is
+    /// credited.
     pub(in crate::scoped_room) fn reclaim_object(
         &mut self,
         operation_id: RoomOperationId,
@@ -360,8 +386,7 @@ impl IndexBatch<'_> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(());
         };
-        let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
-        else {
+        let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? else {
             return Ok(());
         };
         let key = object_reclaims_key(digest);
@@ -390,56 +415,7 @@ impl IndexBatch<'_> {
             }
         }
         self.rows.put(Table::ObjectReclaims, &key, reason.value());
-        if self.app.store().room_scoped_object_exists(digest)? {
-            let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-            self.credit_object(ObjectCharge {
-                topic,
-                account: row.chain.lane.account_id,
-                bytes,
-            })?;
-        }
         Ok(())
-    }
-
-    /// Space flood #1, an index rebuild's audit: charges another account's
-    /// stored publication
-    /// `operation_id`'s object, when this store holds it and the audit has
-    /// not charged it for another publication, to its author's budgets,
-    /// whatever their bound -- the counters are rebuilt from the objects
-    /// held, in the pass that rebuilds them.
-    pub(super) fn recharge_object(
-        &mut self,
-        operation_id: RoomOperationId,
-        row: &ContentRow,
-    ) -> Result<(), ScopedRoomError> {
-        // No caps on self actions: the local account's own objects are never
-        // charged, here as at admission, so a rebuild leaves its own
-        // messages' budgets untouched.
-        let account = row.chain.lane.account_id;
-        if account
-            == self
-                .app
-                .scoped_room_runtime
-                .local_account_id(self.app.store())?
-        {
-            return Ok(());
-        }
-        let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
-        else {
-            return Ok(());
-        };
-        if !self.app.store().room_scoped_object_exists(digest)? {
-            return Ok(());
-        }
-        // One object, one charge, whatever publications name it.
-        let charged = upgrade_charged_key(self.room_id, digest);
-        if self.rows.get(Table::IndexMeta, &charged)?.is_some() {
-            return Ok(());
-        }
-        self.rows.put(Table::IndexMeta, &charged, vec![1]);
-        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-        self.move_budget(topic, account, bytes, true)?;
-        self.move_budget(space_budget_topic(self.room_id), account, bytes, true)
     }
 
     /// Space flood #1, an index rebuild's audit: counts `operation_id`'s
@@ -506,40 +482,40 @@ impl IndexBatch<'_> {
         {
             return Ok(false);
         }
-        self.move_budget(charge.topic, charge.account, charge.bytes, true)?;
-        self.move_budget(space, charge.account, charge.bytes, true)?;
+        self.add_to_budget(charge.topic, charge.account, charge.bytes)?;
+        self.add_to_budget(space, charge.account, charge.bytes)?;
         Ok(true)
     }
 
-    /// Credits both budgets of the author of an object this store held and
-    /// no longer holds.
-    pub(in crate::scoped_room) fn credit_object(
-        &mut self,
-        charge: ObjectCharge,
-    ) -> Result<(), ScopedRoomError> {
-        self.move_budget(charge.topic, charge.account, charge.bytes, false)?;
-        self.move_budget(
-            space_budget_topic(self.room_id),
-            charge.account,
-            charge.bytes,
-            false,
-        )
-    }
-
-    /// The object bytes of `account`'s in `topic` this device retains.
+    /// The level of `account`'s budget in `topic` now: the bytes charged,
+    /// less what drained since, at the budget's limit per
+    /// [`OBJECT_BUDGET_WINDOW_MS`].
     pub(in crate::scoped_room) fn budget(
         &self,
         topic: RoomScopeId,
         account: AccountId,
     ) -> Result<u64, ScopedRoomError> {
-        Ok(self
-            .rows
-            .get(
-                Table::ObjectBudgets,
-                &object_budgets_key(self.room_id, topic, account),
-            )?
-            .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
-            .map_or(0, u64::from_be_bytes))
+        let Some(row) = self.rows.get(
+            Table::ObjectBudgets,
+            &object_budgets_key(self.room_id, topic, account),
+        )?
+        else {
+            return Ok(0);
+        };
+        let Ok(row) = <[u8; 16]>::try_from(row.as_slice()) else {
+            return Ok(0);
+        };
+        let level = u64::from_be_bytes(row[..8].try_into().unwrap_or([0; 8]));
+        let at_ms = u64::from_be_bytes(row[8..].try_into().unwrap_or([0; 8]));
+        let (channel_limit, space_limit) = budget_limits();
+        let limit = if topic == space_budget_topic(self.room_id) {
+            space_limit
+        } else {
+            channel_limit
+        };
+        let elapsed = budget_now_ms().saturating_sub(at_ms);
+        let drained = u128::from(elapsed) * u128::from(limit) / u128::from(OBJECT_BUDGET_WINDOW_MS);
+        Ok(level.saturating_sub(u64::try_from(drained).unwrap_or(u64::MAX)))
     }
 
     /// The object bytes of `account`'s across the whole Space this device
@@ -552,25 +528,21 @@ impl IndexBatch<'_> {
         self.budget(space_budget_topic(self.room_id), account)
     }
 
-    fn move_budget(
+    /// Adds `bytes` to the level of `account`'s budget in `topic`, as of now.
+    fn add_to_budget(
         &mut self,
         topic: RoomScopeId,
         account: AccountId,
         bytes: u64,
-        charge: bool,
     ) -> Result<(), ScopedRoomError> {
-        let held = self.budget(topic, account)?;
-        let next = if charge {
-            held.saturating_add(bytes)
-        } else {
-            held.saturating_sub(bytes)
-        };
+        let next = self.budget(topic, account)?.saturating_add(bytes);
         let key = object_budgets_key(self.room_id, topic, account);
         if next == 0 {
             self.rows.delete(Table::ObjectBudgets, &key);
         } else {
-            self.rows
-                .put(Table::ObjectBudgets, &key, next.to_be_bytes().to_vec());
+            let mut row = next.to_be_bytes().to_vec();
+            row.extend_from_slice(&budget_now_ms().to_be_bytes());
+            self.rows.put(Table::ObjectBudgets, &key, row);
         }
         Ok(())
     }

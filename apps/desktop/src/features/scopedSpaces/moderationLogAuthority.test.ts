@@ -15,7 +15,7 @@ function fixture(permissions: ScopedPermission[] = ["ban"]) {
   spaces.getState().activateAccount(binding.accountId);
   spaces.getState().replace(SCOPED_SPACE_LIST_KEY, { kind: "spaceList", status: "ready", requestGeneration: 1,
     errorCode: null, syncing: [], spaces: [{ spaceId: binding.spaceId, name: "Club", ownerAccountId: "d".repeat(64),
-      isOwner: false, isMember: true, isAdmin: false, permissions, channelCount: 1, avatar: null, archived: false, updateRequired: false }] });
+      isOwner: false, isMember: true, isAdmin: false, permissions, channelCount: 1, avatar: null, archived: false, keysNeedUpdate: false }] });
   return { canonical, lock, spaces, binding,
     read: () => moderationLogAuthority(binding, canonical.getState(), lock.getState(), spaces.getState()) };
 }

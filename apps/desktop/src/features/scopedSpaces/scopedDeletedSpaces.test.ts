@@ -37,7 +37,7 @@ function space(spaceId: string, name: string, overrides: Partial<ScopedSpaceSumm
     channelCount: 1,
     avatar: null,
     archived: false,
-    updateRequired: false,
+    keysNeedUpdate: false,
     ...overrides,
   };
 }
@@ -54,7 +54,7 @@ describe("liveScopedSpaces", () => {
 
     const live = liveScopedSpaces(ACCOUNT, [
       space(LIVE, "Design"),
-      space(GONE, "Film Club", { archived: true, updateRequired: false }),
+      space(GONE, "Film Club", { archived: true }),
     ]);
 
     expect(live.map((entry) => entry.spaceId)).toEqual([LIVE]);
@@ -75,15 +75,15 @@ describe("liveScopedSpaces", () => {
   });
 
   it("queues a Space once however often the list shows it, and hands it over once", () => {
-    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true, updateRequired: false })]);
-    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true, updateRequired: false })]);
+    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true })]);
+    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true })]);
     expect(takeDeletedScopedSpaces(ACCOUNT)).toHaveLength(1);
     expect(takeDeletedScopedSpaces(ACCOUNT)).toEqual([]);
   });
 
   it("hands each account only its own, and drops what belongs to another", () => {
-    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true, updateRequired: false })]);
-    liveScopedSpaces(OTHER_ACCOUNT, [space(ALSO_GONE, "Book Club", { archived: true, updateRequired: false })]);
+    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true })]);
+    liveScopedSpaces(OTHER_ACCOUNT, [space(ALSO_GONE, "Book Club", { archived: true })]);
     expect(takeDeletedScopedSpaces(OTHER_ACCOUNT)).toEqual([
       { accountId: OTHER_ACCOUNT, spaceId: ALSO_GONE, name: "Book Club" },
     ]);
@@ -91,8 +91,8 @@ describe("liveScopedSpaces", () => {
   });
 
   it("queues nothing before an account is active, and none for the owner's own Space", () => {
-    liveScopedSpaces(null, [space(GONE, "Film Club", { archived: true, updateRequired: false })]);
-    liveScopedSpaces(ACCOUNT, [space(ALSO_GONE, "Book Club", { archived: true, updateRequired: false, isOwner: true })]);
+    liveScopedSpaces(null, [space(GONE, "Film Club", { archived: true })]);
+    liveScopedSpaces(ACCOUNT, [space(ALSO_GONE, "Book Club", { archived: true, isOwner: true })]);
     expect(takeDeletedScopedSpaces(ACCOUNT)).toEqual([]);
     // Both are still known as deleted, for the departure notice.
     expect(wasScopedSpaceDeleted(GONE)).toBe(true);
@@ -103,7 +103,7 @@ describe("liveScopedSpaces", () => {
     const woken = vi.fn();
     const stop = subscribeDeletedScopedSpaces(woken);
     stop();
-    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true, updateRequired: false })]);
+    liveScopedSpaces(ACCOUNT, [space(GONE, "Film Club", { archived: true })]);
     expect(woken).not.toHaveBeenCalled();
   });
 });
@@ -113,7 +113,7 @@ describe("fetchScopedSpaceList with a deleted Space", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().activateAccount(ACCOUNT);
     vi.mocked(scopedListSpaces).mockResolvedValue({
-      spaces: [space(LIVE, "Design"), space(GONE, "Film Club", { archived: true, updateRequired: false })],
+      spaces: [space(LIVE, "Design"), space(GONE, "Film Club", { archived: true })],
       syncing: [],
     });
 

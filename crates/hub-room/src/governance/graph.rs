@@ -72,16 +72,17 @@ pub(super) enum Watch {
     /// Every denial of one account signed by another account (ADR 0063 F1).
     ForeignDenial(AccountId),
     /// Every record this build cannot apply whose unknown part is critical
-    /// (P-FORWARD-COMPAT slice 4).
+    /// (P-FORWARD-COMPAT slice 4): what holds key management back
+    /// ([`super::GovernanceEvaluator::keys_need_update`]).
     CriticalUnknown,
     /// Every title record (ADR 0063 F7: an ownership offer, acceptance or
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
     ChainTitles(ChainRef),
-    /// Whether one channel creation is still among its author device's lowest
-    /// [`hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE`] (Space red team #3): a
-    /// notification only, with no bucket. A creation arriving or leaving wakes only the
-    /// creations at the bound's edge, the one it may push out or pull in.
+    /// The earlier creations of one channel creation's author device that its rate reads
+    /// ([`hub_core::limits::ROOM_CHANNEL_CREATION_BURST`], never-brick SP-1): a notification
+    /// only, with no bucket. A creation arriving or leaving wakes only the next burst's worth
+    /// of the device's creations after it by signed time.
     CreationRank(RoomOperationId),
     /// The Space's ownership chain the rules memo keeps (round 9): a
     /// notification only, with no bucket; the evaluator wakes its readers
@@ -993,9 +994,10 @@ pub(super) struct Graph {
     pub(super) incarnation_records: BTreeMap<(AccountId, usize), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
-    /// Space red team #3: every present channel creation, by author device (account, device,
-    /// generation), ordered by operation id.
-    pub(super) channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<RoomOperationId>>,
+    /// Never-brick SP-1: every present channel creation, by author device (account, device,
+    /// generation), ordered by (signed time, operation id).
+    pub(super) channel_creations:
+        BTreeMap<(AccountId, DeviceId, u32), BTreeSet<(u64, RoomOperationId)>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
     /// holds are judged without recomputing their own (P-SPACE-CHECKPOINTS).
     pub(super) nested: bool,
@@ -1734,8 +1736,9 @@ impl Graph {
             ) {
                 let chain = &self.chains[chain];
                 let device = (chain.account, chain.device, chain.generation);
+                let signed = self.nodes[node].body().created_at_ms;
                 if let Some(creations) = self.channel_creations.get_mut(&device) {
-                    creations.remove(&operation_id);
+                    creations.remove(&(signed, operation_id));
                     if creations.is_empty() {
                         self.channel_creations.remove(&device);
                     }
@@ -2388,8 +2391,11 @@ impl Graph {
         ) {
             let chain = &self.chains[self.nodes[node].chain];
             let device = (chain.account, chain.device, chain.generation);
-            let id = self.nodes[node].id();
-            self.channel_creations.entry(device).or_default().insert(id);
+            let key = (self.nodes[node].body().created_at_ms, self.nodes[node].id());
+            self.channel_creations
+                .entry(device)
+                .or_default()
+                .insert(key);
         }
         for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
             self.buckets.entry(watch).or_default().push(node);
@@ -3265,20 +3271,19 @@ impl Graph {
             record.action,
             DecodedRoomScopedControlAction::ChannelCreated(_)
         ) {
-            // The creations on either side of the bound's edge: the one an arrival pushes out,
-            // or a departure pulls in. Every other creation keeps its verdict.
+            // The creations whose rate may read this one: the device's next burst's worth after
+            // it by signed time. Every other creation keeps its verdict.
             let chain = &self.chains[record.chain];
             if let Some(creations) =
                 self.channel_creations
                     .get(&(chain.account, chain.device, chain.generation))
             {
-                let edge = hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE;
+                let own = (record.body().created_at_ms, record.id());
                 touched.extend(
                     creations
-                        .iter()
-                        .skip(edge - 1)
-                        .take(2)
-                        .map(|id| Watch::CreationRank(*id)),
+                        .range((std::ops::Bound::Excluded(own), std::ops::Bound::Unbounded))
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
+                        .map(|(_, id)| Watch::CreationRank(*id)),
                 );
             }
         }

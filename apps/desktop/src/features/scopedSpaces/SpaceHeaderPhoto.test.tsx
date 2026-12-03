@@ -40,7 +40,8 @@ const banner = { operationId: BANNER_OP, mediaType: "image/jpeg", pixelWidth: 16
   encodedBytes: 3, focalX: 20, focalY: 80, available: false };
 const summary = (photo: ScopedSpaceSummary["avatar"], cover?: ScopedSpaceSummary["banner"]): ScopedSpaceSummary => ({
   spaceId: SPACE, name: "Family", ownerAccountId: null, isOwner: false, isMember: true,
-  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false, updateRequired: false,
+  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false,
+  keysNeedUpdate: false,
   ...(cover === undefined ? {} : { banner: cover }),
 });
 function list(photo: ScopedSpaceSummary["avatar"], cover?: ScopedSpaceSummary["banner"]) {

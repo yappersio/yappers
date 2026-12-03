@@ -148,8 +148,7 @@ function spaceItem(summary: ScopedSpaceSummary, placement: EntityPlacement, inpu
     syncing: null,
     pendingJoin: false,
     owner: summary.isOwner,
-    canManage: !summary.updateRequired &&
-      (summary.isOwner || summary.isAdmin || summary.permissions.includes("manage_space")),
+    canManage: summary.isOwner || summary.isAdmin || summary.permissions.includes("manage_space"),
     canMirror: scopedMayMirror(summary),
   };
 }

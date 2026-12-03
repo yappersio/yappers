@@ -126,7 +126,7 @@ function space(permissions: ScopedPermission[], overrides: Partial<ScopedSpaceSu
     channelCount: 1,
     avatar: null,
     archived: false,
-    updateRequired: false,
+    keysNeedUpdate: false,
     ...overrides,
   };
 }

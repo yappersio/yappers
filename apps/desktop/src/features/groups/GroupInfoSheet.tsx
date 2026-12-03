@@ -71,7 +71,7 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
   const session = useCurrentSession();
   useEffect(() => { if (!session?.current()) onClose(); }, [session?.epoch]);
   const current = () => live.current && session?.accountId === accountId && session.current();
-  const admin = info.isOwner || info.isAdmin, mutable = !info.archived && !info.syncing && !info.updateRequired;
+  const admin = info.isOwner || info.isAdmin, mutable = !info.archived && !info.syncing;
   const canInvite = info.canInvite && mutable;
   async function readQueues() {
     const [open, queue] = await Promise.all([

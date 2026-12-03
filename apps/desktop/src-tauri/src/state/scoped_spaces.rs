@@ -169,9 +169,9 @@ pub(crate) enum ScopedErrorKind {
     VoiceCallFull,
     VoiceCallFullCapacity,
     VoiceCallNeedsUpdate,
-    /// The Space holds governance this build cannot apply, so it refuses
-    /// every management write until an update (P-FORWARD-COMPAT slice 4).
-    UpdateRequired,
+    /// The Space holds governance this build cannot apply, so it refuses key rotations and
+    /// channel access grants until an update.
+    KeysNeedUpdate,
     /// A shared invite or join link carries a critical extension field this
     /// build does not know: update to open it.
     LinkNeedsNewerApp,
@@ -285,7 +285,7 @@ impl ScopedErrorKind {
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
-            Self::UpdateRequired => "scoped_update_required",
+            Self::KeysNeedUpdate => "scoped_keys_need_update",
             Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
             Self::SpaceLockedDown => "scoped_space_locked_down",
@@ -571,9 +571,7 @@ pub struct ScopedPinnedMessagesResponse {
 /// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
 /// `scoped_roles.rs`'s own doc). `name` is the Space's current name and
 /// `archived` whether its owner deleted it (ADR 0055 plan slice S41d): the
-/// owner's own deleted Space is never listed. `update_required` says that
-/// the Space holds governance this build cannot apply, so it offers no
-/// management there (P-FORWARD-COMPAT slice 4).
+/// owner's own deleted Space is never listed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -590,7 +588,7 @@ struct ScopedSpaceSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     banner: Option<ScopedCoverSummaryDto>,
     archived: bool,
-    update_required: bool,
+    keys_need_update: bool,
 }
 
 /// 2026-11-29 covers: a channel cover or the Space banner, as a list shows
@@ -1112,7 +1110,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
         }),
         banner: summary.banner.map(scoped_cover_summary_dto),
         archived: summary.archived,
-        update_required: summary.update_required,
+        keys_need_update: summary.keys_need_update,
     }
 }
 
@@ -1820,10 +1818,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::TimedOut { .. } => ScopedErrorKind::TimedOut,
         E::NewcomerProbation { .. } => ScopedErrorKind::NewcomerProbation,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
+        E::KeysNeedUpdate { .. } => ScopedErrorKind::KeysNeedUpdate,
         E::KeyBundle(_) => ScopedErrorKind::Internal,
-        // The Space holds a record this build cannot apply; the summary carries
-        // `updateRequired` for the banner, and authoring is refused meanwhile.
-        E::UpdateRequired { .. } => ScopedErrorKind::UpdateRequired,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::PendingSend(_) => ScopedErrorKind::StorageUnavailable,
         E::SendRequestMismatch => ScopedErrorKind::InvalidInput,
@@ -3919,11 +3915,11 @@ mod tests {
                 "isAdmin",
                 "isMember",
                 "isOwner",
+                "keysNeedUpdate",
                 "name",
                 "ownerAccountId",
                 "permissions",
                 "spaceId",
-                "updateRequired",
             ]
         );
         let message = first_message(&state, &space_id, &channel_id).await;

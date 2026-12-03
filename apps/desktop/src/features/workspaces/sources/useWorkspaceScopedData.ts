@@ -7,7 +7,6 @@ import { scopedChannelCapabilities } from "../../scopedSpaces/scopedChannelPermi
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "../../scopedSpaces/scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedMembersKey, scopedRolesKey, scopedChannelPermissionsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
-import { usableScopedPermissions } from "../../scopedSpaces/scopedSpaceCapabilities";
 import type { WorkspaceSource } from "../model/types";
 import { scopedSourceIds, underlyingSource } from "./sourceModel";
 
@@ -36,7 +35,7 @@ export function useWorkspaceScopedData(accountId: string, source: WorkspaceSourc
   }, [accountId, spaceId, channelId, knownMember, target.kind]);
   const localName = useCanonicalStore(state => state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready" ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
   const channel = channels?.kind === "channels" ? channels.channels.find(row => row.channelId === channelId) ?? null : null;
-  const permissions = useMemo(() => usableScopedPermissions(space), [space]);
+  const permissions = useMemo(() => space?.permissions ?? [], [space]);
   const capabilities = scopedChannelCapabilities(permissions, channelPermissions?.kind === "channelPermissions" ? channelPermissions.permissions : null);
   return { ...ids, target, list, channels, members, roles, group, groups, space, channel, localName, permissions, capabilities, knownMember, name: group ? label(group) : space?.name ?? "" };
 }

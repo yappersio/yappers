@@ -860,7 +860,7 @@ describe("preview scoped backend channel and Space settings", () => {
     const { backend } = installScenario("default");
     await backend.invoke("scoped_rename_space", { spaceId: ISTANBUL, name: "Istanbul Crew" });
     const renamed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === ISTANBUL);
-    expect(renamed).toMatchObject({ name: "Istanbul Crew", archived: false, updateRequired: false });
+    expect(renamed).toMatchObject({ name: "Istanbul Crew", archived: false });
 
     await expect(backend.invoke("scoped_delete_space", { spaceId: TOKYO })).rejects.toEqual({
       code: "scoped_rejected",
@@ -874,7 +874,7 @@ describe("preview scoped backend channel and Space settings", () => {
     await backend.invoke("preview_owner_deletes_space", { spaceId: TOKYO });
 
     const listed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === TOKYO);
-    expect(listed).toMatchObject({ archived: true, updateRequired: false, isOwner: false, isMember: true });
+    expect(listed).toMatchObject({ archived: true, isOwner: false, isMember: true });
     expect(emitted).toContainEqual({
       event: "app-state-changed",
       payload: {

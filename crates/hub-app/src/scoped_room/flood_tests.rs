@@ -665,6 +665,47 @@ fn an_author_past_the_byte_budget_stores_no_more_objects() {
     assert_eq!(pending, 5 - stored);
 }
 
+/// Never-brick SP-2 (owner decision 2026-11-29): the byte budget is a rate,
+/// not a lifetime count. A publication past it is listed objectless -- wanted
+/// again, not withheld -- and once the level drains with time the objects
+/// are stored when they come again, so a prolific author is never silenced
+/// for good.
+#[test]
+fn an_author_past_the_byte_rate_is_stored_once_it_drains() {
+    let owner = TestAccount::create("flood-rate-owner");
+    let member = TestAccount::create("flood-rate-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let big = 12 * 1_024;
+    for index in 0..5 {
+        member.send(
+            room_id,
+            channel_id,
+            &text(index, big),
+            10_000 + index * 60_000,
+        );
+    }
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let operations = lane_operations(&member, lane);
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(40 * 1_024)));
+    import_scope(&member, &owner, room_id, lane);
+    let stored = held(&owner, &operations);
+    assert!((1..5).contains(&stored), "{stored} of 5 objects stored");
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let wanted = super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 16).unwrap();
+    assert_eq!(wanted.len(), 5 - stored, "{wanted:?}");
+    // An hour later the level has drained: the objects come again and stay.
+    flood::BUDGET_CLOCK_MS.with(|clock| clock.set(flood::OBJECT_BUDGET_WINDOW_MS));
+    import_scope(&member, &owner, room_id, lane);
+    flood::BUDGET_CLOCK_MS.with(|clock| clock.set(0));
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    assert_eq!(held(&owner, &operations), 5);
+    assert!(
+        super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 16)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Red team finding 8: a received body whose text is past the character
 /// limit -- 4,500 characters, within the byte bound -- is malformed and
 /// reclaimed when the worker derives it, as an invalid object is.
@@ -731,15 +772,13 @@ fn the_space_budget_bounds_an_author_across_channels() {
     assert_eq!(stored, [true, true, false, false]);
     assert!(!second_in_one_channel);
     assert_eq!(batch.space_budget(author).unwrap(), 60 * 1_024);
-    batch.credit_object(charge(1)).unwrap();
-    assert_eq!(batch.space_budget(author).unwrap(), 30 * 1_024);
-    assert_eq!(batch.budget(charge(1).topic, author).unwrap(), 0);
 }
 
-/// A purge's background deletion credits both budgets for each object it
-/// deletes, and an index rebuild charges them again from the objects held.
+/// Never-brick SP-2: an index rebuild resets the byte rates instead of
+/// charging them with the history held, which would hold a prolific author
+/// back for hours; a purge's deletion leaves them at nothing.
 #[test]
-fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
+fn a_rebuild_resets_the_rates_and_a_purge_leaves_them_empty() {
     let owner = TestAccount::create("flood-credit-owner");
     let member = TestAccount::create("flood-credit-member");
     let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
@@ -767,7 +806,7 @@ fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
         "{charged:?}"
     );
 
-    // A rebuild recounts the same bytes from the objects held.
+    // A rebuild starts the rates again from nothing.
     super::test_support::finish_deferred_index(&owner.app, room_id);
     index::force_stale_for_test(owner.app.store(), room_id).unwrap();
     let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
@@ -779,7 +818,7 @@ fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
             break;
         }
     }
-    assert_eq!(budgets(&owner), charged);
+    assert_eq!(budgets(&owner), (0, 0));
 
     owner
         .app
@@ -852,9 +891,9 @@ fn a_released_edit_joins_the_objectless_list() {
 }
 
 /// A queued recount (permission reconciliation) must reclaim every superseded
-/// edit's object and budget, not just write the new winner.
+/// edit's object, not just write the new winner.
 #[test]
-fn a_queued_recount_reclaims_superseded_objects_and_budgets() {
+fn a_queued_recount_reclaims_superseded_objects() {
     let owner = TestAccount::create("flood-queued-owner");
     let member = TestAccount::create("flood-queued-member");
     let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
@@ -964,7 +1003,9 @@ fn a_queued_recount_reclaims_superseded_objects_and_budgets() {
             "a superseded edit's object is reclaimed by the queued recount"
         );
     }
-    assert_eq!(budgets(&owner), winner_budget);
+    // Never-brick SP-2: a rate counts what came in, so the reclaim credits
+    // nothing back.
+    assert_eq!(budgets(&owner), restored_budget);
 }
 
 /// An object two of an author's publications name is stored and charged
@@ -1907,58 +1948,6 @@ fn an_invalid_reclaim_survives_a_live_revision() {
     );
 }
 
-/// A rebuild charges an object two publications name once, as admission
-/// does, so rebuild and incremental budgets agree.
-#[test]
-fn a_rebuild_charges_a_shared_object_once() {
-    let owner = TestAccount::create("flood-rebuild-twice-owner");
-    let member = TestAccount::create("flood-rebuild-twice-member");
-    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
-    member.send(room_id, channel_id, "hello", 10_000);
-    let lane = lane_of(&member, room_id, channel_id, member.account_id());
-    import_scope(&member, &owner, room_id, lane);
-    let body = revision_plaintext("twice");
-    let (first, object) = message_with_raw_plaintext(&member, room_id, channel_id, &body, 20_000);
-    let (second, _) = message_after(
-        &member,
-        room_id,
-        channel_id,
-        &body,
-        Some((&first, &object)),
-        20_100,
-    );
-    let digest = object_of(&first).unwrap();
-    assert_eq!(object_of(&second), Some(digest));
-    let report = owner
-        .app
-        .scoped_rooms()
-        .import_operations(room_id, vec![first, second], vec![object])
-        .expect("the receiver admits both");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    let topic = index::channel_topic(room_id, channel_id).unwrap();
-    let budgets = |account: &TestAccount| {
-        let batch = index::IndexBatch::new(&account.app, room_id);
-        (
-            batch.budget(topic, member.account_id()).unwrap(),
-            batch.space_budget(member.account_id()).unwrap(),
-        )
-    };
-    let incremental = budgets(&owner);
-
-    super::test_support::finish_deferred_index(&owner.app, room_id);
-    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
-    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
-    for _ in 0..8_192 {
-        let held = lock.lock().unwrap();
-        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
-        drop(held);
-        if done {
-            break;
-        }
-    }
-    assert_eq!(budgets(&owner), incremental);
-}
-
 /// A plaintext this build cannot read -- perhaps a newer build's format --
 /// is malformed here and not fetched again while this build runs, but an
 /// app with newer body rules (`BODY_RULES_VERSION`) fetches it again, even
@@ -2038,7 +2027,8 @@ fn rebuild(account: &TestAccount, room_id: RoomId) {
 /// The index upgrade of a busy room finishes: an admission committing
 /// between every pair of chunks -- here the owner's governance, which a
 /// stale index still admits -- loses none of its progress, no call holds
-/// the room lock past its budget, and each object is charged once.
+/// the room lock past its budget, and no history is charged again
+/// (never-brick SP-2).
 #[test]
 fn an_upgrade_finishes_with_admissions_between_every_chunk() {
     let owner = TestAccount::create("flood-busy-owner");
@@ -2127,20 +2117,14 @@ fn an_upgrade_finishes_with_admissions_between_every_chunk() {
     assert!(committed >= 4, "admissions between chunks: {committed}");
     assert!(finished, "the upgrade ends however busy the room is");
     let topic = index::channel_topic(room_id, channel_id).unwrap();
-    let operations = lane_operations(&owner, owner_lane);
-    let held_bytes: u64 = objects_of(&member, &operations)
-        .iter()
-        .map(|object| object.ciphertext.len() as u64)
-        .sum();
-    assert!(held_bytes > 0);
     let charged = || {
         index::IndexBatch::new(&member.app, room_id)
             .budget(topic, owner.account_id())
             .unwrap()
     };
-    assert_eq!(charged(), held_bytes);
+    assert_eq!(charged(), 0);
     // A quiet rebuild agrees.
     index::force_stale_for_test(member.app.store(), room_id).unwrap();
     rebuild(&member, room_id);
-    assert_eq!(charged(), held_bytes);
+    assert_eq!(charged(), 0);
 }

@@ -11,7 +11,8 @@ function space(permissions: ScopedPermission[], extra: Record<string, unknown> =
   return {
     spaceId: SPACE, name: "Space", ownerAccountId: null, isOwner: false, isMember: true,
     permissions, isAdmin: false, channelCount: 0, avatar: null, archived: false,
-    updateRequired: false, ...extra,
+    keysNeedUpdate: false,
+    ...extra,
   };
 }
 
@@ -22,7 +23,7 @@ function group(extra: Partial<GroupInfo> = {}): GroupInfo {
     previewOperationId: null, unreadCount: null, unreadPartial: false, ongoingCall: false,
     revision: 0, isOwner: false, isAdmin: false, canInvite: true, canEditInfo: false,
     canStream: true, everyoneInvites: true, everyoneEdits: false, requiresApproval: false,
-    history: "from_join", syncing: false, archived: false, updateRequired: false, locked: false,
+    history: "from_join", syncing: false, archived: false, keysNeedUpdate: false, locked: false,
     ...extra,
   };
 }
@@ -36,9 +37,9 @@ describe("botAddableRooms", () => {
     expect(rooms.map((room) => room.kind)).toEqual(["group", "space"]);
   });
 
-  it("drops archived, updating and no-right rooms", () => {
+  it("drops archived and no-right rooms", () => {
     const rooms = botAddableRooms(
-      { spaces: [space([], { archived: true }), space([], { updateRequired: true }), space([])], syncing: [] },
+      { spaces: [space([], { archived: true }), space([])], syncing: [] },
       [group({ canInvite: false }), group({ archived: true })],
     );
     expect(rooms).toEqual([]);

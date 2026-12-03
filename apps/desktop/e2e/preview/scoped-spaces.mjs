@@ -166,7 +166,6 @@ export function spaceHandlers(context) {
       banner: null,
       bannerImage: null,
       archived: false,
-      updateRequired: false,
       joinPolicy: "invite_only",
       historyPolicy: "all_retained",
       relays: [],

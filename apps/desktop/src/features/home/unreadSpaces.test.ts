@@ -16,7 +16,7 @@ function space(spaceId: string, name: string, extra: Partial<ScopedSpaceSummary>
     channelCount: 2,
     avatar: null,
     archived: false,
-    updateRequired: false,
+    keysNeedUpdate: false,
     ...extra,
   };
 }
@@ -71,7 +71,7 @@ describe("deriveUnreadSpaces", () => {
         space("b", "Zeta"),
         space("c", "Quiet"),
         space("d", "Alpha"),
-        space("e", "Gone", { archived: true, updateRequired: false }),
+        space("e", "Gone", { archived: true }),
         space("f", "Uncached"),
       ],
       lists,

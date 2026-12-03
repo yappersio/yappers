@@ -232,12 +232,13 @@
 //! against its action. Its verdict is
 //! `NoEffect(UnknownToThisBuild)` when its author stands as a member there,
 //! so every record resting on it is judged as usual and keeps the member
-//! list, bans and key epochs moving. While a critical one (an odd code or a
-//! critical field) is admitted, a record this
-//! build would refuse only for a permission its author lacks is stored
-//! without effect instead, since a rule this build cannot read may grant it,
-//! and [`GovernanceEvaluator::update_required`] holds: the device then writes
-//! no governance here beyond its own membership. A newer build folds the same
+//! list, bans and key epochs moving. A critical one (an odd code or a
+//! critical field) is no different (owner decision 2026-11-29, never-brick
+//! SP-3): it lacks effect itself, changes no other record's verdict and never
+//! stops a device from signing, so no single record can freeze a Space. Only key management
+//! waits, for every device but the owner's, while one stands whose author
+//! holds `MANAGE_SPACE` now (`GovernanceState::keys_held_back_for`): a rule
+//! this build cannot read may have narrowed who reads the channels. A newer build folds the same
 //! stored bytes with the kind known.
 //!
 //! # Checkpoints
@@ -1561,17 +1562,6 @@ impl GovernanceEvaluator {
         self.graph
             .get(operation_id)
             .map_or(1, |node| self.cuts.size(node))
-    }
-
-    /// Whether an admitted record this build cannot apply is critical
-    /// (P-FORWARD-COMPAT slice 4; see "Records this build cannot apply").
-    #[must_use]
-    pub fn update_required(&self) -> bool {
-        let ctx = rules::Ctx::new(&self.graph, &self.cuts, self.now_ms);
-        self.graph
-            .bucket(Watch::CriticalUnknown)
-            .iter()
-            .any(|node| self.graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node))
     }
 
     /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ

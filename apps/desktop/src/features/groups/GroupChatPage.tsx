@@ -189,7 +189,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
           localName={localName} contacts={contacts} ownerAccountId={owner} members={members}
           roles={[]}
           canDeleteOthers={info.isOwner || info.isAdmin} canPin={info.isOwner || info.isAdmin}
-          canAttachFiles={!info.updateRequired} canReact={!info.updateRequired}
+          canAttachFiles canReact
           highlightId={highlight}
           onHighlightEnd={() => setHighlight(null)} composerRef={composer} />}
       </>}

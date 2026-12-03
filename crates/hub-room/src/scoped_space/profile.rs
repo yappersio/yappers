@@ -9,8 +9,11 @@
 //! first position and once at each change; equal adjacent segments merge.
 //!
 //! A second stored operation at one position forks the chain there: from
-//! that position on, nothing of the chain has effect ([`LaneForks`]). No
-//! loss names a branch, so no branch is kept.
+//! that position to the highest position holding two, nothing of the chain
+//! has effect ([`LaneForks`]). No loss names a branch, so no branch is kept.
+//! Above the highest fork, where one operation stands at each position, the
+//! chain keeps its effect (never-brick SP-6: a device whose store was rolled
+//! back re-signs a few positions once, then goes on linearly, and is healed).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -204,20 +207,34 @@ impl LaneChainOperations {
             .map(|(author_seq, _)| *author_seq)
     }
 
+    /// The highest position holding two stored operations; `None` while the
+    /// chain has not forked.
+    #[must_use]
+    pub fn fork_top(&self) -> Option<u64> {
+        self.by_seq
+            .iter()
+            .rev()
+            .find(|(_, operations)| operations.len() > 1)
+            .map(|(author_seq, _)| *author_seq)
+    }
+
     /// The fork verdicts the chain's stored operations take.
     #[must_use]
     pub fn forks(&self) -> LaneForks {
         LaneForks {
             floor: self.fork_floor(),
+            top: self.fork_top().unwrap_or(u64::MAX),
         }
     }
 }
 
-/// Where a forked lane chain loses its effect (ADR 0055 plan slice S46b):
-/// below the fork floor every operation keeps it, from the floor on none.
+/// Where a forked lane chain loses its effect (ADR 0055 plan slice S46b;
+/// never-brick SP-6): below the fork floor and above the fork top every
+/// operation keeps it, from the floor to the top none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaneForks {
     floor: Option<u64>,
+    top: u64,
 }
 
 impl LaneForks {
@@ -225,7 +242,19 @@ impl LaneForks {
     /// has no effect, as a fork there leaves it.
     #[must_use]
     pub fn quarantined(floor: u64) -> Self {
-        Self { floor: Some(floor) }
+        Self {
+            floor: Some(floor),
+            top: u64::MAX,
+        }
+    }
+
+    /// The forks of a chain whose forked range runs from `floor` to `top`.
+    #[must_use]
+    pub fn between(floor: u64, top: u64) -> Self {
+        Self {
+            floor: Some(floor),
+            top,
+        }
     }
 
     /// The chain's fork floor, `None` for a chain that never forked.
@@ -240,6 +269,8 @@ impl LaneForks {
     #[must_use]
     pub fn verdict(&self, author_seq: u64) -> Option<ScopedRejectReason> {
         let floor = self.floor?;
-        (author_seq >= floor).then_some(ScopedRejectReason::Equivocation)
+        (floor..=self.top)
+            .contains(&author_seq)
+            .then_some(ScopedRejectReason::Equivocation)
     }
 }

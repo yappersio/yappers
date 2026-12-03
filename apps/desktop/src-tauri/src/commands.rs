@@ -2775,7 +2775,7 @@ mod tests {
             ScopedErrorKind::VoiceCallFull.code(),
             ScopedErrorKind::VoiceCallFullCapacity.code(),
             ScopedErrorKind::VoiceCallNeedsUpdate.code(),
-            ScopedErrorKind::UpdateRequired.code(),
+            ScopedErrorKind::KeysNeedUpdate.code(),
             ScopedErrorKind::SendPaced.code(),
             ScopedErrorKind::NewcomerProbation.code(),
             ScopedErrorKind::MirrorNotPermitted.code(),

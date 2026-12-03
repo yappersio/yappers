@@ -2694,11 +2694,11 @@ fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_h
 }
 
 /// A forked lane chain (ADR 0055 plan slice S46b, design risk T18): from the
-/// lowest position holding two stored operations on, no operation keeps its
-/// effect (ADR 0066: no loss names a branch); below it, and on a chain that
-/// never forked, every one keeps it.
+/// lowest to the highest position holding two stored operations, no operation
+/// keeps its effect (ADR 0066: no loss names a branch); below it, above it
+/// (never-brick SP-6) and on a chain that never forked, every one keeps it.
 #[test]
-fn lane_forks_keep_nothing_from_the_fork_on() {
+fn lane_forks_keep_nothing_in_the_forked_range() {
     let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
     let equivocation = Some(ScopedRejectReason::Equivocation);
     // 1 <- 2 <- 0x3a <- 0x4a, and a second branch 0x3b <- 0x4b off 2.
@@ -2709,14 +2709,20 @@ fn lane_forks_keep_nothing_from_the_fork_on() {
     assert_eq!(chain.fork_floor(), Some(3));
     assert!(chain.contains(id(0x4b)));
 
-    // Both branches lose their effect from the fork on.
+    // Both branches lose their effect in the forked range.
     let forks = chain.forks();
     assert_eq!(forks.floor(), Some(3));
+    assert_eq!(chain.fork_top(), Some(4));
     assert_eq!(forks.verdict(1), None);
     assert_eq!(forks.verdict(2), None);
     for author_seq in [3, 4] {
         assert_eq!(forks.verdict(author_seq), equivocation);
     }
+    // One branch going on alone above the fork keeps its effect.
+    chain.insert(id(5), 5);
+    let forks = chain.forks();
+    assert_eq!(forks.verdict(4), equivocation);
+    assert_eq!(forks.verdict(5), None);
 
     let mut straight = LaneChainOperations::default();
     straight.insert(id(1), 1);

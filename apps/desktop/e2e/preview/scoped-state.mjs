@@ -290,7 +290,6 @@ export function buildSpaceState(spec, localKey) {
     bannerImage: spec.banner === undefined ? null : coverImage(spec.banner),
     // Set only by `scoped_delete_space`; no fixture starts pre-archived.
     archived: false,
-    updateRequired: false,
     joinPolicy: spec.joinPolicy,
     historyPolicy: spec.historyPolicy,
     relays: [...(spec.relays ?? [])],
@@ -432,7 +431,7 @@ export function spaceSummary(space, account) {
     avatar: space.avatar === null ? null : { ...space.avatar },
     ...(space.banner === null || space.banner === undefined ? {} : { banner: { ...space.banner } }),
     archived: space.archived === true,
-    updateRequired: space.updateRequired === true,
+    keysNeedUpdate: space.keysNeedUpdate === true,
   };
 }
 

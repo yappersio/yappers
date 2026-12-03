@@ -4,7 +4,7 @@ import {
   parseApprovedGroupRequest, parseCreatedGroupLink, parseGroupCall, parseGroupInfo, parseGroups,
 } from "./groupDto";
 const id=(n:number)=>n.toString(16).padStart(64,"0");
-const group={groupId:id(1),name:"Friends",description:null,textChannelId:id(2),voiceChannelId:id(3),memberCount:50,previewMembers:[{accountId:id(7),displayName:"Aiko"},{accountId:id(8),displayName:null}],avatarOperationId:null,lastActivityMs:123,previewOperationId:null,unreadCount:null,unreadPartial:true,ongoingCall:false,revision:1,isOwner:false,isAdmin:false,canInvite:true,canEditInfo:false,canStream:false,everyoneInvites:true,everyoneEdits:false,requiresApproval:false,history:"full",syncing:false,archived:false,updateRequired:false,locked:false};
+const group={groupId:id(1),name:"Friends",description:null,textChannelId:id(2),voiceChannelId:id(3),memberCount:50,previewMembers:[{accountId:id(7),displayName:"Aiko"},{accountId:id(8),displayName:null}],avatarOperationId:null,lastActivityMs:123,previewOperationId:null,unreadCount:null,unreadPartial:true,ongoingCall:false,revision:1,isOwner:false,isAdmin:false,canInvite:true,canEditInfo:false,canStream:false,everyoneInvites:true,everyoneEdits:false,requiresApproval:false,history:"full",syncing:false,archived:false,keysNeedUpdate:false,locked:false};
 describe("current GROUP bridge shapes",()=>{
  it("accepts an unnamed group",()=>{expect(parseGroupInfo({...group,name:""}).name).toBe("");});
  it("retains honest unknown unread and permits protocol concurrency overshoot",()=>{expect(parseGroupInfo({...group,memberCount:51})).toEqual({...group,memberCount:51});});

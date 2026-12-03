@@ -315,11 +315,16 @@ pub const ROOM_DEVICE_PAST_TOPS: usize = 100;
 /// operation id: 64 records of [`ROOM_DEVICE_PAST_TOPS`] tops each name 6,400 chains, more than a
 /// device writes in. A further fix of the same device has no effect anywhere and adds no state.
 pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
-/// Space red team #3: the most channel creations of one author device that have effect, by
-/// lowest operation id. Generous for an admin setting up a large Space; another device of the
-/// same account adds its own. Each channel's first key epoch costs its readers, so an
-/// unbounded creator could flood every member.
-pub const ROOM_CHANNEL_CREATIONS_PER_DEVICE: usize = 1_024;
+/// Never-brick SP-1 (replaces Space red team #3's lifetime count): the most channel creations
+/// one author device makes within [`ROOM_CHANNEL_CREATION_WINDOW_MS`] of signed time. A
+/// creation with this many of the device's creations signed before it within the window has no
+/// effect. Class: rate limit against a
+/// creation flood (each channel's first key epoch costs its readers); time frees it. Room for
+/// a whole imported template (`hub_app::discord_template::MAX_TEMPLATE_CHANNELS`, 500) at once,
+/// and another device of the account has its own.
+pub const ROOM_CHANNEL_CREATION_BURST: usize = 512;
+/// The signed-time window of [`ROOM_CHANNEL_CREATION_BURST`]: one hour.
+pub const ROOM_CHANNEL_CREATION_WINDOW_MS: u64 = 3_600_000;
 /// Exact maximum canonical `DEVICE_PAST_FIXED` body: the V1 byte, a 32-byte account, a 32-byte
 /// device, a maximum u32 varint (5), a one-byte length prefix and that many tops of a 32-byte
 /// scope id, a maximum u64 varint (10) and a 32-byte operation id.

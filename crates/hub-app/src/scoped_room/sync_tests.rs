@@ -947,7 +947,7 @@ async fn a_peer_that_does_not_know_a_fork_learns_its_floor() {
         .admit_batch(room_id, vec![fork], Vec::new())
         .expect("the owner admits the fork");
     assert!(
-        index::lane_sync_heads(observer.app.store(), scope_id)
+        index::lane_sync_heads(observer.app.store(), room_id, scope_id)
             .expect("read the observer's lane")
             .is_none(),
         "the observer does not know the fork yet"
@@ -984,10 +984,10 @@ async fn a_peer_that_does_not_know_a_fork_learns_its_floor() {
         .scoped_rooms()
         .admit_batch(room_id, missing, Vec::new())
         .expect("the observer pulls the proof");
-    let owner_heads = index::lane_sync_heads(owner.app.store(), scope_id)
+    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
         .expect("read the owner's lane")
         .expect("the owner's chain is forked");
-    let observer_heads = index::lane_sync_heads(observer.app.store(), scope_id)
+    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
         .expect("read the observer's lane")
         .expect("the observer learned the fork");
     assert_eq!(owner_heads.digest, observer_heads.digest);

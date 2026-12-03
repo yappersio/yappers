@@ -685,6 +685,18 @@ fn moderation_log_bounds_fork_reconstruction_and_reports_unverified_large_forks_
         let operation = authoring::find_scope_operation(owner.app.store(), scope, deleted)
             .unwrap()
             .unwrap();
+        // Never-brick SP-6: a second fork at the deletion's own position makes
+        // the forked range reach it; a chain above its fork top heals.
+        let at_deletion = forged_opened_at(
+            &member,
+            room,
+            channel,
+            membership(&member, room, member.account_id()),
+            operation.unsigned.id_body.author_seq,
+            operation.unsigned.id_body.previous_operation_id,
+            0xa2,
+        );
+        import(&member, &owner, room, vec![at_deletion]);
         let before = index::index_rows(owner.app.store()).unwrap();
         let mut reader = index::ModerationLogReader::new(&owner.app, room);
         let mut short_budget = 20;

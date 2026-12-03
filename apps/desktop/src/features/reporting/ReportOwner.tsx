@@ -9,7 +9,6 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceRoles,
 } from "../scopedSpaces/scopedSpaceQueries";
-import { usableScopedPermissions } from "../scopedSpaces/scopedSpaceCapabilities";
 import { mayReadReports } from "./reportPermissions";
 import { reportErrorMessage } from "./reportModel";
 import { watchReportDelivery } from "./watchReportDelivery";
@@ -54,8 +53,8 @@ export function ReportOwner() {
       : "";
   const list = useStore(scopedSpaceQueryStore, (s) =>
     s.accountId === current ? s.entries[SCOPED_SPACE_LIST_KEY] : undefined);
-  const permissions = usableScopedPermissions(list?.kind === "spaceList" && overlay.kind === "queue"
-    ? list.spaces.find((s) => s.spaceId === overlay.space) ?? null : null);
+  const permissions = (list?.kind === "spaceList" && overlay.kind === "queue"
+    ? list.spaces.find((s) => s.spaceId === overlay.space) : undefined)?.permissions ?? [];
   useEffect(() => {
     if (overlay.kind !== "closed" && overlay.account !== current) close();
   }, [overlay, close, current]);

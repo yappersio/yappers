@@ -63,7 +63,7 @@ function useSpaceTargets(open: boolean, groupIds: ReadonlySet<string>, needsAtta
       try {
         const { spaces } = await scopedListSpaces();
         for (const space of spaces) {
-          if (!space.isMember || space.archived || space.updateRequired || groupIds.has(space.spaceId)) continue;
+          if (!space.isMember || space.archived || groupIds.has(space.spaceId)) continue;
           try {
             const { channels } = await scopedSpaceChannels(space.spaceId);
             for (const channel of channels) {
@@ -137,7 +137,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
       .filter((contact) => contact.state === "accepted" && !chatLockHiddenFor(lock, `dm:${contact.accountId}`))
       .map((contact) => ({ kind: "dm", peerAccountId: contact.accountId, name: friendName(contact) }));
     const groupTargets: ForwardTarget[] = groups
-      .filter((group) => !group.archived && !group.locked && !group.updateRequired && !chatLockHiddenFor(lock, `group:${group.groupId}`))
+      .filter((group) => !group.archived && !group.locked && !chatLockHiddenFor(lock, `group:${group.groupId}`))
       .map((group) => ({ kind: "channel", spaceId: group.groupId, channelId: group.textChannelId, name: labelOf(group), spaceName: "", group: true }));
     return [...people, ...groupTargets, ...spaces.targets].filter((target) => !isSourceChat(target, request.origin));
   }, [contacts, groups, labelOf, request.origin, spaces.targets]);

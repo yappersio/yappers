@@ -223,8 +223,7 @@ export function ScopedMemberPanel({
     [accountId, spaceId, searching, search.more],
   );
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
-  // The standing the backend reports, held to the permissions this view acts on: a Space that
-  // needs an update offers none of its management (`usableScopedPermissions`).
+  // The standing the backend reports, held to the permissions this view acts on.
   const reported = moderationData?.moderation ?? null;
   const moderation = useMemo(
     () =>

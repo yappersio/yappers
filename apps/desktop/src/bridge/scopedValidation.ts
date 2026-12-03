@@ -48,7 +48,7 @@ export type ScopedErrorCode =
   | "scoped_voice_call_full"
   | "scoped_voice_call_full_capacity"
   | "scoped_voice_call_needs_update"
-  | "scoped_update_required"
+  | "scoped_keys_need_update"
   | "scoped_link_needs_newer_app"
   | "scoped_send_paced"
   | "scoped_newcomer_probation"

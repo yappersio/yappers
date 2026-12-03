@@ -41,8 +41,9 @@
 //! room a bounded amount of judging under its lock.
 //!
 //! **Authoring.** While the room holds a critical record this build cannot
-//! apply (P-FORWARD-COMPAT slice 4), [`sign`] refuses every record but the
-//! local account's own membership ([`ScopedRoomError::UpdateRequired`]).
+//! apply whose author holds `MANAGE_SPACE` now, [`sign`] refuses key
+//! rotations and access grants alone, except on the owner's devices
+//! ([`ScopedRoomError::KeysNeedUpdate`]).
 //! [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
@@ -77,8 +78,8 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction,
         RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
-        RoomScopedControlAction, RoomScopedControlKind, RoomScopedDenialKind,
-        SpaceTitleRecordSigned, decode_room_scoped_control_action,
+        RoomScopedControlAction, RoomScopedControlKind, SpaceTitleRecordSigned,
+        decode_room_scoped_control_action,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::{
@@ -1517,19 +1518,21 @@ fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
     }
 }
 
-/// Whether `action`, by `author`, touches only its own membership: an
-/// acceptance of an invite to it, its leave, a loss of one of its devices
-/// and that loss's or leave's records in its channels.
-/// What a device still writes in a Space whose governance it cannot fully
-/// read (P-FORWARD-COMPAT slice 4).
-fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) -> bool {
+/// Review of never-brick SP-3: the key management this build signs no more,
+/// on any device but the owner's, while the room's governance holds a
+/// critical record it cannot apply whose author holds `MANAGE_SPACE` now
+/// (`hub_room::GovernanceState::keys_held_back_for`):
+/// a key rotation (an owed rotation's payment is one) and a channel access
+/// grant. Such a record may narrow who reads the channels under a rule this
+/// build cannot read, so sealing keys under the member list it knows could
+/// reach someone that rule removed. A channel's first epoch, every other
+/// record and every verdict go on.
+fn manages_keys(action: &DecodedRoomScopedControlAction) -> bool {
     match action {
-        DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance) => {
-            acceptance.target_account_id == author
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement) => {
+            announcement.epoch.previous_epoch_id.is_some()
         }
-        DecodedRoomScopedControlAction::Denial(denial) => {
-            denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
-        }
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_) => true,
         _ => false,
     }
 }
@@ -1681,8 +1684,13 @@ fn sign_with_pending(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
-    if governance.evaluator.update_required() && !own_membership(&action, account_id) {
-        return Err(ScopedRoomError::UpdateRequired { room_id });
+    if manages_keys(&action)
+        && governance
+            .evaluator
+            .current_state()
+            .keys_held_back_for(account_id)
+    {
+        return Err(ScopedRoomError::KeysNeedUpdate { room_id });
     }
     let opened = governance.uncommitted.is_none();
     governance.begin();
@@ -1725,8 +1733,11 @@ fn sign_with_pending(
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
     let stamp = now_ms.max(floor_ms);
     // Review G2: a loss is never dated before what it names, beyond the
-    // slack, which every member refuses.
-    let stamp = if has_frontier(&action) {
+    // slack, which every member refuses; never-brick SP-1: nor is a channel
+    // creation.
+    let stamp = if has_frontier(&action)
+        || matches!(action, DecodedRoomScopedControlAction::ChannelCreated(_))
+    {
         let anchor: Vec<RoomOperationId> = control
             .ext
             .anchor

@@ -221,7 +221,8 @@ pub struct ScopedGroupInfo {
     pub history: RoomHistoryEntitlement,
     pub syncing: bool,
     pub archived: bool,
-    pub update_required: bool,
+    /// Review of never-brick SP-3: see `ScopedSpaceSummary::keys_need_update`.
+    pub keys_need_update: bool,
 }
 #[derive(Clone, Debug)]
 pub struct ScopedGroupApprovalRequest {
@@ -283,7 +284,7 @@ impl ScopedRoomUseCases {
             .group_calls()
             .refresh(&self.app, room)
             .is_some_and(|call| !call.participants.is_empty());
-        let management_ready = !state.is_archived() && !state.update_required();
+        let management_ready = !state.is_archived();
         let preview: Vec<AccountId> = state
             .members_after(None)
             .map(|(account, _)| account)
@@ -307,7 +308,7 @@ impl ScopedRoomUseCases {
         Ok(ScopedGroupInfo {
             preview_members,
             archived: state.is_archived(),
-            update_required: state.update_required(),
+            keys_need_update: state.keys_held_back_for(local),
             avatar_operation_id: state.space_avatar().map(|avatar| avatar.operation_id),
             last_activity_ms: latest.map(|row| row.0).unwrap_or_else(|| {
                 state

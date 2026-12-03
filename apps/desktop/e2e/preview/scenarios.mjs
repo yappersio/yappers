@@ -72,8 +72,6 @@ export const PREVIEW_SCENARIOS = {
   "voice-paths": "Like voice-connected, with no link to Elif yet: self, direct, relayed and no-path tiles",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
-  "space-update-required":
-    "Like default, but Tokyo Crew holds governance this build cannot apply: no management, a banner",
   "space-several-typing":
     "Like default, with four members typing in Tokyo Crew's #general: the typing line names none",
   "space-file-waiting":
@@ -513,10 +511,6 @@ export function buildPreviewWorld(scenario, options = {}) {
     const chatChannel = activeSpace?.channels.find((channel) => channel.channelId === chatChannelId);
     if (chatChannel !== undefined) chatChannel.olderUnloaded = true;
   }
-  if (scenario === "space-update-required") {
-    const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
-    if (tokyo !== undefined) tokyo.updateRequired = true;
-  }
   // ADR 0063: an open offer from each side, and the settled state after accepting or declining.
   if (scenario.startsWith("ownership-")) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
@@ -568,7 +562,6 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),
-    "space-update-required": spacesRoute("tokyo", "general"),
     "ownership-offer-owner": `/spaces/${spaceId("istanbul")}`,
     "ownership-offer-heir": spacesRoute("tokyo", "general"),
     "ownership-accepted": spacesRoute("tokyo", "general"),

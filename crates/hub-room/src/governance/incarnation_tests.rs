@@ -948,3 +948,81 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         "the pruned peer carries another self-denial list"
     );
 }
+
+/// Never-brick SP-4, past 2x the old bound: 300 bans of one account all keep
+/// their effect, and unbans of at most `ROOM_SCOPED_OBSERVED_BANS` (128) bans
+/// each, chained, lift every one of them -- what `unban_member` signs.
+#[test]
+fn many_bans_of_one_account_are_lifted_by_chained_unbans() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9903, member_bits());
+    let mut last = story.genesis;
+    for round in 0..300 {
+        last = story.deny(
+            round % 2,
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            MEMBER,
+            None,
+            vec![last],
+        );
+    }
+    let evaluator = evaluate(&story.inputs());
+    let bans: Vec<RoomOperationId> = evaluator.state().effective_bans(MEMBER).collect();
+    assert_eq!(bans.len(), 300);
+    let unbans: Vec<RoomOperationId> = bans
+        .chunks(hub_core::limits::ROOM_SCOPED_OBSERVED_BANS)
+        .map(|chunk| {
+            last = unban(&mut story, 0, MEMBER, chunk.to_vec(), vec![last]);
+            last
+        })
+        .collect();
+    assert_eq!(unbans.len(), 3);
+    let evaluator = evaluate(&story.inputs());
+    for lift in unbans {
+        assert_eq!(verdict(&evaluator, lift), GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.state().effective_bans(MEMBER).count(), 0);
+}
+
+/// Never-brick principle 8: the owner undoes what a rogue Admin did. The
+/// Admin bans THIRD twice; the owner lifts both bans, removes the Admin and
+/// kicks it, each with effect. The fold agrees, in every order.
+#[test]
+fn the_owner_undoes_a_rogue_admin() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9904, member_bits());
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    let ban = story.deny(
+        2,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        THIRD,
+        None,
+        vec![appointment],
+    );
+    let again = story.deny(
+        2,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        THIRD,
+        None,
+        vec![ban],
+    );
+    let mut bans = vec![ban, again];
+    bans.sort_unstable();
+    let lifted = unban(&mut story, 0, THIRD, bans, vec![again]);
+    let removed = story.remove_admin(0, appointment, vec![lifted]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![removed],
+    );
+    let evaluator = assert_order_independent(&story, 9904);
+    let state = fold(&story);
+    for effective in [appointment, ban, again, lifted, removed, kick] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert!(!evaluator.state().is_banned(THIRD));
+}

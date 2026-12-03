@@ -10,7 +10,7 @@ import { BridgeValidationError } from "./commandErrors";
 
 const flags = ["unreadPartial", "ongoingCall", "isOwner", "isAdmin", "canInvite", "canEditInfo",
   "canStream", "everyoneInvites", "everyoneEdits", "requiresApproval", "syncing", "archived",
-  "updateRequired", "locked"];
+  "keysNeedUpdate", "locked"];
 const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount", "previewMembers",
   "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "revision", "history",
   ...flags];

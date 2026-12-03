@@ -846,10 +846,14 @@ fn trim_pending(
 /// and the ids of those refused because the scope's heads -- the stored
 /// ones, with every candidate added and what the candidates name retired, as
 /// the store computes them -- would pass its bound (1,024). Each refusal
-/// takes the largest id among the candidates left as heads, one at a time,
-/// so what is kept is the smallest ids, whatever the arrival order; a
-/// candidate another candidate rests on is never a head, so no refusal
-/// strands one. The scope's stored heads are read once per call.
+/// takes, among the candidates left as heads, the one retiring the fewest
+/// heads, then the largest id, one at a time, whatever the arrival order.
+/// An honest record names the scope's smallest heads
+/// (`authoring::bounded_parents`) and so retires many, while a record adding
+/// a head beside them retires none: a member crowding the scope never gets
+/// an honest merge refused in its place (never-brick ST-06). A candidate
+/// another candidate rests on is never a head, so no refusal strands one.
+/// The scope's stored heads are read once per call.
 fn bound_governance_heads(
     app: &HubApp,
     candidates: Vec<SignedRoomScopedOperation>,
@@ -872,6 +876,24 @@ fn bound_governance_heads(
         if stored.len() + positions.len() <= bound {
             continue;
         }
+        let known: BTreeSet<RoomOperationId> = stored
+            .iter()
+            .copied()
+            .chain(
+                positions
+                    .iter()
+                    .map(|position| candidates[*position].unsigned.operation_id),
+            )
+            .collect();
+        let retires = |position: usize| {
+            let body = &candidates[position].unsigned.id_body;
+            body.causal_parents
+                .as_slice()
+                .iter()
+                .chain(body.previous_operation_id.iter())
+                .filter(|dependency| known.contains(dependency))
+                .count()
+        };
         loop {
             let kept: Vec<usize> = positions
                 .iter()
@@ -901,7 +923,12 @@ fn bound_governance_heads(
                 .iter()
                 .copied()
                 .filter(|position| heads.contains(&candidates[*position].unsigned.operation_id))
-                .max_by_key(|position| candidates[*position].unsigned.operation_id)
+                .max_by_key(|position| {
+                    (
+                        std::cmp::Reverse(retires(*position)),
+                        candidates[*position].unsigned.operation_id,
+                    )
+                })
             else {
                 break;
             };
@@ -2339,12 +2366,15 @@ impl ScopedRoomUseCases {
             }
         }
         // Space flood #1: each object stored is charged to its author's byte
-        // budget in its channel; one past it is held without its object. An
+        // rate in its channel; one past it is held without its object for
+        // now, listed objectless so a later pass fetches it again once the
+        // rate has drained (never-brick SP-2). An
         // object two publications name is charged once. No caps on self
         // actions: the local account's own objects -- a sibling device's
         // messages arriving here -- are never charged, as a rebuild never
         // charges them (`index::flood`).
         let mut charged_digests = BTreeSet::new();
+        let mut paced_digests = BTreeSet::new();
         for (operation_id, digest) in &publication_digests {
             if !objects_to_store.contains(digest)
                 || moderated_digests.contains(digest)
@@ -2370,13 +2400,16 @@ impl ScopedRoomUseCases {
                 bytes: u64::try_from(object.ciphertext.len()).unwrap_or(u64::MAX),
             };
             if !index_batch.charge_object(charge)? {
-                moderated_digests.insert(*digest);
+                paced_digests.insert(*digest);
             }
         }
         let mut objects_to_commit = Vec::new();
         let mut committed_digests = BTreeSet::new();
         for (digest, object) in &carried_objects {
-            if objects_to_store.contains(digest) && !moderated_digests.contains(digest) {
+            if objects_to_store.contains(digest)
+                && !moderated_digests.contains(digest)
+                && !paced_digests.contains(digest)
+            {
                 objects_to_commit.push(object.clone());
                 committed_digests.insert(*digest);
             }

@@ -1344,14 +1344,12 @@ pub enum ScopedRoomError {
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
     SpaceArchived { room_id: RoomId },
-    /// P-FORWARD-COMPAT slice 4: the Space holds a critical governance
-    /// record this build cannot apply
-    /// (`hub_room::GovernanceState::update_required`), so it writes no
-    /// governance there beyond the local account's own membership: writing
-    /// on top of a rule it cannot read could undo it. Reading and posting go
-    /// on.
-    #[error("room {room_id:?} needs an update of this app to be managed")]
-    UpdateRequired { room_id: RoomId },
+    /// Review of never-brick SP-3: the Space holds a critical governance
+    /// record this build cannot apply, by a `MANAGE_SPACE` holder
+    /// (`hub_room::GovernanceState::keys_need_update`), so it signs no key
+    /// rotation or access grant there until updated. Everything else goes on.
+    #[error("room {room_id:?} needs an update of this app to keep managing its keys")]
+    KeysNeedUpdate { room_id: RoomId },
     /// P-SPACE-AUTHZ decision D5: a role, Admin or denial change whose loss
     /// batch -- the revocation with its record in every channel waiting on
     /// it -- would pass `limit` operations

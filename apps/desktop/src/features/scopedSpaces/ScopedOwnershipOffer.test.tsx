@@ -185,7 +185,7 @@ describe("scopedOfferStillPossible", () => {
           channelCount: 1,
           avatar: null,
           archived: false,
-          updateRequired: false,
+          keysNeedUpdate: false,
         },
       ],
       syncing: [],

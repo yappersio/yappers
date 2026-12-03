@@ -69,7 +69,6 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
@@ -128,7 +127,8 @@ import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
-import { scopedMayInstallApps, scopedMayMirror, scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { scopedMayInstallApps, scopedMayMirror, scopedSpaceCapabilities, showKeysNeedUpdateBanner } from "./scopedSpaceCapabilities";
 import { onboardingGate } from "./onboarding/onboardingModel";
 import { SpaceOnboardingStage } from "./onboarding/SpaceOnboardingStage";
 import { useSpaceOnboardingStatus } from "./onboarding/useSpaceOnboardingStatus";
@@ -350,18 +350,16 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const unsynced = spaceStillSyncing(syncingEntry, space, channelsPhase === "empty");
   const name = space?.name ??
     (syncingEntry === null ? "" : syncingSpaceName(syncingEntry, messages.shell.switcher.syncingSpace));
-  // A Space that needs an update offers no management (P-FORWARD-COMPAT slice 4).
-  const updateRequired = space?.updateRequired === true;
-  const isOwner = (space?.isOwner ?? false) && !updateRequired;
-  const isAdmin = (space?.isAdmin ?? false) && !updateRequired;
+  const isOwner = space?.isOwner ?? false;
+  const isAdmin = space?.isAdmin ?? false;
   // A member who owes the Space's onboarding sees its steps in place of the channels. The owner and
   // the Admins never owe it, and a status that cannot be read never holds the Space back.
   const onboardingWatched =
-    active && space?.isMember === true && !space.archived && !isOwner && !isAdmin && !updateRequired && !unsynced;
+    active && space?.isMember === true && !space.archived && !isOwner && !isAdmin && !unsynced;
   const onboardingStatus = useSpaceOnboardingStatus(spaceId, onboardingWatched);
   const owedOnboarding = onboardingWatched ? onboardingGate(onboardingStatus.status) : null;
   const onboardingLoading = onboardingWatched && onboardingStatus.phase === "loading";
-  const permissions = usableScopedPermissions(space);
+  const permissions = space?.permissions ?? [];
   const capabilities = scopedSpaceCapabilities(space);
   const canManageChannels = capabilities.manageChannels;
   const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
@@ -379,14 +377,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // some, so a plain member never sees a button that opens an empty list (#197).
   const [spaceRelays, setSpaceRelays] = useState<string[] | null>(null);
   useEffect(() => {
-    if (canOpenSettings || !space?.isMember || space.archived || updateRequired) { setSpaceRelays(null); return; }
+    if (canOpenSettings || !space?.isMember || space.archived) { setSpaceRelays(null); return; }
     let current = true;
     setSpaceRelays(null);
     void scopedSpaceRelays(spaceId).then((value) => {
       if (current) setSpaceRelays(value.relays);
     }, () => { if (current) setSpaceRelays(null); });
     return () => { current = false; };
-  }, [spaceId, canOpenSettings, space?.isMember, space?.archived, updateRequired]);
+  }, [spaceId, canOpenSettings, space?.isMember, space?.archived]);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The search field is open for one channel; another channel starts closed.
@@ -947,8 +945,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   let nav: ReactNode = (
     <>
-      {updateRequired && (
-        <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
+      {showKeysNeedUpdateBanner(space ?? null) && (
+        <HubCallout tone="warning" className="space-keys-need-update" title={text.keysNeedUpdate} />
       )}
       {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
       <ScopedHeldMessagesNotice count={heldCount} onReview={openHeldMessages} />

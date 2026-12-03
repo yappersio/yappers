@@ -278,9 +278,10 @@ pub struct GovernanceState {
     /// while no update carries one (the default is `pg-13`).
     giphy_rating: Option<hub_core::giphy::GiphyRating>,
     archived: bool,
-    /// Whether a stored record this build cannot apply is critical
-    /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
-    update_required: bool,
+    /// The authors of every admitted critical record this build cannot
+    /// apply: while one of them holds `MANAGE_SPACE` now, this build signs no
+    /// key management here but the owner's ([`Self::keys_held_back_for`]).
+    critical_unknown_authors: BTreeSet<AccountId>,
     avatar: Option<ScopedSpaceAvatarState>,
     /// 2026-11-29 covers: the Space's banner and the record that set it.
     banner: Option<ScopedCoverState>,
@@ -452,7 +453,7 @@ impl GovernanceState {
             description: None,
             giphy_rating: None,
             archived: false,
-            update_required: false,
+            critical_unknown_authors: BTreeSet::new(),
             avatar: None,
             banner: None,
             join_policy: None,
@@ -568,7 +569,7 @@ impl GovernanceState {
             name,
             description,
             archived,
-            update_required,
+            critical_unknown_authors,
             avatar,
             join_policy,
             infrastructure,
@@ -1573,19 +1574,39 @@ impl GovernanceState {
         self.name.as_ref()
     }
 
+    /// Review of never-brick SP-3: whether an admitted critical record this
+    /// build cannot apply stands whose author holds `MANAGE_SPACE` now. Such
+    /// a record may narrow who reads the channels under a rule this build
+    /// cannot read. Read off the current state, so the owner lifts it by
+    /// taking that author's management away.
+    #[must_use]
+    pub fn keys_need_update(&self) -> bool {
+        self.critical_unknown_authors.iter().any(|author| {
+            self.permission_of(*author)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE))
+        })
+    }
+
+    /// Whether `account_id` signs no key rotation, access grant or owed
+    /// rotation here ([`Self::keys_need_update`]): never the owner, who
+    /// always may, and, while the Space has no owner (a spent or disputed
+    /// handover), no current `MANAGE_SPACE` holder either, so the Space is
+    /// never held back for good. Everything else goes on.
+    #[must_use]
+    pub fn keys_held_back_for(&self, account_id: AccountId) -> bool {
+        let exempt = match self.owner {
+            Some(owner) => owner == account_id,
+            None => self
+                .permission_of(account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE)),
+        };
+        !exempt && self.keys_need_update()
+    }
+
     /// Whether an effective `SPACE_ARCHIVED` deleted the Space, for good.
     #[must_use]
     pub fn is_archived(&self) -> bool {
         self.archived
-    }
-
-    /// Whether the Space holds a critical record this build cannot apply
-    /// (P-FORWARD-COMPAT slice 4): it shows "Update to manage this Space" and
-    /// writes no governance here beyond its own membership, while reading and
-    /// posting go on under the state it knows.
-    #[must_use]
-    pub fn update_required(&self) -> bool {
-        self.update_required
     }
 
     #[must_use]

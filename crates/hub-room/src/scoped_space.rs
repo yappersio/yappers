@@ -57,15 +57,24 @@ mod profile;
 
 pub use fingerprint::content_fingerprint;
 
-/// Why a pin following `current` (the app pin it had seen) is refused, if it
-/// is: an epoch below the current one (HUNT-apps-7), or another app mode within
-/// the same epoch (HUNT-apps-10/11): a mode changes only with a new epoch. The
-/// fold and the subject model (`governance::rules`) both apply exactly this rule.
+/// Why a pin following `current` (the app pin it had seen, `None` for the
+/// room's first) is refused, if it is: an epoch below the current one
+/// (HUNT-apps-7), an epoch past the next one (never-brick SP-19: a first pin
+/// names epoch 1 at most, a later one the current epoch or the next, so no
+/// pin can jump to `u32::MAX` and leave the room no new epoch), or another
+/// app mode within the same epoch (HUNT-apps-10/11): a mode changes only with
+/// a new epoch. The fold and the subject model (`governance::rules`) both
+/// apply exactly this rule.
 #[must_use]
 pub fn app_pin_refusal(
-    current: &hub_core::room_app_controls::RoomChannelAppSetAction,
+    current: Option<&hub_core::room_app_controls::RoomChannelAppSetAction>,
     pin: &hub_core::room_app_controls::RoomChannelAppSetAction,
 ) -> Option<ScopedRejectReason> {
+    let next = current.map_or(1, |current| current.state_epoch.saturating_add(1));
+    if pin.state_epoch > next {
+        return Some(ScopedRejectReason::AppEpochSkips);
+    }
+    let current = current?;
     if pin.state_epoch < current.state_epoch {
         Some(ScopedRejectReason::AppEpochMovesBack)
     } else if pin.state_epoch == current.state_epoch && pin.mode != current.mode {
@@ -662,9 +671,11 @@ pub enum ScopedRejectReason {
     /// time plus the allowed clock skew, so no prune covers the channel's future.
     #[error("prune cutoff is later than the prune itself")]
     PruneCutoffAfterSigning,
-    /// Space red team #3: the author device already created the most channels that count.
-    #[error("the author device already created the most channels that count")]
-    ChannelCreationsFull,
+    /// Never-brick SP-1: the author device created
+    /// `ROOM_CHANNEL_CREATION_BURST` channels within the last
+    /// `ROOM_CHANNEL_CREATION_WINDOW_MS` of signed time; it may create more later.
+    #[error("the author device created too many channels within the last hour")]
+    ChannelCreationRate,
     /// Space red team #2: the removed device already has the most fixes that count.
     #[error("the removed device already has the most fixes that count")]
     DevicePastFixesFull,
@@ -680,6 +691,9 @@ pub enum ScopedRejectReason {
     /// an epoch below the current pin's is refused.
     #[error("the app pin names a state epoch below the current one")]
     AppEpochMovesBack,
+    /// Never-brick SP-19: an app pin names at most the next state epoch.
+    #[error("the app pin skips a state epoch")]
+    AppEpochSkips,
     /// HUNT-apps-10/11: an app's mode is fixed for the life of a state epoch;
     /// another mode takes a new epoch.
     #[error("the app mode changes only with a new state epoch")]
@@ -806,61 +820,4 @@ pub enum ScopedRejectReason {
     /// rules (`GOVERNANCE_RULES_VERSION`): this build cannot check its roots.
     #[error("the governance checkpoint was computed under other rules")]
     CheckpointRulesVersion,
-}
-
-impl ScopedRejectReason {
-    /// Whether the reason is only a permission, a channel access or the
-    /// Space's ownership the author lacks: what a rule this build cannot read
-    /// may give it (P-FORWARD-COMPAT slice 4).
-    #[must_use]
-    pub const fn is_permission_denial(self) -> bool {
-        matches!(
-            self,
-            Self::ChannelCreatePermissionDenied
-                | Self::ExpressionsChannelCreatePermissionDenied
-                | Self::InvitePermissionDenied
-                | Self::ChannelAccessGrantPermissionDenied
-                | Self::ChannelKeyEpochPermissionDenied
-                | Self::CategoryCreatePermissionDenied
-                | Self::CategoryUpdatePermissionDenied
-                | Self::CategoryArchivePermissionDenied
-                | Self::ChannelPlacementPermissionDenied
-                | Self::SpaceAvatarPermissionDenied
-                | Self::SpaceJoinPolicyPermissionDenied
-                | Self::SpaceInfrastructurePermissionDenied
-                | Self::SpaceHistoryPolicyPermissionDenied
-                | Self::MessageDeletePermissionDenied
-                | Self::SendMessagePermissionDenied
-                | Self::KickPermissionDenied
-                | Self::BanPermissionDenied
-                | Self::UnbanPermissionDenied
-                | Self::RolePermissionDenied
-                | Self::AdminPermissionDenied
-                | Self::ChannelAccessDenied
-                | Self::ChannelReadOnly
-                | Self::ChannelAccessRevokePermissionDenied
-                | Self::ChannelUpdatePermissionDenied
-                | Self::ChannelArchivePermissionDenied
-                | Self::SpaceUpdatePermissionDenied
-                | Self::SpaceArchiveNotOwner
-                | Self::LossVoidNotOwner
-                | Self::PinPermissionDenied
-                | Self::ReactionPermissionDenied
-                | Self::AttachPermissionDenied
-                | Self::OwnershipOfferNotOwner
-                | Self::WordFilterPermissionDenied
-                | Self::MessageApprovalPermissionDenied
-                | Self::PurgePermissionDenied
-                | Self::PrunePermissionDenied
-                | Self::SlowModePermissionDenied
-                | Self::InstallAppPermissionDenied
-                | Self::NewMemberWaitPermissionDenied
-                | Self::TimeoutPermissionDenied
-                | Self::JoinGuardPermissionDenied
-                | Self::SoundPermissionDenied
-                | Self::ThreadPermissionDenied
-                | Self::ForumTagsPermissionDenied
-                | Self::OnboardingPermissionDenied
-        )
-    }
 }

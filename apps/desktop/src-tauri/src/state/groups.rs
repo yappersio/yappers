@@ -31,7 +31,7 @@ pub struct GroupInfoDto {
     pub history: String,
     pub syncing: bool,
     pub archived: bool,
-    pub update_required: bool,
+    pub keys_need_update: bool,
     /// #173: the group is locked and the Locked chats session is closed. The list hides the
     /// row; the Locked view shows it.
     pub locked: bool,
@@ -88,7 +88,7 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             .into(),
             syncing: info.syncing,
             archived: info.archived,
-            update_required: info.update_required,
+            keys_need_update: info.keys_need_update,
             locked: false,
         }
     }
