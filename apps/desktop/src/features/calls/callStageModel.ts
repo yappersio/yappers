@@ -398,16 +398,25 @@ export interface CallStripFit {
 }
 
 /**
+ * The least height of the call and its chat together for a voice strip of two rows: below it (a
+ * short window, or a narrow stage beside open side panels) the strip keeps one row that scrolls
+ * sideways, so the chat under it keeps room for its messages and composer.
+ */
+export const CALL_STRIP_TWO_ROW_MIN_PLACE = 640;
+
+/**
  * A voice-only strip over the chat: equal `tile` px squares side by side, one row while they fit
  * the width, else two balanced rows (the longer one first), and past two full rows a two-row strip
- * that scrolls sideways; it never grows over the chat. `width` 0 (before the first measure)
- * answers one row.
+ * that scrolls sideways; it never grows over the chat. `maxRows` 1 keeps a strip that does not fit
+ * one row a single sideways-scrolling row. `width` 0 (before the first measure) answers one row.
  */
-export function callStripFit(count: number, width: number, tile: number, gap = 8): CallStripFit {
+export function callStripFit(count: number, width: number, tile: number, gap = 8,
+  maxRows: 1 | 2 = 2): CallStripFit {
   const total = Math.max(0, Math.trunc(count));
   const perRow = width <= 0 ? Math.max(1, total)
     : Math.max(1, Math.floor((width + gap) / (tile + gap)));
   if (total <= perRow) return { rows: 1, columns: Math.max(1, total), scroll: false };
+  if (maxRows === 1) return { rows: 1, columns: total, scroll: true };
   const columns = Math.ceil(total / 2);
   return { rows: 2, columns, scroll: columns > perRow };
 }

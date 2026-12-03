@@ -339,7 +339,7 @@
   .call-grid[data-voice-strip="scroll"] {
     display:grid;
     grid-auto-flow:column;
-    grid-template-rows:repeat(2,var(--call-strip-tile));
+    grid-template-rows:repeat(var(--call-strip-rows,2),var(--call-strip-tile));
     grid-auto-columns:var(--call-strip-tile);
     justify-content:start;
     overflow-x:auto;

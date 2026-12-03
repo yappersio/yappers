@@ -224,6 +224,13 @@ describe("the voice-only strip over the chat", () => {
     expect(callStripFit(9, 343, 84)).toEqual({ rows: 2, columns: 5, scroll: true });
   });
 
+  it("keeps one sideways-scrolling row in a short place, so the chat keeps its room", () => {
+    // Horizon at 1024 x 700: a narrow stage beside the members panel, a short place.
+    expect(callStripFit(5, 322, 104, 8, 1)).toEqual({ rows: 1, columns: 5, scroll: true });
+    expect(callStripFit(2, 322, 104, 8, 1)).toEqual({ rows: 1, columns: 2, scroll: false });
+    expect(callStripFit(5, 322, 104)).toEqual({ rows: 2, columns: 3, scroll: true });
+  });
+
   it("answers one row before the first measure and for an empty call", () => {
     expect(callStripFit(9, 0, 104)).toEqual({ rows: 1, columns: 9, scroll: false });
     expect(callStripFit(0, 900, 104)).toEqual({ rows: 1, columns: 1, scroll: false });
