@@ -104,6 +104,8 @@ jobs:
         run: npm ci
       - name: Fetch locked Rust dependencies
         run: cargo fetch --locked --target ${{ matrix.target }}
+      - name: Refuse hub-app's test-hooks feature in the shipping build
+        run: bash scripts/check-no-test-hooks.sh --offline --target ${{ matrix.target }}
       - name: Build signed updater artifacts and installers
         working-directory: apps/desktop
         env:
