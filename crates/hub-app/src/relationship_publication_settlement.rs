@@ -172,13 +172,32 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<Arc<ValidatedAccountViewCheckpoint>, RebuildAccountViewError> {
-        let error = match self.current_view(account_id) {
+        let mut error = match self.current_view(account_id) {
             Ok(_) => match self.published_view_after_write(account_id) {
                 Ok(validated) => return Ok(validated),
                 Err(error) => error,
             },
             Err(error) => error,
         };
+        // Review minor 4: another write that moved the view published a newer one: read that
+        // (remembered, a point read) before folding, so contended accepts do not each pay a fold.
+        for _ in 0..2 {
+            if !error.view_moved() {
+                break;
+            }
+            match self
+                .current_view(account_id)
+                .and_then(|_| self.published_view_after_write(account_id))
+            {
+                Ok(validated) => return Ok(validated),
+                Err(next) => error = next,
+            }
+        }
+        // Only contention falls back to the fold -- a publication in flight (it publishes the
+        // view itself), or a view that kept moving. Any other error is the caller's to see.
+        if !(error.publication_in_flight() || error.view_moved()) {
+            return Err(error);
+        }
         Ok(
             crate::account_view_publication::prepare_account_view_for_reading(
                 self.store(),
@@ -263,6 +282,17 @@ impl HubApp {
 }
 
 impl RebuildAccountViewError {
+    /// Whether another write moved the view between its publication and this read.
+    pub(crate) fn view_moved(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged
+                    | hub_store::AccountViewCheckpointStoreError::CandidateMismatch
+            )
+        )
+    }
+
     /// Whether a relationship publication in flight refused this rebuild (SW-23).
     pub(crate) fn publication_in_flight(&self) -> bool {
         matches!(
