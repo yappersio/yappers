@@ -122,7 +122,7 @@
 
 .hub-scope-channel-list.hub-part-category {
   position: relative;
-  margin-block-start: var(--hub-space-3);
+  margin-block-start: var(--hub-list-group-gap);
 }
 
 .hub-scope-channel-list.hub-part-category:first-of-type {
@@ -141,7 +141,7 @@
 
 .hub-scope-channel-list.hub-part-category > .hub-scope-disclosure > .hub-part-trigger
   > .hub-part-indicator {
-  color: var(--hub-text-disabled);
+  color: var(--hub-text-tertiary);
 }
 
 /* Every concept's open category shows its chevron pointing down, a folded one pointing to its name. */
@@ -274,8 +274,10 @@
   color: var(--hub-text-tertiary);
 }
 
+/* The lock says the channel is private: an informative glyph, so it keeps 3:1 (tertiary ink,
+   never the disabled one, which reads as unavailable and falls under 3:1 on light looks). */
 .hub-scope-channel-row[data-private] .hub-part-icon {
-  color: var(--hub-text-disabled);
+  color: var(--hub-text-tertiary);
 }
 
 .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-icon {
@@ -1164,11 +1166,11 @@
 
 .hub-scope-reaction.hub-part-emoji,
 .hub-scope-reaction-picker.hub-part-emoji {
-  font-family: "Segoe UI Emoji", var(--hub-font-ui);
+  font-family: var(--hub-font-emoji);
 }
 
 .hub-scope-reaction.hub-part-emoji {
-  font-size: 14px;
+  font-size: var(--hub-icon-sm);
   line-height: 1;
 }
 
@@ -1188,7 +1190,7 @@
   border: 0;
   border-radius: var(--hub-radius-control);
   background: transparent;
-  font-size: 20px;
+  font-size: var(--hub-icon-xl);
   line-height: 1;
   cursor: pointer;
 }
