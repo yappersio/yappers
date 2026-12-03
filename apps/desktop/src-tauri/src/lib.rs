@@ -756,6 +756,7 @@ pub fn run() {
             webxdc::webxdc_import_answer,
             my_yapps::my_yapps_list,
             my_yapps::my_yapps_add_file,
+            my_yapps::my_yapps_save_instance,
             my_yapps::my_yapps_add_catalog,
             my_yapps::my_yapps_link_preview,
             my_yapps::my_yapps_link_add,

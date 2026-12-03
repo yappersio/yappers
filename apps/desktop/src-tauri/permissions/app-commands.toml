@@ -207,6 +207,7 @@ permissions = [
   "allow-my-yapps-link-preview",
   "allow-my-yapps-list",
   "allow-my-yapps-remove",
+  "allow-my-yapps-save-instance",
   "allow-my-yapps-update",
   "allow-pending-sends-discard",
   "allow-pending-sends-list",

@@ -1391,6 +1391,8 @@ pub(crate) const FREE: &[&str] = &[
     "my_yapps_link_preview",
     "my_yapps_list",
     "my_yapps_remove",
+    // Names an instance: the handler refuses its chat while it is locked (`chat_lock_blocks`).
+    "my_yapps_save_instance",
     "my_yapps_update",
     "friend_safety_words",
     "set_friend_safety_verified",

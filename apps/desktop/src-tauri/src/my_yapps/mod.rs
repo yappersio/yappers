@@ -79,6 +79,16 @@ pub(crate) struct AddFileRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SaveInstanceRequest {
+    instance: String,
+    /// The catalog entry this device noted for the instance, if any; trusted only when the
+    /// session's signed catalog names it with the bundle's own SHA-256.
+    #[serde(default)]
+    catalog_app_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AddCatalogRequest {
     app_id: String,
 }
@@ -240,6 +250,96 @@ pub(crate) async fn my_yapps_add_catalog(
         MyYappSource::Catalog { app_id: id },
         None,
     )
+}
+
+/// How a Yapp saved from a chat is kept: as its verified catalog entry (`Update` then works), else
+/// as a file named for the bundle, from its manifest name.
+fn saved_source(
+    catalog: Option<(String, String)>,
+    manifest_name: &str,
+) -> (String, Option<String>, MyYappSource) {
+    match catalog {
+        Some((app_id, version)) => (
+            format!("{app_id}.xdc"),
+            Some(version),
+            MyYappSource::Catalog { app_id },
+        ),
+        None => {
+            let stem: String = manifest_name
+                .chars()
+                .filter(|character| {
+                    character.is_alphanumeric() || matches!(character, '-' | '_' | '.' | ' ')
+                })
+                .take(64)
+                .collect::<String>()
+                .trim()
+                .to_owned();
+            let stem = if stem.is_empty() {
+                "yapp".to_owned()
+            } else {
+                stem
+            };
+            (format!("{stem}.xdc"), None, MyYappSource::File)
+        }
+    }
+}
+
+/// "Save to My Yapps" on a Yapp message: keep a copy of the app the instance runs, from this
+/// device's own store (nothing is fetched), checked as an added file is. Only the app: never the
+/// instance's state or updates. A Yapp already kept (the same bundle hash) answers its entry
+/// unchanged. Refused for a chat that is locked now.
+#[tauri::command]
+pub(crate) async fn my_yapps_save_instance(
+    state: Active,
+    request: SaveInstanceRequest,
+) -> Result<MyYapp, CommandError> {
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("account_no_open"))?;
+    let record = state
+        .webxdc_instance(account, &request.instance)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
+        return Err(CommandError::from_code("chat_locked"));
+    }
+    let id = data_encoding::HEXLOWER.encode(&record.bundle_hash);
+    if let Some(kept) = store_of(&state)
+        .list()
+        .into_iter()
+        .find(|yapp| yapp.id == id)
+    {
+        return Ok(kept);
+    }
+    let bytes = state
+        .webxdc_local_bundle(&record)
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_bundle_unavailable"))?;
+    let catalog = request
+        .catalog_app_id
+        .as_deref()
+        .and_then(|app_id| crate::webxdc_catalog::verified_catalog_app(&state, app_id, &bytes));
+    save_bundle(&state, &bytes, &record.manifest_name, catalog)
+}
+
+/// Keeps a chat Yapp's `bytes` ([`my_yapps_save_instance`]); the same bundle again answers the
+/// entry already kept.
+fn save_bundle(
+    state: &crate::state::DesktopState,
+    bytes: &[u8],
+    manifest_name: &str,
+    catalog: Option<(String, String)>,
+) -> Result<MyYapp, CommandError> {
+    let id = data_encoding::HEXLOWER.encode(&hub_core::webxdc::app_bundle_hash(bytes));
+    if let Some(kept) = store_of(state)
+        .list()
+        .into_iter()
+        .find(|yapp| yapp.id == id)
+    {
+        return Ok(kept);
+    }
+    let (file_name, version, source) = saved_source(catalog, manifest_name);
+    keep(state, &file_name, bytes, version, source, None)
 }
 
 /// The one link fetched and waiting for the person's Add, per account.
@@ -430,6 +530,75 @@ mod tests {
                 .iter()
                 .any(|(yapp, _)| yapp.file_name == "checklist.xdc")
         );
+    }
+
+    /// "Save to My Yapps": a verified catalog entry is kept as `catalog` (Update works), any
+    /// other bundle as `file` named for its manifest, the same bundle twice is one entry, and a
+    /// bundle that is no Yapp is refused as an added file is.
+    #[test]
+    fn a_chat_yapp_is_saved_as_its_catalog_entry_or_a_file_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let (official_yapp, bytes) = official()
+            .iter()
+            .find(|(yapp, _)| yapp.file_name == "checklist.xdc")
+            .unwrap();
+
+        let saved = save_bundle(&state, bytes, "Check list!", None).unwrap();
+        assert_eq!(saved.id, official_yapp.id);
+        assert_eq!(saved.source, MyYappSource::File);
+        assert_eq!(saved.file_name, "Check list.xdc");
+        let again = save_bundle(
+            &state,
+            bytes,
+            "Other",
+            Some(("checklist".to_owned(), "1.2.0".to_owned())),
+        )
+        .unwrap();
+        assert_eq!(again.source, MyYappSource::File, "already kept: unchanged");
+        assert_eq!(store_of(&state).list().len(), 1, "one entry per bundle");
+
+        store_of(&state).remove(&saved.id).unwrap();
+        let catalog = save_bundle(
+            &state,
+            bytes,
+            "Checklist",
+            Some(("checklist".to_owned(), "1.2.0".to_owned())),
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.source,
+            MyYappSource::Catalog {
+                app_id: "checklist".to_owned()
+            }
+        );
+        assert_eq!(catalog.version.as_deref(), Some("1.2.0"));
+        assert_eq!(catalog.file_name, "checklist.xdc");
+
+        assert!(save_bundle(&state, b"not a zip", "Broken", None).is_err());
+    }
+
+    /// Without the session's signed entry, or with other bytes, there is no catalog source.
+    #[test]
+    fn an_unverified_catalog_claim_saves_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            crate::webxdc_catalog::verified_catalog_app(&state, "checklist", b"bytes"),
+            None
+        );
+    }
+
+    /// Saving is refused while the app is locked, and goes through the chat-lock check of its
+    /// instance's chat (a FREE command whose handler checks the chat, like removing one).
+    #[test]
+    fn saving_a_chat_yapp_is_guarded_by_both_locks() {
+        assert!(
+            !crate::app_lock_guard::ALLOWED_WHILE_LOCKED.contains(&"my_yapps_save_instance"),
+            "refused while the app is locked"
+        );
+        assert!(crate::app_lock_guard::REFUSED_WHILE_LOCKED.contains(&"my_yapps_save_instance"));
+        assert!(crate::chat_lock_guard::FREE.contains(&"my_yapps_save_instance"));
     }
 
     #[test]

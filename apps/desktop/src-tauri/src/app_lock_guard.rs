@@ -633,6 +633,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "my_yapps_link_preview",
     "my_yapps_list",
     "my_yapps_remove",
+    "my_yapps_save_instance",
     "my_yapps_update",
     "friend_safety_words",
     "set_friend_safety_verified",

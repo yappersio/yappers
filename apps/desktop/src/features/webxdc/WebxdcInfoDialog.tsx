@@ -17,6 +17,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { catalogSourceOf, forgetCatalogSource } from "./catalogSources";
 import { webxdcDisplayName } from "./WebxdcCard";
 import { WebxdcPermissionSwitch } from "./WebxdcPermissionSwitch";
+import { SaveYappButton } from "./SaveYappAction";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { closeWebxdcInfo, refreshWebxdcChat, useWebxdcStore, webxdcInfoInstance } from "./webxdcStore";
 
@@ -91,15 +92,18 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
     <HubDialog open onClose={closeWebxdcInfo} size="sm" title={text.infoTitle} closeLabel={messages.common.close}
       footer={
         // An app room's app follows its pin (S6): it is changed there, never removed from one device.
-        info.chat.kind === "room" ? (
-          <HubButton variant="secondary" icon={<Archive aria-hidden="true" />} onClick={() => void compact()}>
-            {text.compactAction}
-          </HubButton>
-        ) : (
-          <HubButton variant="danger" icon={<Trash2 aria-hidden="true" />} onClick={() => void remove()}>
-            {text.infoRemove}
-          </HubButton>
-        )
+        <>
+          <SaveYappButton instance={instance} />
+          {info.chat.kind === "room" ? (
+            <HubButton variant="secondary" icon={<Archive aria-hidden="true" />} onClick={() => void compact()}>
+              {text.compactAction}
+            </HubButton>
+          ) : (
+            <HubButton variant="danger" icon={<Trash2 aria-hidden="true" />} onClick={() => void remove()}>
+              {text.infoRemove}
+            </HubButton>
+          )}
+        </>
       }
     >
       <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">

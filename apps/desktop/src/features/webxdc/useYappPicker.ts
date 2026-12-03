@@ -3,6 +3,7 @@
 // GitHub notice. The picker only chooses a bundle; sending it into a chat or pinning it into a
 // room stays with the caller. The catalog is never fetched before the person asks for it.
 
+import { refreshSavedYapps } from "./saveToMyYapps";
 import { useCallback, useEffect, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -65,6 +66,7 @@ export async function catalogYappPick(
   name: string,
 ): Promise<YappPick> {
   const kept = await myYappsAddCatalog(app.id);
+  void refreshSavedYapps();
   const bundle = await myYappsBundle(kept.id);
   return {
     key: `catalog:${app.id}`,
@@ -86,6 +88,7 @@ export async function fileYappPick(file: File): Promise<YappPick> {
     throw { code: "webxdc_invalid_bundle" };
   }));
   await myYappsAddFile(file.name, bytes);
+  void refreshSavedYapps();
   return {
     key: `file:${file.name}:${bytes.length}`,
     name: file.name.replace(/\.xdc$/iu, ""),
@@ -155,6 +158,7 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
       // A catalog source is checked against the catalog this account fetched last.
       if (yapp.source.kind === "catalog") await webxdcCatalogFetch(false);
       const outcome = await myYappsUpdate(yapp.id, false);
+      void refreshSavedYapps();
       toast.show({
         tone: "positive",
         title: outcome.updated ? text.pickerUpdated(outcome.yapp.name) : text.pickerUpToDate(yapp.name),
@@ -166,6 +170,7 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
   async function remove(yapp: MyYapp) {
     await run(async () => {
       await myYappsRemove(yapp.id);
+      void refreshSavedYapps();
       toast.show({ tone: "info", title: text.pickerRemoved(yapp.name) });
       await reload();
     });

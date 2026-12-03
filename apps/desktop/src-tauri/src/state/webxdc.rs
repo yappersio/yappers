@@ -726,6 +726,68 @@ impl DesktopState {
     }
 
     /// One instance of `account`, by its hex handle.
+    /// The bundle bytes of `record` from this device's own store (its DM attachment or its
+    /// channel file, decrypted from the local blobs), checked against the record's hash. Nothing
+    /// is fetched: a bundle this device does not hold answers `BundleUnavailable`.
+    pub(crate) async fn webxdc_local_bundle(
+        &self,
+        record: &WebxdcInstance,
+    ) -> Result<Vec<u8>, WebxdcHostError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let operation = self.operations.read().await;
+        let result = async {
+            if !self.device_binding_is_current(&binding, &device) {
+                return Err(WebxdcHostError::Stale);
+            }
+            let blobs = self
+                .content_blobs
+                .lock()
+                .await
+                .as_ref()
+                .cloned()
+                .ok_or(WebxdcHostError::BundleUnavailable)?;
+            let bundle = match record.place {
+                hub_store::WebxdcPlace::Dm { .. } => self
+                    .app
+                    .webxdc()
+                    .bundle_bytes(
+                        device.signing_device(),
+                        &blobs,
+                        record.account,
+                        &record.instance,
+                    )
+                    .await
+                    .map_err(|_| WebxdcHostError::BundleUnavailable)?,
+                hub_store::WebxdcPlace::Channel { .. } | hub_store::WebxdcPlace::AppRoom { .. } => {
+                    self.app
+                        .scoped_rooms()
+                        .channel_app_bundle(device.signing_device(), &blobs, record)
+                        .await
+                        .map_err(|error| match error {
+                            hub_app::ScopedRoomError::AppBundleMismatch => {
+                                WebxdcHostError::BundleMismatch
+                            }
+                            hub_app::ScopedRoomError::AppBundleTooLarge => {
+                                WebxdcHostError::BundleTooLarge
+                            }
+                            _ => WebxdcHostError::BundleUnavailable,
+                        })?
+                }
+            };
+            if !bundle_matches_hash(&bundle, record.bundle_hash) {
+                return Err(WebxdcHostError::BundleMismatch);
+            }
+            Ok(bundle)
+        }
+        .await;
+        drop(operation);
+        device.lock();
+        result
+    }
+
     pub(crate) fn webxdc_instance(
         &self,
         account: AccountId,
