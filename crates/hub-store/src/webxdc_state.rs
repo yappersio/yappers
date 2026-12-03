@@ -711,7 +711,10 @@ fn admit_to_share_in_write(
             author_serial.saturating_add(1),
         );
         let top = author_key(account, &instance, author_account, author_device, u64::MAX);
-        for entry in authors.range::<&[u8]>(above.as_slice()..=top.as_slice())?.rev() {
+        for entry in authors
+            .range::<&[u8]>(above.as_slice()..=top.as_slice())?
+            .rev()
+        {
             let (row_key, value) = entry?;
             note_share_index_read();
             let sequence = <[u8; 8]>::try_from(&row_key.value()[share_key.len()..])
@@ -735,7 +738,13 @@ fn admit_to_share_in_write(
             edge = author_serial;
             let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
             let below = author_key(account, &instance, author_account, author_device, 0);
-            let at = author_key(account, &instance, author_account, author_device, author_serial);
+            let at = author_key(
+                account,
+                &instance,
+                author_account,
+                author_device,
+                author_serial,
+            );
             let last = authors
                 .range::<&[u8]>(below.as_slice()..at.as_slice())?
                 .next_back()
@@ -744,9 +753,7 @@ fn admit_to_share_in_write(
             match last {
                 Some((row_key, _)) => <[u8; 8]>::try_from(&row_key.value()[share_key.len()..])
                     .map(u64::from_be_bytes)
-                    .map_err(|_| {
-                        WebxdcStateError::Corrupt("update author index key is invalid")
-                    })?,
+                    .map_err(|_| WebxdcStateError::Corrupt("update author index key is invalid"))?,
                 None => 0,
             }
         }
@@ -2100,9 +2107,10 @@ impl<'store> WebxdcStateRepository<'store> {
         fingerprint: [u8; 32],
     ) -> Result<(), WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        write
-            .open_table(schema::WEBXDC_AUTHOR_PURGES)?
-            .insert(update_prefix(account, instance).as_slice(), fingerprint.as_slice())?;
+        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
+            update_prefix(account, instance).as_slice(),
+            fingerprint.as_slice(),
+        )?;
         write.commit()?;
         Ok(())
     }
@@ -2913,7 +2921,13 @@ pub(crate) fn append_update_in_write(
     // YI-2 moderation: an update its author signed within the window of one of the author's
     // purges here stays out, even after the purge cleared the author's share.
     let effective_signed_at = signed_at_ms.unwrap_or(received_at_ms);
-    if author_purged_in_write(write, account, instance, author_account, effective_signed_at)? {
+    if author_purged_in_write(
+        write,
+        account,
+        instance,
+        author_account,
+        effective_signed_at,
+    )? {
         if let Some(step) = &dm_pace {
             step.judged(write, false)?;
         }
@@ -3397,8 +3411,8 @@ mod tests {
             held.push(u64::from_be_bytes(sequence));
         }
         let usage = read.open_table(schema::WEBXDC_UPDATE_USAGE).unwrap();
-        let share = AuthorShare::decode(usage.get(share_key.as_slice()).unwrap().unwrap().value())
-            .unwrap();
+        let share =
+            AuthorShare::decode(usage.get(share_key.as_slice()).unwrap().unwrap().value()).unwrap();
         (held, share)
     }
 
