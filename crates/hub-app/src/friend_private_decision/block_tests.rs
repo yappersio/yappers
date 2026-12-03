@@ -3978,8 +3978,16 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         ("verdicts", verdicts_per_cycle),
     ] {
         let early = per_cycle[1..6].iter().copied().max().unwrap();
+        // Review MAJOR 2: a superseded request node stays while a kept lane epoch names it, so
+        // the verdicts a reduction computes follow the pair's kept window (two lane epochs of
+        // each side, ADR 0065) -- bounded by it, never by the history before it.
+        let slack = if work == "verdicts" {
+            8 + 4 * 2 * hub_core::limits::RELATIONSHIP_LANE_EVENTS as u64
+        } else {
+            8
+        };
         assert!(
-            per_cycle[6..].iter().all(|later| *later <= early + 8),
+            per_cycle[6..].iter().all(|later| *later <= early + slack),
             "{work} work per action grows with history: {per_cycle:?}"
         );
     }
