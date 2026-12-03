@@ -650,10 +650,13 @@ async fn departed_space_hints_are_reclaimed_at_leave_and_full_caps_recover_witho
         author_device_generation: 2,
         ..active_chain
     };
-    assert!(matches!(
-        store.raise_room_scoped_delivery_watermarks(&[(fresh_chain, 1)]),
-        Err(hub_store::RoomScopedDeliveryError::QuotaExceeded)
-    ));
+    // A full delivery cache still takes a new chain (SP-16): the least recently raised go.
+    assert_eq!(
+        store
+            .raise_room_scoped_delivery_watermarks(&[(fresh_chain, 1)])
+            .unwrap(),
+        vec![fresh_chain]
+    );
     // Foreign account cleanup cannot delete this account's global delivery hints.
     assert!(
         !store
