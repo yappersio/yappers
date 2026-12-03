@@ -612,6 +612,7 @@ impl<'store> OutboxRepository<'store> {
                 allocation.delivery_id.as_bytes().as_slice(),
                 meta_bytes.as_slice(),
             )?;
+            note_queued_at_in_write(&write, meta.queued_at_ms)?;
             reindex_pending_in_write(&write, allocation.delivery_id, &meta)?;
             revisions.insert(revision_key.as_slice(), encoded_revision.as_slice())?;
             if let Some(source) = encoded_payload_source.as_deref() {

@@ -238,24 +238,34 @@ pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
 
-/// The newest queue-clock stamp any outbox row carries, read once as the store opens: the
-/// queue clock never restarts below it ([`hub_core::time::elapsed::ElapsedCounter::raise_total_to`]),
-/// so a lost clock file does not reset every queued delivery's age.
+/// The `meta` row holding the newest queue-clock stamp any enqueue wrote.
+const NEWEST_QUEUED_AT_KEY: &str = "outbox_newest_queued_at_ms";
+
+/// Raises the newest queue stamp to `queued_at_ms`, in the enqueue's own write.
+pub(crate) fn note_queued_at_in_write(
+    write: &redb::WriteTransaction,
+    queued_at_ms: u64,
+) -> Result<(), OutboxStoreError> {
+    let mut meta = write.open_table(schema::META)?;
+    let newest = meta.get(NEWEST_QUEUED_AT_KEY)?.map(|value| value.value());
+    if newest.is_none_or(|newest| newest < queued_at_ms) {
+        meta.insert(NEWEST_QUEUED_AT_KEY, queued_at_ms)?;
+    }
+    Ok(())
+}
+
+/// The newest queue-clock stamp an enqueue wrote, one `meta` row read as the store opens (no
+/// outbox scan): the queue clock never restarts below it
+/// ([`hub_core::time::elapsed::ElapsedCounter::raise_total_to`]), so a lost clock file does not
+/// reset every queued delivery's age.
 pub(crate) fn newest_queued_at_ms(store: &Store) -> Result<Option<u64>, OutboxStoreError> {
     let read = store.database().begin_read()?;
-    let outbox = match read.open_table(schema::OUTBOX) {
+    let meta = match read.open_table(schema::META) {
         Ok(table) => table,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(error) => return Err(StoreError::from(error).into()),
     };
-    let mut newest = None;
-    for row in outbox.iter()? {
-        let (_, value) = row?;
-        if let Ok(meta) = decode_meta(value.value()) {
-            newest = newest.max(Some(meta.queued_at_ms));
-        }
-    }
-    Ok(newest)
+    Ok(meta.get(NEWEST_QUEUED_AT_KEY)?.map(|value| value.value()))
 }
 
 mod audit;
@@ -2047,7 +2057,9 @@ mod tests {
             device_id: local_device.device_id(),
             device_generation: 1,
         };
-        let queued = store
+        // The queue clock stands ten days in as the delivery is queued.
+        store.queue_clock().raise_total_to(10 * DAY_MS);
+        store
             .outbox()
             .enqueue_new(
                 sender,
@@ -2077,8 +2089,6 @@ mod tests {
                 },
             )
             .unwrap();
-        // The delivery was queued ten days of queue time in.
-        set_queued_at(&store, queued.envelope.delivery_id, 10 * DAY_MS);
         drop(store);
         std::fs::remove_file(temp.path().join("queue-clock")).unwrap();
 
@@ -2103,7 +2113,8 @@ mod tests {
         hub_core::time::persisted::write(
             &temp.path().join("queue-clock"),
             "hub.outbox-queue-clock.v1",
-            &[kept, wall + 40 * DAY_MS],
+            // Total, highest wall time, no recovery ceiling.
+            &[kept, wall + 40 * DAY_MS, 0],
         )
         .unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
