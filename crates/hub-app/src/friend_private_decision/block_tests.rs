@@ -3790,7 +3790,9 @@ async fn an_action_on_one_friend_reduces_only_that_pair() {
 
 /// M19 3.4: while Bob's removal is still being published on Alice's device, her account
 /// projection reads the published rows with the moved pair reduced again: no whole-account
-/// fold, Carol's unchanged pair never reduced, and the same view the full read fold gives.
+/// fold, Carol's unchanged pair never reduced, and the same view the full read fold gives. The
+/// staged removal is not evidence until its publication completes, so the read shows Bob as
+/// the stored evidence does; once it completes, Bob is gone.
 #[tokio::test]
 async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
     use crate::account_view_publication::{
@@ -3814,12 +3816,16 @@ async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
         decision.authority().expect("decision authority carrier"),
         &removal.authority_plan,
     );
-    receive_held(&alice, decision, &authority);
+    let packet = receive_held(&alice, decision, &authority);
 
     let _ = take_pair_views_reduced_for_test();
     let _ = take_whole_account_folds_for_test();
     let view = read_account_view_unpublished(&alice.app, alice.account_id).unwrap();
-    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted),
+        "a staged removal is not evidence yet"
+    );
     assert_eq!(
         contact_state(&alice, carol.account_id),
         Some(AccountContactState::Accepted)
@@ -3846,6 +3852,18 @@ async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
         &view.materialize_checkpoint().unwrap(),
         full.checkpoint.checkpoint(),
         "the read differs from the full read fold"
+    );
+
+    assert_eq!(
+        crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+            .reconcile_one(alice.account_id, packet)
+            .unwrap(),
+        crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
     );
 }
 
