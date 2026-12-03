@@ -1,24 +1,26 @@
 import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // The card under a message that holds a Space invitation link (test round 1, T7): what the link
-// leads to, in the message that carries it, as on Discord. Showing the row asks nothing: the card
-// offers Load preview, and only that press (or Join, Open or Try again) asks the link for its
-// preview (`invitePreviewCache.ts`). It then shows the Space's name, its members and who is
-// online, who invited, and when the invitation ends, with Join, or Open for a Space the reader is
-// in, or the state of a link that cannot be used (expired, revoked, not for this account, invalid,
-// unreachable). Join runs the existing join flow: it fills the join screen with the link and the
-// history window the card shows (`openScopedSpaceJoin`), and the reader's own Join there redeems
-// it; the card never joins by itself. The card's history line is the same control the join
-// preview shows (`JoinHistoryField`, S7). With previews off or refused by Private mode the card
-// asks nothing and only says what kind of link it is.
+// leads to, in the message that carries it, as on Discord. Join is always there and pressable at
+// once: it never waits for a preview. Join fills the join screen with the link and the history
+// window the card shows (`openScopedSpaceJoin`), and the reader's own Join there redeems it; the
+// card never joins by itself. A Space the reader is known to be in shows Open instead.
 //
-// The card never acts on what it showed a while ago: `inviteCardController.ts` looks afresh before
-// Join, Open and Try again do anything (a Space the reader has joined meanwhile, on this or another
-// device, opens instead of joining; a link that has run out or been taken back shows its new state
-// and goes nowhere), takes one press at a time, and drops an answer that arrives after the card
+// The preview (the Space's name, its members and who is online, who invited, when the invitation
+// ends) is a look at the link's device (`invitePreviewCache.ts`). Merely showing the row asks
+// nothing, except for an invite a friend sent in a direct message: with previews allowed, that
+// card loads its preview on its own, as the reader asking (`userAsked`). A friend is already a
+// trusted peer this device talks to directly, and the user-asked look dials only the link's public
+// addresses and relays, never a private address (M-06), so it tells no stranger that the message
+// was read. Any other card offers Load preview beside Join. With previews off or Private mode on
+// the card asks nothing, says why, and Join still goes to the join screen. The card's history
+// line is the same control the join preview shows (`JoinHistoryField`, S7).
+//
+// The card never acts on a stale look: `inviteCardController.ts` looks afresh before Open and Try
+// again do anything, takes one look at a time, and drops an answer that arrives after the card
 // left the screen.
 
 import { Link2 } from "lucide-react";
-import { useEffect, useMemo, useState, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -35,16 +37,18 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { SpaceInviteLinkMessage } from "../messages/messagePresentation";
 import { JOIN_HISTORY_DEFAULT, JoinHistoryField } from "../scopedSpaces/JoinHistoryField";
 
-import { createInviteCardController } from "./inviteCardController";
+import { createInviteCardController, type InviteAnswer } from "./inviteCardController";
 import {
   expiryPhrase,
   inviteCardFacts,
+  type InviteCardAction,
   type InviteCardFacts,
   type InviteCardState,
 } from "./inviteCardModel";
 import { useInvitePreviewSession } from "./invitePreviewSession";
 import { createInvitePreviewCache } from "./invitePreviewCache";
-import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
+import { usePreviewAccess, usePreviewsEnabled, type JoinPreviewAccess } from "./linkPreviewsSettingsStore";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useSeen } from "./useSeen";
 
 type InviteText = MessageCatalog["messageBody"]["invite"];
@@ -66,7 +70,7 @@ export function inviteCardLines(
   const lines: string[] = [];
   switch (facts.tone) {
     case "plain":
-      lines.push(facts.action === "load" ? text.loadHint : text.kind(kind));
+      lines.push(facts.privateLink ? text.loadHint : text.kind(kind));
       break;
     case "waiting":
       lines.push(text.waiting);
@@ -114,10 +118,14 @@ export function inviteCardLines(
 export interface InviteCardViewProps {
   facts: InviteCardFacts;
   kind: SpaceInviteLinkMessage["kind"];
-  /** A look is under way: the button is busy. */
+  /** A look is under way: Load preview or Try again is busy; Join never is. */
   busy: boolean;
   nowMs: number;
   onAction(): void;
+  /** Load preview or Try again. */
+  onSecondary?(): void;
+  /** Why no preview loads here (previews off, Private mode), shown under the link's kind. */
+  note?: string | null;
   /** The window Join carries to the join screen; the line shows only with `showHistory`. */
   history?: ScopedJoinHistoryChoice;
   /** The link can join: the line shows, unless the preview says `fromGrant`. */
@@ -133,6 +141,8 @@ export function InviteCardView({
   busy,
   nowMs,
   onAction,
+  onSecondary,
+  note = null,
   history = JOIN_HISTORY_DEFAULT,
   showHistory = false,
   onHistoryChange,
@@ -141,14 +151,7 @@ export function InviteCardView({
   const { localeTag, messages } = useI18n();
   const text = messages.messageBody.invite;
   const { title, lines, status } = inviteCardLines(facts, kind, text, nowMs, localeTag);
-  const label =
-    facts.action === "open"
-      ? text.open
-      : facts.action === "retry"
-        ? text.retry
-        : facts.action === "load"
-          ? text.loadPreview
-          : text.join;
+  const label = facts.action === "open" ? text.open : text.join;
   const name = facts.name ?? text.title;
   // S35/round 5: a Space whose joiners hold only from their grant offers no
   // window, so the line is left out rather than shown disabled.
@@ -191,7 +194,7 @@ export function InviteCardView({
         >
           {title}
         </span>
-        {lines.map((line, index) => (
+        {[...lines, ...(note === null ? [] : [note])].map((line, index) => (
           <span key={index} data-scope="messages-invite" data-part="detail" data-type="caption"
             className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-detail"
           >
@@ -213,13 +216,22 @@ export function InviteCardView({
       <span data-scope="messages-invite" data-part="side"
         className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-side"
       >
+        {facts.secondary !== null && (
+          <HubButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            state={busy ? "busy" : "idle"}
+            onClick={onSecondary}
+          >
+            {facts.secondary === "load" ? text.loadPreview : text.retry}
+          </HubButton>
+        )}
         {facts.action !== null && (
           <HubButton
             type="button"
-            variant={facts.action === "join" ? "primary" : "secondary"}
+            variant="primary"
             size="sm"
-            state={busy ? "busy" : "idle"}
-            disabled={facts.actionDisabled}
             aria-label={
               facts.action === "join"
                 ? text.joinLabel(name)
@@ -248,14 +260,66 @@ export function InviteCardView({
   );
 }
 
+/**
+ * Whether a card loads its preview by itself (pure): only an invite a friend sent in a direct
+ * message, while previews are allowed, once, and only while it holds no answer yet.
+ */
+export function inviteCardAutoLoads(card: {
+  ownsSession: boolean;
+  previews: boolean;
+  fromFriend: boolean;
+  hasAnswer: boolean;
+}): boolean {
+  return card.ownsSession && card.previews && card.fromFriend && !card.hasAnswer;
+}
+
+/** What the card draws for the look's state (pure); Join is pressable in every one of them. */
+export function inviteCardState(
+  previews: boolean,
+  busy: boolean,
+  answer: InviteAnswer | null,
+): InviteCardState {
+  if (!previews) return { kind: "plain" };
+  if (answer === null) return busy ? { kind: "waiting" } : { kind: "notAsked" };
+  return answer === "failed" ? { kind: "failed" } : { kind: "answer", preview: answer };
+}
+
+/** Why a card loads no preview, under the link's kind (pure): previews off or Private mode. */
+export function inviteCardNote(
+  previews: boolean,
+  access: JoinPreviewAccess,
+  notice: MessageCatalog["scopedSpaces"]["joinPreviewNotice"],
+): string | null {
+  if (previews || access === "allowed") return null;
+  return access === "private" ? notice.privateMode : notice.previewsOff;
+}
+
+/** Whether `peerAccountId` is one of the reader's accepted friends. */
+function useIsFriend(peerAccountId: string | null): boolean {
+  return useCanonicalStore((state) => {
+    if (peerAccountId === null) return false;
+    const load = state.loadState;
+    if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return false;
+    return load.snapshot.account.contacts.some(
+      (contact) => contact.accountId === peerAccountId && contact.state === "accepted",
+    );
+  });
+}
+
 export function SpaceInviteCard({
   accountId,
   invite,
+  sender = null,
 }: {
   accountId: string;
   invite: SpaceInviteLinkMessage;
+  /** Who sent the message, in a direct message they sent; null for the reader's own or elsewhere. */
+  sender?: string | null;
 }) {
+  const { messages } = useI18n();
   const previews = usePreviewsEnabled();
+  const access = usePreviewAccess();
+  const fromFriend = useIsFriend(sender);
   const session = useInvitePreviewSession();
   const ownsSession = session?.accountId === accountId && session.current();
   const navigate = useNavigate();
@@ -281,16 +345,18 @@ export function SpaceInviteCard({
   );
   const answer = useStore(controller.store, (state) => state.answer);
   const busy = useStore(controller.store, (state) => state.busy);
+  // A friend's invite loads its preview by itself, once per card, while previews are allowed.
+  const autoLoaded = useRef<object | null>(null);
+  useEffect(() => {
+    if (autoLoaded.current === controller) return;
+    if (!inviteCardAutoLoads({ ownsSession, previews, fromFriend,
+      hasAnswer: controller.store.getState().answer !== null })) return;
+    autoLoaded.current = controller;
+    void controller.press("load");
+  }, [controller, fromFriend, ownsSession, previews]);
 
-  // Showing the card never dials: with previews allowed it offers Load preview, and every
-  // answer in hand (a cached one or the one a press just fetched) is shown as it is.
-  const state: InviteCardState = !previews
-    ? { kind: "plain" }
-    : answer === null
-      ? { kind: "notAsked" }
-      : answer === "failed"
-        ? { kind: "failed" }
-        : { kind: "answer", preview: answer };
+  // Every answer in hand (a cached one or the one a look just fetched) is shown as it is.
+  const state = inviteCardState(previews, busy, answer);
   const groups = useGroups(accountId), label = useGroupLabel(), untitled = useGroupsCopy().untitled;
   // A member reads an unnamed group by its members' names; anyone else by "Group chat".
   const facts = inviteCardFacts(state, spaceId => {
@@ -299,13 +365,11 @@ export function SpaceInviteCard({
   });
   useEffect(() => { if (facts.spaceId) void noteInboxInviteSpace(accountId, link, facts.spaceId).catch(() => {}); }, [accountId, link, facts.spaceId]);
 
-  function press(): void {
-    if (!ownsSession || !session.current()) return;
-    if (facts.action === null || facts.actionDisabled) return;
-    // With previews off there is nothing to look at: the join screen does the asking.
-    if (!previews) openScopedSpaceJoin(accountId, link, navigate, history);
-    else void controller.press(facts.action);
+  function press(action: InviteCardAction | null): void {
+    if (action === null || !ownsSession || !session.current()) return;
+    void controller.press(action);
   }
+  const note = inviteCardNote(previews, access, messages.scopedSpaces.joinPreviewNotice);
 
   return (
     <InviteCardView
@@ -314,10 +378,12 @@ export function SpaceInviteCard({
       kind={invite.kind}
       busy={busy}
       nowMs={Date.now()}
-      onAction={press}
+      onAction={() => press(facts.action)}
+      onSecondary={() => press(facts.secondary)}
+      note={note}
       history={history}
       showHistory={
-        (facts.action === "join" || facts.action === "load") && facts.tone !== "waiting"
+        facts.action === "join" && facts.tone !== "waiting"
       }
       onHistoryChange={setHistory}
     />

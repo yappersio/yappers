@@ -1,17 +1,17 @@
 // What a Space invitation card shows and offers for the state it is in (test round 1, T7). Pure:
 // the card asks the backend for the preview (`invitePreviewCache.ts`), this reads the answer.
 //
-//   notAsked     previews are allowed but the reader has not asked yet: Load preview is shown
-//   waiting      a look is under way: nothing can be pressed until it answers
+//   notAsked     previews are allowed but nothing was looked up yet: Join, and Load preview beside it
+//   waiting      a look is under way: Join can still be pressed; the look never gates it
 //   open         the invitation stands: name, members, who is online, the inviter, when it
 //                ends; Join
 //   member       the reader is in the Space already: its details, and Open
 //   expired, revoked, notForYou, invalid
 //                the invitation cannot be used: the state, and nothing to press
 //   unreachable  nobody could be asked (offline, or the inviter's device is away), or the
-//                lookup was refused outright: the state, and Try again
-//   needsUpdate  the link's device runs a build without previews: the state, and nothing to
-//                press; the refusal is remembered, so asking again would answer the same
+//                lookup was refused outright: the state, Join, and Try again beside it
+//   needsUpdate  the link's device runs a build without previews: the state and Join; the
+//                refusal is remembered, so asking again would answer the same
 //   plain        previews are off: the card says only what kind of link it is, and Join goes
 //                to the join screen, which does the asking
 
@@ -37,6 +37,7 @@ export type InviteCardTone =
   | "unreachable"
   | "needsUpdate";
 
+/** What a press on the card asks for: the main button (Join, Open) or the look beside it. */
 export type InviteCardAction = "join" | "open" | "retry" | "load";
 
 export interface InviteCardFacts {
@@ -53,10 +54,13 @@ export interface InviteCardFacts {
   /** `fromGrant` hides the join history line; null when the answer did not say. */
   historyPolicy: ScopedJoinHistoryPolicy | null;
   spaceId: string | null;
-  /** What the card's button does; null when nothing can be done. */
-  action: InviteCardAction | null;
-  /** The button exists but cannot be pressed yet. */
-  actionDisabled: boolean;
+  /** The card's main button, always pressable; null when the invitation cannot be used. Join
+   * never waits for a preview. */
+  action: "join" | "open" | null;
+  /** The look beside it: Load preview, or Try again after a failed or unanswered look. */
+  secondary: "load" | "retry" | null;
+  /** The backend would not dial this link unasked (M-06): the card says it is a private link. */
+  privateLink: boolean;
 }
 
 const NO_DETAILS = {
@@ -74,13 +78,13 @@ const NO_DETAILS = {
 export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: string | null) => string = () => ""): InviteCardFacts {
   switch (state.kind) {
     case "plain":
-      return { ...NO_DETAILS, tone: "plain", action: "join", actionDisabled: false };
+      return { ...NO_DETAILS, tone: "plain", action: "join", secondary: null, privateLink: false };
     case "notAsked":
-      return { ...NO_DETAILS, tone: "plain", action: "load", actionDisabled: false };
+      return { ...NO_DETAILS, tone: "plain", action: "join", secondary: "load", privateLink: false };
     case "waiting":
-      return { ...NO_DETAILS, tone: "waiting", action: "join", actionDisabled: true };
+      return { ...NO_DETAILS, tone: "waiting", action: "join", secondary: null, privateLink: false };
     case "failed":
-      return { ...NO_DETAILS, tone: "unreachable", action: "retry", actionDisabled: false };
+      return { ...NO_DETAILS, tone: "unreachable", action: "join", secondary: "retry", privateLink: false };
     case "answer": {
       const { preview } = state;
       const details = preview.details;
@@ -93,23 +97,24 @@ export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: strin
         approval: details?.admission === "approval",
         historyPolicy: details?.historyPolicy ?? null,
         spaceId: preview.spaceId,
-        actionDisabled: false,
+        privateLink: false,
       };
       switch (preview.status) {
         case "open":
-          return { ...shown, tone: "open", action: "join" };
+          return { ...shown, tone: "open", action: "join", secondary: null };
         case "alreadyMember":
-          return { ...shown, tone: "member", action: "open" };
+          return { ...shown, tone: "member", action: "open", secondary: null };
         case "unreachable":
-          return { ...shown, tone: "unreachable", action: "retry" };
+          return { ...shown, tone: "unreachable", action: "join", secondary: "retry" };
         case "needsClick":
-          return { ...shown, tone: "plain", action: "load" };
+          return { ...shown, tone: "plain", action: "join", secondary: "load", privateLink: true };
+        case "needsUpdate":
+          return { ...shown, tone: "needsUpdate", action: "join", secondary: null };
         case "expired":
         case "revoked":
         case "notForYou":
         case "invalid":
-        case "needsUpdate":
-          return { ...shown, tone: preview.status, action: null };
+          return { ...shown, tone: preview.status, action: null, secondary: null };
       }
     }
   }

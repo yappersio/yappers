@@ -1,16 +1,17 @@
-// What a Space invitation card does with its answers, apart from React (test round 1, T7). The
-// card shows a cached answer and asks for its preview only when the reader presses Load preview,
-// Join, Open or Try again; merely showing the row must not dial a sender-chosen endpoint. A press
-// first looks afresh (`press`) and only then acts on what the look finds, never on what the card
+// What a Space invitation card does with its answers, apart from React (test round 1, T7). Join
+// never waits for a preview: it acts at once on the answer in hand -- the Space opens when the
+// reader is known to be in it, else the join screen opens with the link filled in (the reader's
+// own Join there redeems it, and refuses a link that ran out). Load preview, Try again and Open
+// first look afresh (`press`) and only then act on what the look finds, never on what the card
 // showed a while ago:
-//  - Join, and the invitation stands: the join screen opens with the link filled in (the reader's
-//    own Join there redeems it);
-//  - Join or Open, and the reader is in the Space now (joined meanwhile, here or on another
-//    device): the Space opens;
+//  - Open, and the reader is in the Space now (joined meanwhile, here or on another device): the
+//    Space opens;
 //  - anything else (expired, revoked, not for this account, invalid, nobody answered, the look
 //    itself failed): the card shows the new state and nothing else happens.
-// One look at a time: a press while a look is under way does nothing. Answers, and the action a
-// press leads to, are dropped once the card has left the screen (`watch`'s stop).
+// Merely showing the row dials nothing; the card itself decides when a look is asked for (a
+// press, or an invite a friend sent: `SpaceInviteCard.tsx`). One look at a time: a look press
+// while a look is under way does nothing. Answers, and the action a press leads to, are dropped
+// once the card has left the screen (`watch`'s stop).
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 
@@ -35,16 +36,23 @@ export type InviteEffect =
   | { kind: "prefillJoin" }
   | { kind: "stay" };
 
-/** The effect of pressing `action` when a fresh look says `answer` (pure). */
-export function inviteEffect(action: InviteCardAction, answer: InviteAnswer): InviteEffect {
+/** The effect of a look press (`action`) when a fresh look says `answer` (pure). */
+export function inviteEffect(action: Exclude<InviteCardAction, "join">, answer: InviteAnswer): InviteEffect {
   if (answer === "failed") return { kind: "stay" };
-  // Load preview only asks the link for its details; the card then shows them and acts on none.
-  if (action === "load") return { kind: "stay" };
+  // Load preview and Try again only ask the link for its details; the card shows them, acts on none.
+  if (action !== "open") return { kind: "stay" };
   if (answer.status === "alreadyMember" && answer.spaceId !== null) {
-    return action === "retry" ? { kind: "stay" } : { kind: "openSpace", spaceId: answer.spaceId };
+    return { kind: "openSpace", spaceId: answer.spaceId };
   }
-  if (answer.status === "open" && action === "join") return { kind: "prefillJoin" };
   return { kind: "stay" };
+}
+
+/** What Join does with the answer in hand, if any (pure): it never waits for a look. */
+export function joinEffect(answer: InviteAnswer | null): InviteEffect {
+  if (answer !== null && answer !== "failed" && answer.status === "alreadyMember" && answer.spaceId !== null) {
+    return { kind: "openSpace", spaceId: answer.spaceId };
+  }
+  return { kind: "prefillJoin" };
 }
 
 export interface InviteCardControllerDependencies {
@@ -93,12 +101,20 @@ export function createInviteCardController(
       };
     },
     async press(action) {
+      if (action === "join") {
+        if (!current()) return;
+        const effect = joinEffect(store.getState().answer);
+        if (effect.kind === "openSpace") dependencies.openSpace(effect.spaceId);
+        else if (effect.kind === "prefillJoin") dependencies.prefillJoin();
+        return;
+      }
       if (looking || !current()) return;
       looking = true;
       const mine = watching;
       const ticket = ++request;
       store.setState({ busy: true });
-      // Every press is the reader asking; even Join and Try again may dial the link's device.
+      // Every look is the reader asking (a press, or a friend's invite the card loads for them):
+      // it may dial the link's public addresses and relays, never a private address (M-06).
       const answer = await previews.load(link, true, true).then(
         (preview): InviteAnswer => preview,
         (): InviteAnswer => "failed",

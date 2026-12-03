@@ -1,10 +1,5 @@
 import { Link2 } from "lucide-react";
-import { useEffect } from "react";
-import { useStore } from "zustand";
-import type { LinkPreviewsSetting } from "../../bridge/linkPreviewBridge";
-import type { ConnectionPrivacySettings } from "../../bridge/connectionPrivacyBridge";
-import { connectionPrivacyStore } from "../connectionPrivacy/connectionPrivacyStore";
-import { linkPreviewsStore } from "../messageBody/linkPreviewsSettingsStore";
+import { type JoinPreviewAccess } from "../messageBody/linkPreviewsSettingsStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -14,33 +9,7 @@ import { inviteCardLines } from "../messageBody/SpaceInviteCard";
 import { JOIN_HISTORY_DEFAULT, JoinHistoryField } from "./JoinHistoryField";
 import { scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
 
-/** Whether this device may load a preview now: the host's link preview setting and Private mode. */
-export type JoinPreviewAccess = "allowed" | "off" | "private";
-
-/**
- * The access the host's settings give (pure): Private mode refuses every preview, previews turned
- * off refuse them too. Unknown settings count as allowed; a refusal then still reads as previews
- * off (`link_previews_off`).
- */
-export function previewAccessFor(
-  setting: LinkPreviewsSetting | null,
-  privacy: ConnectionPrivacySettings | null,
-): JoinPreviewAccess {
-  if (privacy?.connectionPrivacy === "private") return "private";
-  if (setting === null || setting.allowed) return "allowed";
-  // `previews` on but not allowed: only Private mode does that.
-  return setting.previews ? "private" : "off";
-}
-
-/** The join screen's preview access, read from the host's link preview setting and Private mode. */
-export function usePreviewAccess(): JoinPreviewAccess {
-  const setting = useStore(linkPreviewsStore, (state) => state.setting);
-  const privacy = useStore(connectionPrivacyStore, (state) => state.settings);
-  useEffect(() => {
-    if (linkPreviewsStore.getState().setting === null) void linkPreviewsStore.getState().load();
-  }, []);
-  return previewAccessFor(setting, privacy);
-}
+export type { JoinPreviewAccess };
 
 export type JoinPreviewNoticeKind =
   | "privateMode"

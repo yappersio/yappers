@@ -119,11 +119,13 @@ describe("MessageTimeline Space-invitation cards", () => {
     expect(html).not.toContain(inviteLink);
   });
 
-  it("does not look an invitation up until the reader asks for its preview", () => {
+  it("shows Join at once, and does not look an invitation up merely to draw it", () => {
     const html = render([fixture({ text: inviteLink })]);
     expect(html).toContain("Load preview");
     expect(html).not.toContain("Looking up this invitation");
-    expect(byRole(html, "button", "Join Space invitation")).toBeNull();
+    const join = byRole(html, "button", "Join Space invitation");
+    expect(join).not.toBeNull();
+    expect(join!.attrs["disabled"]).toBeUndefined();
   });
 
   it("shows the yappers://spaces/join deep-link form as the same card", () => {

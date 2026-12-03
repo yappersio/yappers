@@ -8,7 +8,14 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
 import { inviteCardFacts, type InviteCardState } from "./inviteCardModel";
-import { InviteCardView, inviteCardLines } from "./SpaceInviteCard";
+import {
+  InviteCardView,
+  inviteCardAutoLoads,
+  inviteCardLines,
+  inviteCardNote,
+  inviteCardState,
+} from "./SpaceInviteCard";
+import type { JoinPreviewAccess } from "./linkPreviewsSettingsStore";
 
 const text = enCatalog.messageBody.invite;
 const NOW = 1_000_000;
@@ -43,6 +50,7 @@ interface DrawOptions {
   kind?: "invite" | "join";
   busy?: boolean;
   showHistory?: boolean;
+  note?: string | null;
 }
 
 /** The card as markup. */
@@ -56,6 +64,7 @@ function draw(state: InviteCardState, options: DrawOptions = {}): string {
         nowMs={NOW}
         onAction={vi.fn()}
         showHistory={options.showHistory ?? false}
+        note={options.note ?? null}
       />
     </I18nProvider>,
   );
@@ -69,6 +78,13 @@ function all(html: string, match: (node: MarkupNode) => boolean): MarkupNode[] {
   };
   visit(parseMarkup(html));
   return found;
+}
+
+/** Whether the card's Join can be pressed: present, not disabled. */
+function joinEnabled(html: string): boolean {
+  const join = all(html, (node) => node.tag === "button" && textContent(node) === "Join")[0];
+  if (join === undefined) return false;
+  return join.attrs["disabled"] === undefined && join.attrs["aria-disabled"] !== "true";
 }
 
 const card = (html: string) => all(html, (node) => node.attrs["data-part"] === "root")[0]!;
@@ -134,9 +150,9 @@ describe("the words on a card", () => {
     });
     expect(inviteCardLines(plain, "join", text, NOW, "en-US").lines).toEqual(["Space join link"]);
     const notAsked = inviteCardFacts({ kind: "notAsked" });
-    expect(notAsked.action).toBe("load");
+    expect(notAsked).toMatchObject({ action: "join", secondary: "load" });
     expect(inviteCardLines(notAsked, "invite", text, NOW, "en-US").lines).toEqual([
-      text.loadHint,
+      "Personal invite link",
     ]);
     const waiting = inviteCardFacts({ kind: "waiting" });
     expect(inviteCardLines(waiting, "invite", text, NOW, "en-US").lines).toEqual([
@@ -172,18 +188,18 @@ describe("the card as a group", () => {
     expect(textContent(join)).toBe("Join");
   });
 
-  it("shows Join that cannot be pressed, and busy, while waiting", () => {
+  it("keeps Join pressable while the preview loads", () => {
     const html = draw({ kind: "waiting" });
     expect(card(html).attrs["aria-busy"]).toBe("true");
-    const [button] = buttons(html);
-    expect(button?.attrs["aria-disabled"]).toBe("true");
-    expect(textContent(button!)).toBe("Join");
+    expect(buttons(html)).toHaveLength(1);
+    expect(joinEnabled(html)).toBe(true);
   });
 
-  it("marks the button busy while a look for a press is under way", () => {
-    const html = draw(preview("open", true), { busy: true });
+  it("marks the look busy while it is under way, never Join", () => {
+    const html = draw(preview("unreachable", false), { busy: true });
     expect(card(html).attrs["aria-busy"]).toBe("true");
-    expect(byRole(html, "button", "Join Harbour Club")?.attrs["aria-busy"]).toBe("true");
+    expect(byRole(html, "button", "Try again")?.attrs["aria-busy"]).toBe("true");
+    expect(byRole(html, "button", "Join Space invitation")?.attrs["aria-busy"]).toBeUndefined();
   });
 
   it("opens a Space the reader is in, and says so", () => {
@@ -201,24 +217,27 @@ describe("the card as a group", () => {
     }
   });
 
-  it("offers Try again where nobody answered, and where the lookup failed", () => {
+  it("offers Try again beside Join where nobody answered, and where the lookup failed", () => {
     for (const state of [preview("unreachable", false), { kind: "failed" } as InviteCardState]) {
       const html = draw(state);
-      expect(textContent(buttons(html)[0]!)).toBe("Try again");
+      expect(byRole(html, "button", "Try again")).not.toBeNull();
+      expect(joinEnabled(html)).toBe(true);
       expect(textContent(parts(html, "status")[0]!)).toBe("Unreachable");
     }
   });
 
-  it("asks nothing when the card appears, and offers Load preview instead", () => {
+  it("asks nothing when an ordinary card appears, and offers Join with Load preview beside it", () => {
     const html = draw({ kind: "notAsked" });
-    expect(textContent(buttons(html)[0]!)).toBe("Load preview");
-    expect(textContent(parts(html, "detail")[0]!)).toBe(text.loadHint);
+    expect(byRole(html, "button", "Load preview")).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+    expect(textContent(parts(html, "detail")[0]!)).toBe("Personal invite link");
     expect(card(html).attrs["data-tone"]).toBe("plain");
   });
 
-  it("offers Load preview for a link it would not dial unasked, and says why", () => {
+  it("offers Join and Load preview for a link it would not dial unasked, and says why", () => {
     const html = draw(preview("needsClick", false));
-    expect(textContent(buttons(html)[0]!)).toBe("Load preview");
+    expect(byRole(html, "button", "Load preview")).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
     expect(textContent(parts(html, "detail")[0]!)).toBe(
       "Private link. Load its preview.",
     );
@@ -288,5 +307,55 @@ describe("the card as a group", () => {
     expect(textContent(parts(html, "detail")[0]!)).toBe("41 \u{fc}ye \u{b7} 7 \u{e7}evrimi\u{e7}i");
     const expired = draw(preview("expired", false), { locale: "tr" });
     expect(textContent(parts(expired, "status")[0]!)).toBe("S\u{fc}resi doldu");
+  });
+});
+
+describe("an invite a friend sent in a direct message", () => {
+  const notice = enCatalog.scopedSpaces.joinPreviewNotice;
+  /** The card as a friend's DM draws it before any answer, with what it does on its own. */
+  function friendCard(previews: boolean, access: JoinPreviewAccess, busy: boolean) {
+    const autoLoads = inviteCardAutoLoads({ ownsSession: true, previews, fromFriend: true, hasAnswer: false });
+    const html = draw(inviteCardState(previews, busy, null), {
+      note: inviteCardNote(previews, access, notice),
+    });
+    return { autoLoads, html };
+  }
+
+  it("with previews on: loads its preview by itself and shows Join, enabled, with no click", () => {
+    const shown = friendCard(true, "allowed", false);
+    expect(shown.autoLoads).toBe(true);
+    expect(joinEnabled(shown.html)).toBe(true);
+    // While that look runs, Join stays pressable.
+    const loading = friendCard(true, "allowed", true);
+    expect(joinEnabled(loading.html)).toBe(true);
+    expect(card(loading.html).attrs["aria-busy"]).toBe("true");
+  });
+
+  it("in Private mode: loads nothing, says why, and Join is enabled", () => {
+    const { autoLoads, html } = friendCard(false, "private", false);
+    expect(autoLoads).toBe(false);
+    expect(joinEnabled(html)).toBe(true);
+    expect(byRole(html, "button", "Load preview")).toBeNull();
+    expect(html.replaceAll("&#x27;", "'")).toContain(notice.privateMode);
+  });
+
+  it("with previews off: loads nothing, says why, and Join is enabled", () => {
+    const { autoLoads, html } = friendCard(false, "off", false);
+    expect(autoLoads).toBe(false);
+    expect(joinEnabled(html)).toBe(true);
+    expect(html.replaceAll("&#x27;", "'")).toContain(notice.previewsOff);
+  });
+
+  it("loads by itself only from a friend, only once, and only in this session", () => {
+    const base = { ownsSession: true, previews: true, fromFriend: true, hasAnswer: false };
+    expect(inviteCardAutoLoads({ ...base, fromFriend: false })).toBe(false);
+    expect(inviteCardAutoLoads({ ...base, hasAnswer: true })).toBe(false);
+    expect(inviteCardAutoLoads({ ...base, ownsSession: false })).toBe(false);
+  });
+
+  it("a stranger's card with previews on offers Load preview beside an enabled Join", () => {
+    const html = draw(inviteCardState(true, false, null));
+    expect(byRole(html, "button", "Load preview")).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
   });
 });

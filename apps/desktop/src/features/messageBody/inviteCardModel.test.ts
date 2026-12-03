@@ -43,23 +43,29 @@ describe("the card before an answer", () => {
       tone: "plain",
       name: null,
       action: "join",
-      actionDisabled: false,
+      secondary: null,
     });
   });
 
-  it("shows Join that cannot be pressed until the answer comes", () => {
+  it("offers Join and Load preview beside it before anything was looked up", () => {
+    expect(inviteCardFacts({ kind: "notAsked" })).toMatchObject({
+      tone: "plain", action: "join", secondary: "load", privateLink: false,
+    });
+  });
+
+  it("keeps Join pressable while a look is under way: it never waits for a preview", () => {
     expect(inviteCardFacts({ kind: "waiting" })).toMatchObject({
       tone: "waiting",
       action: "join",
-      actionDisabled: true,
+      secondary: null,
     });
   });
 
-  it("offers Try again when the lookup itself failed", () => {
+  it("offers Join and Try again when the lookup itself failed", () => {
     expect(inviteCardFacts({ kind: "failed" })).toMatchObject({
       tone: "unreachable",
-      action: "retry",
-      actionDisabled: false,
+      action: "join",
+      secondary: "retry",
     });
   });
 });
@@ -77,7 +83,8 @@ describe("the card for each answer", () => {
       historyPolicy: "all",
       spaceId: SPACE,
       action: "join",
-      actionDisabled: false,
+      secondary: null,
+      privateLink: false,
     });
   });
 
@@ -125,28 +132,36 @@ describe("the card for each answer", () => {
     expect(inviteCardFacts(answer("alreadyMember"))).toMatchObject({
       tone: "member",
       action: "open",
-      actionDisabled: false,
+      secondary: null,
     });
   });
 
-  it("offers Try again when nobody answered", () => {
+  it("offers Join and Try again when nobody answered", () => {
     expect(inviteCardFacts(answer("unreachable", { details: null }))).toMatchObject({
       tone: "unreachable",
-      action: "retry",
+      action: "join",
+      secondary: "retry",
     });
   });
 
-  it("offers Load preview for a link the backend would not dial unasked", () => {
+  it("offers Join and Load preview for a link the backend would not dial unasked", () => {
     expect(inviteCardFacts(answer("needsClick", { details: null }))).toMatchObject({
       tone: "plain",
-      action: "load",
-      actionDisabled: false,
+      action: "join",
+      secondary: "load",
+      privateLink: true,
+    });
+  });
+
+  it("still offers Join when the link's device cannot answer previews", () => {
+    expect(inviteCardFacts(answer("needsUpdate", { details: null }))).toMatchObject({
+      tone: "needsUpdate", action: "join", secondary: null,
     });
   });
 
   it("offers nothing to press for an invitation that cannot be used", () => {
-    for (const status of ["expired", "revoked", "notForYou", "invalid", "needsUpdate"] as const) {
-      expect(inviteCardFacts(answer(status)), status).toMatchObject({ tone: status, action: null });
+    for (const status of ["expired", "revoked", "notForYou", "invalid"] as const) {
+      expect(inviteCardFacts(answer(status)), status).toMatchObject({ tone: status, action: null, secondary: null });
     }
   });
 });
