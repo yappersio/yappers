@@ -514,6 +514,46 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       expect(embeds?.children.length).toBe(1);
       expect(html.indexOf('data-part="body"')).toBeLessThan(html.indexOf('data-part="embeds"'));
     });
+
+    // A caption's link gets the preview a text-only message's link gets, sent or received, and
+    // the caption sits above the files in the same row, the files' names inside their own tiles.
+    it.each([AUTHOR_ACCOUNT_ID, LOCAL_ACCOUNT_ID])(
+      "previews a caption's links and keeps the caption above the files (author %#)",
+      (author) => {
+        const caption = "ferry https://x.com/jack and https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        const kinds = (html: string) =>
+          part(html, "link-embed", "root").map((node) => node.attrs["data-kind"]);
+        const textOnly = render({ message: withText(caption, { authorAccountId: author }) });
+        const withFiles = render({
+          message: message({
+            authorAccountId: author,
+            content: {
+              kind: "available",
+              text: caption,
+              attachments: ["photo.png", "route.pdf"].map((fileName, index) => ({
+                originOperationId: String(index + 1).repeat(64),
+                fileName,
+                mediaType: fileName.endsWith(".png") ? "image/png" : "application/pdf",
+                ciphertextBytes: 2_100,
+                plaintextBytes: 2_000,
+                state: "available" as const,
+              })),
+            },
+          }),
+        });
+        expect(kinds(textOnly)).toEqual(["link", "youtube"]);
+        expect(kinds(withFiles)).toEqual(kinds(textOnly));
+        expect(part(withFiles, "message-row", "body")).toHaveLength(1);
+        const body = withFiles.indexOf('data-scope="message-row" data-part="body"');
+        const embeds = withFiles.indexOf('data-scope="message-row" data-part="embeds"');
+        const files = withFiles.indexOf('data-scope="message-row" data-part="attachments"');
+        expect(body).toBeGreaterThan(-1);
+        expect(body).toBeLessThan(embeds);
+        expect(embeds).toBeLessThan(files);
+        expect(withFiles.indexOf("photo.png")).toBeGreaterThan(files);
+        expect(withFiles.indexOf("route.pdf")).toBeGreaterThan(files);
+      },
+    );
   });
 
   describe("a mention (T22)", () => {

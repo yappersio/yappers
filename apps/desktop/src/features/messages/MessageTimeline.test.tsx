@@ -248,6 +248,45 @@ describe("MessageTimeline files", () => {
     const html = render([fixture({ text: "hello" })]);
     expect(html).not.toContain('data-scope="space-attachment"');
   });
+
+  // A caption's link gets the preview a text-only message's link gets, sent or received, and the
+  // caption sits above the files in the same row, the files' names inside their own tiles.
+  it.each(["incoming", "outgoing"] as const)(
+    "previews a caption's links and keeps the caption above the files (%s)",
+    (direction) => {
+      const caption = "ferry https://x.com/jack and https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+      const kinds = (html: string) => {
+        const found: string[] = [];
+        const visit = (node: MarkupNode) => {
+          if (node.attrs["data-scope"] === "link-embed" && node.attrs["data-part"] === "root") {
+            found.push(node.attrs["data-kind"] ?? "");
+          }
+          node.children.forEach(visit);
+        };
+        visit(parseMarkup(html));
+        return found;
+      };
+      const textOnly = render([fixture({ direction, text: caption })]);
+      const withFiles = render([fixture({
+        direction,
+        text: caption,
+        attachments: [file("photo.png", "available", 1), file("route.pdf", "available", 2)],
+      })]);
+      expect(kinds(textOnly)).toEqual(["link", "youtube"]);
+      expect(kinds(withFiles)).toEqual(kinds(textOnly));
+      expect(bodies(withFiles)).toEqual([caption]);
+      const body = withFiles.indexOf('data-scope="message-row" data-part="body"');
+      const embeds = withFiles.indexOf('data-scope="message-row" data-part="embeds"');
+      const files = withFiles.indexOf('data-scope="message-row" data-part="attachments"');
+      expect(body).toBeGreaterThan(-1);
+      expect(body).toBeLessThan(embeds);
+      expect(embeds).toBeLessThan(files);
+      // Nothing of the message follows its files but their own tiles.
+      expect(withFiles.lastIndexOf('data-scope="message-row" data-part="body"')).toBe(body);
+      expect(withFiles.indexOf("photo.png")).toBeGreaterThan(files);
+      expect(withFiles.indexOf("route.pdf")).toBeGreaterThan(files);
+    },
+  );
 });
 
 // Test round 1, wave 4: a DM's text is drawn as markup with pills for the two people's names, and a

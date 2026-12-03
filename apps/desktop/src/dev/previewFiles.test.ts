@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { previewFileBytes, previewPng, previewWav } from "../../e2e/preview/preview-files.mjs";
+import { previewFileBytes, previewPng, previewThumbnail, previewWav } from "../../e2e/preview/preview-files.mjs";
 
 function u32(bytes: Uint8Array, at: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset).getUint32(at);
@@ -26,6 +26,18 @@ function chunks(png: Uint8Array): [string, number][] {
 }
 
 describe("the preview files", () => {
+  // The native thumbnail answer is the PNG's raw bytes (`attachmentThumbnailsBridge.ts`), so a
+  // preview picture loads in the message column instead of staying a placeholder.
+  it("answers a thumbnail as the raw PNG the bridge reads, and nothing for a file that has none", () => {
+    const answer: unknown = previewThumbnail("uskudar-evening.jpg", 1_812_007);
+    expect(answer).toBeInstanceOf(ArrayBuffer);
+    const png = new Uint8Array(answer as ArrayBuffer);
+    expect(chunks(png).map(([type]) => type)).toEqual(["IHDR", "IDAT", "IEND"]);
+    expect([u32(png, 16), u32(png, 20)]).toEqual([256, 160]);
+    expect(u32(new Uint8Array(previewThumbnail("ferry-icon-48x48.png", 2_118)), 16)).toBe(48);
+    expect(previewThumbnail("route.pdf", 802_118).byteLength).toBe(0);
+  });
+
   it("draws a valid PNG of the size asked for", () => {
     const png = previewPng("sunset.png", 64, 40);
     expect([...png.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
