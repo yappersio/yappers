@@ -293,7 +293,8 @@ pub enum AccountCall {
     /// `{"capturedAtMs", "totalBytes", "partial", "byScope", "byKind", "files", "yapps",
     /// "unsharedScopes"}`.
     StorageSnapshot,
-    /// Removes local copies in one chat (`space:<id>`), oldest first, never a last copy:
+    /// Removes local copies in one chat (`space:<id>`), oldest first, never a last copy, and
+    /// never in `exclude_channels` (the private channels the AI may not use):
     /// `{"removed", "failed", "freedBytes"}`. A dry run removes nothing and answers
     /// `{"dryRun": true, "wouldRemove", "wouldFreeBytes"}`.
     StoragePrune {
@@ -301,6 +302,7 @@ pub enum AccountCall {
         target_bytes: Option<u64>,
         scope: String,
         kind: Option<String>,
+        exclude_channels: Vec<String>,
         dry_run: bool,
     },
     /// Stops (`unshared`) or resumes resharing one file (its storage key) or one chat

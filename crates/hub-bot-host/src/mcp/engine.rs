@@ -847,6 +847,31 @@ fn storage_file_of(scope: &str, key: &str) -> bool {
             })
 }
 
+/// The channel of a Space file's storage key (`space:<room>:<channel>:<message>:<origin>:<content>`),
+/// if the key names one.
+fn storage_channel_of<'a>(scope: &str, key: &'a str) -> Option<&'a str> {
+    key.strip_prefix(scope)?
+        .strip_prefix(':')?
+        .split(':')
+        .next()
+        .filter(|channel| !channel.is_empty())
+}
+
+/// The content id a file's storage key ends with: what an unshare of the file acts on.
+fn storage_content_of(key: &str) -> Option<&str> {
+    key.rsplit(':').next().filter(|content| !content.is_empty())
+}
+
+/// Whether a snapshot file is in the Space `scope` and in none of `hidden`'s channels: what
+/// the AI may see of a Space's storage.
+fn storage_visible(file: &Value, scope: &str, hidden: &BTreeSet<String>) -> bool {
+    file["scopeKey"].as_str() == Some(scope)
+        && file["key"]
+            .as_str()
+            .and_then(|key| storage_channel_of(scope, key))
+            .is_none_or(|channel| !hidden.contains(channel))
+}
+
 /// An optional boolean argument, `default` when absent.
 fn flag(args: &Value, field: &str, default: bool) -> Result<bool, Fail> {
     match &args[field] {
@@ -1313,6 +1338,33 @@ impl McpEngine {
                     },
                 )
             })
+            .collect())
+    }
+
+    /// The private channels of `space` the AI may not use (not granted one by one, and not
+    /// every channel): their files stay out of every storage tool.
+    async fn hidden_channels(
+        &self,
+        space: &str,
+        settings: &Settings,
+    ) -> Result<BTreeSet<String>, Fail> {
+        if settings.all_channels {
+            return Ok(BTreeSet::new());
+        }
+        let listed = self
+            .host
+            .call(crate::account::AccountCall::Channels {
+                space: space.to_owned(),
+            })
+            .await?;
+        Ok(listed["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["isPrivate"] == true)
+            .filter_map(|row| row["channelId"].as_str())
+            .filter(|id| !settings.extra_channels.iter().any(|granted| granted == id))
+            .map(str::to_owned)
             .collect())
     }
 
@@ -2247,11 +2299,14 @@ impl McpEngine {
                     .call(crate::account::AccountCall::StorageSnapshot)
                     .await?;
                 let scope = storage_scope(&space.id);
+                let hidden = self
+                    .hidden_channels(&space.id, &self.access.settings())
+                    .await?;
                 let mut matching = snapshot["files"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|file| file["scopeKey"].as_str() == Some(scope.as_str()))
+                    .filter(|file| storage_visible(file, &scope, &hidden))
                     .filter(|file| {
                         kind.as_deref()
                             .is_none_or(|kind| file["kind"].as_str() == Some(kind))
@@ -2299,6 +2354,12 @@ impl McpEngine {
                 };
                 let dry_run = flag(args, "dry_run", false)?;
                 reason(args)?;
+                let mut exclude_channels: Vec<String> = self
+                    .hidden_channels(&space.id, &self.access.settings())
+                    .await?
+                    .into_iter()
+                    .collect();
+                exclude_channels.sort();
                 // A dry run removes nothing, so nothing waits for approval.
                 if !dry_run && let Some(pending) = self.hold(tool, args, approved)? {
                     return Ok(pending);
@@ -2310,6 +2371,7 @@ impl McpEngine {
                         target_bytes,
                         scope: storage_scope(&space.id),
                         kind,
+                        exclude_channels,
                         dry_run,
                     })
                     .await?;
@@ -2340,6 +2402,43 @@ impl McpEngine {
                     }
                 };
                 reason(args)?;
+                let hidden = self
+                    .hidden_channels(&space.id, &self.access.settings())
+                    .await?;
+                match &file {
+                    // One file: listed in this Space's snapshot where the AI may see it, and
+                    // its content held by no other chat or hidden channel, since an unshare
+                    // acts on the content wherever it is held.
+                    Some(file) => {
+                        let snapshot = self
+                            .host
+                            .call(crate::account::AccountCall::StorageSnapshot)
+                            .await?;
+                        let files = snapshot["files"].as_array().cloned().unwrap_or_default();
+                        let listed = files.iter().any(|row| {
+                            row["key"].as_str() == Some(file.as_str())
+                                && storage_visible(row, &scope, &hidden)
+                        });
+                        let content = storage_content_of(file);
+                        let elsewhere = files.iter().any(|row| {
+                            row["key"].as_str().and_then(storage_content_of) == content
+                                && !storage_visible(row, &scope, &hidden)
+                        });
+                        if !listed || elsewhere {
+                            return Err(Fail::invalid(
+                                "file is the `file` of one of this Space's files in storage_list",
+                            ));
+                        }
+                    }
+                    // The whole Space reaches every channel, so only while none is held back.
+                    None if !hidden.is_empty() => {
+                        return Err(Fail::new(
+                            "forbidden",
+                            "this Space has private channels outside the AI's access; unshare its files one by one",
+                        ));
+                    }
+                    None => {}
+                }
                 if let Some(pending) = self.hold(tool, args, approved)? {
                     return Ok(pending);
                 }
@@ -2371,6 +2470,14 @@ impl McpEngine {
             .iter()
             .map(|space| (storage_scope(&space.id), SpaceUsage::default()))
             .collect();
+        let settings = self.access.settings();
+        let mut hidden: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for space in &spaces {
+            hidden.insert(
+                storage_scope(&space.id),
+                self.hidden_channels(&space.id, &settings).await?,
+            );
+        }
         for file in snapshot["files"].as_array().into_iter().flatten() {
             let Some(scope) = file["scopeKey"].as_str() else {
                 continue;
@@ -2378,6 +2485,12 @@ impl McpEngine {
             let Some(row) = usage.get_mut(scope) else {
                 continue;
             };
+            if hidden
+                .get(scope)
+                .is_some_and(|hidden| !storage_visible(file, scope, hidden))
+            {
+                continue;
+            }
             let bytes = file["bytes"].as_u64().unwrap_or(0);
             let kind = file["kind"].as_str().unwrap_or_default().to_owned();
             row.files += 1;

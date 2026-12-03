@@ -120,6 +120,10 @@ pub struct StoragePruneInput {
     pub target_bytes: Option<u64>,
     pub scope_key: Option<String>,
     pub kind: Option<String>,
+    /// Channels (lowercase hex ids) whose files the prune never counts or removes: a bot's AI
+    /// passes the private channels it may not use. The app passes none.
+    #[serde(default)]
+    pub exclude_channels: Vec<String>,
     /// Only report what would go: `removed` and `freed_bytes` count the
     /// matching files and nothing is deleted.
     #[serde(default)]
@@ -244,7 +248,16 @@ impl DesktopState {
                 .transpose()?,
             kind: input.kind.as_deref().map(parse_kind).transpose()?,
         };
-        let source = snapshot_snapshot(snapshot);
+        let mut source = snapshot_snapshot(snapshot);
+        if !input.exclude_channels.is_empty() {
+            source.files.retain(|file| match &file.target {
+                StorageTarget::Space { channel_id, .. } => !input
+                    .exclude_channels
+                    .iter()
+                    .any(|excluded| *excluded == encode_id(channel_id.as_bytes())),
+                _ => true,
+            });
+        }
         let candidates = prune_candidates(&source, filter);
         if input.dry_run {
             return Ok(prune_preview(&source, &candidates));

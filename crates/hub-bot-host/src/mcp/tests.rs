@@ -76,6 +76,19 @@ fn storage_file(scope: &str, name: &str, kind: &str, bytes: u64) -> Value {
         "unshared": false, "canDelete": true})
 }
 
+/// One file of the consented Space's `channel`, keyed as the storage core keys a Space file:
+/// Space, channel, message, origin, then the content id (its size).
+fn space_file(channel: &str, name: &str, kind: &str, bytes: u64) -> Value {
+    let scope = format!("space:{}", space());
+    let mut file = storage_file(&scope, name, kind, bytes);
+    file["key"] = json!(format!(
+        "{scope}:{channel}:{}:{}:{bytes:064x}",
+        hexid("e1"),
+        hexid("e2")
+    ));
+    file
+}
+
 fn message_dto(id: &str, author: &str, text: &str, created_at_ms: u64) -> Value {
     // The injection message carries attachments whose name and media type are member-chosen.
     let attachments = if text == INJECTION {
@@ -157,8 +170,10 @@ impl Fake {
             AccountCall::Send { .. } => json!({"message_id": hexid("5e")}),
             // Files of the consented Space, of a Space the AI may not see, and of a DM.
             AccountCall::StorageSnapshot => json!({"partial": false, "files": [
-                storage_file(&format!("space:{}", space()), INJECTION, "attachments", 10),
-                storage_file(&format!("space:{}", space()), "map.png", "stickers", 20),
+                space_file(&public(), INJECTION, "attachments", 10),
+                space_file(&public(), "map.png", "stickers", 20),
+                // A private channel the AI is not granted: never seen, counted or touched.
+                space_file(&private(), "staff-plan.pdf", "attachments", 160),
                 storage_file(&format!("space:{}", hexid("bb")), "other.png", "attachments", 40),
                 storage_file(&format!("dm:{}", member()), "private.pdf", "attachments", 80),
             ]}),
@@ -1034,6 +1049,7 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
                 target_bytes: Some(0),
                 scope: scope.clone(),
                 kind: None,
+                exclude_channels: vec![private()],
                 dry_run: false,
             }),
         1
@@ -1092,6 +1108,84 @@ async fn a_storage_dry_run_needs_no_approval_and_removes_nothing() {
     assert_eq!(refused.code, "invalid");
 }
 
+/// Round-2 privacy review: the storage tools filter by the AI's channel grant, not only the
+/// Space's consent. A private channel the AI may not read stays out of storage_usage and
+/// storage_list, its files cannot be unshared, a prune never reaches it, and the whole Space is
+/// unshared only while no channel is held back.
+#[tokio::test]
+async fn storage_tools_never_reach_an_ungranted_private_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let usage = call(&engine, &session, "storage_usage", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        usage["spaces"][0]["bytes"], 30,
+        "the private file is not counted"
+    );
+    let listed = call(&engine, &session, "storage_list", json!({"space": space()}))
+        .await
+        .unwrap();
+    assert!(!listed.to_string().contains("staff-plan"));
+    assert!(!listed.to_string().contains(&private()));
+    let hidden = format!(
+        "space:{}:{}:{}:{}:{:064x}",
+        space(),
+        private(),
+        hexid("e1"),
+        hexid("e2"),
+        160
+    );
+    // A key the snapshot does not list for this Space (forged) is refused the same way.
+    let forged = format!(
+        "space:{}:{}:{}:{}:{}",
+        space(),
+        public(),
+        hexid("e1"),
+        hexid("e2"),
+        "77".repeat(32)
+    );
+    for file in [hidden, forged] {
+        engine.reset_meters();
+        let refused = call(
+            &engine,
+            &session,
+            "storage_unshare",
+            json!({"space": space(), "file": file}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "invalid", "{file}");
+    }
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "storage_unshare",
+        json!({"space": space()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.code, "forbidden",
+        "the whole Space reaches the private channel"
+    );
+    assert!(engine.approvals().is_empty());
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::StorageUnshare { .. })),
+        0
+    );
+    // Once the operator grants the channel, it is the AI's to see.
+    let mut settings = engine.access().settings();
+    settings.extra_channels.push(private());
+    engine.access().set_settings(settings).unwrap();
+    let usage = call(&engine, &session, "storage_usage", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(usage["spaces"][0]["bytes"], 190);
+}
+
 #[tokio::test]
 async fn storage_unshare_waits_for_approval_and_names_only_this_spaces_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -1146,7 +1240,10 @@ async fn storage_unshare_waits_for_approval_and_names_only_this_spaces_files() {
             }),
         1
     );
-    // The whole Space, resumed: reversible, the same approval.
+    // The whole Space, resumed: reversible, the same approval (every channel is the AI's).
+    let mut settings = engine.access().settings();
+    settings.all_channels = true;
+    engine.access().set_settings(settings).unwrap();
     engine.reset_meters();
     let pending = call(
         &engine,
