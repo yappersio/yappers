@@ -714,10 +714,6 @@ impl<T> ReadbackRing<T> {
     pub(crate) fn read(&mut self) -> Option<T> {
         self.waiting.pop_front().map(|(_, tag)| tag)
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.waiting.clear();
-    }
 }
 
 /// The video processor of one capture's output size, the pictures it writes
@@ -1083,8 +1079,6 @@ mod tests {
         assert_eq!(ring.read(), Some('d'));
         assert_eq!(ring.read(), Some('e'));
         assert_eq!(ring.read(), None);
-        ring.submit('f');
-        ring.clear();
         assert_eq!(ring.oldest(), None);
     }
 }

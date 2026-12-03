@@ -48,16 +48,6 @@ pub(crate) enum Step {
     Idle,
 }
 
-impl Step {
-    /// The keyframe this step encodes, if it does.
-    pub(crate) const fn keyframe(self) -> Option<KeyframeCause> {
-        match self {
-            Self::Fresh { keyframe } | Self::Repeat { keyframe } => keyframe,
-            Self::Drop { .. } | Self::Idle => None,
-        }
-    }
-}
-
 /// The pace of one capture.
 #[derive(Debug)]
 pub(crate) struct Pump {
@@ -349,9 +339,11 @@ mod tests {
     #[test]
     fn a_missed_keyframe_waits_for_the_next_step() {
         let mut pump = Pump::new(30);
-        let step = pump.step(0, true, false, false);
-        assert_eq!(step, Step::Fresh { keyframe: START });
-        pump.missed(step.keyframe());
+        assert_eq!(
+            pump.step(0, true, false, false),
+            Step::Fresh { keyframe: START }
+        );
+        pump.missed(START);
         assert_eq!(
             pump.step(33_333, true, true, false),
             Step::Fresh { keyframe: START }
