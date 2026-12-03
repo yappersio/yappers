@@ -593,6 +593,15 @@ pub(crate) struct ScopedRoomRuntime {
     /// cache of `hub_store::SpaceImageRelease`'s rows (`super::space_covers`);
     /// 0 after a start, so the first pass reads them.
     pub(super) next_image_release_ms: std::sync::atomic::AtomicU64,
+    /// Own uploads of replaced Space images whose wait could not be noted (the store refused
+    /// the row): kept until the next settle pass notes them again.
+    pub(super) unnoted_image_releases: Mutex<
+        Vec<(
+            RoomId,
+            hub_store::SpaceImageSlot,
+            hub_store::SpaceImageRelease,
+        )>,
+    >,
     pub(super) pin_projection: Mutex<super::pins::projection::PinBook>,
     pub(super) report_maintenance: OnceLock<super::reporting::Maintenance>,
     #[cfg(test)]

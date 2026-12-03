@@ -799,11 +799,21 @@ fn release_replaced_images_at(
                 }
             }
             Err(error) => {
-                // Kept: releasing it now could pull an image members still fetch before the
-                // replacement settles. Without a note it stays held, which only costs space.
+                // Kept, not released now (members may still fetch it before the replacement
+                // settles): the next settle pass notes it again, and releases it in time.
                 tracing::debug!(
                     ?error,
-                    "covers: a replaced Space image upload was not noted; it is kept"
+                    "covers: a replaced Space image upload was not noted; noted again later"
+                );
+                let runtime = &app.scoped_room_runtime;
+                runtime
+                    .unnoted_image_releases
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((room_id, slot, release));
+                runtime.next_image_release_ms.fetch_min(
+                    now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS),
+                    Ordering::AcqRel,
                 );
             }
         }
@@ -815,6 +825,70 @@ fn release_replaced_images_at(
             ?error,
             "covers: a replaced Space image copy was not released"
         );
+    }
+}
+
+/// Notes again the waits a replacement could not write, each in its slot's row. A slot that
+/// already waits for a newer replacement pushes the older upload out, which goes now unless
+/// the slot shows it again, as when the row was overwritten. One that fails again waits for
+/// the pass at `retry_at`.
+fn note_unnoted_image_releases(app: &crate::HubApp, retry_at: u64) {
+    let runtime = &app.scoped_room_runtime;
+    let unnoted = std::mem::take(
+        &mut *runtime
+            .unnoted_image_releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if unnoted.is_empty() {
+        return;
+    }
+    let store = app.store();
+    let mut failed = Vec::new();
+    let mut removals = Vec::new();
+    let now_ms = retry_at.saturating_sub(ALLOWED_CLOCK_SKEW_MS);
+    for (room_id, slot, release) in unnoted {
+        let waiting = store.space_image_releases().map(|rows| {
+            rows.iter()
+                .any(|(room, row_slot, _)| *room == room_id && *row_slot == slot)
+        });
+        match waiting {
+            Ok(false) => match store.put_space_image_release(room_id, slot, &release) {
+                Ok(_) => {
+                    runtime
+                        .next_image_release_ms
+                        .fetch_min(release.due_at_ms, Ordering::AcqRel);
+                }
+                Err(_) => failed.push((room_id, slot, release)),
+            },
+            Ok(true) => match governance::state(app, room_id) {
+                Ok(state) => {
+                    if !shows(&state, slot, release.ciphertext_blob_hash) {
+                        removals.push(upload_removal(&release, now_ms));
+                    }
+                }
+                Err(_) => failed.push((room_id, slot, release)),
+            },
+            Err(_) => failed.push((room_id, slot, release)),
+        }
+    }
+    if !removals.is_empty()
+        && let Err(error) = store.physical_blobs().remove_owners(&removals)
+    {
+        tracing::debug!(
+            ?error,
+            "covers: a pushed-out Space image upload was not released"
+        );
+    }
+    if !failed.is_empty() {
+        runtime
+            .unnoted_image_releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(failed);
+        runtime
+            .next_image_release_ms
+            .fetch_min(retry_at, Ordering::AcqRel);
     }
 }
 
@@ -834,6 +908,7 @@ pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
     next_release.store(u64::MAX, Ordering::Release);
     let retry_at = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
     let store = app.store();
+    note_unnoted_image_releases(app, retry_at);
     let rows = match store.space_image_releases() {
         Ok(rows) => rows,
         Err(error) => {
