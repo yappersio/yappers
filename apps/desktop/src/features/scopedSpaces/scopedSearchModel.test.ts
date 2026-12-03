@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { scopedSearchPhase, validateScopedSearchQuery } from "./scopedSearchModel";
+import { scopedSearchFieldDismissesOnBlur, scopedSearchPhase, validateScopedSearchQuery } from "./scopedSearchModel";
 
 describe("validateScopedSearchQuery", () => {
   it("rejects an empty query", () => {
@@ -92,5 +92,42 @@ describe("scopedSearchPhase", () => {
 
   it("is 'ready' with no cursor once the results end", () => {
     expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 3, hasMore: false })).toBe("ready");
+  });
+});
+
+// db42f05c2 dismissed (closed and cleared) the search whenever focus left the field: a result
+// could not be clicked, Down into the results closed it, every mobile submit (which blurs the
+// input) wiped it and so did alt-tab. Only an empty field with no results open goes on blur.
+describe("scopedSearchFieldDismissesOnBlur", () => {
+  const base = { open: true, value: "", resultsOpen: false, focusInField: false, focusInResults: false };
+
+  it("dismisses an empty field with no results when focus goes elsewhere", () => {
+    expect(scopedSearchFieldDismissesOnBlur(base)).toBe(true);
+  });
+
+  it("keeps the search when a result is clicked (focus moves into the results)", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, value: "hello", resultsOpen: true, focusInResults: true })).toBe(false);
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, resultsOpen: true, focusInResults: true })).toBe(false);
+  });
+
+  it("keeps the search when Down focuses the first result", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, value: "hello", focusInResults: true })).toBe(false);
+  });
+
+  it("keeps the results of a mobile submit, which blurs the input", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, value: "hello", resultsOpen: true })).toBe(false);
+  });
+
+  it("keeps a typed query when the window loses focus (alt-tab)", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, value: "hello" })).toBe(false);
+  });
+
+  it("keeps open results after the field was cleared", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, resultsOpen: true })).toBe(false);
+  });
+
+  it("does nothing for a closed field or focus that stays inside it", () => {
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, open: false })).toBe(false);
+    expect(scopedSearchFieldDismissesOnBlur({ ...base, focusInField: true })).toBe(false);
   });
 });

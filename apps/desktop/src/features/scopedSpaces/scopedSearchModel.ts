@@ -94,3 +94,21 @@ export function scopedSearchPhase(
   if (entry.resultCount === 0) return "empty";
   return "ready";
 }
+
+/**
+ * Whether focus leaving the channel search field dismisses it (closes and clears the search).
+ * Only an untouched search goes: an empty field with no results open, with focus moving neither
+ * within the field nor into the results. A typed query or open results stay through a result
+ * press, Down into the results, a mobile submit (which blurs the input) and the window losing
+ * focus; Escape still clears and closes.
+ */
+export function scopedSearchFieldDismissesOnBlur(state: {
+  open: boolean;
+  value: string;
+  resultsOpen: boolean;
+  focusInField: boolean;
+  focusInResults: boolean;
+}): boolean {
+  if (!state.open || state.focusInField || state.focusInResults) return false;
+  return state.value.length === 0 && !state.resultsOpen;
+}

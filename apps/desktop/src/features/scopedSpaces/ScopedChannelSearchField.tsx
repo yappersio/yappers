@@ -22,7 +22,11 @@ import { MobileHeaderSearch } from "../../mobile/MobileHeaderSearch";
 import { useContextColumn } from "../../app/shell/RegionSlots";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { validateScopedSearchQuery, type ScopedSearchQueryRejectionReason } from "./scopedSearchModel";
+import {
+  scopedSearchFieldDismissesOnBlur,
+  validateScopedSearchQuery,
+  type ScopedSearchQueryRejectionReason,
+} from "./scopedSearchModel";
 import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "./scopedSearchQuery";
 
 /** How long a rejected query's message stays before it goes on its own (owner 2026-10-03). */
@@ -149,7 +153,10 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
       onOpenChange(false);
     }
 
-    /** A press beyond the field dismisses it without pulling focus back to the trigger. */
+    /**
+     * Focus leaving an untouched field (empty, no results open) dismisses it without pulling
+     * focus back to the trigger; see `scopedSearchFieldDismissesOnBlur`.
+     */
     function dismiss() {
       setValue("");
       setRejection(null);
@@ -183,9 +190,18 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
         data-state={open ? "open" : "closed"}
         onKeyDownCapture={open ? handleKeyDownCapture : undefined}
         onBlurCapture={(event: FocusEvent<HTMLDivElement>) => {
-          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+          const focusInField = next !== null && event.currentTarget.contains(next);
+          if (focusInField) return;
           setRejection(null);
-          if (open) dismiss();
+          const dismisses = scopedSearchFieldDismissesOnBlur({
+            open,
+            value,
+            resultsOpen: entry !== null,
+            focusInField,
+            focusInResults: next?.closest('[data-scope="space-search"], [data-scope="space-search-result"]') != null,
+          });
+          if (dismisses) dismiss();
         }} className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-root"
       >
         {open ? (
