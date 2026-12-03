@@ -606,6 +606,14 @@ describe("scopedSpaceMembersPage", () => {
     await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).resolves.toEqual({ members: [named], next: null, total: 1, bots: 0 });
   });
 
+  it("returns a bot's AI-operated flag (docs/design/bot-mcp.md 5.8)", async () => {
+    const operated = { ...member, isLocal: false, automated: true, aiOperated: true };
+    const plain = { ...member, aiOperated: false };
+    vi.mocked(invoke).mockResolvedValue({ members: [operated, plain], next: null, total: 2, bots: 1 });
+    const response = await scopedSpaceMembersPage(SPACE_ID, null, 500);
+    expect(response.members.map((entry) => entry.aiOperated === true)).toEqual([true, false]);
+  });
+
   it("returns an Admin's flag and every role a member holds", async () => {
     const admin = { ...member, isOwner: false, isLocal: false, isAdmin: true, roleIds: [ROLE_ID] };
     vi.mocked(invoke).mockResolvedValue({ members: [admin], next: null, total: 1, bots: 0 });
@@ -641,6 +649,7 @@ describe("scopedSpaceMembersPage", () => {
     ["bad role id", { members: [{ ...member, roleIds: ["B".repeat(64)] }], next: null, total: 1, bots: 0 }],
     ["missing automated", { members: [{ ...member, automated: undefined }], next: null, total: 1, bots: 0 }],
     ["non-boolean automated", { members: [{ ...member, automated: 1 }], next: null, total: 1, bots: 0 }],
+    ["non-boolean aiOperated", { members: [{ ...member, aiOperated: "yes" }], next: null, total: 1, bots: 0 }],
     ["missing bots", { members: [member], next: null, total: 1 }],
     ["negative bots", { members: [member], next: null, total: 1, bots: -1 }],
   ])("rejects: %s", async (_label, response) => {

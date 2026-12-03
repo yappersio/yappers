@@ -152,3 +152,122 @@ fn the_pace_holds_early_renewals_and_the_restart_drops_stale_ones() {
     write.commit().unwrap();
     assert_eq!(stored(&store, &f).1, vec![record(&early)]);
 }
+
+/// Forgetting a stranger's pair again and again keeps the store's invariants: the document
+/// rows and the materialized count move together, and nothing is left behind each time.
+#[test]
+fn forgetting_many_stranger_pairs_keeps_the_audit_invariant() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let baseline = store.relationships().usage(f.peer).unwrap();
+    for index in 0..5_u16 {
+        let request = renewal(
+            &f,
+            index,
+            START + u64::from(index) * MIN_RENEWAL_INTERVAL_MS,
+        );
+        current_node::publish(&store, &f, &request, false);
+        assert!(
+            store
+                .relationships()
+                .forget_stranger_pair(f.peer, f.account())
+                .unwrap()
+        );
+        crate::relationship::audit(&store.database()).unwrap();
+        let usage = store.relationships().usage(f.peer).unwrap();
+        assert_eq!(
+            usage.peer_reservation_count,
+            baseline.peer_reservation_count
+        );
+        assert_eq!(
+            usage.materialized_document_count,
+            baseline.materialized_document_count
+        );
+        assert_eq!(usage.retired_peer_reservation_count, 0);
+    }
+}
+
+/// A stranger may author lane events of its own while its request waits (a removal or a
+/// withdrawal it sends); none takes the request out of the window, so expiry and eviction
+/// still reach it. Only this account's own event answers it.
+#[test]
+fn a_strangers_own_lane_event_keeps_its_request_in_the_window() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let request = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &request, false);
+    let waiting = |store: &Store| {
+        store
+            .relationships()
+            .oldest_pending_inbound(f.peer, None, 16)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.peer_account == f.account())
+    };
+    assert!(waiting(&store));
+    let stranger_event = f.event(1, None, 7);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce(std::slice::from_ref(&stranger_event)))
+        .unwrap();
+    assert!(
+        waiting(&store),
+        "the stranger's own event keeps its arrival"
+    );
+    let accepted = f.decision_event(&stranger_event, 8);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce_decision(&accepted))
+        .unwrap();
+    assert!(!waiting(&store), "this account's own event answers it");
+}
+
+/// A stranger that sends its request and then a lane event of its own (a withdrawal or
+/// removal) still leaves nothing behind once it is forgotten: no retired row, no document,
+/// no lane event, no usage.
+#[test]
+fn a_strangers_own_lane_event_never_escapes_being_forgotten() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let baseline = store.relationships().usage(f.peer).unwrap();
+    let request = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &request, false);
+    let withdrawal = f.event(1, None, 7);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce(std::slice::from_ref(&withdrawal)))
+        .unwrap();
+    assert!(
+        store
+            .relationships()
+            .is_stranger_pair(f.peer, f.account())
+            .unwrap()
+    );
+    assert!(
+        store
+            .relationships()
+            .forget_stranger_pair(f.peer, f.account())
+            .unwrap()
+    );
+    let usage = store.relationships().usage(f.peer).unwrap();
+    assert_eq!(
+        usage.peer_reservation_count,
+        baseline.peer_reservation_count
+    );
+    assert_eq!(usage.retired_peer_reservation_count, 0);
+    assert_eq!(
+        usage.event_count, baseline.event_count,
+        "no lane event stays"
+    );
+    assert_eq!(usage.event_bytes, baseline.event_bytes);
+    assert!(
+        store
+            .documents()
+            .get_relationship(&descriptor(f.peer, f.account()).unwrap())
+            .unwrap()
+            .is_none(),
+        "no document stays"
+    );
+    crate::relationship::audit(&store.database()).unwrap();
+}

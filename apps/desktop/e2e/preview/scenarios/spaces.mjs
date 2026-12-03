@@ -5,6 +5,21 @@
 
 import { accountId, channelId, spaceId } from "../ids.mjs";
 
+const OPEN_CREATE_CHANNEL = [
+  { kind: "click-target", selector: '[data-scope="channel-list"] [data-part="category-tool"] button' },
+  { kind: "wait", ms: 500 },
+  { kind: "wait-for", selector: '[data-scope="create-channel"][data-part="kinds"]' },
+];
+
+const CREATE_APP_ROOM = [
+  ...OPEN_CREATE_CHANNEL,
+  { kind: "click-target", selector: '[data-scope="create-channel"] input[value="app"]' },
+  { kind: "wait", ms: 400 },
+  { kind: "wait-for", selector: '[data-scope="webxdc-add"][data-part="picker"]' },
+  { kind: "wait-for", selector: '[data-scope="webxdc-add"][data-part="app"]' },
+  { kind: "wait", ms: 300 },
+];
+
 export const SPACES_SCENARIOS = [
   { id: "space-context-menu", world: "default", route: "/spaces", steps: [
     { kind: "context-menu", selector: `[data-space-id="${spaceId("tokyo")}"] [data-part="space-link"]` },
@@ -132,6 +147,30 @@ export const SPACES_SCENARIOS = [
     id: "spaces-text",
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+  },
+  // The channel search's in-place field: open after its expansion, then dismissed by a press
+  // outside it (the old field stayed open until Escape).
+  {
+    id: "spaces-channel-search",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="field"] input' },
+      { kind: "wait", ms: 260 },
+    ],
+  },
+  {
+    id: "spaces-channel-search-dismissed",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="field"] input' },
+      { kind: "wait", ms: 260 },
+      { kind: "click-target", selector: '[data-scope="channel-header"][data-part="title"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+    ],
   },
   // SEC-1: a non-manager's channel read carries the removed-member notice.
   {
@@ -310,6 +349,54 @@ export const SPACES_SCENARIOS = [
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
   { id: "spaces-create-space", world: "default", route: "/spaces" },
+  // yapp-room (2026-11-29): Create channel with App room chosen, before and after a Yapp is picked.
+  {
+    id: "space-create-channel",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: OPEN_CREATE_CHANNEL,
+  },
+  {
+    id: "space-create-app-room",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: CREATE_APP_ROOM,
+  },
+  {
+    id: "space-create-app-room-picked",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      ...CREATE_APP_ROOM,
+      { kind: "click-target", selector: '[data-scope="webxdc-add"][data-part="app"]' },
+      { kind: "wait-for", selector: '[data-scope="webxdc-add"][data-part="picked"]' },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  // The picker in full, for narrow screens where the dialog scrolls: the catalog and the file
+  // column in one frame.
+  {
+    id: "space-create-app-room-picker",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      ...CREATE_APP_ROOM,
+      { kind: "scroll-target", selector: '[data-scope="webxdc-add"][data-part="drop"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "space-create-app-room-picked-picker",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      ...CREATE_APP_ROOM,
+      { kind: "click-target", selector: '[data-scope="webxdc-add"][data-part="app"]' },
+      { kind: "wait-for", selector: '[data-scope="webxdc-add"][data-part="picked"]' },
+      { kind: "scroll-target", selector: '[data-scope="webxdc-add"][data-part="drop"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
   {
     id: "spaces-no-channels",
     world: "new-space",

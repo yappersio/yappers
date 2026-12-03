@@ -22,7 +22,7 @@ fn key(local: AccountId, peer: AccountId, node: &[u8; 32]) -> Vec<u8> {
 }
 
 /// Bounded point lookup of opaque request evidence with exact key/pair identity.
-pub(super) fn get<T: ReadableTable<&'static [u8], &'static [u8]>>(
+pub(crate) fn get<T: ReadableTable<&'static [u8], &'static [u8]>>(
     local: AccountId,
     peer: AccountId,
     node: hub_core::ids::RelationshipEventId,

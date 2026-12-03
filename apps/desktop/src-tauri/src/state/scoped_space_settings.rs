@@ -587,6 +587,10 @@ pub(super) fn map_scoped_join_link_create_error(
         E::Crypto(_) | E::Canonical(_) => ScopedErrorKind::Internal,
         E::EndpointHint(_) => ScopedErrorKind::NetworkUnavailable,
     };
+    if matches!(kind, ScopedErrorKind::Rejected) {
+        // The UI says only "rejected"; the log keeps which rule refused.
+        tracing::warn!(?error, "scoped join link refused");
+    }
     DesktopStateError::Scoped(kind)
 }
 
@@ -721,7 +725,7 @@ impl DesktopState {
         relays: Vec<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -755,7 +759,7 @@ impl DesktopState {
         name: String,
     ) -> Result<ScopedCreateCategoryResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -778,7 +782,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -803,7 +807,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -846,7 +850,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_channel_id)
             .transpose()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -887,7 +891,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_channel_id)
             .transpose()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -928,7 +932,7 @@ impl DesktopState {
             Some(icon) if icon.is_empty() => Some(None),
             Some(icon) => Some(Some(parse_scoped_icon_id(icon)?)),
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -962,7 +966,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_channel_id)
             .transpose()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -989,7 +993,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1011,7 +1015,7 @@ impl DesktopState {
         name: String,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1034,7 +1038,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1119,7 +1123,7 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -1153,7 +1157,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1298,7 +1302,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let policy = parse_join_policy_wire_string(&policy)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1342,7 +1346,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let policy = parse_history_policy_wire_string(&policy)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1379,7 +1383,7 @@ impl DesktopState {
             "all" => RoomScopedHistoryChoice::AllNewestFirst,
             _ => return Err(scoped_invalid_input()),
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         self.app
@@ -1449,7 +1453,7 @@ impl DesktopState {
             .await
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1472,7 +1476,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedJoinLinksResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         let links = self
@@ -1495,7 +1499,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedJoinGuardResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         let status = self
@@ -1518,7 +1522,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let link_operation_id = parse_scoped_operation_id(&link_operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1599,7 +1603,7 @@ impl DesktopState {
     pub async fn scoped_join_request_counts(
         &self,
     ) -> Result<ScopedJoinRequestCountsResponse, DesktopStateError> {
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         let counts = self
@@ -1623,7 +1627,7 @@ impl DesktopState {
     pub async fn scoped_pending_joins(
         &self,
     ) -> Result<ScopedPendingJoinsResponse, DesktopStateError> {
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         let joins = self
@@ -1666,7 +1670,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedPendingJoinRequestsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let _operation = self.operations.write().await;
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
@@ -1697,7 +1701,7 @@ impl DesktopState {
     ) -> Result<ScopedApproveJoinRequestResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let requester_account_id = parse_scoped_account_id(&requester_account_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

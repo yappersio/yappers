@@ -218,7 +218,7 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
         <strong data-type="author" data-user-text="">{names?.get(peer.endpointId)}</strong>
         <span data-type="caption">{[context, connectedPeerPath(peer, text), since].filter((part) => part !== null).join(" · ")}</span>
       </span>
-      <span className="connected-peers-rtt">{peer.rttMs === null ? "—" : text.orbitRtt(peer.rttMs)}</span>
+      <span className="connected-peers-rtt">{peer.rttMs === null ? "–" : text.orbitRtt(peer.rttMs)}</span>
     </li>;
   };
 
@@ -236,7 +236,7 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
         <HubInfoTip label={text.mapInfoLabel}>
           <span>{text.hudAbstract}</span>
           <br />
-          <span>{text.networkPrivacy}: {privateState === null ? "—" : text.networkPrivacyState(privateState)}</span>
+          <span>{text.networkPrivacy}: {privateState === null ? "–" : text.networkPrivacyState(privateState)}</span>
         </HubInfoTip>
         <HubButton variant="ghost" size="sm" icon={<RefreshCw size={16} aria-hidden="true" />}
           onClick={onRefresh}>{text.connectedRefresh}</HubButton>
@@ -316,7 +316,7 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
                   <strong data-type="author" data-user-text="">{device.label}</strong>
                   <span data-type="caption">{text.orbitOffline}</span>
                 </span>
-                <span className="connected-peers-rtt">—</span>
+                <span className="connected-peers-rtt">–</span>
               </li>)}
             </ul>}
             <p data-type="caption">{text.connectedCaptured}: {formatDateTime(snapshot.capturedAtMs, localeTag)}</p>

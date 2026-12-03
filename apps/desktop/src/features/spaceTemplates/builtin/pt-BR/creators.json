@@ -4,24 +4,92 @@
   "name": "Criadores",
   "description": "Uma vitrine, feedback e um palco para seu público.",
   "locale": "pt-BR",
-  "categories": [],
+  "categories": [
+    "Informações",
+    "Vitrine",
+    "Comunidade",
+    "Voz"
+  ],
   "channels": [
     {
-      "name": "geral",
-      "kind": "text"
+      "name": "boas-vindas",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui: as regras e #vitrine para trabalhos prontos.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anúncios",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Novas obras, lives e mudanças de agenda.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "links",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Seu portfólio, loja e redes em um só lugar."
     },
     {
       "name": "vitrine",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Vitrine",
+      "topic": "Trabalhos prontos: um tópico por obra, por favor.",
+      "forum_tags": [
+        "Arte",
+        "Música",
+        "Vídeo",
+        "Texto",
+        "Código"
+      ]
+    },
+    {
+      "name": "em-andamento",
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Prévias e rascunhos que precisam de olhos novos."
     },
     {
       "name": "feedback",
-      "kind": "text"
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Deixe um comentário gentil e específico antes de postar.",
+      "slow_mode": 120
     },
     {
-      "name": "Palco",
-      "kind": "voice"
+      "name": "colaborações",
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Encontre alguém para criar junto."
+    },
+    {
+      "name": "geral",
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "Conversa diária para criadores e fãs."
+    },
+    {
+      "name": "fan-art",
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "Trabalhos de fãs inspirados pela comunidade."
+    },
+    {
+      "name": "Ponto de encontro ao vivo",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Sala de colaboração",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Boas-vindas! Leia a mensagem fixada e compartilhe sua primeira obra em #vitrine."
 }

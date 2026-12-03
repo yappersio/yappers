@@ -1703,7 +1703,7 @@ mod tests {
             RoomChannelAccessGrantee::Everyone,
             RoomChannelAccessMode::READ_WRITE,
         )];
-        let now = now_ms().unwrap();
+        let now = now_ms();
         let rooms = state.app.scoped_rooms();
         let lounge = rooms
             .create_voice_channel(device.signing_device(), room_id, "lounge", &open, now)

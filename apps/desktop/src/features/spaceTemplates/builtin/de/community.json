@@ -2,33 +2,108 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Community",
-  "description": "Ankündigungen, Willkommen und Off-Topic-Geplauder.",
+  "description": "Ankündigungen, Vorstellungen, Events und Alltagsgeplauder.",
   "locale": "de",
-  "categories": [],
+  "categories": [
+    "Informationen",
+    "Community",
+    "Sprache"
+  ],
   "channels": [
     {
       "name": "willkommen",
       "kind": "text",
+      "category": "Informationen",
+      "topic": "Starte hier mit den Regeln, dann stell dich in #vorstellungen vor.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "allgemein",
-      "kind": "text"
+      "name": "regeln",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Sei freundlich, bleib beim Thema und sorg dafür, dass sich alle sicher fühlen.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "ankündigungen",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Neuigkeiten, Events und Änderungen, das Neueste zuerst.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "events",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Was ansteht und wer kommt."
+    },
+    {
+      "name": "allgemein",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Der Hauptraum: sag Hallo und mach mit."
+    },
+    {
+      "name": "vorstellungen",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Neu hier? Erzähl uns etwas über dich."
+    },
+    {
+      "name": "ideen",
+      "kind": "forum",
+      "category": "Community",
+      "topic": "Schlag etwas vor und stimme ab, was als Nächstes kommt.",
+      "forum_tags": [
+        "Idee",
+        "Feedback",
+        "Frage",
+        "Erledigt"
+      ]
     },
     {
       "name": "off-topic",
-      "kind": "text"
+      "kind": "text",
+      "category": "Community",
+      "topic": "Alles, was sonst nirgends passt."
     },
     {
-      "name": "Sprachraum",
-      "kind": "voice"
+      "name": "medien",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Screenshots, Fotos, Kunst und Clips."
+    },
+    {
+      "name": "Lounge",
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Events",
+      "kind": "voice",
+      "category": "Sprache"
     }
   ],
-  "roles": []
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Willkommen! Lies die Regeln und stell dich dann in #vorstellungen vor."
 }

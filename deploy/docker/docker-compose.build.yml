@@ -1,0 +1,27 @@
+# Optional override: build the images on this machine from the signed release binaries
+# (no source code needed) instead of pulling them. Use it with the main file:
+#   YAPPERS_VERSION=v0.0.2 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# Add DEBIAN_IMAGE=debian:stable-slim@sha256:<digest> to pin the base image.
+x-build: &build
+  context: .
+  args:
+    VERSION: ${YAPPERS_VERSION:?set YAPPERS_VERSION to a release tag such as v0.0.2}
+    DEBIAN_IMAGE: ${DEBIAN_IMAGE:-debian:stable-slim}
+
+services:
+  relay:
+    build:
+      <<: *build
+      dockerfile: relay.Dockerfile
+  mailbox:
+    build:
+      <<: *build
+      dockerfile: mailbox.Dockerfile
+  push-gateway:
+    build:
+      <<: *build
+      dockerfile: push-gateway.Dockerfile
+  server:
+    build:
+      <<: *build
+      dockerfile: server.Dockerfile

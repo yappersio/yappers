@@ -22,6 +22,8 @@ export interface MentionCandidate {
   online: boolean | null;
   /** The account declares itself automated: the row shows a BOT badge. */
   bot?: boolean;
+  /** An AI model operates the bot: an AI badge follows the BOT badge. */
+  ai?: boolean;
 }
 
 /** The "@" being typed: `[start, end)` holds it and what follows it, `query` the letters after the "@". */
@@ -150,6 +152,7 @@ export function mentionCandidates(
       name: author.name.trim(),
       online: presence === null ? null : (online.get(member.accountId) ?? false),
       bot: member.automated,
+      ...(member.automated && member.aiOperated === true ? { ai: true } : {}),
     });
   }
   return candidates;

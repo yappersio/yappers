@@ -78,7 +78,7 @@ export const diagnosticsMessages = {
   attachmentTransferStalls: "Blocages",
   attachmentTransferRtt: "RTT minimal",
   attachmentTransferMs: (value: string) => `${value} ms`,
-  attachmentTransferNone: "—",
+  attachmentTransferNone: "–",
   attachmentTransport: {
     direct: "Direct",
     relay: "Relais",

@@ -7,6 +7,12 @@
 //! refereeing and a forged winning board is ignored; a server-wide vote runs,
 //! closes and answers its result card's button with an ephemeral detail.
 //!
+//! A fourth bot, `digest`, proves the lifecycle hooks and scheduled jobs on the
+//! real runtime: its script logs `ready`, then `space_joined` when it joins
+//! the Space, the host keeps its two declared jobs with their next runs, and a
+//! leave arrives as `space_left` with reason `left`. (A tick itself needs up to
+//! five minutes of waiting; the host's tests cover delivery and answers.)
+//!
 //! The probe checks the bots' sealed key-value state and what each member's
 //! device holds for the Yapp, not the rendered DOM (the app fold is covered by
 //! the official-yapps tests). Scale and kind mirror rank 66's local bot host;
@@ -59,6 +65,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let boncuk = open_bot(&bots_dir, "boncuk-bot", "boncuk-bot").await?;
     let xox = open_bot(&bots_dir, "xox-bot", "xox-bot").await?;
     let vote = open_bot(&bots_dir, "server-vote", "server-vote").await?;
+    let digest = open_bot(&bots_dir, "digest", "digest").await?;
     let result = exercise(
         exec,
         &owner,
@@ -74,10 +81,72 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         ],
     )
     .await;
+    let result = match result {
+        Ok(()) => lifecycle(exec, &owner.devices[0], &space_id, &digest).await,
+        failed => failed,
+    };
     boncuk.close().await;
     xox.close().await;
     vote.close().await;
+    digest.close().await;
     result
+}
+
+/// The digest bot's lifecycle: `ready`, `space_joined`, its declared jobs kept by the host,
+/// and `space_left` (reason `left`) after a leave.
+async fn lifecycle(
+    exec: &Exec,
+    owner: &str,
+    space: &str,
+    digest: &LoadedBot,
+) -> Result<(), String> {
+    logged(digest, "digest: ready in").await?;
+    join(exec, digest, owner, space).await?;
+    logged(digest, "digest: joined").await?;
+    let status = control(digest, ControlCommand::Status).await?;
+    let jobs = status["crons"]["jobs"]
+        .as_array()
+        .ok_or("the digest bot's status has no crons")?;
+    let names: Vec<&str> = jobs.iter().filter_map(|job| job["name"].as_str()).collect();
+    if names != ["daily-digest", "member-count"] {
+        return Err(format!("the digest bot's jobs are {names:?}"));
+    }
+    let now = hub_bot_host::events::now_ms();
+    if !jobs.iter().all(|job| {
+        job["declared"] == true && job["next_ms"].as_u64().is_some_and(|next| next > now)
+    }) {
+        return Err(format!(
+            "the digest bot's jobs are not scheduled ahead: {jobs:?}"
+        ));
+    }
+    control(
+        digest,
+        ControlCommand::LeaveSpace {
+            space: space.to_owned(),
+        },
+    )
+    .await?;
+    logged(digest, "(left)").await
+}
+
+/// Waits until the bot's log holds a line containing `needle`.
+async fn logged(bot: &LoadedBot, needle: &str) -> Result<(), String> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tail = control(bot, ControlCommand::LogsTail { lines: 200 }).await?;
+        if tail["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|line| line.as_str().is_some_and(|line| line.contains(needle)))
+        {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the digest bot never logged {needle:?}"));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 async fn open_bot(root: &Path, name: &str, source: &str) -> Result<Arc<LoadedBot>, String> {

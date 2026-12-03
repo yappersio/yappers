@@ -13,7 +13,6 @@ use hub_store::{
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::TableDefinition;
 
-const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
 const MANIFEST_STATE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifest_state");
 const MNEMONIC_A: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -225,6 +224,93 @@ fn promotion_without_candidate_inserts_trusted_manifest() {
     );
 }
 
+/// The store-wide flood gate: once the store holds 200,000 trusted manifests, a stranger's
+/// manifest is not stored, while the user's own account still is. A stranger flood therefore
+/// cannot fill the disk, and it never costs the user's own manifests.
+#[test]
+fn a_full_store_refuses_a_strangers_manifest_but_never_the_local_accounts() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (own, own_authorization) = validated_manifest_with_governance(MNEMONIC_A, 12);
+    let stranger = validated_manifest(MNEMONIC_B, 13);
+    let store = Store::open(Some(temp.path())).expect("store");
+    store
+        .governance()
+        .merge_closure(
+            std::slice::from_ref(&own_authorization),
+            &[own_authorization.unsigned.governance_op_id],
+        )
+        .expect("local account governance");
+    let database_path = store.database_path();
+    drop(store);
+    let database = hub_store::open_database_file(&database_path, false).expect("raw database");
+    let write = database.begin_write().expect("write");
+    {
+        let value = manifest_state_value(200_000, 200_000 * 600);
+        let mut state = write.open_table(MANIFEST_STATE).expect("manifest state");
+        state
+            .insert(b"global".as_slice(), value.as_slice())
+            .expect("global manifest state");
+    }
+    write.commit().expect("commit fixture");
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert!(matches!(
+        reopened.manifests().put_trusted(&stranger),
+        Err(ManifestStoreError::ManifestQuotaExceeded)
+    ));
+    assert_eq!(
+        reopened
+            .manifests()
+            .put_trusted(&own)
+            .expect("own manifest"),
+        ManifestPutOutcome::Inserted
+    );
+}
+
+/// Never-brick L5: the per-account count used to stop at 4,096 manifests, about 1,365 pair and
+/// remove cycles of one account, after which that account's next device could not be trusted.
+/// The local account holding twice that many still takes its next manifest.
+#[test]
+fn an_account_past_twice_the_old_manifest_count_still_takes_its_next_manifest() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (validated, authorization) = validated_manifest_with_governance(MNEMONIC_A, 11);
+    let value = validated.manifest().clone();
+    let account_id = value.id_body.account_id;
+    let store = Store::open(Some(temp.path())).expect("store");
+    store
+        .governance()
+        .merge_closure(
+            std::slice::from_ref(&authorization),
+            &[authorization.unsigned.governance_op_id],
+        )
+        .expect("local account governance");
+    let database_path = store.database_path();
+    drop(store);
+    let old_cap = 4_096_usize;
+    let database = hub_store::open_database_file(&database_path, false).expect("raw database");
+    let write = database.begin_write().expect("write");
+    insert_manifest_state(&write, account_id, 2 * old_cap + 1, (2 * old_cap + 1) * 600);
+    write.commit().expect("commit fixture");
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert_eq!(
+        reopened
+            .manifests()
+            .put_trusted(&validated)
+            .expect("trusted"),
+        ManifestPutOutcome::Inserted
+    );
+    assert!(
+        reopened
+            .manifests()
+            .get_trusted(account_id, value.manifest_id)
+            .expect("read")
+            .is_some()
+    );
+}
+
 #[test]
 fn failed_promotion_keeps_candidate_and_trusted_store_unchanged() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -236,26 +322,15 @@ fn failed_promotion_keeps_candidate_and_trusted_store_unchanged() {
     let database_path = store.database_path();
     drop(store);
 
+    // The per-account count is the reachability ceiling (never-brick L5): a fixture states it
+    // through the usage row instead of materializing a million manifests.
     let database = hub_store::open_database_file(&database_path, false).expect("raw database");
     let write = database.begin_write().expect("write");
-    let mut stored_bytes = 0_usize;
-    {
-        let mut trusted = write.open_table(MANIFESTS).expect("trusted manifests");
-        for generation in 1..=hub_store::MAX_MANIFESTS_PER_ACCOUNT as u32 {
-            let occupied = manifest(account_id, generation);
-            let key = manifest_key(account_id, occupied.manifest_id);
-            let encoded = persisted_value(&occupied);
-            stored_bytes += encoded.len();
-            trusted
-                .insert(key.as_slice(), encoded.as_slice())
-                .expect("quota fixture");
-        }
-    }
     insert_manifest_state(
         &write,
         account_id,
         hub_store::MAX_MANIFESTS_PER_ACCOUNT,
-        stored_bytes,
+        hub_store::MAX_MANIFESTS_PER_ACCOUNT * 64,
     );
     write.commit().expect("commit quota fixture");
     drop(database);
@@ -263,7 +338,6 @@ fn failed_promotion_keeps_candidate_and_trusted_store_unchanged() {
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     let repository = reopened.manifests();
     let before = repository.trusted_usage(account_id).expect("before usage");
-    assert_eq!(before.records, hub_store::MAX_MANIFESTS_PER_ACCOUNT);
     assert!(matches!(
         repository.promote_candidate(&validated),
         Err(ManifestStoreError::ManifestQuotaExceeded)
@@ -443,13 +517,6 @@ fn candidate_state(store: &Store) -> (u64, u64, u64) {
     (usage.revision, usage.records, usage.stored_bytes)
 }
 
-fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {
-    let mut key = Vec::with_capacity(AccountId::BYTE_LEN + ManifestId::BYTE_LEN);
-    key.extend_from_slice(account_id.as_bytes());
-    key.extend_from_slice(manifest_id.as_bytes());
-    key
-}
-
 fn persisted_value(manifest: &DeviceManifest) -> Vec<u8> {
     let canonical = encode_canonical_body(manifest).expect("canonical");
     let mut encoded = Vec::with_capacity(6 + canonical.len());
@@ -460,6 +527,13 @@ fn persisted_value(manifest: &DeviceManifest) -> Vec<u8> {
 }
 
 fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
+    validated_manifest_with_governance(mnemonic, marker).0
+}
+
+fn validated_manifest_with_governance(
+    mnemonic: &str,
+    marker: u8,
+) -> (ValidatedManifest, GovernanceEnvelope) {
     let root: RootSigningKey = AccountMnemonic::import(mnemonic)
         .expect("mnemonic")
         .derive_root_signing_key()
@@ -490,11 +564,14 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
         .expect("derived manifest");
     let mut catalog = ManifestCatalog::new();
     catalog
-        .validate_and_insert(&manifest, &[operation])
+        .validate_and_insert(&manifest, std::slice::from_ref(&operation))
         .expect("validated manifest");
-    catalog
-        .validated_manifest(manifest.manifest_id)
-        .expect("opaque capability")
+    (
+        catalog
+            .validated_manifest(manifest.manifest_id)
+            .expect("opaque capability"),
+        operation,
+    )
 }
 
 struct ScriptEntropy {

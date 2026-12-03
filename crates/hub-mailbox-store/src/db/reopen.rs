@@ -8,6 +8,16 @@ impl Store {
         self.message_disk.failed() || self.ledger_disk.failed()
     }
 
+    /// A panic while one of this store's locks was held left it poisoned
+    /// (SRV-11). Every later write would refuse with `Poisoned`, so the host
+    /// must stop the service and let its supervisor start a fresh process.
+    pub fn poisoned(&self) -> bool {
+        self.writer.is_poisoned()
+            || self.clock.is_poisoned()
+            || self.grant_digest_jobs.is_poisoned()
+            || self.authority_reads.poisoned()
+    }
+
     /// Reopens the same images and identities, preserving all durable admission floors.
     pub fn reopen(self, sample: ClockSample) -> Result<Self> {
         let config = self.config.clone();

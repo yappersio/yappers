@@ -20,16 +20,32 @@ impl FriendRequestIngress {
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
         // Owner 2026-11-22: work waits its turn at the device-wide Argon2 rate instead of being
-        // refused; a full queue drops a struck sender's work first.
+        // refused; a full queue drops a struck sender's work first. External findings 5, A7:
+        // only a request its sender signed to this account, while work is asked at all, waits
+        // for a verification start; a forged one never takes a start from an honest request.
         if body.ext.work.is_some() {
-            let sender = body
+            let request = body
                 .request
                 .decode()
-                .map_err(|_| FriendRequestServiceError::Rejected("invalid live request"))?
-                .sender;
+                .map_err(|_| FriendRequestServiceError::Rejected("invalid live request"))?;
+            if hub_crypto::mailbox::verify_live_request_signature(
+                &request,
+                self.recipient_manifest.id_body.account_id,
+            )
+            .is_err()
+            {
+                tracing::info!(
+                    outcome = "dropped",
+                    reason = "signature",
+                    "friend request: live intake"
+                );
+                return Err(FriendRequestServiceError::Rejected("invalid live request"));
+            }
             let now = self.app.message_clock().now_ms((self.clock)());
-            let struck = self.app.friend_request_sender_struck(sender, now);
-            if !self.app.admit_friend_request_verification(struck).await {
+            let struck = self.app.friend_request_sender_struck(request.sender, now);
+            if self.app.required_friend_request_work_bits(now) > 0
+                && !self.app.admit_friend_request_verification(struck).await
+            {
                 tracing::info!(
                     outcome = "dropped",
                     reason = "verification_queue_full",

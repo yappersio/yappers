@@ -65,7 +65,6 @@ pub(super) fn recovery() -> (RootSigningKey, DeviceKeyBundle, RecoveryStart) {
         manifest: BoundedBytes::new(encode_canonical_body(&current).unwrap()).unwrap(),
         governance_heads: BoundedVec::new(vec![]).unwrap(),
         contacts: BoundedVec::new(vec![]).unwrap(),
-        retired: BoundedVec::new(vec![]).unwrap(),
         ext: postcard::from_bytes(&[3, 2, 1, 2]).unwrap(),
     };
     let start = RecoveryStart {

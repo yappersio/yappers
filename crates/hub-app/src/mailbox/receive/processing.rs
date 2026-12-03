@@ -308,25 +308,20 @@ pub(crate) fn classify_packet(packet: &PacketEnvelope) -> MailboxResult<ReceiveC
             "mailbox packet requires category receiver",
         ));
     }
-    match Content::validate(
+    let content = Content::validate(
         packet.content_type.as_str(),
         packet.schema_version,
         packet.payload_class,
     )
-    .map_err(|_| MailboxError::InvalidInput("retired or invalid packet content"))?
-    {
-        Content::DirectMessage
-        | Content::DirectMessageAttachments
-        | Content::DirectMessageEdit
-        | Content::DirectMessageDelete
-        | Content::DirectMessageReaction
-        | Content::DirectMessagePin
-        | Content::DirectMessagePoll
-        | Content::DirectMessagePollVote
-        | Content::DirectMessagePollEnd => Ok(ReceiveContent::DirectMessage),
-        Content::Unknown => Ok(ReceiveContent::UnknownContent),
-        _ => Ok(ReceiveContent::OtherKnown),
-    }
+    .map_err(|_| MailboxError::InvalidInput("retired or invalid packet content"))?;
+    // A mini app update is the DM side's, yet kept in the app's instance store, never the DM
+    // archive (note 33, S3).
+    Ok(match content {
+        Content::Unknown => ReceiveContent::UnknownContent,
+        Content::DirectMessageAppUpdate => ReceiveContent::OtherKnown,
+        content if content.is_peer_authored_dm_item() => ReceiveContent::DirectMessage,
+        _ => ReceiveContent::OtherKnown,
+    })
 }
 
 pub(super) fn quarantine(

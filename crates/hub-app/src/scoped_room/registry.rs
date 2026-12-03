@@ -621,6 +621,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// ROOM-D01 holders: whole-bundle fetches this device runs at once, across
     /// every session; see `super::key_bundle_holders::HolderFetchSlots`.
     holder_fetch_slots: super::key_bundle_holders::HolderFetchSlots,
+    /// External findings 5, C15-C17: the blocking-pool lanes session serves run in.
+    pub(super) serve_lanes: super::sync::ServeLanes,
     /// Multi-account Seeder: the budget every seeder shares, set as this app's seeder starts.
     seeder_budget: OnceLock<Arc<crate::SeederBudget>>,
     #[cfg(test)]
@@ -1186,6 +1188,27 @@ impl ScopedRoomRuntime {
                     account_id: *account_id,
                     manifest_id: *manifest_id,
                 }
+            })
+            .collect()
+    }
+
+    /// The commitment of the authority registered for each of `accounts` in
+    /// `room_id`, in order, under one lock of the registry.
+    pub(super) fn registered_commitments(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+    ) -> Vec<Option<hub_core::manifest_authority::ManifestAuthorityCommitment>> {
+        let authorities = self
+            .authorities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        accounts
+            .iter()
+            .map(|account_id| {
+                authorities
+                    .get(&(room_id, *account_id))
+                    .map(|authority| authority.commitment().clone())
             })
             .collect()
     }

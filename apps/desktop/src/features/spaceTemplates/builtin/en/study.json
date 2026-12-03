@@ -4,24 +4,81 @@
   "name": "Study group",
   "description": "Resources, homework help and a quiet study room.",
   "locale": "en",
-  "categories": [],
+  "categories": [
+    "Information",
+    "Study",
+    "Voice"
+  ],
   "channels": [
     {
-      "name": "general",
-      "kind": "text"
+      "name": "welcome-and-rules",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here: the rules, then #off-topic to introduce yourself.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "announcements",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Session times, deadlines and exam dates.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "resources",
-      "kind": "text"
+      "kind": "text",
+      "category": "Information",
+      "topic": "Notes, links and past papers, sorted by subject.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "homework-help",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Study",
+      "topic": "Ask one clear question and help someone else.",
+      "slow_mode": 30,
+      "forum_tags": [
+        "Math",
+        "Science",
+        "Languages",
+        "History",
+        "Other"
+      ]
     },
     {
-      "name": "Study room",
-      "kind": "voice"
+      "name": "notes",
+      "kind": "text",
+      "category": "Study",
+      "topic": "Share class notes and summaries."
+    },
+    {
+      "name": "off-topic",
+      "kind": "text",
+      "category": "Study",
+      "topic": "Chat that isn't about studying."
+    },
+    {
+      "name": "Study Room",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Quiet Room",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Group Call",
+      "kind": "voice",
+      "category": "Voice"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Welcome! Read the rules, then introduce yourself in #off-topic."
 }

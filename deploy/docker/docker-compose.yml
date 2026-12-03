@@ -1,11 +1,14 @@
 name: yappers-selfhost
 
+# Published images; no source needed. YAPPERS_VERSION is the release tag to run (v0.0.2) and
+# YAPPERS_IMAGE_REGISTRY the registry path that holds them. Defaults: latest, and the
+# placeholder below, which the owner replaces with the real GHCR owner before publishing.
+# To build the images locally from the release binaries instead, add
+# -f docker-compose.build.yml (see README.md).
+
 services:
   relay:
-    build:
-      context: .
-      dockerfile: relay.Dockerfile
-    image: yappers/relay:local
+    image: ${YAPPERS_IMAGE_REGISTRY:-ghcr.io/OWNER}/yappers-relay:${YAPPERS_VERSION:-latest}
     restart: unless-stopped
     environment:
       RELAY_DOMAIN: ${DOMAIN:?set DOMAIN to the server's public DNS name}
@@ -15,6 +18,8 @@ services:
       RELAY_HTTPS_BIND: 0.0.0.0:443
       RELAY_QUIC_BIND: 0.0.0.0:7842
       RELAY_METRICS_BIND: 127.0.0.1:9090
+      RELAY_PUBLIC: ${RELAY_PUBLIC:-0}
+      RELAY_ALLOW_ENDPOINTS: ${RELAY_ALLOW_ENDPOINTS:-}
       RELAY_RX_BYTES_PER_SECOND: ${RELAY_RX_BYTES_PER_SECOND:-2097152}
       RELAY_RX_BURST_BYTES: ${RELAY_RX_BURST_BYTES:-8388608}
     ports:
@@ -26,10 +31,7 @@ services:
       - ./certs:/certs:ro
 
   mailbox:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/mailbox.Dockerfile
-    image: yappers/mailbox:local
+    image: ${YAPPERS_IMAGE_REGISTRY:-ghcr.io/OWNER}/yappers-mailbox:${YAPPERS_VERSION:-latest}
     restart: unless-stopped
     stop_grace_period: 15s
     depends_on:
@@ -41,6 +43,7 @@ services:
       HUB_MAILBOX_BIND_PORT: "7843"
       HUB_MAILBOX_STORE_ID: ${HUB_MAILBOX_STORE_ID:-}
       HUB_MAILBOX_ALLOW_ACCOUNTS: ${ALLOW_ACCOUNTS:-}
+      HUB_MAILBOX_MODE: ${MAILBOX_MODE:-}
       HUB_MAILBOX_PUSH_GATEWAY: ${HUB_MAILBOX_PUSH_GATEWAY:-}
       HUB_MAILBOX_STATS_LISTEN: ${HUB_MAILBOX_STATS_LISTEN:-}
       RUST_LOG: ${RUST_LOG:-warn}
@@ -50,10 +53,7 @@ services:
       - mailbox-data:/var/lib/hub-mailbox
 
   push-gateway:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/push-gateway.Dockerfile
-    image: yappers/push-gateway:local
+    image: ${YAPPERS_IMAGE_REGISTRY:-ghcr.io/OWNER}/yappers-push-gateway:${YAPPERS_VERSION:-latest}
     restart: unless-stopped
     profiles: ["push"]
     # The mailbox only sends push over HTTPS or to loopback, so the gateway shares
@@ -76,13 +76,7 @@ services:
       - ./secrets:/run/secrets:ro
 
   server:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/server.Dockerfile
-      args:
-        # The context has no .git: SOURCE_COMMIT=$(git rev-parse HEAD) docker compose ...
-        SOURCE_COMMIT: ${SOURCE_COMMIT:-}
-    image: yappers/server:local
+    image: ${YAPPERS_IMAGE_REGISTRY:-ghcr.io/OWNER}/yappers-server:${YAPPERS_VERSION:-latest}
     restart: unless-stopped
     profiles: ["server"]
     # Root in the container with only what running each bot's script as its own yappers-bot-<n>

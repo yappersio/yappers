@@ -15,7 +15,8 @@ import org.json.JSONObject
 
 /**
  * The microphone grant the onboarding asks for before any call (owner, 2026-10-25), and this
- * app's details page in Settings, where a grant Android no longer asks for is given.
+ * app's details page in Settings, where a grant Android no longer asks for is given; and the
+ * system date and time settings the clock warning opens.
  */
 class AndroidMicrophonePermission(private val activity: ComponentActivity) {
   private val main = Handler(Looper.getMainLooper())
@@ -28,7 +29,7 @@ class AndroidMicrophonePermission(private val activity: ComponentActivity) {
   }
 
   fun handle(method: String, args: JSONObject, reply: (JSONObject) -> Unit): Boolean {
-    if (method != "microphone.status" && method != "microphone.permission" && method != "app.settings") return false
+    if (method != "microphone.status" && method != "microphone.permission" && method != "app.settings" && method != "date.settings") return false
     if (Looper.myLooper() != Looper.getMainLooper()) { main.post { handle(method, args, reply) }; return true }
     if (closed) { reply(failure("android_native_unavailable")); return true }
     try {
@@ -37,6 +38,10 @@ class AndroidMicrophonePermission(private val activity: ComponentActivity) {
         "microphone.permission" -> requestPermission(reply)
         "app.settings" -> {
           activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+          reply(ok(JSONObject()))
+        }
+        "date.settings" -> {
+          activity.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
           reply(ok(JSONObject()))
         }
       }

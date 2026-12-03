@@ -4,28 +4,76 @@
   "name": "Gaming",
   "description": "Clips, escuadrones y un lobby para la noche de juegos.",
   "locale": "es",
-  "categories": [],
+  "categories": [
+    "Información",
+    "Canales de texto",
+    "Canales de voz"
+  ],
   "channels": [
     {
-      "name": "general",
-      "kind": "text"
+      "name": "bienvenida-y-reglas",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí: las reglas y #general para charlar.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
-      "name": "clips",
-      "kind": "text"
+      "name": "anuncios",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Notas de parche, eventos y noches de juego, lo más nuevo primero.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Canales de texto",
+      "topic": "Habla de juegos, comparte a qué juegas y únete."
+    },
+    {
+      "name": "clips-y-destacados",
+      "kind": "text",
+      "category": "Canales de texto",
+      "topic": "Tus mejores jugadas, momentos graciosos y clips."
     },
     {
       "name": "buscar-grupo",
-      "kind": "text"
+      "kind": "text",
+      "category": "Canales de texto",
+      "topic": "Encuentra un escuadrón para la partida de hoy."
+    },
+    {
+      "name": "noticias-de-juegos",
+      "kind": "forum",
+      "category": "Canales de texto",
+      "topic": "Juegos nuevos, parches y rumores que merecen la pena.",
+      "forum_tags": [
+        "Noticias",
+        "Parches",
+        "Rumores",
+        "Lanzamientos"
+      ]
     },
     {
       "name": "Lobby",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Canales de voz"
     },
     {
-      "name": "Escuadrón",
-      "kind": "voice"
+      "name": "Escuadrón 1",
+      "kind": "voice",
+      "category": "Canales de voz"
+    },
+    {
+      "name": "Escuadrón 2",
+      "kind": "voice",
+      "category": "Canales de voz"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "¡Bienvenido! Lee las reglas y saluda en #general."
 }

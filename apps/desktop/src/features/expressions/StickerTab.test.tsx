@@ -52,8 +52,9 @@ describe("Add your pack", () => {
       </I18nProvider>,
     );
     expect(html).toContain("Add your pack");
-    expect(html).toContain("Make a pack with your own stickers, or import one from a link.");
+    expect(html).toContain("Make a pack with your own stickers, or import one from a file or a link.");
     expect(html).toContain("Add sticker");
+    expect(html).toContain("Import pack from file");
     expect(html).toContain("Import pack from link");
   });
 

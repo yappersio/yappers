@@ -20,6 +20,8 @@ pub(crate) struct DigestJob {
     entries: u32,
     cursor: Option<Vec<u8>>,
     hasher: blake3::Hasher,
+    /// Whether its allocation was established when the job started (MB-12).
+    established: bool,
 }
 
 pub(crate) fn framed_length(bytes: &[u8]) -> Result<u32> {
@@ -60,6 +62,7 @@ pub(crate) fn start(
         entries: 0,
         cursor: None,
         hasher: grant_digest_hasher(store, allocation, usage.digest_bytes).map_err(error)?,
+        established: false,
     })
 }
 
@@ -132,79 +135,123 @@ pub(crate) fn bounded_digest(
     step(tx, &mut start(store, allocation, usage)?)
 }
 
+/// Digest jobs held at once (SRV-10). Each is a hasher and a cursor, about
+/// 2 KiB; past this an established allocation's job evicts the largest
+/// unestablished one (MB-12).
+pub(crate) const MAX_DIGEST_JOBS: usize = 256;
+
+impl DigestJob {
+    fn remaining(&self) -> u32 {
+        self.expected_entries.saturating_sub(self.entries)
+    }
+}
+
 impl Store {
-    pub(crate) fn abandon_grant_digest(&self, allocation: AllocationId) -> Result<()> {
-        let mut active = self
-            .grant_digest_job
+    /// Unfinished digest jobs, so the scheduler keeps advancing them.
+    pub(crate) fn grant_digests_pending(&self) -> Result<bool> {
+        Ok(!self
+            .grant_digest_jobs
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .is_empty())
+    }
+
+    /// The allocation of the next unfinished job after `after`, wrapping.
+    pub(crate) fn next_grant_digest(
+        &self,
+        after: Option<AllocationId>,
+    ) -> Result<Option<AllocationId>> {
+        let jobs = self
+            .grant_digest_jobs
             .lock()
             .map_err(|_| StoreError::Poisoned)?;
-        if active
-            .as_ref()
-            .is_some_and(|job| job.allocation == allocation)
-        {
-            // Only disposable hash progress is lost. The persistent dirty marker
-            // continues to refuse stale digest replies until a rebuild completes.
-            *active = None;
-        }
-        Ok(())
+        let next = after.and_then(|after| {
+            jobs.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
+                .next()
+                .map(|(allocation, _)| *allocation)
+        });
+        Ok(next.or_else(|| jobs.keys().next().copied()))
     }
 
     /// Advances one at-most-128-entry digest rebuild without holding the writer.
     /// True means the exact current digest is available after any required durable
-    /// cache commit. False needs another turn for this allocation. One allocation
-    /// owns the bounded in-memory hash job until complete; another gets RetryLater.
-    /// Restart loses only hash progress, while persisted dirty state refuses stale
-    /// Auth/GrantBatch digests until a fresh rebuild finishes.
+    /// cache commit. False needs another turn for this allocation.
+    ///
+    /// SRV-10: every allocation has its own bounded job, and the scheduler
+    /// advances them round-robin, one step each, so a huge or constantly
+    /// changing grant set delays only its own digest. When all
+    /// [`MAX_DIGEST_JOBS`] are taken, a smaller job evicts the largest
+    /// unfinished one; otherwise this returns `RetryLater`. Restart loses only
+    /// hash progress, while persisted dirty state refuses stale Auth/GrantBatch
+    /// digests until a fresh rebuild finishes.
     pub fn maintain_grant_digest(
         &self,
         sample: ClockSample,
         allocation: AllocationId,
     ) -> Result<bool> {
-        let mut active = self
-            .grant_digest_job
+        let mut jobs = self
+            .grant_digest_jobs
             .lock()
             .map_err(|_| StoreError::Poisoned)?;
-        if active
-            .as_ref()
-            .is_some_and(|job| job.allocation != allocation)
-        {
-            return Err(StoreError::RetryLater);
-        }
+        let today = self.service_day(sample);
         let result = self.read(|tx| {
             let Some(usage) =
                 tables::get::<ControlUsage>(tx, schema::USAGE, &usage_key(allocation))?
             else {
-                *active = None;
                 return Ok(None);
             };
             if usage.digest.is_some() {
-                *active = None;
                 return Ok(None);
             }
-            if active
-                .as_ref()
+            if jobs
+                .get(&allocation)
                 .is_none_or(|job| job.generation != usage.digest_generation)
             {
-                *active = Some(start(self.config.store_id, allocation, &usage)?);
+                let mut job = start(self.config.store_id, allocation, &usage)?;
+                job.established = !self.config.is_public()
+                    || crate::standing::load(tx, allocation)?
+                        .is_some_and(|standing| standing.established(today));
+                // MB-12: when every job is taken, only an established
+                // allocation's job may evict, and only an unestablished
+                // allocation's job is evicted (the largest), so a fleet of
+                // small dirty Sybil jobs never pushes out the owner's digest.
+                if !jobs.contains_key(&allocation) && jobs.len() >= MAX_DIGEST_JOBS {
+                    let victim = jobs
+                        .iter()
+                        .filter(|(_, job)| !job.established)
+                        .max_by_key(|(_, job)| job.remaining())
+                        .map(|(id, _)| *id);
+                    match victim {
+                        Some(id) if job.established => {
+                            jobs.remove(&id);
+                        }
+                        _ => return Err(StoreError::RetryLater),
+                    }
+                }
+                jobs.insert(allocation, job);
             }
-            let job = active.as_mut().ok_or(StoreError::Integrity)?;
+            let job = jobs.get_mut(&allocation).ok_or(StoreError::Integrity)?;
             Ok(Some((job.generation, step(tx, job)?)))
         });
         let result = match result {
-            Ok(result) => result,
+            Ok(Some(result)) => result,
+            Ok(None) => {
+                jobs.remove(&allocation);
+                return Ok(true);
+            }
+            Err(StoreError::RetryLater) => return Err(StoreError::RetryLater),
             Err(error) => {
-                // A bad allocation must not monopolize the service's bounded job.
-                // Its durable dirty marker still prevents reporting a stale digest.
-                *active = None;
+                // A bad allocation drops only its own job. Its durable dirty
+                // marker still prevents reporting a stale digest.
+                jobs.remove(&allocation);
                 return Err(error);
             }
         };
-        let Some((generation, digest)) = result else {
-            return Ok(true);
-        };
-        let Some(digest) = digest else {
+        let (generation, Some(digest)) = result else {
             return Ok(false);
         };
+        jobs.remove(&allocation);
+        drop(jobs);
         let committed = self.write(sample, false, |tx, _| {
             let mut usage: ControlUsage = tables::get(tx, schema::USAGE, &usage_key(allocation))?
                 .ok_or(StoreError::Integrity)?;
@@ -215,7 +262,74 @@ impl Store {
             tables::put(tx, schema::USAGE, &usage_key(allocation), &usage)?;
             Ok(true)
         });
-        *active = None;
         committed.map(|value| value.into_outcome())
+    }
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::test_support::Fixture;
+
+    fn dirty(f: &Fixture) {
+        f.store
+            .write(f.clock, false, |tx, _| {
+                let key = usage_key(f.allocation);
+                let mut usage: ControlUsage = tables::get(tx, schema::USAGE, &key)?.unwrap();
+                usage.digest = None;
+                usage.digest_generation += 1;
+                tables::put(tx, schema::USAGE, &key, &usage)
+            })
+            .unwrap()
+            .into_outcome();
+    }
+
+    fn fill(f: &Fixture, established: bool) {
+        let usage = f
+            .store
+            .read(|tx| tables::get::<ControlUsage>(tx, schema::USAGE, &usage_key(f.allocation)))
+            .unwrap()
+            .unwrap();
+        let mut jobs = f.store.grant_digest_jobs.lock().unwrap();
+        jobs.clear();
+        for n in 0..MAX_DIGEST_JOBS {
+            let mut id = [0xee; 32];
+            id[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            let allocation = AllocationId::from_bytes(id);
+            let mut job = start(f.store.config.store_id, allocation, &usage).unwrap();
+            job.established = established;
+            jobs.insert(allocation, job);
+        }
+    }
+
+    /// MB-12: before, any smaller new job evicted the largest one, so 256
+    /// small Sybil jobs pushed out the owner's digest and its `Auth` stayed
+    /// `RetryLater`. Now only an established allocation's job evicts, and
+    /// only unestablished jobs are evicted.
+    #[test]
+    fn small_sybil_jobs_never_evict_an_established_digest() {
+        let f = Fixture::new(1);
+        dirty(&f);
+        fill(&f, false);
+        assert!(
+            matches!(
+                f.store.maintain_grant_digest(f.clock, f.allocation),
+                Err(StoreError::RetryLater)
+            ),
+            "an unestablished job evicts nobody"
+        );
+        f.establish();
+        dirty(&f);
+        assert!(f.store.maintain_grant_digest(f.clock, f.allocation).is_ok());
+        fill(&f, true);
+        dirty(&f);
+        assert!(
+            matches!(
+                f.store.maintain_grant_digest(f.clock, f.allocation),
+                Err(StoreError::RetryLater)
+            ),
+            "an established job is never evicted"
+        );
     }
 }

@@ -786,6 +786,8 @@ pub(super) struct ScopedSpaceMemberDto {
     photo_hash: Option<String>,
     /// The member's account declares itself automated (a bot): a BOT badge by its name.
     automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8): an AI badge by the BOT badge.
+    ai_operated: bool,
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
@@ -853,6 +855,9 @@ pub(super) struct ScopedMessageDto {
     /// card marks it automated.
     #[serde(skip_serializing_if = "Option::is_none")]
     bot_rich: Option<super::scoped_bot_interactions::ScopedBotRichDto>,
+    /// The author forwarded this message from another chat; omitted when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    forwarded: bool,
 }
 
 /// Polls: one option of a poll card.
@@ -1172,6 +1177,7 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
         profile_revision: member.profile_revision,
         photo_hash: member.photo_hash.map(|hash| encode_id(&hash)),
         automated: member.automated,
+        ai_operated: member.ai_operated,
     }
 }
 
@@ -1285,6 +1291,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         bot_rich: view
             .bot_rich
             .map(|rich| super::scoped_bot_interactions::scoped_bot_rich_dto(&rich)),
+        forwarded: view.forwarded,
     }
 }
 
@@ -1332,6 +1339,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         thread: None,
         bot_command: None,
         bot_rich: None,
+        forwarded: false,
     }
 }
 
@@ -1649,7 +1657,7 @@ pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError
     let kind = scoped_room_error_kind(&error);
     if matches!(
         kind,
-        ScopedErrorKind::Internal | ScopedErrorKind::StorageUnavailable
+        ScopedErrorKind::Internal | ScopedErrorKind::StorageUnavailable | ScopedErrorKind::Rejected
     ) {
         // The UI shows one generic message for each of these kinds, which
         // fold many failures together; the log names the cause.
@@ -1797,6 +1805,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::NotABot => ScopedErrorKind::NotABot,
         E::InvalidBotMessage => ScopedErrorKind::InvalidInput,
         E::InvalidGif => ScopedErrorKind::InvalidInput,
+        E::OnboardingInvalid => ScopedErrorKind::InvalidInput,
+        E::OnboardingChanged => ScopedErrorKind::Rejected,
         E::InvalidSticker => ScopedErrorKind::StickerInvalid,
         E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
         E::ExpressionsFull { .. } => ScopedErrorKind::ExpressionsFull,
@@ -1984,7 +1994,7 @@ impl DesktopState {
         });
         let spaces = spaces?;
         let directory_overflow = rooms.space_directory_overflow().unwrap_or(0);
-        let now = now_ms()?;
+        let now = now_ms();
         let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
         let facts = self.syncing_spaces.observe(
             &fetching,
@@ -2029,7 +2039,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedSyncingSpaceLeaveResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2054,7 +2064,7 @@ impl DesktopState {
         &self,
         name: String,
     ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2211,12 +2221,18 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let clock = now_ms();
-        let result = clock.map(|now| {
-            let icon = icon.as_ref().map(RoomIconId::as_str);
-            self.author_scoped_channel(&device, room_id, &name, icon, &access, channel_type, now)
-        });
-        let channel_id = result?.map_err(map_scoped_room_error)?;
+        let icon = icon.as_ref().map(RoomIconId::as_str);
+        let channel_id = self
+            .author_scoped_channel(
+                &device,
+                room_id,
+                &name,
+                icon,
+                &access,
+                channel_type,
+                now_ms(),
+            )
+            .map_err(map_scoped_room_error)?;
         Ok(ScopedCreateChannelResponse {
             channel_id: encode_id(channel_id.as_bytes()),
         })
@@ -2250,16 +2266,8 @@ impl DesktopState {
         channels: &[(&str, ScopedChannelType)],
     ) -> Result<(), DesktopStateError> {
         for &(name, channel_type) in channels {
-            self.author_scoped_channel(
-                device,
-                room_id,
-                name,
-                None,
-                access,
-                channel_type,
-                now_ms()?,
-            )
-            .map_err(map_scoped_room_error)?;
+            self.author_scoped_channel(device, room_id, name, None, access, channel_type, now_ms())
+                .map_err(map_scoped_room_error)?;
         }
         Ok(())
     }
@@ -2541,7 +2549,7 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let mentions = parse_scoped_mentions(&mentions)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -2604,6 +2612,35 @@ impl DesktopState {
         })
     }
 
+    /// Sends `text` forwarded from another chat as a new message of this account in
+    /// `channel_id` (the message menu's Forward): labelled forwarded, display only, with no
+    /// reply, thread, mention or reference. Every check a normal send meets applies.
+    pub async fn scoped_forward_text(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: String,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms();
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            let scoped = self.app.scoped_rooms();
+            let signing = device.signing_device();
+            scoped.refuse_unsendable_text(room_id, &text)?;
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+            scoped.send_forwarded_text(signing, room_id, channel_id, &text, now)
+        });
+        let sent = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
     /// Sends one GIPHY GIF reference as its own Space message, answering the
     /// create operation `reply_to` when given. The reference is validated
     /// before anything is signed; a failure is `gif_invalid`.
@@ -2626,7 +2663,7 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let gif = gif.into_gif()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2660,7 +2697,7 @@ impl DesktopState {
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
         let refs = text_refs_from_input(&text, references.as_deref());
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2692,7 +2729,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2810,7 +2847,7 @@ impl DesktopState {
             .await
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2843,7 +2880,7 @@ impl DesktopState {
     ) -> Result<ScopedCancelInviteResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let invite_operation_id = parse_scoped_operation_id(&invite_operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2928,7 +2965,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2998,7 +3035,7 @@ impl DesktopState {
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3034,7 +3071,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3063,7 +3100,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3124,7 +3161,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3150,7 +3187,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -4233,6 +4270,7 @@ mod tests {
                 thread: None,
                 bot_command: None,
                 bot_rich: None,
+                forwarded: false,
             }
         }
 
@@ -4282,6 +4320,7 @@ mod tests {
             thread: None,
             bot_command: None,
             bot_rich: None,
+            forwarded: false,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -4368,6 +4407,7 @@ mod tests {
             thread: None,
             bot_command: None,
             bot_rich: None,
+            forwarded: false,
         };
         let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
@@ -4419,6 +4459,7 @@ mod tests {
             thread: None,
             bot_command: None,
             bot_rich: None,
+            forwarded: false,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -4485,6 +4526,7 @@ mod tests {
             thread: None,
             bot_command: None,
             bot_rich: None,
+            forwarded: false,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()
@@ -4664,6 +4706,7 @@ mod tests {
             profile_revision: None,
             photo_hash: None,
             automated: false,
+            ai_operated: false,
         };
 
         let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
@@ -4679,6 +4722,7 @@ mod tests {
             keys,
             [
                 "accountId",
+                "aiOperated",
                 "automated",
                 "displayName",
                 "hasAvatar",

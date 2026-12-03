@@ -4742,6 +4742,12 @@ fn rotation_lock_hold_before_and_after_at_scale() {
         let seal_ms = started.elapsed().as_secs_f64() * 1e3;
         let locked = Instant::now();
         let guard = owner_lock.lock().unwrap();
+        // The authority comparison an off-lock rotation makes under the lock.
+        let _witness = super::epoch_rotation::locked_phase("authority_witness", || {
+            scoped
+                .authority_witness(&shaped)
+                .expect("read the authorities")
+        });
         let epoch = scoped
             .finish_channel_epoch(owner.device(), &author, &shaped, sealed, &[], 3_000 + round)
             .expect("finish");
@@ -4869,5 +4875,180 @@ fn a_rotation_whose_commit_does_not_land_leaves_its_bundle_line_unchanged() {
         listed(),
         vec![second, first],
         "the next commit lists its own bundle beside the current one, never the lost one"
+    );
+}
+
+/// `account_id`'s room authority from its whole governance `operations`.
+fn authority_from_governance(
+    room_id: RoomId,
+    account_id: AccountId,
+    mut operations: Vec<hub_core::governance::GovernanceEnvelope>,
+) -> hub_room::AcceptedRoomAccountAuthority {
+    operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    let governance = hub_viewbase::validate_complete_governance(account_id, &operations)
+        .expect("the governance validates");
+    let manifest = governance
+        .authority_snapshot()
+        .expect("an authority")
+        .manifest()
+        .clone();
+    let commitment =
+        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &manifest,
+            &operations,
+        )
+        .expect("a commitment");
+    hub_room::AcceptedRoomAccountAuthority::new(
+        room_id,
+        account_id,
+        commitment,
+        operations,
+        Vec::new(),
+    )
+    .expect("the authority is accepted")
+}
+
+/// External review round 4, finding 3: a member's device revoked while an
+/// off-lock rotation seals -- the revocation reaches this device through the
+/// member's account authority (`persist_peer_account_authority`), which moves
+/// no room governance -- must never get the new epoch: the commit under the
+/// lock finds the member's authority changed since the sealing and commits
+/// nothing, and the rotation that follows seals to the member's remaining
+/// devices only.
+#[test]
+fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
+    use hub_crypto::{AccountMnemonic, OsEntropy};
+
+    let owner = TestAccount::create("rot-revoke-owner");
+    let bob_dir = tempfile::tempdir().expect("bob's data directory");
+    let bob_app = Arc::new(HubApp::open(Some(bob_dir.path())).expect("open bob's app"));
+    // A Windows-protected account hands back its recovery words at creation,
+    // which this test needs to sign bob's device changes with his root key.
+    let created = bob_app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .expect("create bob's account");
+    let words = created
+        .account()
+        .backup_words()
+        .expect("bob's recovery words")
+        .to_owned();
+    let bob_identity = created.account().identity();
+    let bob_unlocked = bob_app
+        .unlock_local_device_windows()
+        .expect("unlock bob's device");
+    let bob = TestAccount {
+        dir: bob_dir,
+        app: bob_app,
+        identity: bob_identity,
+        unlocked: bob_unlocked,
+        password: "rot-revoke-bob".to_owned(),
+    };
+    let carol = TestAccount::create("rot-revoke-carol");
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let scoped = owner.app.scoped_rooms();
+    let channel = scoped
+        .create_channel_with_access(owner.device(), room_id, "random", &[], 1_500)
+        .expect("create a private channel");
+    scoped
+        .grant_channel_access_to_members(owner.device(), room_id, channel, 1_510)
+        .expect("grant the members the channel");
+    let before = current_epoch(&owner, room_id, channel);
+
+    // Bob adds a second device D, and the owner learns of it.
+    let root = AccountMnemonic::import(&words)
+        .expect("bob's mnemonic")
+        .derive_root_signing_key()
+        .expect("bob's root key");
+    let held = bob
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("bob's authority");
+    let mut operations = held.governance_envelopes().to_vec();
+    let height = operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let extra = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("device D");
+    let mut endpoint = [7_u8; 32];
+    endpoint[31] = 1;
+    let authorize = root
+        .authorize_device(
+            &extra,
+            IrohEndpointId::from_bytes(endpoint),
+            held.current_manifest().id_body.governance_heads.clone(),
+            height,
+        )
+        .expect("authorize device D");
+    operations.push(authorize.clone());
+    let with_extra = authority_from_governance(room_id, bob.account_id(), operations.clone());
+    assert_eq!(
+        with_extra.current_manifest().id_body.active_devices.len(),
+        2
+    );
+    scoped
+        .persist_peer_account_authority(&with_extra)
+        .expect("the owner keeps bob's two devices");
+
+    // While the owner's rotation seals, bob revokes D.
+    let revoke = root
+        .revoke_device(
+            extra.device_id(),
+            extra.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![authorize.unsigned.governance_op_id]).expect("parents"),
+            height + 1,
+        )
+        .expect("revoke device D");
+    operations.push(revoke);
+    let without_extra = authority_from_governance(room_id, bob.account_id(), operations);
+    assert_eq!(
+        without_extra
+            .current_manifest()
+            .id_body
+            .active_devices
+            .len(),
+        1
+    );
+    let app = Arc::clone(&owner.app);
+    super::epoch_rotation::set_before_off_lock_commit_for_test(move || {
+        app.scoped_rooms()
+            .persist_peer_account_authority(&without_extra)
+            .expect("the owner learns of the revocation");
+    });
+    let state = space_state(&owner, room_id);
+    let committed = scoped
+        .rotate_channel_epoch_off_lock(owner.device(), &state, channel, 2_000)
+        .expect("the off-lock rotation runs");
+    let holds_extra = |epoch_id| {
+        index::counted_key_holders(owner.app.store(), &space_state(&owner, room_id), epoch_id)
+            .expect("read the key holders")
+            .iter()
+            .any(|(account, device, _)| {
+                *account == bob.account_id() && *device == extra.device_id()
+            })
+    };
+    assert!(
+        !committed,
+        "an epoch sealed before the revocation landed was committed (sealed to D: {})",
+        holds_extra(current_epoch(&owner, room_id, channel).epoch_id)
+    );
+    assert_eq!(current_epoch(&owner, room_id, channel), before);
+
+    let state = space_state(&owner, room_id);
+    assert!(
+        scoped
+            .rotate_channel_epoch_off_lock(owner.device(), &state, channel, 2_100)
+            .expect("the rotation runs again")
+    );
+    let rotated = current_epoch(&owner, room_id, channel);
+    assert_ne!(rotated, before);
+    assert!(
+        !holds_extra(rotated.epoch_id),
+        "the revoked device holds no new key"
     );
 }

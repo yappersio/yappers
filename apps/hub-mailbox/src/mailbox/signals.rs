@@ -24,23 +24,17 @@ use super::scheduler::Source;
 use hub_mailbox_store::StoreError;
 use std::{collections::HashMap, sync::Mutex};
 
-/// A direct source's address prefix: IPv4 /24 or IPv6 /56.
+/// A direct source's address prefix: IPv4 /24 or IPv6 /48 -- the one hosted source key
+/// ([`Source::wide`]) every per-source budget of the mailbox shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SourceKey([u8; 8]);
+pub(super) struct SourceKey(Source);
 
 impl SourceKey {
     /// None for a relayed connection, whose IP the mailbox cannot see.
     pub(super) fn of(source: Source) -> Option<Self> {
         match source {
-            Source::V4([a, b, c]) => Some(Self([4, a, b, c, 0, 0, 0, 0])),
-            Source::V6(bytes) => {
-                let mut key = [6; 8];
-                for (to, from) in key.iter_mut().skip(1).zip(bytes) {
-                    *to = from;
-                }
-                Some(Self(key))
-            }
             Source::Relayed => None,
+            direct => Some(Self(direct.wide())),
         }
     }
 }
@@ -54,7 +48,7 @@ pub(super) const SOURCE_MAX_BITS: u8 = 12;
 /// Keys tracked per map and hour.
 pub(super) const MAX_TRACKED: usize = 65_536;
 const HOUR_MS: u64 = 3_600_000;
-const WIRE_MAX_BITS: u8 = 20;
+const WIRE_MAX_BITS: u8 = hub_core::mailbox::work::MAX_WORK_BITS;
 
 #[derive(Clone, Copy, Default)]
 struct Tally {
@@ -81,7 +75,22 @@ struct Window {
     /// Admitted stranger requests per source.
     sources: HashMap<SourceKey, u32>,
     signups: HashMap<SourceKey, u32>,
+    /// MB-13: wrong work solutions and minted offers per endpoint and per
+    /// direct source this hour.
+    failed: HashMap<[u8; 32], u32>,
+    failed_sources: HashMap<SourceKey, u32>,
+    offers: HashMap<[u8; 32], u32>,
+    offer_sources: HashMap<SourceKey, u32>,
 }
+
+/// MB-13: wrong work solutions an endpoint may send per hour before its
+/// solutions are no longer evaluated (each costs the server one Argon2 run
+/// and the sender nothing), and per direct source prefix.
+pub(super) const FAILED_SOLUTIONS_PER_ENDPOINT: u32 = 8;
+pub(super) const FAILED_SOLUTIONS_PER_SOURCE: u32 = 64;
+/// Work offers an endpoint (or a direct source prefix) may mint per hour.
+pub(super) const OFFERS_PER_ENDPOINT: u32 = 30;
+pub(super) const OFFERS_PER_SOURCE: u32 = 300;
 
 fn tally<K: std::hash::Hash + Eq, V: Default>(map: &mut HashMap<K, V>, key: K) -> Option<&mut V> {
     if map.len() >= MAX_TRACKED && !map.contains_key(&key) {
@@ -116,6 +125,10 @@ pub(super) fn spam_refusal(error: &StoreError) -> bool {
 pub(super) struct SenderSignals(Mutex<Window>);
 
 impl SenderSignals {
+    pub(super) fn poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     fn window(&self, now: u64) -> Result<std::sync::MutexGuard<'_, Window>, StoreError> {
         let mut window = self.0.lock().map_err(|_| StoreError::Poisoned)?;
         if window.hour != now / HOUR_MS {
@@ -162,6 +175,72 @@ impl SenderSignals {
             .max(load)
             .saturating_add(penalty)
             .min(WIRE_MAX_BITS))
+    }
+
+    /// MB-13: whether a work solution from `endpoint` may still be
+    /// evaluated this hour; past its wrong-solution budget it is refused
+    /// before any Argon2 run.
+    pub(super) fn solution_allowed(
+        &self,
+        endpoint: &[u8; 32],
+        source: Option<SourceKey>,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let window = self.window(now)?;
+        Ok(
+            window.failed.get(endpoint).copied().unwrap_or(0) < FAILED_SOLUTIONS_PER_ENDPOINT
+                && source.is_none_or(|key| {
+                    window.failed_sources.get(&key).copied().unwrap_or(0)
+                        < FAILED_SOLUTIONS_PER_SOURCE
+                }),
+        )
+    }
+
+    /// Records one wrong work solution.
+    pub(super) fn record_failed_solution(
+        &self,
+        endpoint: &[u8; 32],
+        source: Option<SourceKey>,
+        now: u64,
+    ) {
+        let Ok(mut window) = self.window(now) else {
+            return;
+        };
+        if let Some(count) = tally(&mut window.failed, *endpoint) {
+            *count = count.saturating_add(1);
+        }
+        if let Some(key) = source
+            && let Some(count) = tally(&mut window.failed_sources, key)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// MB-13: charges one minted work offer; false past the hour's budget,
+    /// so offers are not free to mint for a sender that never solves them.
+    pub(super) fn take_offer(
+        &self,
+        endpoint: &[u8; 32],
+        source: Option<SourceKey>,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let mut window = self.window(now)?;
+        if window.offers.get(endpoint).copied().unwrap_or(0) >= OFFERS_PER_ENDPOINT
+            || source.is_some_and(|key| {
+                window.offer_sources.get(&key).copied().unwrap_or(0) >= OFFERS_PER_SOURCE
+            })
+        {
+            return Ok(false);
+        }
+        if let Some(count) = tally(&mut window.offers, *endpoint) {
+            *count = count.saturating_add(1);
+        }
+        if let Some(key) = source
+            && let Some(count) = tally(&mut window.offer_sources, key)
+        {
+            *count = count.saturating_add(1);
+        }
+        Ok(true)
     }
 
     /// Records one stranger request's outcome.
@@ -231,8 +310,8 @@ mod tests {
         assert!(a.is_some());
         assert_eq!(a, b);
         let v6 = |ip: &str| SourceKey::of(Source::of(Some(ip.parse().unwrap())));
-        assert_eq!(v6("2001:db8:0:1::1"), v6("2001:db8:0:ff::1"), "one /56");
-        assert_ne!(v6("2001:db8:0:100::1"), v6("2001:db8:0:1::1"));
+        assert_eq!(v6("2001:db8:0:1::1"), v6("2001:db8:0:ff00::1"), "one /48");
+        assert_ne!(v6("2001:db8:1::1"), v6("2001:db8:0:1::1"));
         assert_eq!(SourceKey::of(Source::Relayed), None);
     }
 
@@ -305,5 +384,35 @@ mod tests {
         }
         assert_eq!(signals.signup_bits(source, NOW).unwrap(), 8);
         assert_eq!(signals.signup_bits(None, NOW).unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod work_abuse_tests {
+    use super::*;
+
+    /// MB-13: a sender that keeps sending wrong solutions stops getting them
+    /// evaluated, and a sender cannot mint unlimited offers.
+    #[test]
+    fn wrong_solutions_and_offers_are_budgeted_per_sender() {
+        let signals = SenderSignals::default();
+        let (endpoint, now) = ([7; 32], 1_800_000_000_000);
+        for _ in 0..FAILED_SOLUTIONS_PER_ENDPOINT {
+            assert!(signals.solution_allowed(&endpoint, None, now).unwrap());
+            signals.record_failed_solution(&endpoint, None, now);
+        }
+        assert!(!signals.solution_allowed(&endpoint, None, now).unwrap());
+        assert!(signals.solution_allowed(&[8; 32], None, now).unwrap());
+        for _ in 0..OFFERS_PER_ENDPOINT {
+            assert!(signals.take_offer(&endpoint, None, now).unwrap());
+        }
+        assert!(!signals.take_offer(&endpoint, None, now).unwrap());
+        // A new hour starts a new budget.
+        assert!(
+            signals
+                .solution_allowed(&endpoint, None, now + HOUR_MS)
+                .unwrap()
+        );
     }
 }

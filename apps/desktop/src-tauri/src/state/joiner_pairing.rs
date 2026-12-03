@@ -1010,7 +1010,7 @@ impl DesktopState {
                         .display_name
                         .as_ref()
                         .map(|name| name.as_str().to_owned()),
-                    expires_at_ms: super::now_ms().unwrap_or(0).saturating_add(
+                    expires_at_ms: super::now_ms().saturating_add(
                         u64::try_from(prompt.expires_in.as_millis()).unwrap_or(u64::MAX),
                     ),
                     confirmed: false,

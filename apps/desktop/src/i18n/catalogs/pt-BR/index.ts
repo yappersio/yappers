@@ -40,6 +40,7 @@ import { mailboxMessages } from "./mailbox";
 import { messageBodyMessages } from "./messageBody";
 import { messagesMessages } from "./messages";
 import { mobileMessages } from "./mobile";
+import { communityMessages } from "./community";
 import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
@@ -56,9 +57,11 @@ import { botCommandsMessages } from "./botCommands";
 import { botMessagesMessages } from "./botMessages";
 import { botsMessages } from "./bots";
 import { threadsMessages } from "./threads";
+import { forwardMessages } from "./forward";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
+import { spaceOnboardingMessages } from "./spaceOnboarding";
 import { spaceTemplatesMessages } from "./spaceTemplates";
 import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
@@ -104,6 +107,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   botMessages: botMessagesMessages,
   bots: botsMessages,
   threads: threadsMessages,
+  forward: forwardMessages,
   dmFiles: dmFilesMessages,
   downloads: downloadsMessages,
   composer: composerMessages,
@@ -116,6 +120,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   screenShare: screenShareMessages,
   mailbox: mailboxMessages,
   network: networkMessages,
+  community: communityMessages,
   activity: activityMessages,
   settings: settingsMessages,
   lock: lockMessages,
@@ -133,6 +138,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
+  spaceOnboarding: spaceOnboardingMessages,
   spaceTemplates: spaceTemplatesMessages,
   shell: shellMessages,
   syncStatus: syncStatusMessages,

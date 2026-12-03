@@ -191,6 +191,8 @@ export type CreateChannelAttempt =
       categoryError: string | null;
       /** The channel was moved into its category but did not take the category's permissions, though they were asked for. */
       unsynced: boolean;
+      /** An app room's Yapp could not be set; the room exists, empty. */
+      appErrorCode?: string | null;
     };
 
 /** The ids of `categoryId`'s channels, in the order the cached channel list shows them. */
@@ -206,6 +208,8 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
 export interface CreateChannelProgress {
   topic: boolean;
   slowMode: boolean;
+  /** An app room's Yapp was set in this dialog visit. */
+  app: boolean;
 }
 
 /**

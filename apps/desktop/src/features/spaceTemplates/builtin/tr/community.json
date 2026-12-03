@@ -2,33 +2,108 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Topluluk",
-  "description": "Duyurular, karşılama ve konu dışı sohbet.",
+  "description": "Duyurular, tanışma, etkinlikler ve günlük sohbet.",
   "locale": "tr",
-  "categories": [],
+  "categories": [
+    "Bilgi",
+    "Topluluk",
+    "Ses"
+  ],
   "channels": [
     {
       "name": "hoş-geldin",
       "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla: kurallar, selam vermek için #tanışma.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "genel",
-      "kind": "text"
+      "name": "kurallar",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Kibar ol, konudan sapma ve herkesin kendini güvende hissetmesini sağla.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "duyurular",
-      "kind": "text"
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Haberler, etkinlikler ve değişiklikler, en yenisi başta.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "etkinlikler",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Neler var ve kimler geliyor."
+    },
+    {
+      "name": "genel",
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Ana oda: selam ver ve sohbete katıl."
+    },
+    {
+      "name": "tanışma",
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Yeni misin? Bize biraz kendinden bahset."
+    },
+    {
+      "name": "fikirler",
+      "kind": "forum",
+      "category": "Topluluk",
+      "topic": "Bir şey öner, sonra sıradakine oy ver.",
+      "forum_tags": [
+        "Fikir",
+        "Geri bildirim",
+        "Soru",
+        "Tamamlandı"
+      ]
     },
     {
       "name": "konu-dışı",
-      "kind": "text"
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Başka yere uymayan her şey."
     },
     {
-      "name": "Sesli",
-      "kind": "voice"
+      "name": "medya",
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Ekran görüntüleri, fotoğraflar, sanat ve klipler."
+    },
+    {
+      "name": "Salon",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Etkinlikler",
+      "kind": "voice",
+      "category": "Ses"
     }
   ],
-  "roles": []
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Hoş geldin! Kuralları oku, sonra #tanışma kanalında kendini tanıt."
 }

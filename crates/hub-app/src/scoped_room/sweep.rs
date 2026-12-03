@@ -750,7 +750,9 @@ fn sweep_jitter() -> Duration {
 /// none. A row still due after a pass waits for the watcher's ordinary sweep
 /// interval rather than retrying in a loop of its own (`after_pay`), and
 /// `current`, a wake already set, is never pulled earlier for a row that is
-/// already due.
+/// already due. CLK-3: a row due later than any this device writes now (one
+/// written while the clock was far ahead, set right since) is due now, so the
+/// fallback rotation does not wait for the clock to reach that date.
 fn next_owed_wake(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -768,7 +770,14 @@ fn next_owed_wake(
     let Some(now_ms) = current_time_ms() else {
         return (None, due_at_ms);
     };
-    let mut wait_ms = due_at_ms.saturating_sub(now_ms);
+    let latest_due_ms = now_ms
+        .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
+        .saturating_add(OWED_ROTATION_SPREAD_MS);
+    let mut wait_ms = if due_at_ms > latest_due_ms {
+        0
+    } else {
+        due_at_ms.saturating_sub(now_ms)
+    };
     if after_pay && wait_ms == 0 {
         wait_ms = u64::try_from((SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter()).as_millis())
             .unwrap_or(u64::MAX);
@@ -1482,8 +1491,9 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
 /// row waits [`super::denial::OWED_ROTATION_DELAY_MS`] plus
 /// [`owed_rotation_spread_ms`], so the managers that admit one loss do not
 /// all rotate together; a row already present is left as it is, so a raid
-/// costs one write. Returns whether the room has a row, so the watcher can
-/// arm for it.
+/// costs one write, unless it is due later than this one (CLK-3: written
+/// while the clock was far ahead), which the write brings back. Returns
+/// whether the room has a row, so the watcher can arm for it.
 pub(super) fn owe_room_rotation(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
@@ -1506,12 +1516,13 @@ pub(super) fn owe_room_rotation(
         .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
         .saturating_add(owed_rotation_spread_ms(device.device_id(), room_id));
     // Read first: with the stable spread a present row is never later than
-    // the one this batch would write, so only an absent row needs a write.
+    // the one this batch would write on the same clock, so only an absent row,
+    // or one a clock far ahead dated later, needs a write.
     let recorded: Result<bool, hub_store::StoreError> = crate::run_store_work(|| {
         if app
             .store()
             .room_scoped_owed_rotation(room_id, line)?
-            .is_some()
+            .is_some_and(|row| row.due_at_ms <= due_at_ms)
         {
             return Ok(true);
         }

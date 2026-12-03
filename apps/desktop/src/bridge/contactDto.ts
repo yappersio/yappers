@@ -11,11 +11,8 @@ export function parseContactProfile(value: unknown): ContactProfileSnapshot {
     "displayName", "about", "status", "hasAvatar", "photoHash", "banner",
     "automated", "revision",
   ];
-  exactKeys(
-    profile,
-    Object.hasOwn(profile, "acceptsPokes") ? [...keys, "acceptsPokes"] : keys,
-    "Contact profile",
-  );
+  const optional = ["acceptsPokes", "aiOperated"].filter((key) => Object.hasOwn(profile, key));
+  exactKeys(profile, [...keys, ...optional], "Contact profile");
   if (typeof profile.displayName !== "string") {
     throw new BridgeValidationError("Profile name is invalid");
   }
@@ -25,9 +22,11 @@ export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   assertOptionalScopedId(profile.photoHash, "Profile photo");
   if (profile.revision !== null) assertSafeCount(profile.revision, "Profile revision");
   if (profile.acceptsPokes !== undefined) assertBoolean(profile.acceptsPokes, "Profile pokes");
+  if (profile.aiOperated !== undefined) assertBoolean(profile.aiOperated, "Profile AI-operated");
   return {
     ...(profile as unknown as ContactProfileSnapshot),
     acceptsPokes: profile.acceptsPokes === true,
+    ...(profile.aiOperated === true ? { aiOperated: true } : {}),
   };
 }
 

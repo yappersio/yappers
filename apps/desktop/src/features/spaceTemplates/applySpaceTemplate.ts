@@ -1,12 +1,13 @@
 // The one applier: build the Space from a plan through the blueprint command
 // (roles, categories, channels, access and overrides), then apply the parts
 // that have their own ordinary calls: icon, slow modes, forum tags, AutoMod,
-// join guard and welcome. The icon is decoded before the Space is made, so a
+// join guard, onboarding and welcome. The icon is decoded before the Space is made, so a
 // broken image creates nothing. Every post-step is best effort; the Space
 // opens and the dialog names what could not be added.
 
 import { scopedSetAutomod } from "../../bridge/scopedAutoModBridge";
 import { scopedSetJoinGuard } from "../../bridge/scopedModerationBridge";
+import { scopedSetSpaceOnboarding } from "../../bridge/scopedOnboardingBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
@@ -106,6 +107,36 @@ export async function createSpaceFromTemplatePlan(
       );
     } catch {
       missing.push("join_guard");
+    }
+  }
+
+  if (plan.onboarding !== null) {
+    // An answer's roles are the ones just made; a name that did not come out is left off its answer.
+    const unresolved: string[] = [];
+    const draft = {
+      enabled: true,
+      welcome: plan.onboarding.welcome,
+      rules: plan.onboarding.rules,
+      questions: plan.onboarding.questions.map((question) => ({
+        title: question.title,
+        multiple: question.multiple,
+        required: question.required,
+        options: question.options.map((option) => ({
+          label: option.label,
+          roleIds: option.roles.flatMap((role) => {
+            const id = roleIdOf(roles, role);
+            if (id === null) unresolved.push(role);
+            return id === null ? [] : [id];
+          }),
+        })),
+      })),
+      askEveryoneAgain: false,
+    };
+    try {
+      await scopedSetSpaceOnboarding(spaceId, draft);
+      for (const role of new Set(unresolved)) missing.push(`onboarding: ${role}`);
+    } catch {
+      missing.push("onboarding");
     }
   }
 

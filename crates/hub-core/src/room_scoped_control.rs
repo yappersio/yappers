@@ -10,6 +10,7 @@ pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
     RoomMemberTimedOutAction, RoomNewMemberWaitSetAction, RoomSpaceJoinGuardSetAction,
 };
+pub use crate::room_onboarding::{RoomOnboardingAcceptedAction, RoomOnboardingSetAction};
 pub use crate::room_permission_controls::{
     RoomCategoryPermissionOverrideSetAction, RoomChannelPermissionOverrideSetAction,
     RoomChannelPermissionSyncSetAction, RoomPermissionOverrideTarget,
@@ -299,7 +300,12 @@ open_kind!(
     // beside the word filter, in SPACE_GOVERNANCE. Even codes: an older build
     // stores them without effect and keeps its full history.
     AUTOMOD_SET = 72,
-    AUTOMOD_LINK_DOMAINS_SET = 74
+    AUTOMOD_LINK_DOMAINS_SET = 74,
+    // Space onboarding (docs/design/space-onboarding.md): the Space's
+    // welcome, rules and questions, and a member's acceptance of them, in
+    // SPACE_GOVERNANCE. Odd: they change what content counts.
+    ONBOARDING_SET = 73,
+    ONBOARDING_ACCEPTED = 75
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the

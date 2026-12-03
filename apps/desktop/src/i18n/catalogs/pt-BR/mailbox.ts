@@ -19,6 +19,11 @@ export const mailboxMessages = {
     degraded: "A entrega pode demorar mais",
     unavailable: "Indisponível agora",
   },
+  signup: {
+    label: "Configurando sua caixa de correio",
+    progress: "Configurando sua caixa de correio… A primeira conexão pode demorar um pouco mais enquanto seu dispositivo faz uma pequena verificação de segurança.",
+    busy: "A caixa de correio está ocupada; isso pode levar um minuto.",
+  },
   section: "Caixa de correio",
   title: "Caixa de correio",
   description:

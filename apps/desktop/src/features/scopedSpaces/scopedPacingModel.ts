@@ -93,9 +93,9 @@ export function waitParts(leftMs: number): { minutes: number; seconds: number } 
   return { minutes: Math.floor(total / 60), seconds: total % 60 };
 }
 
-/** Whether a wait leaves the composer no text to type: a new member's wait, and a timeout. */
+/** Whether a wait leaves the composer no text to type: a new member's wait, a timeout and an unfinished onboarding. */
 export function paceLocksComposer(pace: ScopedSendPace): boolean {
-  return pace === "newMemberWait" || pace === "timedOut";
+  return pace === "newMemberWait" || pace === "timedOut" || pace === "onboardingPending";
 }
 
 /** The words a wait is told in (`scopedSpaces`): a count-down for the first three, the end time for a timeout. */
@@ -105,9 +105,10 @@ export interface ComposerPaceText {
   composerSlowModeWait(wait: string): string;
   composerNewMemberWait(wait: string): string;
   composerTimedOut(until: string): string;
+  composerOnboardingPending: string;
 }
 
-/** The line the composer shows for a wait: a timeout says when it ends, the others how long is left. */
+/** The line the composer shows for a wait: a timeout says when it ends, an unfinished onboarding that it must be finished, the others how long is left. */
 export function composerPaceLine(
   wait: { pace: ScopedSendPace; leftMs: number; untilMs: number },
   localeTag: string,
@@ -116,6 +117,7 @@ export function composerPaceLine(
   if (wait.pace === "timedOut") {
     return text.composerTimedOut(timeoutUntilText(wait.untilMs, wait.untilMs - wait.leftMs, localeTag));
   }
+  if (wait.pace === "onboardingPending") return text.composerOnboardingPending;
   const left = waitParts(wait.leftMs);
   const time = text.waitTime(left.minutes, left.seconds);
   if (wait.pace === "tooFast") return text.composerTooFast(time);

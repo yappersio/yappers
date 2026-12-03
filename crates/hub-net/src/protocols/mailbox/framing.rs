@@ -35,7 +35,7 @@ const READ_CHUNK_BYTES: usize = 4 * 1024;
 
 mod receive_budget;
 pub use receive_budget::{
-    CONNECTION_RECEIVE_BYTES, ReceiveBudget, ReceivePermit, SOURCE_RECEIVE_BYTES,
+    CONNECTION_RECEIVE_BYTES, ReceiveBudget, ReceivePermit, SOURCE_RECEIVE_BYTES, StandingCheck,
 };
 
 /// Decoded envelope and semantic status together with its live byte reservation.
@@ -146,7 +146,7 @@ pub(super) async fn read_frame_limited_or_end<R: AsyncRead + Unpin + Send + ?Siz
     }
     // The header alone is admitted. Body reservations and allocations grow only
     // with bytes that actually arrived, so a stalled declared length costs 16 B.
-    let mut permit = budget.reserve(FRAME_HEADER_LEN)?;
+    let mut permit = budget.reserve_frame(FRAME_HEADER_LEN, received_bytes)?;
     let mut bytes = Vec::new();
     let mut scratch = [0_u8; READ_CHUNK_BYTES];
     let mut read = 0;

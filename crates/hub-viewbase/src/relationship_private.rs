@@ -15,8 +15,9 @@ use crate::{
     source::AcceptedSourceOperation,
 };
 
-pub const MAX_PRIVATE_RELATIONSHIP_POLICIES: usize = 4_096;
-pub const MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES: usize = 262_144;
+/// The fixed part of the traversal guard. Never-brick R8 (2026-11-29): a pair's policies are
+/// the account's own verified operations, so their count is not capped; the guard grows with
+/// the input (`+ 4 x (policies + edges)`), and the walk is linear, so it only stops a bug.
 pub const MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS: usize = 1_000_000;
 pub const MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS: usize = 4_096;
 
@@ -194,10 +195,6 @@ pub enum PrivateRelationshipPolicyReduceError {
     InvalidPair,
     #[error("public relationship reduction belongs to another account pair")]
     PublicPairMismatch,
-    #[error("private relationship policy operation count exceeds limit: {actual} > {limit}")]
-    OperationLimit { actual: usize, limit: usize },
-    #[error("private relationship policy edge count exceeds limit: {actual} > {limit}")]
-    EdgeLimit { actual: usize, limit: usize },
     #[error("private relationship policy traversal exceeds deterministic limit: {limit}")]
     TraversalLimit { limit: usize },
     #[error("private relationship policy input contains conflicting copies of one operation")]
@@ -365,7 +362,6 @@ pub fn reduce_private_relationship_policies(
     let collection = collect_candidates(&input)?;
     let candidates = collection.candidates;
     let target_operations: BTreeSet<_> = candidates.keys().copied().collect();
-    enforce_edge_limit(&candidates)?;
     let mut statuses = collection.parent_statuses;
     statuses.extend(candidates.iter().map(|(operation_id, candidate)| {
         (
@@ -376,7 +372,18 @@ pub fn reduce_private_relationship_policies(
         )
     }));
 
-    let mut traversal_steps = 0_usize;
+    let edges = candidates.values().fold(0_usize, |total, candidate| {
+        total
+            .saturating_add(candidate.operation_parents.len())
+            .saturating_add(candidate.relationship_parents.len())
+    });
+    let mut traversal_steps = Steps::new(
+        candidates
+            .len()
+            .saturating_add(edges)
+            .saturating_mul(4)
+            .saturating_add(MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS),
+    );
     for operation_id in target_operations.iter().copied() {
         evaluate_stack_safe(
             operation_id,
@@ -527,12 +534,6 @@ fn collect_candidates(
         match decoded {
             Ok(candidate) if candidate.body.concerns_pair(input.peer_account) => {
                 insert_candidate(&mut candidates, candidate)?;
-                if candidates.len() > MAX_PRIVATE_RELATIONSHIP_POLICIES {
-                    return Err(PrivateRelationshipPolicyReduceError::OperationLimit {
-                        actual: candidates.len(),
-                        limit: MAX_PRIVATE_RELATIONSHIP_POLICIES,
-                    });
-                }
             }
             Ok(_) => {}
             Err(reason) => {
@@ -679,29 +680,12 @@ fn decode_policy_body(
     }
 }
 
-fn enforce_edge_limit(
-    candidates: &BTreeMap<OperationId, Candidate>,
-) -> Result<(), PrivateRelationshipPolicyReduceError> {
-    let actual = candidates.values().fold(0_usize, |total, candidate| {
-        total
-            .saturating_add(candidate.operation_parents.len())
-            .saturating_add(candidate.relationship_parents.len())
-    });
-    if actual > MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES {
-        return Err(PrivateRelationshipPolicyReduceError::EdgeLimit {
-            actual,
-            limit: MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
-        });
-    }
-    Ok(())
-}
-
 fn evaluate_stack_safe(
     operation_id: OperationId,
     candidates: &BTreeMap<OperationId, Candidate>,
     input: &PrivateRelationshipPolicyInput<'_>,
     statuses: &mut BTreeMap<OperationId, Status>,
-    traversal_steps: &mut usize,
+    traversal_steps: &mut Steps,
 ) -> Result<Status, PrivateRelationshipPolicyReduceError> {
     if statuses.get(&operation_id) != Some(&Status::Pending) {
         return Ok(statuses[&operation_id]);
@@ -810,11 +794,23 @@ fn evaluate_stack_safe(
     Ok(statuses[&operation_id])
 }
 
-fn bump_traversal(traversal_steps: &mut usize) -> Result<(), PrivateRelationshipPolicyReduceError> {
-    *traversal_steps = traversal_steps.saturating_add(1);
-    if *traversal_steps > MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS {
+/// Steps taken against a guard sized from the input.
+struct Steps {
+    taken: usize,
+    limit: usize,
+}
+
+impl Steps {
+    const fn new(limit: usize) -> Self {
+        Self { taken: 0, limit }
+    }
+}
+
+fn bump_traversal(traversal_steps: &mut Steps) -> Result<(), PrivateRelationshipPolicyReduceError> {
+    traversal_steps.taken = traversal_steps.taken.saturating_add(1);
+    if traversal_steps.taken > traversal_steps.limit {
         return Err(PrivateRelationshipPolicyReduceError::TraversalLimit {
-            limit: MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS,
+            limit: traversal_steps.limit,
         });
     }
     Ok(())

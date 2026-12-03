@@ -126,6 +126,7 @@ async fn initialize_authorized(
         }
         let deadline = store_turn_deadline(admission_end, selected.len() - index)?;
         if let Ok(store) = admit(
+            app,
             root,
             endpoint,
             configured,
@@ -191,6 +192,7 @@ async fn initialize_authorized(
     reason = "Signup shares the configured pin, existing endpoint/client and original account deadline."
 )]
 pub(in crate::mailbox) async fn admit(
+    app: &HubApp,
     root: &RootVaultSession,
     endpoint: &IrohEndpoint,
     configured: &ConfiguredMailbox,
@@ -225,6 +227,7 @@ pub(in crate::mailbox) async fn admit(
                 })
                 .await?;
             signup_on_session(
+                app,
                 root,
                 configured,
                 &session,

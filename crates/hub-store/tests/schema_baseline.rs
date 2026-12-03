@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 284] = [
+const EXPECTED_TABLES: [&str; 289] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -90,6 +90,11 @@ const EXPECTED_TABLES: [&str; 284] = [
     "message_archive_poll_owed",
     "message_archive_dm_pins",
     "message_archive_dm_pinned_by_time",
+    "message_archive_dm_pin_pending",
+    "message_archive_dm_pin_pending_order",
+    "message_archive_dm_pin_live_by_author",
+    "message_archive_dm_pin_author_live",
+    "message_archive_dm_pin_dropped",
     "own_account_backup_versions",
     "pending_account_restore",
     "room_scoped_durable_operations",
@@ -370,8 +375,8 @@ fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 1);
-    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 1);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
+    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 2);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

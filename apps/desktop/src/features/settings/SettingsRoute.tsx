@@ -16,6 +16,7 @@ import { SettingsNetworkSection } from "./SettingsNetworkSection";
 import { SettingsNotificationsSection } from "./SettingsNotificationsSection";
 import { SettingsChatSection } from "./SettingsChatSection";
 import { SettingsPrivacySection } from "./SettingsPrivacySection";
+import { SettingsActivitySection } from "./SettingsActivitySection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 import { isSettingsSectionId } from "./settingsSections";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -75,6 +76,7 @@ export function SettingsRoute({
         {section === "chat" && <SettingsChatSection />}
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}
           onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
+        {section === "activity" && <SettingsActivitySection accountId={account.accountId} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
         {section === "stickers" && <SettingsStickersSection />}

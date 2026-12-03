@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    ledger::{ItemRecord, Ledger},
+    ledger::{CoverageOutcome, ItemRecord, Ledger},
     plan::Plan,
     resources::DeviceResources,
     verify::{Finding, Verification},
@@ -514,6 +514,35 @@ fn voice_section(md: &mut String, input: &ReportInput<'_>) {
     }
 }
 
+/// Missing, skipped and failed coverage ranks. A skip is a hard finding: it
+/// names the rank and its reason, so a run that could not exercise a probe
+/// never reports a pass.
+fn coverage_findings(ranks: &[u8], ledger: &Ledger) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for rank in ranks.iter().filter(|rank| **rank != 14) {
+        match ledger.coverage.get(rank) {
+            None => findings.push(Finding {
+                category: "coverage_not_exercised".into(),
+                hard: true,
+                device: None,
+                account: None,
+                item: Some(rank.to_string()),
+                detail: "planned rank never completed".into(),
+            }),
+            Some(CoverageOutcome::Skipped { reason }) => findings.push(Finding {
+                category: "coverage_skipped".into(),
+                hard: true,
+                device: None,
+                account: None,
+                item: Some(rank.to_string()),
+                detail: reason.clone(),
+            }),
+            Some(CoverageOutcome::Passed | CoverageOutcome::Failed { .. }) => {}
+        }
+    }
+    findings
+}
+
 /// Whether the run passed, and the report as JSON and Markdown.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -559,18 +588,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
             });
         }
     }
-    for rank in input.plan.coverage.iter().filter(|rank| **rank != 14) {
-        if !ledger.coverage.contains_key(rank) {
-            findings.push(Finding {
-                category: "coverage_not_exercised".into(),
-                hard: true,
-                device: None,
-                account: None,
-                item: Some(rank.to_string()),
-                detail: "planned rank never completed".into(),
-            });
-        }
-    }
+    findings.extend(coverage_findings(&input.plan.coverage, ledger));
     let hard = findings.iter().filter(|finding| finding.hard).count();
     let pass = hard == 0 && !input.interrupted;
     let mut latency = latencies(ledger, input.verification);
@@ -627,9 +645,18 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
         "actions": ledger.actions.len(),
         "failedActions": failed_actions.len(),
     });
+    let coverage_skipped: BTreeMap<u8, String> = ledger
+        .coverage
+        .iter()
+        .filter_map(|(rank, outcome)| match outcome {
+            CoverageOutcome::Skipped { reason } => Some((*rank, reason.clone())),
+            CoverageOutcome::Passed | CoverageOutcome::Failed { .. } => None,
+        })
+        .collect();
     let json_report = json!({
         "summary": summary,
         "coverage": ledger.coverage,
+        "coverageSkipped": coverage_skipped,
         "config": input.config,
         "checks": input.verification.checks,
         "findingCategories": categories,
@@ -967,6 +994,24 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skipped_coverage_rank_is_not_a_pass_and_is_named() {
+        let mut ledger = Ledger::default();
+        ledger.coverage.insert(
+            74,
+            crate::orch::ledger::CoverageOutcome::Skipped {
+                reason: "the onboarding surface is absent".to_owned(),
+            },
+        );
+        let findings = coverage_findings(&[74], &ledger);
+        assert!(findings.iter().any(|finding| {
+            finding.hard
+                && finding.category == "coverage_skipped"
+                && finding.item.as_deref() == Some("74")
+                && finding.detail.contains("the onboarding surface is absent")
+        }));
+    }
 
     #[test]
     fn warning_lines_fold_ids_and_numbers() {

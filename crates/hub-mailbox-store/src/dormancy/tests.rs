@@ -364,3 +364,37 @@ fn clearing_and_backfill_resume_after_restart_in_128_row_turns() {
     );
     assert_eq!(row.state, SlotState::ACTIVE);
 }
+
+/// Review 2026-11-30 (MB-15 follow-up): quota eviction waits for every
+/// sibling with a pending bit, so a device that never comes back must not
+/// pin a copy another device already stored. Once the sibling is unseen for
+/// 15 days it turns dormant, its clearing turn drops its bit, and the stored
+/// copy is released.
+#[test]
+fn a_dormant_sibling_no_longer_pins_a_stored_copy() {
+    let mut f = Fixture::new(2);
+    for _ in 0..2 {
+        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+    }
+    submit(&f, &copy_request(&f, 67, Wake::NONE));
+    let anchor_id = *f.slots.iter().min().unwrap();
+    let anchor = f.slots.iter().position(|id| *id == anchor_id).unwrap();
+    crate::put::tests::ack(
+        &f,
+        anchor,
+        67,
+        hub_core::mailbox::inbox::AckDisposition::STORED,
+    );
+    let held = meta(&f, 67).unwrap();
+    assert!(held.holder_evidence);
+    assert_eq!(held.pending_bitmap.count_ones(), 1, "the sibling's bit");
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
+    for _ in 0..4 {
+        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+    }
+    assert!(
+        meta(&f, 67).is_none(),
+        "the dormant sibling's bit is cleared and the stored copy released"
+    );
+}

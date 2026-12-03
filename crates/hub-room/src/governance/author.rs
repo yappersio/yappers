@@ -273,6 +273,10 @@ fn draft_writes(
         }],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         Action::SpaceJoinGuardSet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinGuard)],
+        Action::OnboardingSet(_) => vec![SubjectKey::SpaceField(SpaceField::Onboarding)],
+        Action::OnboardingAccepted(accepted) => {
+            vec![SubjectKey::Onboarded(accepted.membership_operation_id)]
+        }
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
         Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],

@@ -251,7 +251,7 @@ pub(super) fn prepare_account_part(
             local_governance,
             local_manifests,
             &evidence,
-            evidence.anchor_generation(),
+            evidence.reduction_anchor(),
         )?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {

@@ -954,3 +954,91 @@ fn an_active_block_hides_a_request_inside_the_skew_window() {
     );
     assert!(!projection.pending_inbound());
 }
+
+/// Never-brick R8 (2026-11-29): one peer blocked and unblocked for twice the old 4,096-policy
+/// bound still reduces and projects (the account's own policies are not capped, and each
+/// block's closed requests are found once, not by re-walking every earlier block). The last
+/// unblock leaves no contact; one more block blocks.
+#[test]
+fn block_unblock_history_past_twice_the_old_bound_still_projects() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let friends = pair(local, peer, vec![acceptance], vec![request.clone()]);
+    let body_block = encode_canonical_body(&ContactBlocked {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        peer_account: peer,
+        request_id: None,
+    })
+    .unwrap();
+    let mut operations: Vec<AcceptedSourceOperation> = Vec::new();
+    let push = |operations: &mut Vec<AcceptedSourceOperation>,
+                kind,
+                body: Vec<u8>,
+                parents: Vec<OperationId>,
+                relationship| {
+        let seq = operations.len() as u64 + 1;
+        let previous = operations.last().map(operation_id);
+        let operation = policy_on_source(
+            local,
+            1,
+            seq,
+            previous,
+            1,
+            10 + seq,
+            kind,
+            body,
+            parents,
+            relationship,
+        );
+        let id = operation_id(&operation);
+        operations.push(operation);
+        id
+    };
+    let mut last_unblock = None;
+    for cycle in 0..4_097 {
+        let relationship = if cycle == 0 {
+            vec![event_id(&request)]
+        } else {
+            vec![]
+        };
+        let block = push(
+            &mut operations,
+            PrivateRelationshipPolicyCode::BLOCK,
+            body_block.clone(),
+            last_unblock.into_iter().collect(),
+            relationship,
+        );
+        let unblock_body = encode_canonical_body(&ContactUnblocked {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            peer_account: peer,
+            blocked_operation_id: block,
+        })
+        .unwrap();
+        last_unblock = Some(push(
+            &mut operations,
+            PrivateRelationshipPolicyCode::UNBLOCK,
+            unblock_body,
+            vec![block],
+            vec![],
+        ));
+    }
+    let all: Vec<_> = operations.iter().collect();
+    assert!(all.len() > 2 * 4_096);
+    let unblocked = project(&friends, policies(local, peer, &all, &friends));
+    assert_eq!(unblocked.contact(), None);
+
+    push(
+        &mut operations,
+        PrivateRelationshipPolicyCode::BLOCK,
+        body_block,
+        last_unblock.into_iter().collect(),
+        vec![],
+    );
+    let all: Vec<_> = operations.iter().collect();
+    let blocked = project(&friends, policies(local, peer, &all, &friends));
+    assert_eq!(blocked.contact().unwrap().state, ContactState::BLOCKED);
+}

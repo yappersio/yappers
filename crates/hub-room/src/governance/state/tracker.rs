@@ -58,9 +58,10 @@ use super::{
 };
 use crate::{
     GrantLoss, GrantLosses, JoinGuardVersion, ModerationPrune, ModerationPurge, ModerationRecord,
-    ModerationSetting, ModerationTimeout, ScopedChannelKeyEpoch, ScopedCoverState, ScopedForumTags,
-    ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis,
-    ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, SpaceModeration,
+    ModerationSetting, ModerationTimeout, OnboardingAcceptance, OnboardingVersion,
+    ScopedChannelKeyEpoch, ScopedCoverState, ScopedForumTags, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -858,6 +859,14 @@ impl Book {
                 Action::SpaceInfrastructureSet(set) => Some((graph.nodes[node].id(), set.clone())),
                 _ => None,
             });
+        state.onboarding = current(ctx, space_field(SpaceField::Onboarding), |_| true).and_then(
+            |node| match &graph.nodes[node].action {
+                Action::OnboardingSet(set) => {
+                    Some((graph.nodes[node].id(), std::sync::Arc::new((**set).clone())))
+                }
+                _ => None,
+            },
+        );
         state.history_policy = current(ctx, space_field(SpaceField::HistoryPolicy), |_| true)
             .and_then(|node| match &graph.nodes[node].action {
                 Action::SpaceHistoryPolicySet(set) => Some((graph.nodes[node].id(), set.history)),
@@ -1093,6 +1102,17 @@ impl Book {
             Contribution::Admitted(reason) => set(&mut state.admitted, id, *reason, add),
             Contribution::Founder(account) => {
                 set(&mut state.founders, id, *account, add);
+                state.founder_accounts.update(
+                    *account,
+                    |count| {
+                        *count = if add {
+                            count.saturating_add(1)
+                        } else {
+                            count.saturating_sub(1)
+                        };
+                    },
+                    |count| *count == 0,
+                );
                 index(&mut self.founders_of, *account, id, add);
                 self.dirty.insert(Part::Account(*account));
             }
@@ -2180,12 +2200,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 )));
                 // P-MODERATION-SCALE section 6: the issuer signs the invite's
                 // time, so a joiner cannot move it.
-                let invited_at = ctx
-                    .lookup(acceptance.invite_operation_id)
-                    .map_or(0, |invite| ctx.record(invite).body().created_at_ms);
-                given.push(Contribution::JoinedAt(
-                    record.body().created_at_ms.max(invited_at),
-                ));
+                if let Some(joined_at) = ctx.joined_at(node) {
+                    given.push(Contribution::JoinedAt(joined_at));
+                }
             }
         }
         (Action::ChannelKeyEpoch(announcement), _) => {
@@ -2307,7 +2324,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             | Action::ChannelSlowModeSet(_)
             | Action::NewMemberWaitSet(_)
             | Action::MemberTimedOut(_)
-            | Action::SpaceJoinGuardSet(_),
+            | Action::SpaceJoinGuardSet(_)
+            | Action::OnboardingSet(_)
+            | Action::OnboardingAccepted(_),
             _,
         ) if effective => {
             if let Some(moderation) = moderation_record(ctx, node) {
@@ -3010,6 +3029,22 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
             per_minutes: guard.per_minutes,
             invite_generation: guard.invite_generation,
         }),
+        Action::OnboardingSet(set) => ModerationRecord::Onboarding(OnboardingVersion {
+            operation_id,
+            created_at_ms,
+            enabled: set.enabled,
+            required_version: set.required_version,
+            applies_from_ms: set.applies_from_ms,
+            self_roles: set.self_roles.as_slice().to_vec(),
+        }),
+        Action::OnboardingAccepted(accepted) => ModerationRecord::OnboardingAccepted {
+            membership_operation_id: accepted.membership_operation_id,
+            acceptance: OnboardingAcceptance {
+                operation_id,
+                created_at_ms,
+                accepted_version: accepted.accepted_version,
+            },
+        },
         _ => return None,
     })
 }

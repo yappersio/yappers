@@ -89,7 +89,6 @@ export const voiceMessages = {
     return plural === "one" ? "Dans l'appel depuis 1 minute" : `Dans l'appel depuis ${minutes} minutes`;
   },
   stageMetaLoading: "Vocal",
-  kickerChannel: (number: string) => `VC ${number}`,
   kickerVoice: "Vocal",
   participantsError: "Impossible de charger qui est dans ce salon.",
   rttShort: (ms: number) => `${ms} ms`,

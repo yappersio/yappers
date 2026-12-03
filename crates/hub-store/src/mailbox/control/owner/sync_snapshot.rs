@@ -191,6 +191,28 @@ pub(super) fn scan<T>(
     max_row_bytes: usize,
     mut decode: impl FnMut(&[u8], &[u8]) -> MailboxResult<T>,
 ) -> MailboxResult<Vec<T>> {
+    scan_kept(
+        read,
+        table,
+        prefix,
+        suffix,
+        count,
+        max_row_bytes,
+        |key, value| decode(key, value).map(Some),
+    )
+}
+
+/// Like [`scan`], but rows the decoder drops (`None`) are not kept and do not count toward
+/// `count`: the bound covers live rows only, so retained history never fails the read.
+pub(super) fn scan_kept<T>(
+    read: &redb::ReadTransaction,
+    table: schema::BytesTable,
+    prefix: &[u8],
+    suffix: usize,
+    count: usize,
+    max_row_bytes: usize,
+    mut decode: impl FnMut(&[u8], &[u8]) -> MailboxResult<Option<T>>,
+) -> MailboxResult<Vec<T>> {
     let table = read.open_table(table)?;
     let end = [prefix, &vec![255; suffix + 1]].concat();
     let mut values = Vec::new();
@@ -202,10 +224,13 @@ pub(super) fn scan<T>(
         {
             return Err(MailboxError::Integrity("sync snapshot row bound"));
         }
+        let Some(kept) = decode(key.value(), value.value())? else {
+            continue;
+        };
         if values.len() == count {
             return Err(MailboxError::Capacity(MailboxPool::Control));
         }
-        values.push(decode(key.value(), value.value())?);
+        values.push(kept);
     }
     Ok(values)
 }

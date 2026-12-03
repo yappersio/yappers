@@ -8,7 +8,7 @@ export const friendSafetyMessages = {
   friendWords: (name: string) => `Palabras de ${name}`,
   intro: (name: string) =>
     `Compara ambas filas con ${name} en persona o en una llamada. Si coinciden, no hay nadie en medio.`,
-  match: "Coinciden — marcar como verificado",
+  match: "Coinciden, marcar como verificado",
   mismatch: "No coinciden",
   mismatchTitle: "Aún no confíes en este chat",
   mismatchBody:

@@ -161,6 +161,8 @@ describe("ScopedComposer", () => {
     expect(byRole(html, "button", "Send")).not.toBeNull();
     expect(html).not.toContain("Enter to send");
     expect(html).not.toContain("data-read-only");
+    // A dropped text belongs to the draft.
+    expect(html).toContain('data-drop-text=""');
   });
 
   it("keeps the typing line's room above the input, empty until someone types", () => {
@@ -178,6 +180,7 @@ describe("ScopedComposer", () => {
     expect(html).toContain("data-read-only");
     expect(html).toContain("You can read this channel but not post in it.");
     expect(html).not.toContain("<textarea");
+    expect(html).not.toContain("data-drop-text");
     expect(byRole(html, "button", "Attach files")).toBeNull();
     expect(byRole(html, "button", "Send")).toBeNull();
   });

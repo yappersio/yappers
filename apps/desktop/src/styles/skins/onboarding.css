@@ -216,11 +216,6 @@
   outline: none;
 }
 
-/* Relay numbers its titles; the other experiences keep the number out of sight. */
-.hub-scope-onboarding-card.hub-part-step-number {
-  display: none;
-}
-
 .hub-scope-onboarding-card.hub-part-lead {
   display: grid;
   gap: var(--hub-space-1-5);
@@ -757,6 +752,11 @@
 
 .hub-scope-onboarding.hub-part-status-row:last-child {
   border-block-end: 0;
+}
+
+/* The ready step's mailbox solve sits under the status rows and morphs its own row. */
+.hub-scope-onboarding-card .onboarding-mailbox-signup > .hub-scope-mailbox-signup-content {
+  margin-block-start: var(--hub-space-4);
 }
 
 .hub-scope-onboarding.hub-part-status-icon {

@@ -24,6 +24,16 @@ export const ONBOARDING_SCENARIOS = [
   { id: "startup-loading", world: "startup" },
   { id: "startup-storage-optimizing", world: "startup-optimizing" },
   { id: "onboarding-experience", world: "onboarding" },
+  {
+    id: "onboarding-ready-mailbox",
+    world: "onboarding-ready",
+    steps: [
+      { kind: "wait-for", selector: 'input[autocomplete="name"]' },
+      { kind: "fill", selector: 'input[autocomplete="name"]', value: "Deniz" },
+      { kind: "click", role: "button", nameKey: "onboarding.saveProfile" },
+      { kind: "wait-for", selector: '[data-scope="onboarding-card"][data-step="ready"]' },
+    ],
+  },
   { id: "onboarding-connection-privacy", world: "onboarding", steps: [pickExperience] },
   { id: "onboarding-entry", world: "onboarding", steps: [pickExperience, pickPrivacy] },
   {

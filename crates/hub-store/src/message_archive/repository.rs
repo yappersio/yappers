@@ -54,7 +54,10 @@ impl MessageArchiveRepository<'_> {
                 actor,
             },
         )?;
-        if outcome == super::pins::PinOutcome::Applied {
+        if matches!(
+            outcome,
+            super::pins::PinOutcome::Applied | super::pins::PinOutcome::Pending
+        ) {
             write.commit()?;
         }
         Ok(outcome)

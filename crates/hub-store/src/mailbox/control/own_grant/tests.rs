@@ -456,7 +456,13 @@ fn an_acknowledged_revoked_wake_row_retires() {
     assert!(
         f.store
             .mailbox()
-            .retire_space_wake_grant(account, store, id, 2)
+            .retire_acknowledged_grant(
+                account,
+                store,
+                GrantKind::WAKE,
+                id,
+                GrantAcknowledgement::Applied(2)
+            )
             .unwrap()
     );
     assert!(
@@ -469,7 +475,13 @@ fn an_acknowledged_revoked_wake_row_retires() {
     assert!(
         !f.store
             .mailbox()
-            .retire_space_wake_grant(account, store, id, 2)
+            .retire_acknowledged_grant(
+                account,
+                store,
+                GrantKind::WAKE,
+                id,
+                GrantAcknowledgement::Applied(2)
+            )
             .unwrap()
     );
 }
@@ -496,7 +508,13 @@ fn a_wake_grant_reactivated_after_retirement_continues_above_the_revoked_revisio
     assert!(
         f.store
             .mailbox()
-            .retire_space_wake_grant(account, store, id, revoked.revision)
+            .retire_acknowledged_grant(
+                account,
+                store,
+                GrantKind::WAKE,
+                id,
+                GrantAcknowledgement::Applied(revoked.revision)
+            )
             .unwrap()
     );
 
@@ -541,4 +559,157 @@ fn a_wake_grant_names_only_the_installing_member_device_and_slot() {
             .prepare_space_wake_grant(&f.local.device, account, &other),
         Err(MailboxError::Integrity("wake grant member device"))
     ));
+}
+
+/// Lifetime caps audit 2026-11-29 (L12): a revoked contact decision leaves the owner's ledger
+/// once its store applies it and raises the revision floor, so the ledger holds the live grants
+/// however many contacts were ever revoked; a new or re-activated grant starts above the floor,
+/// and a stale sibling row the store answers RETIRED leaves too.
+#[test]
+fn seventy_thousand_revoked_contacts_leave_the_ledger_and_grants_keep_working() {
+    use hub_core::mailbox::allocation_binding::AllocationBindingExtensions;
+    let f = fixture();
+    let account = f.local.account();
+    let store = Fixture::stores()[0];
+    let repo = f.store.mailbox();
+    let current = repo.current_control_image(account).unwrap().unwrap();
+    let control = repo.store_control(account, store).unwrap().unwrap();
+    let allocation = control.roster.decode().unwrap().allocation;
+    let secret = MailboxSecret::from_bytes(current.row().mrs.into());
+    let peer = |index: u32| {
+        let mut bytes = [0x6d; 32];
+        bytes[..4].copy_from_slice(&index.to_be_bytes());
+        AccountId::from_bytes(bytes)
+    };
+    let decision = |peer: AccountId, revision: u32, state: GrantState| {
+        let id = secret.grant_id(store, allocation, peer).unwrap();
+        let grant = Grant {
+            id,
+            write_key: secret
+                .grant_write_key(store, peer, revision)
+                .unwrap()
+                .public_key()
+                .into_bytes(),
+            revision,
+            max_items: 23,
+            max_bytes: 9000,
+            message_wakes_per_hour: 7,
+            call_wakes_per_hour: 2,
+            state,
+            ext: Default::default(),
+        };
+        let update = CanonicalBytes::from_value(&GrantUpdate {
+            kind: GrantKind::WRITE,
+            id,
+            payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+            ext: AllocationBindingExtensions::new(*secret.grant_tag(store, peer).unwrap()),
+        })
+        .unwrap();
+        (id, update)
+    };
+    let ledger = |update| StoreGrantState {
+        store_id: store,
+        updates: BoundedVec::new(vec![update]).unwrap(),
+        ext: Default::default(),
+    };
+    let indexes = (0..70_000_u32).collect::<Vec<_>>();
+    for chunk in indexes.chunks(2_000) {
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        for index in chunk {
+            let (id, active) = decision(peer(*index), 1, GrantState::ACTIVE);
+            owner::merge_grant_decisions(&tx, account, &ledger(active)).unwrap();
+            let (_, revoked) = decision(peer(*index), 2, GrantState::REVOKED);
+            owner::merge_grant_decisions(&tx, account, &ledger(revoked)).unwrap();
+            // The revocation is held until its store applies it, then leaves.
+            assert!(
+                !owner::retire_acknowledged_grant(
+                    &tx,
+                    account,
+                    store,
+                    GrantKind::WRITE,
+                    id,
+                    GrantAcknowledgement::Applied(1),
+                )
+                .unwrap()
+            );
+            assert!(
+                owner::retire_acknowledged_grant(
+                    &tx,
+                    account,
+                    store,
+                    GrantKind::WRITE,
+                    id,
+                    GrantAcknowledgement::Applied(2),
+                )
+                .unwrap()
+            );
+        }
+        tx.commit().unwrap();
+    }
+    assert!(
+        repo.own_grant_page(account, store, None, 64)
+            .unwrap()
+            .updates
+            .is_empty()
+    );
+    let floor = |f: &Fixture| {
+        owner::grant_revision_floor(&f.store.database().begin_read().unwrap(), account, store)
+            .unwrap()
+    };
+    assert_eq!(floor(&f), 2);
+
+    // A stale sibling's active row of a dropped grant: the store answers RETIRED and it leaves.
+    let (stale_id, stale) = decision(peer(9), 1, GrantState::ACTIVE);
+    let tx = crate::durable_write(&f.store.database()).unwrap();
+    owner::merge_grant_decisions(&tx, account, &ledger(stale)).unwrap();
+    assert!(
+        !owner::retire_acknowledged_grant(
+            &tx,
+            account,
+            store,
+            GrantKind::WRITE,
+            stale_id,
+            GrantAcknowledgement::Applied(1),
+        )
+        .unwrap(),
+        "an applied active decision never leaves"
+    );
+    assert!(
+        owner::retire_acknowledged_grant(
+            &tx,
+            account,
+            store,
+            GrantKind::WRITE,
+            stale_id,
+            GrantAcknowledgement::Retired(2),
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+
+    // New and re-activated grants start above the floor, and revoking still works.
+    for peer in [peer(70_000), peer(5)] {
+        let batch = repo
+            .prepare_own_grant(
+                &f.local.device,
+                account,
+                peer,
+                store,
+                OwnGrantChange::Activate(policy()),
+            )
+            .unwrap();
+        assert_eq!(grant(&batch).revision, 3);
+        assert_eq!(grant(&batch).state, GrantState::ACTIVE);
+        let revoked = repo
+            .prepare_own_grant(
+                &f.local.device,
+                account,
+                peer,
+                store,
+                OwnGrantChange::Revoke,
+            )
+            .unwrap();
+        assert_eq!(grant(&revoked).revision, 4);
+        assert_eq!(grant(&revoked).state, GrantState::REVOKED);
+    }
 }
