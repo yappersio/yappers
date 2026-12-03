@@ -21,19 +21,30 @@ const STATUSES: TableDefinition<&[u8], &[u8]> =
 const RATES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("space_private_report_rates");
 const META: TableDefinition<&[u8], &[u8]> = TableDefinition::new("space_private_report_meta");
 type Rows = &'static [u8];
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_OPEN_REPORTS_PER_REPORTER: usize = 16;
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_REPORTS_PER_ROOM: usize = 256;
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_REPORTS: usize = 2048;
 pub const REPORT_ROOM_BOOK_BYTES: usize = 32 * 1024 * 1024;
 pub const REPORT_BOOK_BYTES: usize = 256 * 1024 * 1024;
 
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_ROOM_ENTRIES: usize = 4096;
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_ENTRIES: usize = 16384;
 /// One Space's share of the store for reports other accounts filed.
+///
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_RELAYED_ROOM_ENTRIES: usize = MAX_ENTRIES / 8;
 /// Other accounts' open reports leave a Space room for the local account's own.
+///
+/// bound: live -- the report book; resolved and expired reports are removed.
 pub const MAX_RELAYED_OPEN_PER_ROOM: usize = MAX_REPORTS_PER_ROOM - MAX_OPEN_REPORTS_PER_REPORTER;
+/// bound: live -- the report book; resolved and expired reports are removed.
 const MAX_ROOM_RATES: usize = 256;
+/// bound: live -- the report book; resolved and expired reports are removed.
 const MAX_RATES: usize = 4096;
 const fn book_bytes(reports: usize, entries: usize, rates: usize) -> usize {
     reports * (SIGNED_REPORT_BYTES + 64)

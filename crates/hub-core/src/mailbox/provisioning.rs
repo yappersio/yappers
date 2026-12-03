@@ -14,10 +14,16 @@ use super::mailbox_body;
 use super::work::WorkProof;
 
 /// Protocol ceiling for certified original retention, in whole days.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_RETENTION_DAYS: u16 = 30;
 /// Protocol retention ceiling used to bound advertised ticket allowances.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_RETENTION_SECONDS: u32 = MAX_RETENTION_DAYS as u32 * 24 * 60 * 60;
 /// Maximum original retention in corrected milliseconds.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_RETENTION_MS: u64 = MAX_RETENTION_SECONDS as u64 * 1000;
 use crate::codec::CanonicalBytes;
 

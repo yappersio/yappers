@@ -40,15 +40,23 @@ pub const WEBXDC_SALT_BYTES: usize = 32;
 pub const WEBXDC_UPDATE_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-app-update.v1";
 
 /// The bound of one update's JSON payload, the standard `sendUpdateMaxSize`.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const WEBXDC_MAX_UPDATE_BYTES: usize = 16_000;
 
 /// The bound of one update's summary line.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const WEBXDC_MAX_SUMMARY_BYTES: usize = 4_000;
 
 /// The most causal entries one update carries, one per author device.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const WEBXDC_MAX_SEEN: usize = 64;
 
 /// The longest manifest name an instance message carries.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const WEBXDC_MAX_MANIFEST_NAME_BYTES: usize = 80;
 
 /// The most stored updates one read of an instance returns.
@@ -292,7 +300,9 @@ impl DirectMessageAppUpdate {
 impl private::Sealed for DirectMessageAppUpdate {}
 impl CanonicalBody for DirectMessageAppUpdate {
     const BODY_NAME: &'static str = "direct-message-app-update-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = WEBXDC_UPDATE_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

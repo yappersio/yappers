@@ -29,14 +29,22 @@ use crate::{
 
 // Retained retired evidence is separately bounded in the account frontier.
 // Catalog admission retains its finite live-sized transport boundary.
+/// bound: live -- account documents and live relationship rows; stranger pairs are forgotten
+/// and retired peers leave the catalog (A2).
 pub const MAX_CATALOG_ENTRIES: usize =
     ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_ROWS;
 /// Retained catalog evidence has its own representation ceiling, independent
 /// of the live relationship reservation bound.
+///
+/// bound: live -- account documents and live relationship rows; stranger pairs are forgotten
+/// and retired peers leave the catalog (A2).
 pub const MAX_CATALOG_PEERS: usize = MAX_CATALOG_ENTRIES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 /// Every nonempty summary/data page consumes at least one globally unique
 /// bounded catalog element. The one-page empty catalog also fits this bound.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PAGES: usize =
     MAX_CATALOG_PEERS + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
 /// A catalog carries some of the account's own trusted manifests and none of a peer's: a sibling
@@ -44,41 +52,64 @@ pub const MAX_CATALOG_PAGES: usize =
 /// with the hub-card ones, keep one catalog exchange within the authority exchange byte limit
 /// and deadline beside [`MAX_CATALOG_ENTRIES`] full entries; a responder holding more ships the
 /// first that fit, in catalog order, rather than failing.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_MANIFESTS: usize = 256;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Accepted contacts' HubCards a catalog may carry on the wire at most; see
 /// [`MAX_CATALOG_MANIFESTS`]. Fixed whatever the friend count: this build sends at most
 /// [`CATALOG_HUB_CARDS_PER_EXCHANGE`] in one exchange, and the next exchange carries more.
+///
+/// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_CATALOG_HUB_CARDS: usize = 4_096;
 /// The hub cards this build puts in one catalog exchange.
 pub const CATALOG_HUB_CARDS_PER_EXCHANGE: usize = 512;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 8 * 1024 * 1024;
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize = MAX_CATALOG_SELECTED_BODY_BYTES
     + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
     + 128
     + DEVICE_CATALOG_EXTENSION_BYTES;
 /// Test round #13: the contact profile cards one catalog page frame may carry, in bytes.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_FRAME_PROFILE_CARD_BYTES: usize = 64 * 1024;
 /// The contact profile cards one catalog exchange carries at most, in bytes: 4,097 cards of the
 /// largest size, and far more typical ones (a few hundred bytes each). It stays fixed whatever
 /// the friend count, so one exchange keeps within the authority session; a responder leaves out
 /// the cards past it, and a contact's own profile push still reaches the sibling.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES: usize =
     4_097 * (crate::limits::PROFILE_CARD_BYTES + 3);
 /// The profile revisions a catalog request may name: the profile cache's per-account bound.
+///
+/// bound: live -- follows the live relationships; freed when a contact is removed.
 pub const MAX_CATALOG_PROFILE_REVISIONS: usize = crate::limits::MAX_VISIBLE_PROFILE_ACCOUNTS;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PROFILE_PAGE_ENTRIES: usize = 512;
 /// Nonempty card pages consume an entry; one empty terminal page may follow them.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PROFILE_PAGES: usize = MAX_CATALOG_PROFILE_REVISIONS + 1;
 /// A catalog body's extension region, its length prefix and field framing included.
 pub const DEVICE_CATALOG_EXTENSION_BYTES: usize = MAX_CATALOG_FRAME_PROFILE_CARD_BYTES + 64;
 /// A catalog's entries in bytes: a full friend list's relationship documents (a few hundred
 /// bytes each) many times over, while one exchange stays within the authority session.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_ID_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
 pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;
@@ -203,6 +234,7 @@ pub struct CatalogIdBody {
     pub ext: crate::codec::OpaqueExtensions,
 }
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CATALOG_PAGE_BACKUP_STATEMENTS: usize = 64;
 pub type CatalogBackupStatements =
     BoundedVec<crate::account_backup_buddy::SignedBackupTrust, MAX_CATALOG_PAGE_BACKUP_STATEMENTS>;
@@ -927,7 +959,9 @@ impl CanonicalBody for DeviceCatalogBody {
     }
 
     const BODY_NAME: &'static str = "device-catalog-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_DEVICE_CATALOG_WIRE_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DEVICE_CATALOG_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

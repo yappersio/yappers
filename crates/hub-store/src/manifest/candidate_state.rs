@@ -6,7 +6,9 @@ const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
+/// bound: live -- candidates in flight; freed when trusted or dropped.
 pub(super) const MAX_CANDIDATES_TOTAL: u64 = 200_000;
+/// bound: live -- candidates in flight; freed when trusted or dropped.
 pub(super) const MAX_CANDIDATE_BYTES_TOTAL: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

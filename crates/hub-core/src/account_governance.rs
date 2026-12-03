@@ -19,31 +19,53 @@ use crate::{
     wire::{AccountGovernanceRequestNonce, Ed25519Signature, WireVersion},
 };
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS: usize = GOVERNANCE_HEADS_PARENTS;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS: usize =
     crate::limits::GOVERNANCE_OPERATIONS_CEILING;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
 /// Compact signed digest evidence carried once for an authority closure.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES: usize = 7 * 1024 * 1024;
 /// Aggregate standalone canonical governance-envelope bytes in one closure.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 /// Conservative cap for repeated closure and request metadata in one encoded page.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES: usize = 128 * 1024;
 /// Reserve for canonical collection framing changing when one envelope is appended.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES: usize = 1024;
 const MIN_ACCOUNT_GOVERNANCE_DENSE_PAGE_ENVELOPE_BYTES: usize =
     MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
         - MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
         - MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ACCOUNT_GOVERNANCE_RECORD_DENSE_PAGES: usize =
     MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS.div_ceil(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ACCOUNT_GOVERNANCE_BYTE_DENSE_PAGES: usize = (2 * MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES)
     .div_ceil(MIN_ACCOUNT_GOVERNANCE_DENSE_PAGE_ENVELOPE_BYTES);
 /// Every nonterminal page is record-full or cannot fit its successor's first envelope.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES: usize =
     MAX_ACCOUNT_GOVERNANCE_RECORD_DENSE_PAGES + MAX_ACCOUNT_GOVERNANCE_BYTE_DENSE_PAGES + 1;
 /// Closure bytes plus worst-case bounded metadata for every dense page.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES: usize = MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES
     + MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES * MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES;
 

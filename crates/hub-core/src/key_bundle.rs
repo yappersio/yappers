@@ -356,7 +356,9 @@ pub fn header_matches(
 impl private::Sealed for KeyBundleHeader {}
 impl CanonicalBody for KeyBundleHeader {
     const BODY_NAME: &'static str = "key-bundle-header-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = KEY_BUNDLE_HEADER_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -372,7 +374,9 @@ impl CanonicalBody for KeyBundleHeader {
 impl private::Sealed for KeyBundleChunk {}
 impl CanonicalBody for KeyBundleChunk {
     const BODY_NAME: &'static str = "key-bundle-chunk-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = KEY_BUNDLE_CHUNK_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

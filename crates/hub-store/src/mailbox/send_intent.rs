@@ -61,14 +61,24 @@ pub use retirement::{
 pub use variant_evidence::{VariantEvidence, reduce_variant_evidence};
 
 /// Staged packets and complete frozen Inner share one pool; no P/S ciphertext spool.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_SEND_FROZEN_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum simultaneously materialized network intents.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_SEND_FROZEN_ITEMS: u32 = 4096;
 /// Separately bounded compact metadata and ordered indexes.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SEND_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 /// Every query/maintenance turn returns at most this many compact rows.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SEND_PAGE: usize = 64;
 /// Maximum encoded index/metadata bytes admitted to one bounded scan.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SEND_SCAN_BYTES: usize = 1024 * 1024;
 /// Committed copies are rechecked every six hours only while hard work is open.
 pub const STATUS_RECHECK_MS: u64 = 6 * 60 * 60 * 1000;

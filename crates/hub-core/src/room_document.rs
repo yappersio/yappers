@@ -44,6 +44,7 @@ pub fn derive_room_channel_id(
 impl private::Sealed for RoomChannelIdBody {}
 impl CanonicalBody for RoomChannelIdBody {
     const BODY_NAME: &'static str = "room-channel-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_DOCUMENT_ID_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

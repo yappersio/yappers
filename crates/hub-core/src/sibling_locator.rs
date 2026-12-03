@@ -77,7 +77,9 @@ impl SiblingLocator {
 impl private::Sealed for SiblingLocator {}
 impl CanonicalBody for SiblingLocator {
     const BODY_NAME: &'static str = "sibling-locator-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIBLING_LOCATOR_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

@@ -19,22 +19,48 @@ use super::{
     reservation::{self, RelationshipPeerReservation},
 };
 
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT: u64 = 4 * 1024 * 1024;
 /// Live (non-retired) reservations: the friend slots plus the unanswered-request window, so
 /// strangers' pending pairs never take a slot the user's own friends need (never brick). The
 /// friend-slot refusal itself reads the view's live friend slots.
+///
+/// bound: live -- live relationship rows (friend slots plus the strangers' request window); freed
+/// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_PEERS_PER_ACCOUNT: u64 = hub_core::limits::MAX_RELATIONSHIP_ROWS as u64;
 /// A store holds up to four accounts' full friend lists (multi-account).
+///
+/// bound: live -- live relationship rows (friend slots plus the strangers' request window); freed
+/// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4 * MAX_RELATIONSHIP_PEERS_PER_ACCOUNT;
+/// bound: live -- account documents held now (current core generation, notes, activity); a
+/// rotation detaches old core generations (A3/A11).
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
     hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
 

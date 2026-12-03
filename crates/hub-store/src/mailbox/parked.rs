@@ -22,8 +22,12 @@ use hub_core::{
 use redb::{ReadableTable, WriteTransaction};
 
 /// Maximum scanned rows in one startup replay page.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PARKED_MAILBOX_ROWS: usize = 64;
 /// Maximum encoded key/value bytes inspected in one replay page.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PARKED_MAILBOX_BYTES: usize = 1024 * 1024;
 
 /// Closed snapshot of one existing house parked row, including exact CAS bytes.

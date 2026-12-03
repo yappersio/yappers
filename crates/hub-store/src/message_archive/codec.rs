@@ -36,6 +36,7 @@ const RECORD_HEADER_BYTES: usize = 1
     + 8
     + 8
     + 4;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_RECORD_BODY_BYTES: usize =
     RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
 const RECORD_CHECKSUM_CONTEXT: &str = "hub.message-archive-record.v1";

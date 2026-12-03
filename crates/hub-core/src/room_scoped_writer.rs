@@ -393,6 +393,7 @@ pub fn room_scoped_writer_action_kind(
 impl private::Sealed for RoomScopedSegmentIdBody {}
 impl CanonicalBody for RoomScopedSegmentIdBody {
     const BODY_NAME: &'static str = "room-scoped-segment-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SEGMENT_ID_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -404,7 +405,9 @@ impl CanonicalBody for RoomScopedSegmentIdBody {
 impl private::Sealed for RoomScopedWriterOpenedAction {}
 impl CanonicalBody for RoomScopedWriterOpenedAction {
     const BODY_NAME: &'static str = "room-scoped-writer-opened-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES + OPENED_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = OPENED_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -420,7 +423,9 @@ impl CanonicalBody for RoomScopedWriterOpenedAction {
 impl private::Sealed for RoomScopedWriterAnchoredAction {}
 impl CanonicalBody for RoomScopedWriterAnchoredAction {
     const BODY_NAME: &'static str = "room-scoped-writer-anchored-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -436,8 +441,10 @@ impl CanonicalBody for RoomScopedWriterAnchoredAction {
 impl private::Sealed for RoomScopedWriterKeysSealedAction {}
 impl CanonicalBody for RoomScopedWriterKeysSealedAction {
     const BODY_NAME: &'static str = "room-scoped-writer-keys-sealed-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize =
         ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

@@ -1,7 +1,10 @@
 //! Separate bounded encrypted staging does not borrow current control-image capacity.
 use super::*;
 use hub_core::mailbox::storage_types::client_control::ClientControlUsage;
+/// bound: live -- pages of restore jobs in flight; undecodable job rows are deleted with their
+/// pages (R12).
 const MAX_BYTES: u64 = 129 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(in crate::mailbox) const MAX_ROWS: u32 = 4096;
 pub(super) fn put(
     tx: &redb::WriteTransaction,

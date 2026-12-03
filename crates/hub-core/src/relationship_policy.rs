@@ -180,12 +180,14 @@ pub enum RelationshipPolicyError {
 
 impl private::Sealed for PrivateRelationshipPolicyPayload {}
 impl CanonicalBody for PrivateRelationshipPolicyPayload {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "private-relationship-policy-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RELATIONSHIP_POLICY_PAYLOAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -202,7 +204,9 @@ impl CanonicalBody for PrivateRelationshipPolicyPayload {
 impl private::Sealed for RelationshipRetired {}
 impl CanonicalBody for RelationshipRetired {
     const BODY_NAME: &'static str = "relationship-retired-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

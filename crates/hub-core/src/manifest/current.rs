@@ -26,8 +26,12 @@ use crate::{
 };
 
 /// Largest legal manifest identity encoding, including 32 heads/devices and E256.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MANIFEST_ID_MAX_ENCODING_BYTES: usize = 5_576;
 /// Largest legal complete manifest encoding, including version and identifier.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MANIFEST_MAX_ENCODING_BYTES: usize = 5_609;
 
 extensions! {

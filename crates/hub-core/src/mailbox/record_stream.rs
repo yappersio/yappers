@@ -15,8 +15,16 @@ use state::State;
 use std::io::{Read, Write};
 
 /// Complete governance CB concatenation ceiling, including each canonical prefix.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 /// Existing account governance closure operation ceiling.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_OPERATIONS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 /// One separately bounded governance page, retaining exact signed child bytes.
 pub type GovernancePageBytes = CanonicalBytes<GovernancePage, 262000>;

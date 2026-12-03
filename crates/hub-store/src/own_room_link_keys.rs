@@ -27,8 +27,12 @@ const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 32 + 48;
 
 /// The most link keys one room keeps: one per active link.
+///
+/// bound: live -- one per active join link; freed when the link ends.
 pub const MAX_OWN_ROOM_LINK_KEYS_PER_ROOM: usize = ROOM_JOIN_LINKS_ACTIVE;
 /// The most link keys this store keeps across every room.
+///
+/// bound: live -- one per active join link; freed when the link ends.
 pub const MAX_OWN_ROOM_LINK_KEYS: usize = 4_096;
 
 /// One sealed link seed and what it is bound to.

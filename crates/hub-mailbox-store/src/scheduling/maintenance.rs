@@ -4,10 +4,13 @@ use crate::{ClockSample, Result, Store, StoreError, schema, tables};
 use hub_core::mailbox::ids::AllocationId;
 use std::collections::VecDeque;
 
+/// bound: object -- one scheduling turn; digests are per allocation and round-robin (SRV-10).
 const MAX_HINTS: usize = 32;
 /// A busy hint set never owns the scheduler for longer than this many turns:
 /// one turn is then the allocation scan, so a single namespace that keeps
 /// refilling its hint cannot starve every other allocation's maintenance.
+///
+/// bound: object -- one scheduling turn; digests are per allocation and round-robin (SRV-10).
 const MAX_CONSECUTIVE_HINTS: usize = 3;
 
 /// Bounded, disposable maintenance scheduling state. A restart resumes through

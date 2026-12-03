@@ -20,8 +20,11 @@ const VAULT_DIR: &str = "vault";
 const MAGIC: &[u8; 8] = b"HUBVST1\0";
 const FORMAT_VERSION: u16 = 1;
 const HEADER_BYTES: usize = 8 + 2 + 8 + 4 + 2;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_THROTTLE_BYTES: usize = 64;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_BUNDLE_BYTES: usize = HEADER_BYTES + MAX_VAULT_RECORD_BYTES + MAX_THROTTLE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

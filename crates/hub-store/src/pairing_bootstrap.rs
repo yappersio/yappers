@@ -45,7 +45,9 @@ pub(crate) use ready::{
 pub(crate) use value::encode_value as encode_bootstrap_value;
 use value::{decode_value, encode_value};
 
+/// bound: live -- pairings in progress; freed when the pairing ends.
 pub(super) const MAX_PAIRING_BOOTSTRAPS_TOTAL: usize = 64;
+/// bound: live -- pairings in progress; freed when the pairing ends.
 pub(super) const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

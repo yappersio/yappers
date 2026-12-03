@@ -4,11 +4,15 @@ use super::*;
 
 /// The most earlier manifests [`historical_manifests`] derives (ADR 0055 plan
 /// slice S37d).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_DERIVED_MANIFESTS: usize = 256;
 
 /// The most earlier states [`historical_manifests`] holds at once, waiting or
 /// seen: an account whose governance runs wide -- tens of concurrent heads --
 /// has far more states than it derives manifests of, and each is kept.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(super) const MAX_DERIVED_STATES: usize = 4 * MAX_DERIVED_MANIFESTS;
 
 /// Every earlier manifest the account of `complete` held that its governance

@@ -21,6 +21,8 @@ use super::{
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 * size_of::<u16>() + 2 * size_of::<u32>();
 /// Largest current snapshot, including the fixed stage prefix and optional ready state.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_PAIRING_BOOTSTRAP_VALUE_BYTES: usize =
     VALUE_HEADER_BYTES + hub_core::limits::PAIRING_BOOTSTRAP_BUNDLE_BYTES + READY_STATE_BYTES;
 

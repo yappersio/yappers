@@ -12,6 +12,7 @@ use redb::{Durability, ReadableTable, TableHandle};
 
 use crate::{Result, StoreError, schema::BytesTable, tables::ReadTables};
 
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_STAGED_BYTES: usize = 64 * 1024 * 1024;
 type RowKey = (String, Vec<u8>);
 

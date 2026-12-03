@@ -91,6 +91,7 @@ impl CanonicalBody for RelationshipLaneProofCarrier {
     }
 
     const BODY_NAME: &'static str = "relationship-lane-proof-carrier-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RELATIONSHIP_LANE_PROOF_CARRIER_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

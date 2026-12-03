@@ -5,8 +5,12 @@ use crate::mailbox::inbox_state::skips::DeferredScope;
 use hub_core::mailbox::{ids::GrantId, storage_types::client_ticket::ClientControlJob};
 
 /// One grant cannot consume the account's contact quarantine.
+///
+/// bound: stranger -- per-peer quarantine share; freed when rows are released or expire.
 pub const MAX_QUARANTINE_PER_GRANT: u32 = 64;
 /// Two destinations and retained epochs share this peer-wide allowance.
+///
+/// bound: stranger -- per-peer quarantine share; freed when rows are released or expire.
 pub const MAX_QUARANTINE_PER_PEER: u32 = 128;
 const PEER_BYTES: u64 = 8 * 1024 * 1024;
 const GRANT_BYTES: u64 = 4 * 1024 * 1024;

@@ -85,7 +85,9 @@ impl private::Sealed for RelationshipFreezeEvidence {}
 
 impl CanonicalBody for RelationshipFreezeEvidence {
     const BODY_NAME: &'static str = "relationship-freeze-evidence-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

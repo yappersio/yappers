@@ -24,8 +24,12 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::{Store, StoreError, StoreResult, schema};
 
 /// The rows an account keeps; past it the oldest row is dropped in the same write (D3).
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const MAX_PACKET_ACTIVITY_ROWS: u64 = 20_000;
 /// The most rows one page reads.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PACKET_ACTIVITY_PAGE: usize = 100;
 
 const VALUE_VERSION: u8 = 1;

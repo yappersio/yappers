@@ -54,32 +54,55 @@ const FRONTIER_KEY_BYTES: usize = 64;
 /// The most canonical bytes one peer's closure may hold, beside its record bound
 /// [`MAX_PEER_GOVERNANCE_RECORDS`]: both the reachability ceiling every governance reader shares
 /// (never-brick L6), so a legitimate peer, however long-lived, always fits.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 const MAX_BYTES_PER_PEER: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
 /// The room budget (R-SYNC-4, R-SYNC-6): what every peer without a relationship reservation --
 /// Space members, peers met in a call -- holds together under one local account, about 16
 /// records for each member of eight 500-member Spaces. It is a cache: a write past it evicts the
 /// least recently used such closures ([`evict_room_overflow_in_write`]), which the next handshake
 /// or refresh fetches again. Relationship peers never draw on it.
+///
+/// bound: stranger -- a cache for peers without a relationship; least recently used closures are
+/// evicted.
 const MAX_ROOM_RECORDS_PER_ACCOUNT: u64 = 65_536;
+/// bound: stranger -- a cache for peers without a relationship; least recently used closures are
+/// evicted.
 const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 128 * 1024 * 1024;
 /// What one peer without a relationship may hold, so that a single hostile Space member cannot
 /// take the room budget alone. An ordinary account's closure is a handful of records.
+///
+/// bound: stranger -- a cache for peers without a relationship; least recently used closures are
+/// evicted.
 const MAX_ROOM_RECORDS_PER_PEER: u64 = 1_024;
+/// bound: stranger -- a cache for peers without a relationship; least recently used closures are
+/// evicted.
 const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
 /// One account's whole budget. Relationship peers are live state (at most
 /// `MAX_RELATIONSHIP_ROWS` of them, pending inbound window included, each at most one complete
 /// governance at the reachability ceiling), so they share no budget a long-lived friend list
 /// could fill; the room budget beside them is a cache. This bound only keeps the usage
 /// arithmetic total.
+///
+/// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_PEER_GOVERNANCE_RECORDS as u64
     + MAX_ROOM_RECORDS_PER_ACCOUNT
     + MAX_ROOM_RECORDS_PER_PEER;
+/// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_BYTES_PER_PEER
     + MAX_ROOM_BYTES_PER_ACCOUNT
     + MAX_ROOM_BYTES_PER_PEER;
+/// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_RECORDS_PER_DIRECTORY: u64 = 4 * MAX_RECORDS_PER_ACCOUNT;
+/// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
+/// its retirement; the retired-peers lane makes it evictable.
 const MAX_BYTES_PER_DIRECTORY: u64 = 4 * MAX_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

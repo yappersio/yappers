@@ -305,6 +305,7 @@ impl private::Sealed for SpaceDirectoryView {}
 
 impl CanonicalBody for SpaceDirectoryView {
     const BODY_NAME: &'static str = "space-directory-view-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_VIEW_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -319,6 +320,7 @@ impl CanonicalBody for AccountReductionIdBody {
     }
 
     const BODY_NAME: &'static str = "account-view-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -335,6 +337,7 @@ impl CanonicalBody for AccountReductionSnapshot {
     }
 
     const BODY_NAME: &'static str = "account-view-snapshot-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -347,6 +350,7 @@ impl private::Sealed for TrustedRelationshipLaneHead {}
 
 impl CanonicalBody for TrustedRelationshipLaneHead {
     const BODY_NAME: &'static str = "trusted-relationship-lane-head-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -359,6 +363,7 @@ impl private::Sealed for RelationshipEventProvenance {}
 
 impl CanonicalBody for RelationshipEventProvenance {
     const BODY_NAME: &'static str = "relationship-event-provenance-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RELATIONSHIP_EVENT_PROVENANCE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -371,6 +376,7 @@ impl private::Sealed for ContactView {}
 
 impl CanonicalBody for ContactView {
     const BODY_NAME: &'static str = "contact-view-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CONTACT_VIEW_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

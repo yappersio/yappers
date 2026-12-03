@@ -46,13 +46,21 @@ const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>();
 /// channel it writes in and membership incarnation -- so a real device stays
 /// far below this; a hard ceiling keeps a runaway caller from growing the
 /// table without bound.
+///
+/// bound: history-pending:unowned -- SP-16/ST-09: delivery rows of archived channels and retired
+/// own device generations are never reclaimed (past it the delivered tick stops for new
+/// lanes); no lane owns it yet.
 pub const MAX_ROOM_SCOPED_DELIVERY_WATERMARKS: usize = 65_536;
 
 /// Bound on the distinct chains one read or raise names.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL: usize = 1_024;
 
 /// The most chains a [`DeliveryBuffer`] holds: a raise that would hold more
 /// writes what is held first, in a commit that does not wait for the disk.
+///
+/// bound: live -- bounded by live state; old copies or chains are dropped.
 const MAX_PENDING_DELIVERY_CHAINS: usize = 4 * MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL;
 
 /// The watermark raises a store holds in memory until the relayed flusher

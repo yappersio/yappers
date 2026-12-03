@@ -7,17 +7,29 @@ use crate::StoreError;
 
 /// The most collection claims one listing returns. Claims are not capped:
 /// the content storage budget bounds what the store keeps (R-STORE-2).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_CLAIMS_PAGE: usize = 12_256;
 /// The most owners one listing returns.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_OWNERS: usize = 200_000;
 /// The most held blobs one custody page returns.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_CUSTODY_PAGE: usize = 1_024;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub const MAX_PHYSICAL_BLOB_LEASES: usize = 100_000;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub(crate) const MAX_PHYSICAL_BLOB_LEASES_PER_BLOB: usize = 64;
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 pub const PHYSICAL_BLOB_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_GC_CANDIDATES: usize = 256;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM: usize = 30_256;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PHYSICAL_BLOB_TAGS_TOTAL: usize = MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

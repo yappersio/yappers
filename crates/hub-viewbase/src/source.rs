@@ -12,8 +12,13 @@ use hub_crypto::verify_device_operation;
 
 use crate::{governance::DeviceGenerationState, manifest_catalog::ManifestCatalog};
 
+/// bound: live -- the unpruned source operations of one account; pruned operations collapse into
+/// runs and leave the count (L7/A5).
 pub const MAX_SOURCE_OPERATIONS: usize = 1_000_000;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SOURCE_CANONICAL_BYTES: usize = 256 * 1024 * 1024;
+/// bound: live -- linear in the unpruned source operations one reduction reads; pruned operations
+/// leave it (L7/A5).
 pub const MAX_SOURCE_TRAVERSAL_STEPS: usize = 10_000_000;
 
 #[derive(Clone, Copy)]

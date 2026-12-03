@@ -10,6 +10,7 @@ use std::borrow::Cow;
 
 // Re-preparation releases the writer; concurrent archive allocation cannot turn
 // an otherwise idempotent copied message into a one-shot session failure.
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(super) const MAX_COPIED_PREPARED_ATTEMPTS: usize = 8;
 
 use hub_core::{

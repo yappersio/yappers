@@ -87,12 +87,14 @@ pub fn derive_room_target_join_request_digest(
 
 impl private::Sealed for RoomTargetJoinRequestUnsigned {}
 impl CanonicalBody for RoomTargetJoinRequestUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-target-join-request-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -109,6 +111,7 @@ impl CanonicalBody for SignedRoomTargetJoinRequest {
     }
 
     const BODY_NAME: &'static str = "signed-room-target-join-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()

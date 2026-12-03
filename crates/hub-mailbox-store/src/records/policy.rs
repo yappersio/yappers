@@ -12,6 +12,7 @@ use hub_core::{
 
 pub(crate) const HEAD_CHARGE: u64 = 1_024;
 pub(crate) const PAGE_CHARGE: u64 = 64;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(super) const MAX_PAGE: usize = MAX_RECORD_PAGE_BYTES;
 pub(super) const DAY_MS: u64 = 86_400_000;
 

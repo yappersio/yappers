@@ -9,6 +9,9 @@ use crate::{
     wire::WireVersion,
 };
 
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_PEER_GOVERNANCE_RECORDS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub type PeerGovernanceEvidenceEntries =
     BoundedVec<PeerGovernanceEvidenceEntry, MAX_PEER_GOVERNANCE_RECORDS>;

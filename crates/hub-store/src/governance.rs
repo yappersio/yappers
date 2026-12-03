@@ -33,14 +33,24 @@ pub use prepared::{
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
 const FRONTIER_HEADER_BYTES: usize = 2 + 2;
+/// bound: live -- concurrent heads; a merge retires them.
 pub const MAX_GOVERNANCE_FRONTIER: usize = hub_core::limits::GOVERNANCE_HEADS_PARENTS;
 /// The local account's own governance is never refused below the reachability ceiling every
 /// reader shares ([`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`]): a store limit below what
 /// readers accept would brick an account that only kept pairing devices.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_OPERATIONS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const MAX_GOVERNANCE_BYTES_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_GOVERNANCE_PAGE_BYTES: usize = 16 * 1024 * 1024;
 const REFERENCED_VALUE: &[u8] = &[0, 1];
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_PAGE_RECORDS: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

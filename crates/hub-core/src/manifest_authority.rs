@@ -37,6 +37,8 @@ pub type ManifestAuthorityEvidenceEntries =
 
 /// A byte-limited nonterminal page can leave room for less than one next envelope.
 /// Two such adjacent pages consume at least one page body of closure bytes.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_MANIFEST_AUTHORITY_PAGES: usize = 2
     * MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
         .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES);

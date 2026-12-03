@@ -28,10 +28,14 @@ const VALUE_FIXED_BYTES: usize = 2 + 1 + 8 + 16 + 32;
 /// the two accounts. Bound label (never-brick R9): class = live state. Past it the author's
 /// newest pins by record time are live and the rest wait in the pending set, so the records
 /// alone decide which; an unpin or a deleted message frees a slot for the newest waiting one.
+///
+/// bound: live -- one author's live pins; an unpin or a deleted message frees a slot (R9).
 pub(super) const MAX_DM_PINS_PER_AUTHOR: usize = 2_048;
 /// The records of one author waiting: for messages not held yet, or pins past the author's
 /// share. Bound label (never-brick R9): class = window. Past it the author's oldest pin goes
 /// first, an unpin only when the author waits on unpins alone; never another author's.
+///
+/// bound: live -- a window of one author's waiting records; the author's oldest goes first (R9).
 pub(super) const MAX_DM_PENDING_PINS_PER_AUTHOR: usize = 1_024;
 const PENDING_VALUE_BYTES: usize = 1 + 8 + 16 + 32;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-dm-pin.v1";

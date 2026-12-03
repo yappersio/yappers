@@ -934,7 +934,9 @@ impl CanonicalBody for VoiceLinkFrame {
     }
 
     const BODY_NAME: &'static str = "voice-link-frame-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = VOICE_LINK_FRAME_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = VOICE_LINK_FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

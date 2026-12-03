@@ -273,7 +273,9 @@ impl CanonicalBody for ReceiptBody {
     }
 
     const BODY_NAME: &'static str = "receipt-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RECEIPT_CARRIER_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

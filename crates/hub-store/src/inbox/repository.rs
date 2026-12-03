@@ -35,7 +35,9 @@ pub(super) const PACKET_KEY_PREFIX: u8 = b'p';
 pub(super) const DELIVERY_KEY_PREFIX: u8 = b'd';
 pub(super) const REPLAY_BINDING_KEY_BYTES: usize = 32 + 32 + 4 + 8;
 
+/// bound: live -- received packets wait here until processed; freed on processing.
 pub const MAX_INBOX_PACKETS: u64 = 10_000;
+/// bound: live -- received packets wait here until processed; freed on processing.
 pub const MAX_INBOX_BYTES: u64 = 512 * 1024 * 1024;
 /// How many sequence numbers below a sender's highest seen packet keep their replay binding
 /// (R-FRIEND-5). Across all senders, the oldest bindings go past a global bound instead of

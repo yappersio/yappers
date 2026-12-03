@@ -45,12 +45,14 @@ impl FriendRequestAttemptBody {
 impl private::Sealed for FriendRequestAttemptBody {}
 
 impl CanonicalBody for FriendRequestAttemptBody {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "friend-request-attempt-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = FRIEND_REQUEST_ATTEMPT_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

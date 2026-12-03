@@ -19,6 +19,7 @@ pub const DM_POKE_EXTENSION_BYTES: usize = 128;
 // Conservative positional postcard maxima: WireVersion u16(3), two
 // AccountIds(64), DeviceId(32), generation u32(5), sequence u64(10),
 // at_ms u64(10), extension region. Fixed exporter proof: 32 bytes.
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_UNSIGNED_ENCODING: usize = 3 + 64 + 32 + 5 + 10 + 10 + DM_POKE_EXTENSION_BYTES;
 const _: () = assert!(32 + MAX_UNSIGNED_ENCODING <= DM_POKE_BODY_BYTES);
 
@@ -38,7 +39,9 @@ pub struct DmPokeUnsigned {
 impl private::Sealed for DmPokeUnsigned {}
 impl CanonicalBody for DmPokeUnsigned {
     const BODY_NAME: &'static str = "dm-poke-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_POKE_BODY_BYTES - 32;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_POKE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -69,7 +72,9 @@ pub struct DmPokeNotice {
 impl private::Sealed for DmPokeNotice {}
 impl CanonicalBody for DmPokeNotice {
     const BODY_NAME: &'static str = "dm-poke-notice-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_POKE_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_POKE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

@@ -33,6 +33,8 @@ use crate::wire::X25519PublicKey;
 use serde::{Deserialize, Serialize};
 
 /// Exact proposal cap: existing 8,448-byte core plus the reserved E1024 region.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const PAIRING_PROPOSAL_MAX_BYTES: usize = crate::limits::PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
 
 /// Canonical slot batch wrapper with redacted Debug for extension diagnostics.

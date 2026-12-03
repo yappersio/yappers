@@ -28,6 +28,9 @@ use std::sync::{
 /// Failures in a row after which an automatic restore slows to [`SLOW_RESTORE_RETRY`]. It never
 /// stops by count: only a permanent reason ends it, so an outage of any length heals by itself
 /// once the network is back (never-brick R13).
+///
+/// bound: object -- a failure streak before the slow retry; only a permanent reason ends an
+/// automatic restore (R13).
 const MAX_AUTOMATIC_RESTORE_ATTEMPTS: u32 = 12;
 /// How often an automatic restore past [`MAX_AUTOMATIC_RESTORE_ATTEMPTS`] tries again.
 const SLOW_RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);

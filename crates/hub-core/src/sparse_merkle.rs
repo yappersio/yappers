@@ -172,6 +172,7 @@ pub enum SparseMerkleProofError {
 impl private::Sealed for SparseMerkleOpeningProof {}
 impl CanonicalBody for SparseMerkleOpeningProof {
     const BODY_NAME: &'static str = "sparse-merkle-opening-proof-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPARSE_MERKLE_OPENING_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

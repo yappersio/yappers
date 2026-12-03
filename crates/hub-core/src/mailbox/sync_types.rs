@@ -18,9 +18,13 @@ use super::ticket::DeviceCertificate;
 use crate::codec::CanonicalBytes;
 
 /// Bounded owned namespaces, including closed credentials needed for a device's final read.
+///
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 pub const MAX_OWNED_STORES: usize = 64;
 /// Received contact tickets one synchronized state carries: one per relationship peer, so
 /// mailbox sync never fails for a large circle (owner 2026-11-22).
+///
+/// bound: live -- live received tickets; revoked rows are skipped before counting (R7).
 pub const MAX_RECEIVED_TICKETS: usize = crate::limits::MAX_RELATIONSHIP_PEERS;
 
 crate::codec::extensions! {

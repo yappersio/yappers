@@ -28,6 +28,8 @@ pub use governance::{
     RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref, has_frontier, is_voidable,
 };
 /// The most operations one scoped admission or fold takes at once.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SCOPED_LOG_ACTIONS: usize = 10_000;
 pub use scoped_space::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,

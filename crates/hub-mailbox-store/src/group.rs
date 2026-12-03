@@ -18,10 +18,16 @@ use crate::{
 };
 
 /// Maximum number of ready mutations in one group.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_GROUP_MUTATIONS: usize = 32;
 /// Maximum complete framed request bytes in one group.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_GROUP_BYTES: usize = 1_048_576;
 /// Maximum adapter collection delay from the first ready mutation, in milliseconds.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_GROUP_DELAY_MS: u64 = 5;
 
 /// A fully decoded mutation ready for the synchronous worker.

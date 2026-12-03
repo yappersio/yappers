@@ -462,7 +462,9 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for PresenceStateUnsigned {}
 impl CanonicalBody for PresenceStateUnsigned {
     const BODY_NAME: &'static str = "presence-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PRESENCE_STATE_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = PRESENCE_STATE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -482,6 +484,7 @@ impl CanonicalBody for SignedPresenceState {
     }
 
     const BODY_NAME: &'static str = "signed-presence-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIGNED_PRESENCE_STATE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -21,6 +21,8 @@ pub const MESSAGE_CODE: u16 = crate::message::MessageType::MailboxFrame.code();
 /// Mailbox protocol ALPN.
 pub const ALPN: &[u8] = crate::ALPN_MAILBOX;
 /// Registered payload ceiling; frame overhead is derived from this and the full body ceiling.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_FRAME_PAYLOAD_BYTES: usize = 1_048_490;
 /// Maximum canonical request body for each code, in order 01 through 12 hex.
 pub const REQUEST_MAXIMA: [usize; OPERATION_COUNT] = [
@@ -108,6 +110,8 @@ fn validate_frame(value: &MailboxFrame) -> Result<(), CanonicalShapeError> {
 
 impl MailboxFrame {
     /// Maximum full Hub framing overhead, including code, request ID, length and E64.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_WIRE_OVERHEAD_BYTES: usize =
         Self::MAX_BODY_BYTES - MAX_FRAME_PAYLOAD_BYTES + crate::frame::FRAME_HEADER_LEN;
 }

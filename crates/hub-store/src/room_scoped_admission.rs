@@ -77,6 +77,8 @@ use std::{
     time::Instant,
 };
 
+#[cfg(test)]
+use crate::room_scoped_index::{RoomScopedIndexTable, apply_index_delta_in_write, gov_stubs_key};
 use crate::{
     Store, StoreError, room_scoped_durable,
     room_scoped_index::{
@@ -85,8 +87,6 @@ use crate::{
     },
     room_scoped_lane_floor, schema,
 };
-#[cfg(test)]
-use crate::room_scoped_index::{RoomScopedIndexTable, apply_index_delta_in_write, gov_stubs_key};
 #[cfg(any(test, feature = "test-support", feature = "swarm-hooks"))]
 use hub_core::room_scoped_operation::SignedRoomScopedOperation;
 use hub_core::{
@@ -183,14 +183,20 @@ fn corrupt() -> StoreError {
 /// [`hub_room::MAX_SCOPED_LOG_ACTIONS`] (the S3 reducer's own per-call
 /// operation bound): a batch this store commits can never exceed what one
 /// `reduce_scoped_space` call could ever have admitted in the first place.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ROOM_SCOPED_ADMISSION_OPERATIONS: usize = MAX_SCOPED_LOG_ACTIONS;
 /// A channel object is produced at most once per `MESSAGE_CREATED`-kind
 /// operation, so objects share the same per-batch ceiling as operations
 /// instead of inventing an unrelated number.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ROOM_SCOPED_ADMISSION_OBJECTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// Reuses `DOCUMENT_SYNC_HEADS`, the same bound `room_scoped_durable`'s own
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
+///
+/// bound: live -- concurrent heads; honest merges retire them and stay within the head bound (ST-06).
 const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
@@ -204,6 +210,8 @@ const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 /// an object the wire cannot also carry; this points at that one
 /// already-derived constant instead of restating the arithmetic here a
 /// second time.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES;
 
 /// One channel object to admit: an immutable commitment plus the exact
@@ -312,11 +320,15 @@ struct StoredChannelObject {
 const OBJECT_ROW_VERSION: u16 = 1;
 /// A stored channel object's body bound: its bounded ciphertext plus a commitment, which is a
 /// few hundred bytes of fixed-size ids and descriptors, far under the slack.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_OBJECT_ROW_BODY_BYTES: usize = MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES + 4 * 1024;
 /// The row frame version of one scope generation's head list.
 const HEADS_ROW_VERSION: u16 = 1;
 /// A head list's body bound: its postcard length prefix and at most
 /// [`MAX_ROOM_SCOPED_ADMISSION_HEADS`] operation ids.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_HEADS_ROW_BODY_BYTES: usize =
     10 + MAX_ROOM_SCOPED_ADMISSION_HEADS * RoomOperationId::BYTE_LEN;
 
@@ -457,6 +469,8 @@ pub(crate) fn set_room_revision(
 /// store wakes its flusher early (ADR 0055 plan slice PB-B; see
 /// [`Store::set_relayed_flush_waker`]), so a crash under a burst loses at
 /// most about this many of them rather than a whole flush interval's worth.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS: u64 = 256;
 
 /// What a store calls when a commit that did not wait for the disk finds it

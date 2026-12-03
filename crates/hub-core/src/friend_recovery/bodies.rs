@@ -233,7 +233,9 @@ impl RecoveryReadPage {
 impl private::Sealed for RecoveryReadUnsigned {}
 impl CanonicalBody for RecoveryReadUnsigned {
     const BODY_NAME: &'static str = "recovery-read-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 4096;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -249,6 +251,7 @@ impl CanonicalBody for RecoveryReadRequest {
     }
 
     const BODY_NAME: &'static str = "recovery-read-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 8192;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Self::validate_shape(self)
@@ -271,7 +274,9 @@ impl CanonicalBody for RecoveryReadSnapshot {
     }
 
     const BODY_NAME: &'static str = "recovery-read-snapshot-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RECOVERY_READ_PAGE_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 4096;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -291,7 +296,9 @@ impl CanonicalBody for RecoveryReadPage {
     }
 
     const BODY_NAME: &'static str = "recovery-read-page-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RECOVERY_READ_PAGE_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

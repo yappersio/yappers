@@ -138,6 +138,8 @@ pub(crate) fn bounded_digest(
 /// Digest jobs held at once (SRV-10). Each is a hasher and a cursor, about
 /// 2 KiB; past this an established allocation's job evicts the largest
 /// unestablished one (MB-12).
+///
+/// bound: live -- digest jobs in flight; an established job evicts the largest unestablished one.
 pub(crate) const MAX_DIGEST_JOBS: usize = 256;
 
 impl DigestJob {

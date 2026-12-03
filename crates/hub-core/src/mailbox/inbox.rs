@@ -13,6 +13,8 @@ use crate::{
 };
 
 /// Common pending/get/ACK/status cardinality ceiling for one inbox operation.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_BATCH_ITEMS: usize = 64;
 
 crate::wire::open_u16_registry!(
@@ -51,6 +53,8 @@ mailbox_body! {
 }
 impl PendingEntry {
     /// Largest complete canonical-byte child, including its own length prefix.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_CANONICAL_BYTES: usize =
         Self::MAX_BODY_BYTES + super::limits::prefix(Self::MAX_BODY_BYTES);
 

@@ -255,6 +255,8 @@ fn validate_get(value: &GetReply) -> Result<(), CanonicalShapeError> {
 
 impl PendingReply {
     /// Fixed maximum fields outside the canonical-byte entry collection.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_FIXED_BODY_BYTES: usize =
         Self::MAX_BODY_BYTES - MAX_BATCH_ITEMS * PendingEntry::MAX_CANONICAL_BYTES;
     /// Complete conservative wire bound for a requested inbox page, including E64 framing.

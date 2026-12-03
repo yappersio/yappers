@@ -23,6 +23,8 @@ pub const FLOOR_AHEAD_MS: u64 = ALLOWED_CLOCK_SKEW_MS / 2;
 pub const CLOCK_SAMPLES: usize = 5;
 pub const CLOCK_QUORUM: usize = 3;
 /// A sample whose round trip took longer says too little about when the server read its clock.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const CLOCK_MAX_RTT_MS: u64 = 2_000;
 /// How close the mailbox and relay estimates must be: the relay's `Date` has whole seconds.
 pub const CLOCK_AGREEMENT_MS: i64 = 1_500;

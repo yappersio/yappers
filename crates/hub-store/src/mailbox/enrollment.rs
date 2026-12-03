@@ -19,6 +19,7 @@ mod limit;
 mod retention;
 pub(in crate::mailbox) use complete::complete_in_write;
 
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_TARGETS: usize = hub_core::mailbox::sync_types::MAX_OWNED_STORES;
 impl MailboxRepository<'_> {
     /// Exact pending verified targets; missing devices are re-evaluated against current governance.

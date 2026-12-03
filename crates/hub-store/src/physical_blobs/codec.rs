@@ -16,9 +16,13 @@ const OWNER_VERSION: u16 = 1;
 const LEASE_VERSION: u16 = 1;
 const CLAIM_VERSION: u16 = 1;
 const CHECKSUM_BYTES: usize = 32;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_RECORD_BYTES: usize = 256;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_OWNER_BYTES: usize = 512;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_LEASE_BYTES: usize = 192;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_CLAIM_BYTES: usize = CHECKSUM_BYTES + 128 + 36 * MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
 
 #[derive(Serialize, Deserialize)]

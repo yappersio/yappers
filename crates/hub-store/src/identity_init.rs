@@ -33,8 +33,11 @@ pub use pairing_attempt::{
 const JOURNAL_FILE: &str = "identity-init.pending";
 const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBINIT\0";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_AUTHORIZATION_BYTES: usize = 32 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_JOURNAL_BYTES: usize = 72 * 1024;
 
 #[derive(Clone, Debug)]

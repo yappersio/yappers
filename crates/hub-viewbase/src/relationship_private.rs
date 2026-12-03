@@ -18,7 +18,11 @@ use crate::{
 /// The fixed part of the traversal guard. Never-brick R8 (2026-11-29): a pair's policies are
 /// the account's own verified operations, so their count is not capped; the guard grows with
 /// the input (`+ 4 x (policies + edges)`), and the walk is linear, so it only stops a bug.
+///
+/// bound: object -- the fixed part of a work guard that grows with the input; it stops only a bug (R8).
 pub const MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS: usize = 1_000_000;
+/// bound: object -- a diagnostic list; past it the newest rejections are dropped with an overflow
+/// flag, and nothing is refused (R8).
 pub const MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS: usize = 4_096;
 
 #[derive(Clone, Copy)]

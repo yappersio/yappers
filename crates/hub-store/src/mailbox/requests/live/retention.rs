@@ -1,7 +1,11 @@
 //! Intake reclaims finished evidence before reserving another bounded local stranger row.
 use super::*;
 use hub_core::codec::CanonicalBody;
+/// bound: stranger -- strangers' requests; a polite refuse, freed when a request is answered or
+/// expires.
 const MAX_LIVE_REQUESTS: usize = 128;
+/// bound: stranger -- strangers' requests; a polite refuse, freed when a request is answered or
+/// expires.
 const MAX_LIVE_REQUESTS_PER_SENDER: usize = 2;
 
 pub(super) fn make_room(

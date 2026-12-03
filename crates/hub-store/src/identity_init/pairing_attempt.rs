@@ -17,6 +17,7 @@ use crate::{
 
 const FILE: &str = "pairing-attempt.current";
 const TEMP: &str = "pairing-attempt.current.tmp";
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_BYTES: usize = paired::MAX_JOURNAL_BYTES + 64;
 
 fn read_optional(path: &std::path::Path) -> StoreResult<Option<Vec<u8>>> {

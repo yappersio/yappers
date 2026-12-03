@@ -47,8 +47,11 @@ pub(crate) use ready_transition::{
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 6;
+/// bound: live -- pairings in progress; freed when the pairing ends.
 const MAX_PAIRING_CATCH_UP_ROWS: usize = 64;
+/// bound: live -- pairings in progress; freed when the pairing ends.
 pub const MAX_PAIRING_CATCH_UP_BYTES: usize = 80 * 1024 * 1024;
+/// bound: live -- pairings in progress; freed when the pairing ends.
 const MAX_PAIRING_CATCH_UP_BYTES_TOTAL: usize = 256 * 1024 * 1024;
 
 /// Signed complete catalog with exact remote Automerge heads.

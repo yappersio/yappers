@@ -119,7 +119,9 @@ macro_rules! comparison_body {
 
         impl CanonicalBody for $name {
             const BODY_NAME: &'static str = $body;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_BODY_BYTES: usize = $max;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
             fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {

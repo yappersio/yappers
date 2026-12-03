@@ -12,6 +12,8 @@ use crate::{Store, StoreError, schema};
 pub use hub_crypto::MAX_WEBXDC_INSTANCE_BYTES;
 /// The largest row this store accepts; the crypto layer's ceiling plus room for
 /// the version byte.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_WEBXDC_STORAGE_ROW_BYTES: usize = hub_crypto::MAX_SEALED_WEBXDC_STORAGE_BYTES + 8;
 const ROW_VERSION: u8 = 1;
 

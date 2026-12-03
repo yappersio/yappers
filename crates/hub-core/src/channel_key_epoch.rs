@@ -74,6 +74,7 @@ pub fn derive_channel_key_epoch_id(
 impl private::Sealed for ChannelKeyEpochIdBody {}
 impl CanonicalBody for ChannelKeyEpochIdBody {
     const BODY_NAME: &'static str = "channel-key-epoch-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_KEY_EPOCH_ID_BODY_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()

@@ -38,7 +38,9 @@ const KNOWN_DETAIL_FLAGS: u8 = PROVIDER_DETAIL_PRESENT
     | CONTENT_ID_PREFIX_PRESENT
     | ENDPOINT_ID_PREFIX_PRESENT
     | AUTHORIZED_PEER_PRESENT;
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT: usize = 1_000;
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const MAX_RECENT_LOCAL_DIAGNOSTICS: usize = 50;
 /// How many records a store holds in memory before it writes them (see the
 /// module doc).
@@ -48,6 +50,8 @@ pub(crate) const LOCAL_DIAGNOSTIC_FLUSH_RECORDS: usize = 50;
 pub(crate) const LOCAL_DIAGNOSTIC_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 /// The most records a store holds: while their write fails, one more is
 /// refused rather than held, so a sequence is never skipped.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 const MAX_PENDING_LOCAL_DIAGNOSTICS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -35,12 +35,16 @@ use crate::{
 pub const BACKUP_POSSESSION_DOMAIN: &[u8] = b"hub.account-backup-possession.v1";
 pub const BACKUP_BUDDY_CONTROL_BODY_BYTES: usize = 3 * 1024 + FRAME_EXTENSION_BYTES;
 /// The most bytes a RELINK answer's invite takes: one canonical friend discovery.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RELINK_INVITE_BYTES: usize = crate::friend_invite::FRIEND_INVITE_PAYLOAD_BYTES;
 pub const BACKUP_FILE_CHUNK_BYTES: usize = 512 * 1024;
 pub const BACKUP_FILE_CHUNK_BODY_BYTES: usize =
     BACKUP_FILE_CHUNK_BYTES + 16 + FRAME_EXTENSION_BYTES;
 
 /// The chunk frames that carry the largest backup file.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_BACKUP_FILE_CHUNKS: usize =
     crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES.div_ceil(BACKUP_FILE_CHUNK_BYTES);
 
@@ -233,7 +237,9 @@ fn nested_unsigned<T: CanonicalBody>(unsigned: &T) -> Result<(), CanonicalShapeE
 impl private::Sealed for BackupTrustUnsigned {}
 impl CanonicalBody for BackupTrustUnsigned {
     const BODY_NAME: &'static str = "account-backup-trust-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 512;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -248,6 +254,7 @@ impl CanonicalBody for SignedBackupTrust {
         crate::codec::validate_nested_body(&self.unsigned)
     }
     const BODY_NAME: &'static str = "account-backup-trust-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 1024;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Self::validate_shape(self)
@@ -256,7 +263,9 @@ impl CanonicalBody for SignedBackupTrust {
 impl private::Sealed for BackupRetrieveUnsigned {}
 impl CanonicalBody for BackupRetrieveUnsigned {
     const BODY_NAME: &'static str = "account-backup-retrieve-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 512;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -271,6 +280,7 @@ impl CanonicalBody for SignedBackupRetrieve {
         crate::codec::validate_nested_body(&self.unsigned)
     }
     const BODY_NAME: &'static str = "account-backup-retrieve-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 1024;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Self::validate_shape(self)
@@ -290,7 +300,9 @@ impl CanonicalBody for BackupBuddyRequest {
     }
 
     const BODY_NAME: &'static str = "account-backup-buddy-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -345,7 +357,9 @@ impl CanonicalBody for BackupBuddyResponse {
     }
 
     const BODY_NAME: &'static str = "account-backup-buddy-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BACKUP_BUDDY_CONTROL_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -404,7 +418,9 @@ impl WireBody for BackupBuddyResponse {
 impl private::Sealed for BackupFileChunk {}
 impl CanonicalBody for BackupFileChunk {
     const BODY_NAME: &'static str = "account-backup-file-chunk-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BACKUP_FILE_CHUNK_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

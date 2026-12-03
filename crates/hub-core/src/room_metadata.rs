@@ -106,6 +106,7 @@ pub fn derive_room_branding_blob_hash(encoded: &[u8]) -> RoomBrandingBlobHash {
 impl private::Sealed for RoomAvatarContentRef {}
 impl CanonicalBody for RoomAvatarContentRef {
     const BODY_NAME: &'static str = "room-avatar-content-ref-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_METADATA_ACTION_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

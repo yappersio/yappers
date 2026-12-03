@@ -153,6 +153,9 @@ pub use republisher::spawn_short_code_republisher;
 use republisher::{republish_now_ms, republish_pass};
 
 /// The most Space codes this device keeps at once.
+///
+/// bound: live -- Space codes kept now; freed when a code is removed; checked again under the book
+/// lock, and a damaged book is repaired (NET-5).
 pub const MAX_SPACE_CODES: usize = 64;
 /// How often every kept code is published again: inside the renewal window
 /// ([`FRIEND_CODE_RENEW_BEFORE_MS`]), so a pass always comes to make a short
@@ -199,6 +202,8 @@ const BOOK_MAGIC: &[u8; 6] = b"hubsc1";
 const KEPT_SHORT_BYTES: usize = SHORT_CODE_CHARS + SHORT_CODE_SECRET_BYTES + 8;
 /// The largest kept-codes file: the magic, the publisher, the friend entry
 /// and every Space entry at their bounds.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
     + 1
     + 32

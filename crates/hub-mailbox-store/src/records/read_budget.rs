@@ -7,7 +7,9 @@ use hub_core::mailbox::ids::GrantId;
 use std::{collections::BTreeMap, sync::Mutex};
 
 const HOUR_MS: u64 = 3_600_000;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_ENDPOINT_BYTES: u64 = 64 * 1024 * 1024;
+/// bound: object -- bounds one read or exchange; nothing accumulates.
 const MAX_ENTRIES: usize = 65_536;
 
 #[derive(Default)]

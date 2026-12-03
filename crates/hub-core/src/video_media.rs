@@ -585,6 +585,7 @@ pub struct StreamServing {
 
 impl StreamServing {
     pub const UPLOAD: u16 = 1;
+    /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
     pub const RELAY_BUDGET: u16 = 2;
 
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
@@ -1839,7 +1840,9 @@ impl CanonicalBody for StreamControl {
     }
 
     const BODY_NAME: &'static str = "stream-control-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = STREAM_CONTROL_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -1858,6 +1861,7 @@ impl CanonicalBody for StreamControl {
 impl private::Sealed for DrawRelayOrigin {}
 impl CanonicalBody for DrawRelayOrigin {
     const BODY_NAME: &'static str = "draw-relay-origin-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DRAW_RELAY_ORIGIN_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -1868,12 +1872,14 @@ impl CanonicalBody for DrawRelayOrigin {
 
 impl private::Sealed for VideoFrameOrigin {}
 impl CanonicalBody for VideoFrameOrigin {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "video-frame-origin-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = VIDEO_FRAME_ORIGIN_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

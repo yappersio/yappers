@@ -16,6 +16,8 @@ use super::{InboxStoreError, repository::REPLAY_BINDING_KEY_BYTES};
 /// The most replay bindings the store keeps across all senders (R01). Each sender keeps its
 /// own [`super::repository::REPLAY_WINDOW`] too; this bounds the senders together, so new
 /// device generations and contacts cannot grow the receipt metadata without end.
+///
+/// bound: stranger -- per-sender replay bindings; old ones are evicted.
 pub(super) const MAX_REPLAY_BINDINGS: u64 = 65_536;
 const ORDER_PREFIX: u8 = b'o';
 const BINDING_PREFIX: u8 = b'b';

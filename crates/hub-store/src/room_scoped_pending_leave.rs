@@ -16,6 +16,8 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{Store, StoreError, schema};
 
 /// The most Spaces this device waits to leave at once.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_PENDING_LEAVES: usize = hub_core::limits::SPACE_DIRECTORY_ROOMS;
 
 #[derive(Debug, thiserror::Error)]

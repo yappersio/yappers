@@ -66,6 +66,8 @@ const EVICTION_BATCH: usize = ROOM_SCOPED_LAST_SEEN_CACHE_ROWS / 16;
 
 /// Bound on the rows one put writes: a presence book puts at most one
 /// snapshot page's worth of accounts in one sweep.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT: usize = PRESENCE_SNAPSHOT_PAGE_STATES;
 
 /// One account's last-seen evidence in one Space: the identity and ordering

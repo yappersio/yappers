@@ -154,6 +154,8 @@ pub fn table_sizes(store: &crate::Store) -> Result<Vec<TableSize>, String> {
 
 /// The most write call sites counted apart; transactions begun at a site
 /// first seen after these count as unattributed.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 const MAX_WRITE_SITES: usize = 1_024;
 /// redb 4.1's page size: its builder sets another only in redb's own tests
 /// and fuzzing. A commit's bytes over it are the pages it wrote.
@@ -161,6 +163,8 @@ pub const PAGE_BYTES: u64 = 4_096;
 /// The least time between two samples of the file's length.
 pub const FILE_SAMPLE_INTERVAL_MS: u64 = 30_000;
 /// The most samples kept of each kind; the oldest go first.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 const MAX_SAMPLES: usize = 512;
 
 /// What was written to the database at one call site, or unattributed.

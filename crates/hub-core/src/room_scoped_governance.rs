@@ -1221,9 +1221,12 @@ canonical_body!(
 impl private::Sealed for GovernanceRecord {}
 impl CanonicalBody for GovernanceRecord {
     const BODY_NAME: &'static str = "governance-record-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_OPERATION_BODY_BYTES;
     /// The action's region ends the record, so it is the record's own
     /// (P-SPACE-AUTHZ): its anchor and its statement-free flag.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

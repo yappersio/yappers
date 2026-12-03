@@ -9,6 +9,7 @@ pub use history::AccountRestoreSnapshot;
 
 const KEY: &[u8] = b"pending";
 const INSTALLED_KEY: &[u8] = b"installed";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_JOURNAL_BYTES: usize = 512 * 1024;
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_JOURNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }

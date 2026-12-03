@@ -13,6 +13,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use std::ops::Bound;
 
 const BATCH: usize = 64;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_KEY: usize = 1024;
 const READY: u8 = 1;
 const DEGRADED: u8 = 2;

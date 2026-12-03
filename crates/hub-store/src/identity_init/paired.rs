@@ -30,7 +30,9 @@ const JOURNAL_FILE: &str = "paired-identity.pending";
 mod target_tests;
 const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBPAIR\0";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_JOURNAL_BYTES: usize = MAX_VAULT_RECORD_BYTES
     + PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
     + PAIRING_AUTHORIZATION_PROPOSAL_BYTES

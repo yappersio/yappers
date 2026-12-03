@@ -18,6 +18,8 @@ use super::ticket::DeviceCertificate;
 use crate::codec::CanonicalBytes;
 
 /// Maximum advisory pairing targets and their corresponding slot proposals.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PAIRING_SLOT_TARGETS: usize = 3;
 
 mailbox_body! {

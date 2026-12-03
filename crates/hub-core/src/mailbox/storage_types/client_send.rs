@@ -29,6 +29,8 @@ impl super::super::limits::WireMaximum for DeliveryProgress {
 }
 
 /// At most four retired outer variants retain exact inputs and unresolved custody evidence.
+///
+/// bound: live -- prior variants waiting on custody; ones with no possible custody make room (R11).
 pub const MAX_PRIOR_SEND_VARIANTS: usize = 4;
 
 crate::codec::extensions! {

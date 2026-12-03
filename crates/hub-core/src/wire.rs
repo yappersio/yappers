@@ -462,6 +462,7 @@ pub enum ContentTypeError {
 pub struct ContentType(String);
 
 impl ContentType {
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_BYTES: usize = CONTENT_TYPE_ASCII_BYTES;
 
     pub fn new(value: String) -> Result<Self, ContentTypeError> {

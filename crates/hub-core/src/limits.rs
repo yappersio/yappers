@@ -8,6 +8,8 @@ pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// field an older one parked as unknown, so the parked rows run again once at startup.
 pub const FORMAT_LEVEL: u32 = 1;
 /// The most fields one extension region holds, known and unknown together.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a
 /// DM history entry payload, its length prefix included. Like every body bound it may be
@@ -19,6 +21,8 @@ pub const MANIFEST_EXTENSION_BYTES: usize = 4_096;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
 /// Every live relationship plus the owner.
+///
+/// bound: live -- follows the live relationships; freed when a contact is removed.
 pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
@@ -30,6 +34,8 @@ pub const CHANNEL_MESSAGE_EXTENSION_BYTES: usize = 10_240;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_738;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.
 pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
@@ -142,6 +148,8 @@ pub const MEDIA_KEY_GRANT_LIFETIME_MS: u64 = 90_000;
 /// Associated data authenticated with every encrypted live-audio media frame.
 pub const MEDIA_FRAME_AAD_BYTES: usize = 163;
 /// Sliding replay window width, in frames, per accepted media-frame key.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// Ceiling for one encrypted live-audio media frame's ciphertext: the inner
 /// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
@@ -168,10 +176,18 @@ pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
 /// a century, far past any real account. Nothing frees it and nothing needs to; below it a
 /// reader verifies the whole closure at linear cost. Readers of the user's own governance and of
 /// peers' share it, so no device refuses what another device accepts.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const GOVERNANCE_OPERATIONS_CEILING: usize = 1_000_000;
 /// Bound class: reachability ceiling, the byte companion of
 /// [`GOVERNANCE_OPERATIONS_CEILING`]: 512 bytes for each of its operations. A real operation is
 /// a few hundred bytes (an authorization about 450, a removal about 300).
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const GOVERNANCE_BYTES_CEILING: usize = 512 * GOVERNANCE_OPERATIONS_CEILING;
 pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
 pub const RECEIPT_BODY_BYTES: usize = 16_384;
@@ -215,6 +231,8 @@ pub const RELATIONSHIP_STORE_BODY_BYTES: usize = 8_192;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// Test round 1, T9: the most pixels a small profile photo may have a side
 /// (`crate::profile_avatar`).
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
 /// Exact maximum canonical `ProfileCard`: version (1), signature (64), then its unsigned body:
 /// version (1), account and manifest ids (32 each), manifest generation (u32 varint, 5),
@@ -242,6 +260,9 @@ pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 /// Device-local only. Sized so a full [`MAX_RELATIONSHIP_PEERS`] friend list (about 1.3 KiB a
 /// friend with two devices a side, 2.3 KiB with twelve lane heads) fits: the count binds, never
 /// the bytes.
+///
+/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
+/// lanes of removed device generations included, for life; no lane removes them yet.
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
@@ -258,7 +279,11 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES: usize = 256;
 pub const RELATIONSHIP_EVENT_PROVENANCE_BYTES: usize = 2_048;
 pub const CONTACT_VIEW_BYTES: usize = 4_096;
 pub const DOCUMENT_DESCRIPTOR_BYTES: usize = 1_024;
+/// bound: history-pending:unowned -- L18: the frontier carries every source selector (L8) and the
+/// retired peers' documents (L11); no lane owns it yet.
 pub const ACCOUNT_EVIDENCE_FRONTIER_BYTES: usize = 32 * 1024 * 1024;
+/// bound: history-pending:unowned -- L18: the frontier carries every source selector (L8) and the
+/// retired peers' documents (L11); no lane owns it yet.
 pub const ACCOUNT_VIEW_CHECKPOINT_BYTES: usize = 128 * 1024 * 1024;
 
 pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
@@ -268,6 +293,7 @@ pub const ROOM_CONTROL_BODY_BYTES: usize = 262_144;
 pub const ROOM_NAME_BYTES: usize = 128;
 pub const ROOM_OPERATION_BODY_BYTES: usize = 65_536;
 pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
@@ -276,6 +302,7 @@ pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
 /// grant reference (at most 36) = 147, rounded up.
 pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 160;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
+/// bound: object -- the bans one unban record names; chained unbans lift any number (SP-4).
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// Exact maximum canonical `OBSERVED_UNBAN` body: V1 byte + 32-byte subject +
 /// two-byte Postcard varint length prefix (`ROOM_SCOPED_OBSERVED_BANS`, 128,
@@ -284,6 +311,8 @@ pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBSERVED_BANS * 32;
 /// P-SPACE-AUTHZ: the most heads each part of an operation's anchor names,
 /// the newest when its author holds more.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
 /// Exact maximum canonical `RoomScopedAnchor`: for each of its two parts a
 /// one-byte Postcard varint length prefix and up to
@@ -310,10 +339,14 @@ pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize = 1 + 1 + 32 + 33;
 /// ADR 0062 R3: the chain tops one `DEVICE_PAST_FIXED` names. A sibling authors one fix per
 /// removed device and Space, so a removed device's chains past this many in one Space keep
 /// nothing (an accepted residual of the ADR).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_DEVICE_PAST_TOPS: usize = 100;
 /// Space red team #2: the most fixes of one removed device's past that have effect, by lowest
 /// operation id: 64 records of [`ROOM_DEVICE_PAST_TOPS`] tops each name 6,400 chains, more than a
 /// device writes in. A further fix of the same device has no effect anywhere and adds no state.
+///
+/// bound: live -- per removed device; fixes past it have no effect (SP-22).
 pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
 /// Never-brick SP-1 (replaces Space red team #3's lifetime count): the most channel creations
 /// one author device makes within [`ROOM_CHANNEL_CREATION_WINDOW_MS`] of signed time. A
@@ -322,6 +355,8 @@ pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
 /// creation flood (each channel's first key epoch costs its readers); time frees it. Room for
 /// a whole imported template (`hub_app::discord_template::MAX_TEMPLATE_CHANNELS`, 500) at once,
 /// and another device of the account has its own.
+///
+/// bound: stranger -- a rate per author device per hour of signed time; time frees it (SP-1/CNT-2).
 pub const ROOM_CHANNEL_CREATION_BURST: usize = 512;
 /// The signed-time window of [`ROOM_CHANNEL_CREATION_BURST`]: one hour.
 pub const ROOM_CHANNEL_CREATION_WINDOW_MS: u64 = 3_600_000;
@@ -359,6 +394,8 @@ pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize =
 /// The most compressed bytes one app-room bundle may pin (plan slice S1,
 /// note 33 section 2.1): 10 MiB, checked before a bundle is signed and again
 /// before any receiver unpacks it.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const CHANNEL_APP_BUNDLE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Exact maximum canonical `CHANNEL_APP_SET` body: V1 byte + 32-byte bundle
 /// hash + a maximal `u64` size varint (10) + a maximal `u32` state epoch
@@ -409,6 +446,8 @@ pub const ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES: usize = 2;
 /// P-KEY-BUNDLE: the most devices of one account a compact sealed key group holds, inline or
 /// in a key bundle. An account with more devices gets several groups, this many devices each,
 /// so every active device receives the key.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const KEY_GRANT_DEVICES_PER_ACCOUNT: usize = 5;
 /// Exact maximum canonical compact key-grant AAD (P-KEY-BUNDLE): V1 byte + nine 32-byte ids
 /// (epoch, grantor account, device and manifest, target account, device, manifest and
@@ -426,6 +465,8 @@ pub const COMPACT_KEY_GRANT_GROUP_BYTES: usize =
     3 * 32 + 1 + KEY_GRANT_DEVICES_PER_ACCOUNT * COMPACT_KEY_GRANT_DEVICE_BYTES;
 /// The most account groups one `KEYS_SEALED` carries (P-KEY-BUNDLE): a join or a reseal
 /// seals one, an inline rotation up to this many per operation.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_KEYS_SEALED_GROUPS: usize = 64;
 /// Exact maximum canonical `KEYS_SEALED` writer-lane action (P-KEY-BUNDLE D4): V1 byte +
 /// one-byte Postcard varint action kind (6) + 32-byte epoch id + a one-byte group count and
@@ -438,9 +479,13 @@ const _: () = assert!(
     "a KEYS_SEALED action must fit one scoped operation's body"
 );
 /// P-KEY-BUNDLE: the most devices one key bundle chunk seals to.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const KEY_BUNDLE_CHUNK_DEVICES: usize = 128;
 /// P-KEY-BUNDLE: the most chunks one key bundle holds, so 131,072 devices: 26,214 accounts at
 /// five devices each, more at fewer.
+///
+/// bound: live -- live members or devices; freed when one leaves or is removed.
 pub const MAX_KEY_BUNDLE_CHUNKS: usize = 1_024;
 /// Exact maximum canonical key bundle chunk reference: its first and last device ids, its
 /// device count (at most [`KEY_BUNDLE_CHUNK_DEVICES`], a two-byte varint), a u32 byte length as
@@ -466,6 +511,8 @@ pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 10;
 /// The most live items one Space sticker pack lists. A flood and storage
 /// bound on a shared asset (120 * 512 KiB = 60 MiB), not a cap on a member's
 /// personal pack, which has none. The add path refuses the 121st.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const SPACE_EXPRESSIONS_MAX_ITEMS: usize = 120;
 /// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
 /// a role's badge or a channel's icon (test round 1, T10).
@@ -535,14 +582,22 @@ const _: () = assert!(
 // --- Soundboard: a Space's per-sound governance records (2026-11-18). ---
 /// Live sounds one Space's pack holds; a flood bound, never a cap on what a
 /// member may keep in other Spaces or in favourites.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const SPACE_SOUND_PACK_MAX: usize = 48;
 /// Shortest accepted clip: an accidental tap is refused.
 pub const SOUND_CLIP_MIN_MS: u16 = 100;
 /// Longest accepted clip.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const SOUND_CLIP_MAX_MS: u16 = 5_000;
 /// Largest encoded Ogg Opus clip accepted.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const SOUND_CLIP_MAX_BYTES: u32 = 262_144;
 /// Largest source file the upload path reads before decoding.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const SOUND_CLIP_MAX_SOURCE_BYTES: u64 = 33_554_432;
 /// Longest sound display name in UTF-8 bytes.
 pub const ROOM_SOUND_NAME_BYTES: usize = 128;
@@ -581,8 +636,12 @@ pub const THREAD_TITLE_CHARS: usize = 100;
 /// A thread title's byte bound: its characters at four bytes each.
 pub const THREAD_TITLE_BYTES: usize = 4 * THREAD_TITLE_CHARS;
 /// The most tags one forum post carries.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const THREAD_TAGS: usize = 5;
 /// The most tags a forum channel defines.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const FORUM_TAGS: usize = 20;
 /// The most characters a forum tag's name holds.
 pub const FORUM_TAG_NAME_CHARS: usize = 20;
@@ -683,14 +742,22 @@ const _: () = assert!(
 /// Bound on one word-filter entry's text, in bytes.
 pub const ROOM_WORD_FILTER_ENTRY_BYTES: usize = 64;
 /// Entries one `WORD_FILTER_ENTRIES_SET` page carries at most.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_WORD_FILTER_PAGE_ENTRIES: usize = 100;
 /// Pages a Space's word filter has: `ROOM_WORD_FILTER_PAGES *
 /// ROOM_WORD_FILTER_PAGE_ENTRIES` = 1,000 entries in all.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const ROOM_WORD_FILTER_PAGES: usize = 10;
 /// Built-in lists a `WORD_FILTER_SET` switches on at most: one each.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_WORD_FILTER_PRESETS: usize = 2;
 /// The longest a held message waits for review before it is gone, in days.
 /// A product limit, checked where the setting is written; readers accept any value.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const ROOM_WORD_FILTER_MAX_HOLD_DAYS: u8 = 90;
 /// Exact maximum canonical `WORD_FILTER_SET` body: V1 byte + a one-byte
 /// length prefix and `ROOM_WORD_FILTER_PRESETS` presets, each a one-byte list
@@ -717,6 +784,8 @@ pub const ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES: usize = 1 + 3 + 1 + 32 + 3 * 
 /// A governance checkpoint is due once this many records of its scope lie
 /// above the previous one (P-SPACE-CHECKPOINTS D6), counted from the
 /// covered frontiers, never a clock.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_CHECKPOINT_DUE_RECORDS: u64 = 256;
 /// Or once this many bytes of their bodies do: 1 MiB.
 pub const GOVERNANCE_CHECKPOINT_DUE_BYTES: u64 = 1 << 20;
@@ -729,6 +798,8 @@ pub const CHECKPOINT_ATTESTATION_UNSIGNED_BYTES: usize = 1 + 5 * 32 + 5 + SMALL_
 pub const SIGNED_CHECKPOINT_ATTESTATION_BYTES: usize =
     1 + CHECKPOINT_ATTESTATION_UNSIGNED_BYTES + 64 + 1;
 /// The most attestations a device keeps of one checkpoint, and sends at once.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const CHECKPOINT_ATTESTATIONS_KEPT: usize = 8;
 const _: () = assert!(
     ROOM_WORD_FILTER_ENTRY_BYTES < 1 << 7
@@ -747,20 +818,34 @@ const _: () = assert!(
 pub const ROOM_AUTOMOD_DOMAIN_BYTES: usize = 253;
 /// Domains one `AUTOMOD_LINK_DOMAINS_SET` page carries at most. Twenty-five
 /// full domains fit the scoped control body beside the page and version.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES: usize = 25;
 /// Pages an AutoMod link-domain list has: `ROOM_AUTOMOD_DOMAIN_PAGES *
 /// ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES` = 200 domains in all.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const ROOM_AUTOMOD_DOMAIN_PAGES: usize = 8;
 /// Exempt roles an `AUTOMOD_SET` names at most.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_AUTOMOD_EXEMPT_ROLES: usize = 8;
 /// The most distinct mentions one message may carry when the mention limit
 /// is on: a product bound, checked where the setting is written.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_AUTOMOD_MAX_MENTIONS: u8 = 50;
 /// The most repeated copies of one text the repeat rule counts.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_AUTOMOD_MAX_REPEAT_COUNT: u8 = 10;
 /// The longest repeat window, in seconds.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const ROOM_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS: u16 = 300;
 /// The most messages the rate rule counts in its fixed ten-second window.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_AUTOMOD_MAX_RATE_COUNT: u8 = 100;
 /// The rate rule's fixed window: more than `rate_count` creates in ten
 /// seconds hold the excess.
@@ -800,12 +885,18 @@ const _: () = assert!(
 /// Bound on `GovernanceHeader.writes`: an acceptance alone already writes
 /// two subjects (`MEMBER` and `INVITE`); three leaves room for a kind that
 /// touches one more.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_HEADER_WRITES: usize = 3;
 /// Bound on `GovernanceHeader.reads`.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_HEADER_READS: usize = 4;
 /// Bound on `GovernanceHeader.authority`, `SubjectWrite.supersedes` and
 /// `SubjectRead.seen`: all three are lists of named `RoomOperationId`s, each
 /// bounded to eight.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_NAMED_IDS: usize = 8;
 const _: () = assert!(
     GOVERNANCE_NAMED_IDS < 128,
@@ -855,9 +946,13 @@ const _: () = assert!(
 /// body (`ROOM_SCOPE_BODY_BYTES`) + a 32-byte account + a 32-byte device +
 /// a maximum u32 varint (5) generation = 1 + 160 + 32 + 32 + 5 = 230.
 pub const ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES: usize = 1 + ROOM_SCOPE_BODY_BYTES + 32 + 32 + 5;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
+/// bound: live -- concurrent heads; a merge retires them.
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.
+///
+/// bound: live -- concurrent heads; a merge retires them.
 pub const ROOM_SCOPE_FRONTIER_HEADS: usize = 16_384;
 pub const ROOM_SCOPE_FRONTIER_PAGE_BYTES: usize = 4_160 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const ROOM_SCOPE_FRONTIER_MANIFEST_BYTES: usize = 4_160 + crate::limits::SMALL_EXTENSION_BYTES;
@@ -867,7 +962,9 @@ pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
 pub const ROOM_METADATA_ACTION_BYTES: usize = 2_048;
 pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const ROOM_AVATAR_MAX_PIXELS: u32 = 1_048_576;
 /// Bound on one channel cover's or Space banner's encoded image (2026-11-29
 /// covers). Class: latest-state, per subject -- one image per channel and
@@ -875,16 +972,25 @@ pub const ROOM_AVATAR_MAX_PIXELS: u32 = 1_048_576;
 /// accumulates with history.
 pub const ROOM_COVER_ENCODED_BYTES: usize = 400 * 1_024;
 /// Bound on a cover's longer side: the client crops to at most 1600x400.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const ROOM_COVER_MAX_DIMENSION: u16 = 1_600;
 /// Bound on a cover's pixels: 1600x400.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const ROOM_COVER_MAX_PIXELS: u32 = 640_000;
 /// The focal point's coordinate range: an integer percent of each side.
+///
+/// bound: object -- a value range of one field, not a count.
 pub const ROOM_COVER_FOCAL_MAX: u8 = 100;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_ATTACHMENT_REFS: usize = 8;
 
 /// Bound on the scopes one `RoomScopedHello` may request in a single Space
 /// (space governance plus a handful of channel/writer scopes), not a
 /// retained-membership limit.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_REQUESTED_SCOPES: usize = 8;
 pub const ROOM_SCOPED_SESSION_SCOPES_BYTES: usize =
     ROOM_SCOPE_BODY_BYTES * ROOM_SCOPED_SESSION_REQUESTED_SCOPES;
@@ -923,6 +1029,8 @@ pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 /// enforce only the wire byte bound.
 pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
 /// One relayed join request at its largest: the request as its requester signed it
 /// (TH-36, [`ROOM_JOIN_LINK_REQUEST_BYTES`]) and the denial flag (1).
@@ -957,12 +1065,22 @@ const _: () = assert!(
 /// the in-memory reception budget (`scoped_room::authority_budget`) is sized for it. Relationship
 /// peers and the local account move their governance through peer-governance and manifest-refresh
 /// pages, bounded by [`GOVERNANCE_OPERATIONS_CEILING`]. Raising it belongs to the Spaces lane.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS: usize = 100_000;
 /// ... of at most this many canonical bytes in all
 /// (`derive_manifest_authority_aggregate_closure_byte_count`'s measure).
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES: usize = 64 * 1024 * 1024;
 /// One authority page holds at most this many envelopes (owner
 /// decision/gap G11) ...
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES: usize = 512;
 /// ... of at most this many canonical bytes together: the 512-envelope /
 /// 262,000-byte governance-page convention peer-governance and
@@ -1010,6 +1128,8 @@ pub const fn room_scoped_authority_max_pages(operation_count: u32, closure_bytes
 }
 /// [`room_scoped_authority_max_pages`] of the largest closure the contract
 /// admits: 708 pages.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_AUTHORITY_MAX_PAGES: u32 = room_scoped_authority_max_pages(
     ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS as u32,
     ROOM_SCOPED_AUTHORITY_MAX_CLOSURE_BYTES as u32,
@@ -1020,6 +1140,8 @@ pub const ROOM_SCOPED_AUTHORITY_MAX_PAGES: u32 = room_scoped_authority_max_pages
 /// [`room_scoped_authority_transfer_ms`] of its declared bytes on top of
 /// their fixed deadlines, which covers its checking as well, far faster per
 /// byte.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_AUTHORITY_MIN_RATE_BYTES_PER_SECOND: u64 = 128 * 1_024;
 /// The time, in milliseconds, one closure of `closure_bytes` canonical bytes
 /// takes at [`ROOM_SCOPED_AUTHORITY_MIN_RATE_BYTES_PER_SECOND`]: 512 s for
@@ -1036,21 +1158,33 @@ pub const fn room_scoped_authority_transfer_ms(closure_bytes: u32) -> u64 {
 /// (`hub_app::scoped_room::sync`'s own module doc, "Account authority
 /// relay"), so this doubles as the bound on distinct accounts one session
 /// may be chasing authority for concurrently.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION: usize = 16;
 
 /// Canonical sorted head-page bound for one `Heads` frame; matches the
 /// existing frontier per-page bound so one page always fits one wire record.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_HEADS_PER_PAGE: usize = ROOM_SCOPE_FRONTIER_PAGE_HEADS;
 /// `OpsPush` batches at most this many signed operations per frame (ADR 0055
 /// "Scoped room session carriers").
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS: usize = 32;
 /// `WantOps` names at most this many missing operation ids per frame.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
 /// ADR 0055 plan slice M07e1 (owner decision 57): `OpsAdmitted` names at most
 /// this many admitted operation ids per frame, like `WantOps`.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS: usize = 64;
 
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
 /// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
 /// 10, 32 KiB inline). Deliberately not the round `32 * 1_024` of the
@@ -1090,6 +1224,8 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PU
     + 128;
 /// P-RANGED-HISTORY D3: an `OpsPush` names at most this many writer-lane chains its responder
 /// holds only from a floor above what was asked.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_NOT_HELD_CHAINS: usize = 8;
 /// One such chain: lane scope (32), device (32), five-byte generation and ten-byte position.
 pub const ROOM_SCOPED_SESSION_NOT_HELD_ENTRY_BYTES: usize = 32 + 32 + 5 + 10;
@@ -1105,6 +1241,8 @@ const _: () = assert!(
 /// many seeds (its `floors`), one per run. A page of short segments covers a
 /// 30-day window of a busy Space in about half the round trips eight seeds
 /// did; a `BoundedVec` bound cannot grow after the freeze.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS: usize = 32;
 /// One such floor as the page bound counts it: chain ref (32), position
 /// (10, the sequence and operation with framing slack, as the bound always
@@ -1129,6 +1267,8 @@ pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
     }) + 256;
 /// P-KEY-BUNDLE: the most parts one `KeyBundleFetch` asks for: the header and the asker's own
 /// chunk, and room for a later build's wider ask.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS: usize = 8;
 /// P-KEY-BUNDLE: the most bytes one `KeyBundlePart` carries: a whole header, the largest part,
 /// with its extension region.
@@ -1160,9 +1300,13 @@ const _: () = assert!(
 /// broadcast it, and the fan-out core (`hub_net::room_gossip`'s own
 /// `ROOM_GOSSIP_MAX_ROUND`) clamps rounds to this same value, so a larger one
 /// only comes from a peer that does not follow the protocol.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND: u16 = 1_024;
 /// `GossipIHave` announces at most this many operations per frame (ADR 0055
 /// plan slice M11b).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS: usize = 256;
 /// Canonical bytes of the largest valid round, a two-byte Postcard varint.
 const ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES: usize = 2;
@@ -1237,6 +1381,8 @@ const _: () = assert!(
 /// state may be and still count as fresh. A participant repeats its state
 /// every 30 seconds and a receiver expires it after 75 without one, so a
 /// state older than this is a replay or a stale copy.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const VOICE_STATE_MAX_AGE_MS: u64 = 90_000;
 /// P-VOICE-FORWARDERS: the extension region cap of a voice state.
 pub const VOICE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
@@ -1252,6 +1398,8 @@ pub const VOICE_STATE_UNSIGNED_BYTES: usize =
 pub const SIGNED_VOICE_STATE_BYTES: usize = 1 + VOICE_STATE_UNSIGNED_BYTES + 64;
 /// `VoiceState` carries at most this many signed states per frame (plan
 /// milestone M12).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_VOICE_STATES: usize = 16;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_VOICE_STATES < 1 << 7,
@@ -1278,12 +1426,18 @@ const _: () = assert!(
 pub const PRESENCE_RENEWAL_MIN_MS: u64 = 60_000;
 /// P-PRESENCE-SCALE D1: the longest renewal interval, whatever the Space's
 /// size (10 minutes; the scale lab may tune it).
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const PRESENCE_RENEWAL_MAX_MS: u64 = 600_000;
 /// P-PRESENCE-SCALE D1: above this many members a Space's renewal interval
 /// grows in proportion, [`PRESENCE_RENEWAL_MIN_MS`] per this many members.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PRESENCE_RENEWAL_MEMBERS: u64 = 100;
 /// A device answers one `PresenceRequest` with at most this many states, a
 /// page; a `PresenceRequestEnd` names where the next one starts.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PRESENCE_SNAPSHOT_PAGE_STATES: usize = 1_024;
 /// A device answers one peer's first `PresenceRequest` page at most once per
 /// this interval; the pages after it follow on.
@@ -1316,6 +1470,8 @@ pub const PRESENCE_STATE_UNSIGNED_BYTES: usize =
 pub const SIGNED_PRESENCE_STATE_BYTES: usize = 1 + PRESENCE_STATE_UNSIGNED_BYTES + 64;
 /// `PresenceState` carries at most this many signed states per frame (plan
 /// slice S44a).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_PRESENCE_STATES: usize = 32;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_PRESENCE_STATES < 1 << 7,
@@ -1345,6 +1501,8 @@ pub const ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES: usize = 1
         * (SIGNED_PRESENCE_STATE_BYTES + ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES);
 /// P-PRESENCE-SCALE D1: a `PresenceQuery` names at most this many accounts,
 /// the member-list rows a screen shows.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS: usize = 64;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS < 1 << 7,
@@ -1367,11 +1525,15 @@ pub const TYPING_REPEAT_MS: u64 = 5_000;
 /// STOPPED signal ends it first.
 pub const TYPING_DISPLAY_MS: u64 = 8_000;
 /// The oldest a signed typing signal may be and still count as fresh.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const TYPING_MAX_AGE_MS: u64 = 30_000;
 /// A receiver accepts a typing signal (other than STOPPED) from one account
 /// at most once per this interval; a dropped signal is not forwarded.
 pub const TYPING_MIN_ACCEPT_INTERVAL_MS: u64 = 2_500;
 /// A receiver holds at most this many typers per channel.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const TYPING_MAX_HELD_PER_CHANNEL: usize = 32;
 const _: () = assert!(
     TYPING_MIN_ACCEPT_INTERVAL_MS < TYPING_REPEAT_MS
@@ -1407,6 +1569,8 @@ pub const ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES: usize = 1 + 1 + 32 + 1 + 32;
 /// = 34.
 pub const ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES: usize = 1 + 1 + 32;
 /// P-PRESENCE-SCALE D2: a `Viewers` answer names at most this many accounts.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_VIEWERS: usize = 16;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_VIEWERS < 1 << 7,
@@ -1417,6 +1581,8 @@ const _: () = assert!(
 pub const ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VIEWERS * 32;
 /// Yapps realtime: an `AppLivePeers` answer names at most this many accounts.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_APP_LIVE_PEERS: usize = 16;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_APP_LIVE_PEERS < 1 << 7,
@@ -1449,17 +1615,25 @@ const _: () = assert!(
 pub const ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES: usize = 1 + 1 + 32 + 32;
 /// P-PRESENCE-SCALE D4: a message's author notifies at most this many
 /// mentioned accounts.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MENTION_NOTICE_ACCOUNTS: usize = 8;
 /// P-PRESENCE-SCALE D4: and at most this many devices of each.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MENTION_NOTICE_DEVICES_PER_ACCOUNT: usize = 5;
 /// P-ATTACHMENT-SWARM: an `ObjectHave` notice names at most this many
 /// attachment content ids.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS: usize = 16;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS < 1 << 7,
     "a full object list's length prefix must be exactly one Postcard varint byte"
 );
 /// Soundboard: a `SoundHave` notice names at most this many sounds.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS: usize = 16;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS < 1 << 7,
@@ -1515,6 +1689,8 @@ pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
 /// 64-byte device signature = 640.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS < 1 << 7,
@@ -1527,6 +1703,8 @@ pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
 /// P-PRESENCE-SCALE section 3: a `MemberCardsRequest` names at most this
 /// many accounts, the rows a screen shows.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED: usize = 64;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED < 1 << 7,
@@ -1561,8 +1739,12 @@ const _: () = assert!(
 /// asks for at most this many operations in one window, the size of a
 /// room's pending buffer, so a window none of whose operations can be
 /// admitted yet still fits it.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW: usize = 256;
 /// One `TopicPull` names at most this many chain tips (one page of them).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS: usize = 512;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS >= 1 << 7 && ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS < 1 << 14,
@@ -1695,25 +1877,41 @@ pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 271 + SMALL_EXT
 /// maximal relayed batch (drawer, colour, generation, stroke id, width, end,
 /// 64 three-byte-varint points and the sharer's 64-byte signature) stays
 /// under 540 bytes, well inside [`STREAM_CONTROL_BYTES`].
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const DRAW_BATCH_MAX_POINTS: usize = 64;
 /// Drawing: the widest line, in thousandths of the shared frame's height.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const DRAW_MAX_WIDTH: u8 = 32;
 /// Drawing: the size of the palette the sharer gives each drawer a colour from.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const DRAW_PALETTE_COLORS: usize = 8;
 /// Remote control: the most events one input batch carries, the excess
 /// dropped. A move costs about ten canonical bytes, so a full batch of moves
 /// stays far inside [`STREAM_CONTROL_BYTES`].
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const CONTROL_BATCH_MAX_EVENTS: usize = 32;
 /// Remote control: the most UTF-8 bytes of text one event, and one batch,
 /// carries.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const CONTROL_TEXT_MAX_BYTES: usize = 256;
 /// Remote control: the most characters of text one second carries, and one
 /// batch.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const CONTROL_TEXT_MAX_CHARS: usize = 200;
 /// Remote control: the most pointer moves one second takes; later moves are
 /// coalesced into the newest.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const CONTROL_MOVES_PER_SECOND: u16 = 120;
 /// Remote control: the most button and key events one second takes.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const CONTROL_ACTIONS_PER_SECOND: u8 = 30;
 /// Remote control: how long a request waits for the sharer's answer.
 pub const CONTROL_REQUEST_EXPIRY_MS: u64 = 30_000;
@@ -1736,6 +1934,8 @@ pub const DRAW_RELAY_ORIGIN_BYTES: usize =
     1 + 3 * 32 + 1 + 2 * 32 + 1 + (10 + 5 + 1 + 1 + 1 + 64 * 6);
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// T13: the fixed header before a video frame's ciphertext on its stream:
 /// four magic bytes, two-byte version and codec, the flags byte, the track
@@ -1755,6 +1955,8 @@ pub const VIDEO_FRAME_ORIGIN_BYTES: usize =
 pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
     2 + VIDEO_FRAME_ORIGIN_BYTES + 64 + PAYLOAD_AEAD_TAG_BYTES;
 /// T13: the most bytes of one encoded video frame's payload.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const VIDEO_FRAME_PAYLOAD_MAX_BYTES: usize = VIDEO_FRAME_MAX_BYTES - VIDEO_FRAME_ENVELOPE_BYTES;
 /// T13: the most unidirectional streams one voice link or live-audio
 /// connection lets its peer hold open at once, one per frame of a share's
@@ -1763,6 +1965,8 @@ pub const VIDEO_FRAME_PAYLOAD_MAX_BYTES: usize = VIDEO_FRAME_MAX_BYTES - VIDEO_F
 /// second holds about 66 at once; twice that leaves room for keyframes,
 /// which hold theirs for several round trips. Every other protocol allows
 /// none.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const STREAM_MAX_UNI_STREAMS: u32 = 128;
 /// T13: the most stream data one voice link or live-audio connection
 /// buffers unread, all its streams together, 48 MiB: sixteen 2 MiB keyframes
@@ -1783,12 +1987,20 @@ pub const STREAM_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 48 * 1024 * 1024;
 /// Without it the QUIC default leaves the connection itself unbounded.
 pub const CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 16 * 1024 * 1024;
 /// T13: the most children one node of a screen share's relay tree feeds.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const STREAM_MAX_CHILDREN: u8 = 8;
 /// T13: the most hops from a sharer to a viewer of its relay tree.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const STREAM_MAX_DEPTH: u8 = 4;
 /// T13: the largest width or height a screen share announces.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const VIDEO_MAX_DIMENSION: u16 = 4_096;
 /// T13: the highest frame rate a screen share announces.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const VIDEO_MAX_FPS: u8 = 60;
 
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant
@@ -1801,6 +2013,8 @@ pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 /// reference once the request is accepted.
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
 /// Owner 2026-10-13: the most pixels a friend request's preview may have a side.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
 pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
@@ -1810,49 +2024,72 @@ pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
 /// ceiling, not the product cap: it is raised now, before the 0.0.2 tag, so a
 /// later authoring change needs no compatibility path. A dead call ends much
 /// sooner, on its link's liveness checks.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const AUDIO_MAX_DURATION_MS: u64 = 7 * 24 * 60 * 60_000;
 /// The longest DM call this build authors: owner decision 2026-10-24, a day.
 /// Authoring and the UI use this; readers accept any signed lifetime up to
 /// [`AUDIO_MAX_DURATION_MS`].
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const AUDIO_AUTHORING_MAX_DURATION_MS: u64 = 24 * 60 * 60_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const AUDIO_CHANNELS: u16 = 1;
 pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;
 pub const AUDIO_MIN_BITRATE_BPS: u32 = 16_000;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const AUDIO_MAX_BITRATE_BPS: u32 = 48_000;
 pub const AUDIO_SESSION_BODY_BYTES: usize = 8_192;
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MIN_MS: u16 = 500;
+/// bound: object -- one time window or age; nothing accumulates.
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MAX_MS: u16 = 500;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const AUDIO_RECEIVER_REPORT_FRAMES: u16 = 25;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
 pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
+/// bound: live -- live members or devices; freed when one leaves or is removed.
 pub const ACTIVE_DEVICES: usize = 32;
 /// Per-account network work budget. All active manifest entries are eligible;
 /// this limits simultaneous work, independently of the 32-entry wire capacity.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ACCOUNT_DEVICE_NETWORK_CONCURRENCY: usize = 5;
 const _: () = assert!(ACCOUNT_DEVICE_NETWORK_CONCURRENCY < ACTIVE_DEVICES);
+/// bound: live -- live members or devices; freed when one leaves or is removed.
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 /// ADR 0055 plan slice S37a, owner decision 61; owner decision 2026-11-23: bound on the live
 /// incarnations one account's Space directory lists. Local admission refuses to create or join
 /// past it with a clear error; sync is never refused. If an old or racing sibling nevertheless
 /// pushes more, the reduction keeps the newest entries and reports the rest as overflow, which
 /// the app surfaces to the user instead of hiding it.
+///
+/// bound: live -- follows the live Spaces and member devices; freed on leave.
 pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
 /// The most live members of a Space. Checked only by the device that adds a
 /// member (the invite, link or request issuer); never a governance verdict,
 /// so concurrent issuers may overshoot by a few.
+///
+/// bound: live -- live members or devices; freed when one leaves or is removed.
 pub const MAX_SPACE_MEMBERS: usize = 5_000;
 /// The most live members of a group. Checked only by the device that adds a
 /// member (the invite, link or request issuer); never a governance verdict,
 /// so concurrent issuers may overshoot by a few.
 /// A group runs on the Space engine (audience keys, latest-state governance, no per-member
 /// fan-out records), so a member costs what a Space member costs; 1,000 matches Signal.
+///
+/// bound: live -- live members or devices; freed when one leaves or is removed.
 pub const MAX_GROUP_MEMBERS: usize = 1_000;
 /// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
 /// record carries (hints only, never authority).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;
 /// Exact maximum canonical `SPACE_DIRECTORY_JOINED` body: V1 byte + 32-byte
 /// room + 32-byte membership incarnation + one-byte Postcard varint length
@@ -1876,13 +2113,21 @@ const _: () = assert!(
 );
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
+///
+/// bound: live -- selectors of active devices and of writers still covered; H22 retires revoked
+/// selectors, so nothing grows with the devices ever paired.
 pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
 /// H22: the most retired selectors one `ACCOUNT_CHECKPOINT` lists in extension field 3. Covered
 /// and retired heads share the checkpoint's one body bound ([`ACCOUNT_CHECKPOINT_BODY_BYTES`]).
+///
+/// bound: object -- the retirements one checkpoint lists; the rest wait for a later rotation (H22).
 pub const ACCOUNT_CHECKPOINT_RETIRED_HEADS: usize = 512;
 /// Rule G (AP-5): how far above a device's sticky account-core anchor generation a checkpoint may
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
+///
+/// bound: counter -- a generation distance, not a count; a device past it catches up by
+/// CORE_GENERATION_CATCH_UP_PER_DAY for each day since its last raise (L17).
 pub const CORE_GENERATION_WINDOW: u32 = 1_024;
 /// Rule G catch-up (L17): for each whole day since a device last raised its anchor, a checkpoint
 /// may open this many generations further above it. A device offline through any number of
@@ -1894,6 +2139,8 @@ pub const CORE_GENERATION_WINDOW: u32 = 1_024;
 /// The allowance counts wall-clock days, not rotations: a device whose clock runs ahead earns
 /// days early (bounded by the same arithmetic), and a device that only sat idle earns them too.
 /// Both only widen what a valid checkpoint may open; every other checkpoint rule still holds.
+///
+/// bound: counter -- a generation distance per day; reaching u32::MAX takes 65,536 days (179 years).
 pub const CORE_GENERATION_CATCH_UP_PER_DAY: u32 = 65_536;
 /// Rule H (AP-5): the bytes of the bitmap marking covered-head indexes proof-only. One bit per
 /// covered head, so it can mark every head a checkpoint may cover.
@@ -1915,23 +2162,46 @@ const _: () = assert!(
         && ACCOUNT_CHECKPOINT_BODY_BYTES <= ACCOUNT_OPERATION_BODY_BYTES,
     "an account checkpoint must fit an account operation body"
 );
+/// bound: history-pending:unowned -- L8: source selectors (device, generation) are never removed,
+/// so every device and generation ever paired counts; no lane owns it yet.
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELAY_URLS: usize = 4;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;
+/// bound: live -- concurrent heads; a merge retires them.
 pub const DOCUMENT_SYNC_HEADS: usize = 1_024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
 /// Events in one relationship lane (one device generation toward one peer). Fixed: a lane
 /// proof carries the whole lane, so this is also the proof's size bound. A lane that fills
 /// continues in a new lane epoch (ADR 0065), never by raising this number.
+///
+/// bound: object -- events in one lane epoch; a full epoch closes and the lane continues in the next
+/// (ADR 0065), and pruning keeps only the newest two epochs.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
+/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
+/// generations stay frozen in the pair for life (only the selector bound frees them); no
+/// lane removes frozen lanes yet.
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELATIONSHIP_FREEZE_OPENINGS: usize = 3;
+/// bound: object -- records one relationship publication carries; nothing accumulates.
 pub const RELATIONSHIP_DOCUMENT_RECORDS: usize = 67;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
+/// bound: object -- one lane epoch plus its overflow event; the lane continues in the next epoch.
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
+/// bound: live -- live device generations writing toward the peer; a signed removal frees its place
+/// (ADR 0065 / ADR 0013).
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
+/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
+/// generations stay frozen in the pair for life (only the selector bound frees them); no
+/// lane removes frozen lanes yet.
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// The most relationship peers -- friends and pending or ignored requests -- one account holds
 /// at once. The store enforces it when it writes a relationship reservation, and it bounds every
@@ -1942,13 +2212,23 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// representation bound (the old 3,000 soft cap is gone), and it sits over three times above the
 /// largest comparable friend cap (5,000). Every per-friend cost is per peer row: one friend's
 /// change reduces and writes that friend's row alone (`hub-store` account view rows).
+///
+/// bound: live -- the user's friend slots (accepted friends and own pending requests); a polite
+/// refuse, freed when a friend is removed; strangers' requests have their own window (R1).
 pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
 /// Retained retired evidence has an independent storage bound. Canonical byte
 /// limits still apply; reaching this count is not an encoding guarantee.
+///
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
+/// retired for life (strangers can drive it); the retired-peers lane
+/// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 /// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
 /// on strangers' requests, never a rate; the oldest of the hottest source is forgotten for a
 /// newcomer, and every one is forgotten when it expires.
+///
+/// bound: stranger -- strangers' requests; a polite refuse, freed when a request is answered or
+/// expires.
 pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
 /// Owner 2026-11-29 (never brick): the live relationship rows one account holds. Strangers
 /// never take the user's own capacity: the [`MAX_RELATIONSHIP_PEERS`] friend slots (accepted
@@ -1956,24 +2236,43 @@ pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
 /// live only in their own [`MAX_PENDING_INBOUND_REQUESTS`] window beside them. A request takes
 /// a friend slot only when it is accepted. Every row, contact, reservation and catalog bound
 /// that counts live pairs uses this; the friend-slot refusal uses `MAX_RELATIONSHIP_PEERS`.
+///
+/// bound: live -- live relationship rows (friend slots plus the strangers' request window); freed
+/// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
+/// retired for life (strangers can drive it); the retired-peers lane
+/// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
+/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
+/// lanes of removed device generations included, for life; no lane removes them yet.
 pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.
+///
+/// bound: live -- account documents held now (current core generation, notes, activity); a
+/// rotation detaches old core generations (A3/A11).
 pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;
+/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
+/// for life; the retired-peers lane deletes them.
 pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize =
     ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RETAINED_RELATIONSHIP_PEERS;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const MANIFEST_PROOF_BYTES: usize = 65_536;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MANIFEST_PROOF_OPERATIONS: usize = 512;
 pub const MANIFEST_AUTHORITY_CARRIER_BODY_BYTES: usize = MANIFEST_PROOF_BYTES + 16 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ARTIFACT_AUTHORITY_EVIDENCE_SLOTS: usize = 2;
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane removes it.
 pub const ARTIFACT_AUTHORITY_COMBINED_OPERATIONS: usize = 200_000;
 pub const ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES: usize = 128 * 1024 * 1024;
 pub const ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES: usize = 262_144;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ARTIFACT_AUTHORITY_PAGE_OPERATIONS: usize = 512;
 pub const ARTIFACT_AUTHORITY_PAGE_BODY_BYTES: usize = 262_000;
 pub const ARTIFACT_AUTHORITY_SESSION_BYTES: usize = 256 * 1024 * 1024;
@@ -1984,7 +2283,9 @@ pub const CONTENT_TYPE_ASCII_BYTES: usize = 127;
 pub const DIRECT_ADDRESS_STRING_BYTES: usize = 256;
 pub const RELAY_URL_BYTES: usize = 512;
 pub const ERROR_DETAIL_BYTES: usize = 1_024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PAIRING_DIRECT_ADDRESSES: usize = 1;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PAIRING_RELAY_URLS: usize = 1;
 pub const PAIRING_SESSION_OFFER_BYTES: usize = 992;
 pub const PAIRING_INVITATION_BYTES: usize = 896 + crate::limits::SMALL_EXTENSION_BYTES;
@@ -1994,6 +2295,8 @@ pub const PAIRING_INVITATION_ACCEPTED_BYTES: usize = 52 + crate::limits::SMALL_E
 /// Local policy: one X0 delivery attempt is retried for this long before the joiner gives up.
 pub const PAIRING_INVITATION_DELIVERY_WINDOW_MS: u64 = 30_000;
 /// Local policy: malformed X0 offers for one live code before it ends.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PAIRING_INVITATION_OFFER_ATTEMPTS: u8 = 3;
 pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_APPROVER_CHALLENGE_BYTES: usize = MANIFEST_PROOF_BYTES + 4_608 + 512;
@@ -2019,7 +2322,9 @@ pub const PAIRING_BOOTSTRAP_BUNDLE_BYTES: usize = 196_608;
 pub const PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES: usize = PAIRING_BOOTSTRAP_BUNDLE_BYTES + 16;
 pub const PAIRING_BOOTSTRAP_ENVELOPE_BYTES: usize = 197_000;
 pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 4096 + crate::limits::SMALL_EXTENSION_BYTES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS: usize = 512;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS: usize = 256;
 pub const PAIRING_RECOVERY_CIPHERTEXT_BYTES: usize = 196_624;
 pub const PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES: usize = 79_608;
@@ -2036,36 +2341,56 @@ pub const PAIRING_QR_VISIBLE_CHARS: usize = 8 + PAIRING_QR_ZBASE32_CHARS;
 pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
 /// The largest integer the app's webview reads exactly (2^53 - 1, `Number.MAX_SAFE_INTEGER`).
 /// A peer-signed counter above it is malformed, so it can never break a page the UI decodes.
+///
+/// bound: counter -- the widest count the webview reads exactly; counters stay far below it.
 pub const MAX_JS_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// P-MODERATION-SCALE section 4: a message create is over the per-author
 /// rate limit when its account's previous `SPACE_MESSAGE_RATE_LIMIT_CREATES`
 /// creates in the same channel lie within `SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`
 /// before it, by signed time.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPACE_MESSAGE_RATE_LIMIT_CREATES: usize = 5;
 pub const SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS: u64 = 5_000;
 /// P-MODERATION-SCALE section 5: the longest slow-mode interval, 6 hours.
 /// A product limit, checked where the setting is written; readers accept any value.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const CHANNEL_SLOW_MODE_MAX_SECONDS: u32 = 21_600;
 /// P-MODERATION-SCALE section 6: the longest new-member posting wait, a day;
 /// the client offers 5, 10 and 30 minutes.
 /// A product limit, checked where the setting is written; readers accept any value.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const NEW_MEMBER_WAIT_MAX_MINUTES: u32 = 1_440;
 /// Moderation pack (2026-11-27): the longest member timeout, a week, as in
 /// comparable apps. Every member refuses a `MEMBER_TIMED_OUT` that ends
 /// later than this after its own signed time plus the allowed clock skew.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MEMBER_TIMEOUT_MAX_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// Moderation pack: the longest join-rate window, a day.
 /// A product limit, checked where the setting is written; readers accept any value.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const JOIN_RATE_MAX_MINUTES: u32 = 1_440;
 /// Moderation pack: the most members one mass kick or ban names.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MASS_MODERATION_MAX_MEMBERS: usize = 500;
 /// P-MODERATION-SCALE section 3: the most pinned messages one prune keeps.
+///
+/// bound: live -- a live set; removing an item frees its place.
 pub const ROOM_CONTENT_PRUNE_KEPT: usize = 64;
 /// 6e E1: the most uses a join link may allow; a link without a limit names none.
 /// A product limit, checked where the setting is written; readers accept any value.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_JOIN_LINK_MAX_USES: u16 = 100;
 /// 6e E1: the most join links a Space keeps active; a device creates no more while that many
 /// admit.
+///
+/// bound: live -- one per active join link; freed when the link ends.
 pub const ROOM_JOIN_LINKS_ACTIVE: usize = 64;
 /// 6e E1 (R-SPACE-2): an invite a link device mints for a requester online now lives 30
 /// minutes -- twice `ALLOWED_CLOCK_SKEW_MS` plus room for the exchange -- so an abandoned
@@ -2121,6 +2446,7 @@ pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
 pub const RETRY_MULTIPLIER: u32 = 2;
 pub const RETRY_JITTER_PERCENT: u8 = 20;
 pub const SYNC_SESSION_TRANSFERRED_BYTES: u64 = 16_777_216;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SYNC_SESSION_OPERATIONS_CHANGES: usize = 10_000;
 pub const SYNC_SESSION_DURATION_MS: u64 = 60_000;
 

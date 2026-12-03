@@ -50,6 +50,8 @@ use super::{
 };
 
 /// How many edits, deletes and reactions may wait for their DMs in one conversation.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub(crate) const MAX_PENDING_CHANGES_PER_CONVERSATION: usize = 1_024;
 
 const VALUE_VERSION: u16 = 1;
@@ -57,6 +59,7 @@ const EDIT_CHECKSUM_CONTEXT: &str = "hub.message-archive-edit.v1";
 const TOMBSTONE_CHECKSUM_CONTEXT: &str = "hub.message-archive-tombstone.v1";
 const PENDING_CHECKSUM_CONTEXT: &str = "hub.message-archive-pending.v1";
 const TOMBSTONE_BYTES: usize = 2 + ACCOUNT_BYTES * 2 + 8 + CHECKSUM_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_EDIT_BYTES: usize = 2
     + DeviceId::BYTE_LEN
     + 4
@@ -1684,6 +1687,7 @@ impl MessageArchiveRepository<'_> {
     }
 }
 
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_PENDING_REACTION_BYTES: usize =
     3 + ACCOUNT_BYTES * 2 + CHECKSUM_BYTES + super::reactions::MAX_REACTION_VALUE_BYTES;
 

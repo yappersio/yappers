@@ -42,6 +42,8 @@ pub const GIPHY_GIF_ID_BYTES: usize = 64;
 pub const GIPHY_GIF_TITLE_BYTES: usize = 200;
 
 /// The largest claimed width or height of a rendition.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GIPHY_GIF_DIMENSION_MAX: u16 = 4_096;
 
 /// The two rendition roles a GIF reference names.

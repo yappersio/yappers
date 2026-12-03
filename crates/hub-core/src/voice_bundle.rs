@@ -48,6 +48,8 @@ use crate::{
 pub const VOICE_BUNDLE_VERSION: u8 = 1;
 /// The most frames one bundle carries: the loudest three a forwarder sends a
 /// listener, and one more while a speaker takes over a slot.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const VOICE_BUNDLE_MAX_ENTRIES: usize = 4;
 /// Bytes of a bundle before its entries: the version and the count.
 pub const VOICE_BUNDLE_HEADER_BYTES: usize = 2;
@@ -56,9 +58,13 @@ pub const VOICE_BUNDLE_HEADER_BYTES: usize = 2;
 pub const VOICE_BUNDLE_ENTRY_HEADER_BYTES: usize = 1 + 1 + 16 + 8 + 8 + 64 + 2;
 /// The most plaintext one bundle takes: what one encrypted media datagram
 /// seals, less its 16-byte tag = 1,048.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const VOICE_BUNDLE_MAX_BYTES: usize = ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES - 16;
 /// The largest Opus payload one frame carries: a bundle of that frame alone
 /// fills [`VOICE_BUNDLE_MAX_BYTES`] = 946.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const VOICE_FRAME_PAYLOAD_MAX_BYTES: usize =
     VOICE_BUNDLE_MAX_BYTES - VOICE_BUNDLE_HEADER_BYTES - VOICE_BUNDLE_ENTRY_HEADER_BYTES;
 /// The quietest level a frame states: -127 dBov, as RFC 6464 counts.
@@ -169,6 +175,7 @@ impl VoiceFrameOrigin {
 impl private::Sealed for VoiceFrameOrigin {}
 impl CanonicalBody for VoiceFrameOrigin {
     const BODY_NAME: &'static str = "voice-frame-origin-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = VOICE_FRAME_ORIGIN_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

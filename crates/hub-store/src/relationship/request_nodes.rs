@@ -35,6 +35,9 @@ pub(crate) struct Usage {
 /// Request nodes are never pruned from the document, so only open ones count: a request the
 /// peer withdrew, or whose acceptance a removal ended, no longer does, and an honest long-lived
 /// pair never reaches it. Only the peer's inbound requests count -- never this account's own.
+///
+/// bound: stranger -- strangers' requests; a polite refuse, freed when a request is answered or
+/// expires.
 pub(crate) const MAX_INBOUND_REQUEST_NODES_PER_PEER: u64 = 256;
 
 /// The request nodes among `records` that `sender` signed and that no withdrawal, or ended

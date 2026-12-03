@@ -36,6 +36,7 @@ use super::{
 };
 
 const PREPARED_DIGEST_DOMAIN: &str = "hub.prepared-pairing-ready-transition.v1";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_EVIDENCE_GUARD_BYTES: usize =
     super::VALUE_HEADER_BYTES + super::MAX_PAIRING_CATCH_UP_BYTES;
 

@@ -23,9 +23,12 @@ pub const CONTENT_CHUNK_PLAINTEXT_BYTES: u32 = 1_048_576;
 /// About 4 TiB of plaintext: the most chunks whose ciphertext size still fits the 6-byte
 /// varint the attachment references budget for `plaintext_bytes` and `ciphertext_bytes`
 /// (below 2^42); a file transfer between devices is not held to a smaller size.
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const CONTENT_MAX_CHUNKS: u64 = (1 << 22) - 64;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const CONTENT_MAX_PLAINTEXT_BYTES: u64 =
     (CONTENT_CHUNK_PLAINTEXT_BYTES as u64) * CONTENT_MAX_CHUNKS;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const CONTENT_MAX_CIPHERTEXT_BYTES: u64 = CONTENT_CONTAINER_PREFIX_BYTES as u64
     + CONTENT_MAX_PLAINTEXT_BYTES
     + (CONTENT_MAX_CHUNKS * CONTENT_AEAD_TAG_BYTES as u64);

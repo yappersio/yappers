@@ -18,6 +18,7 @@ use crate::{
 pub(super) const MARKER_FILE: &str = "identity.current";
 const MARKER_TEMP_FILE: &str = "identity.current.tmp";
 const MARKER_MAGIC: &[u8; 8] = b"HUBIDENT";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_MARKER_BYTES: usize = 512;
 /// The marker's format version, written first in its body.
 const MARKER_VERSION: u16 = 1;

@@ -3,7 +3,9 @@
 use super::*;
 use hub_core::mailbox::storage_types::client_control::ClientControlUsage;
 
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_CONTROL_BYTES: u64 = 128 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(in crate::mailbox) const MAX_CONTROL_ROWS: u32 = 400_000;
 
 pub(in crate::mailbox) fn put(

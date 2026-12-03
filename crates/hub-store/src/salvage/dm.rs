@@ -37,6 +37,8 @@ use crate::{
 
 /// The most rows one category reads, matching the live archive's own unbounded history but
 /// still bounding a garbage file.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ROWS: usize = 4_000_000;
 
 /// Rows admitted before one durable commit. A crash loses at most this batch, which the next

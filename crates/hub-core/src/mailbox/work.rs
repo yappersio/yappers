@@ -41,6 +41,8 @@ mailbox_body! {
 }
 /// The published ceiling of a work offer's difficulty, in leading zero bits:
 /// the solver's own ceiling (past it a phone works for hours).
+///
+/// bound: object -- a value range of one field, not a count.
 pub const MAX_WORK_BITS: u8 = crate::request_work::MAX_REQUEST_WORK_BITS;
 
 fn validate_offer(value: &WorkOffer) -> Result<(), CanonicalShapeError> {

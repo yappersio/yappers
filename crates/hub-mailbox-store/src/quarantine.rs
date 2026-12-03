@@ -27,6 +27,8 @@ pub(crate) fn row_fault(error: &StoreError) -> bool {
 
 /// Consecutive quarantines after which a maintenance task stops and reports:
 /// that many bad rows in a row means something wider is wrong.
+///
+/// bound: object -- a streak of bad rows in one task run; it resets and the task is retried.
 pub(crate) const MAX_QUARANTINE_STREAK: usize = 16;
 
 fn quarantine_key(table: schema::BytesTable, key: &[u8]) -> Result<Vec<u8>> {

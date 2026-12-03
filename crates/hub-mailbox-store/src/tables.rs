@@ -7,6 +7,7 @@ use hub_core::codec::{
 };
 use redb::{ReadTransaction, ReadableTable};
 
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_RAW_BYTES: usize = 1_048_576;
 
 pub(crate) trait ReadTables {

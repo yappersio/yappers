@@ -8,12 +8,16 @@ use crate::{Store, StoreError};
 
 /// The most messages one archive page or account scan returns. The archive keeps every message
 /// until the reader removes it; there is no lifetime byte or count bound.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
 
 /// What automatic DM attachment downloads may retain for one sender: the ciphertext their
 /// archived files declare. Past it every new file waits for the reader's Download; explicit
 /// downloads are never capped. This is not an archive bound: the file itself is stored only when
 /// downloaded.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_AUTOMATIC_DM_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// What an archived DM's sealed body holds (test round 1, T29h): the whole
 /// canonical plaintext of its content type, extension region included, opened

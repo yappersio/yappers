@@ -25,9 +25,19 @@ pub use request::latest_pending_inbound;
 #[cfg(test)]
 mod request_tests;
 
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
+/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
+/// requests by live state, but every frozen lane of a removed device generation keeps its
+/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
 pub const MAX_RELATIONSHIP_EVENT_BYTES: usize = 4 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RELATIONSHIP_FREEZE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,8 +129,12 @@ static LOADED_DOCUMENTS: Mutex<LoadedDocuments> = Mutex::new(LoadedDocuments {
     entries: BTreeMap::new(),
 });
 /// How many revisions stay loaded in all; the least recently used one leaves first.
+///
+/// bound: live -- an in-memory cache; the least recently used entry leaves first.
 const LOADED_DOCUMENTS_HELD: usize = 3_072;
 /// How many revisions of one document stay loaded.
+///
+/// bound: live -- an in-memory cache of one document's revisions; the oldest leaves first.
 const LOADED_REVISIONS_PER_DOCUMENT: usize = 3;
 
 struct LoadedDocuments {

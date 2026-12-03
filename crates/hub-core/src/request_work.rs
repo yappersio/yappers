@@ -17,6 +17,8 @@ use crate::limits::MAX_EXTENSION_ENTRIES;
 pub const REQUEST_WORK_NONCE_BYTES: usize = 16;
 /// The most leading zero bits any published difficulty may ask: past it, a sender would work
 /// for hours.
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub const MAX_REQUEST_WORK_BITS: u8 = 20;
 /// A short-code ticket's extension region cap, its length prefix included.
 pub const SHORT_TICKET_EXTENSION_BYTES: usize = 32;

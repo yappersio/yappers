@@ -13,7 +13,9 @@ use hub_core::{
     },
 };
 use redb::ReadableDatabase;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_EVIDENCE_ROWS: u32 = 1024;
 
 /// Exact expected query scope; none of these selectors are accepted from response claims.

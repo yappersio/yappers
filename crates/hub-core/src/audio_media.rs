@@ -469,7 +469,9 @@ impl CanonicalBody for MediaControlMessage {
     }
 
     const BODY_NAME: &'static str = "media-control-message-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = AUDIO_SESSION_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     /// A stream control sits last, so its region is this message's.

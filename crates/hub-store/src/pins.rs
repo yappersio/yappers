@@ -27,18 +27,27 @@ const CHECKSUM_BYTES: usize = 32;
 const PIN_CHECKSUM_CONTEXT: &str = "hub.content-pin-store.v1";
 const LEASE_CHECKSUM_CONTEXT: &str = "hub.content-lease-store.v1";
 const QUARANTINE_CHECKSUM_CONTEXT: &str = "hub.content-quarantine-store.v1";
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_PIN_RECORD_BYTES: usize = 16 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_LEASE_RECORD_BYTES: usize = 512;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_QUARANTINE_RECORD_BYTES: usize = 256;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 const MAX_CONTENT_PIN_METADATA_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
 pub const CONTENT_QUARANTINE_RECORD_RESERVE: usize = 256;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub const MAX_CONTENT_PIN_REFERENCES: usize = 32;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub const MAX_CONTENT_LEASES_PER_CONTENT: usize = 64;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub const MAX_CONTENT_LEASE_RECORDS: usize = 100_000;
+/// bound: live -- live pins and leases; freed on unpin or lease expiry.
 pub const MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL: u64 =
     CONTENT_MAX_CIPHERTEXT_BYTES * CONTENT_QUARANTINE_RECORD_RESERVE as u64;
 pub const CONTENT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_CONTENT_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 
 macro_rules! local_id {

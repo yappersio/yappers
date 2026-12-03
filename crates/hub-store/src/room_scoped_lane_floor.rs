@@ -41,6 +41,8 @@ const SEGMENT_BYTES: usize = 8 + 32 + 1;
 /// The row frame version of a chain's floor row.
 const ROW_VERSION: u16 = 1;
 /// The longest row body: a floor, a segment and the floor it starts from.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_ROW_BODY_BYTES: usize = FLOOR_BYTES + SEGMENT_BYTES + FLOOR_BYTES;
 
 /// Where this device holds one writer-lane chain from: `seq`, the operation

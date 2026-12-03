@@ -168,12 +168,14 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 impl private::Sealed for TypingSignalUnsigned {}
 impl CanonicalBody for TypingSignalUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "typing-signal-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = TYPING_SIGNAL_UNSIGNED_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -191,6 +193,7 @@ impl CanonicalBody for SignedTypingSignal {
     }
 
     const BODY_NAME: &'static str = "signed-typing-signal-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIGNED_TYPING_SIGNAL_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -20,6 +20,8 @@ use crate::{
 /// The fixed part of the traversal guard. Never-brick R8 (2026-11-29): the account's own
 /// policies of a pair are not capped, so the guard grows with them (`+ 64 x (policies +
 /// edges)`); every walk is linear in the graph, so the guard only stops a bug.
+///
+/// bound: object -- the fixed part of a work guard that grows with the input; it stops only a bug (R8).
 pub const MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS: usize = 1_000_000;
 
 /// US-05: how long after this account ignored a request from an account that account's new

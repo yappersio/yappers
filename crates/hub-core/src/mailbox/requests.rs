@@ -158,6 +158,8 @@ mailbox_body! {
 }
 /// Maximum canonical `PushSet` body: full scalar widths, a maximal sealed
 /// registration from [`SEALED_PUSH_REGISTRATION_BODY_BYTES`] and the region.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const PUSH_SET_MAX_BYTES: usize = 10
     + 1
     + super::limits::prefix(SEALED_PUSH_REGISTRATION_BODY_BYTES)
@@ -183,8 +185,12 @@ mailbox_body! {
     }; validate = validate_wake
 }
 /// Maximum grant/slot targets one SPACE_WAKE frame may name.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SPACE_WAKE_TARGETS: usize = 256;
 /// Fixed frame maximum: its length prefix, every target at full width, and the region.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const SPACE_WAKE_MAX_BYTES: usize = 2 + MAX_SPACE_WAKE_TARGETS * (16 + 16) + 32;
 
 mailbox_body! {

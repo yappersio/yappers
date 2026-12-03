@@ -11,6 +11,8 @@ use hub_core::{
 /// (`MAX_GRANT_DECISIONS`, active and retired). The byte budget therefore
 /// never binds before the count bounds do; pruning retired decisions is the
 /// grant ledger's own rule (caps-mailbox L12).
+///
+/// bound: live -- one allocation's control state; follows its live grant decisions (L12).
 pub(crate) const MAX_ALLOCATION_CONTROL_BYTES: u64 =
     (hub_core::mailbox::storage_types::slots::AllocationControlRow::MAX_BODY_BYTES as u64 + 32)
         + 32 * crate::slots::SLOT_CONTROL_RESERVATION
@@ -22,6 +24,9 @@ pub(crate) const MAX_ALLOCATION_CONTROL_BYTES: u64 =
 /// an empty allocation holds only a few KiB (its roster, one slot, usage and
 /// standing rows, its admission binding), and the control budget refuses new
 /// unestablished allocations long before this (owner direction 2026-11-29).
+///
+/// bound: stranger -- accounts on a mailbox; idle reclaim frees unestablished ones, and the control
+/// budget refuses new ones long before it.
 pub(crate) const MAX_ALLOCATIONS: u32 = 1 << 24;
 
 /// Store identity and operating budgets supplied by the thin service adapter.

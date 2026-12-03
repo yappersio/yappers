@@ -17,8 +17,12 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 /// S5: how many definitive failed attempts a debt survives before it is dropped.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_OWED_JOIN_SEAL_FAILURES: u32 = 10;
 /// S5: how long a debt lives even when every failure is transient.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const OWED_JOIN_SEAL_MAX_AGE_MS: u64 = 14 * 24 * 60 * 60 * 1_000;
 /// S5: the wait after the first failed attempt; each later one doubles.
 const OWED_JOIN_SEAL_FIRST_RETRY_MS: u64 = 60 * 1_000;

@@ -133,12 +133,14 @@ impl ChannelObjectPublication {
 
 impl private::Sealed for ChannelObjectPublication {}
 impl CanonicalBody for ChannelObjectPublication {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-object-publication-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_OBJECT_PUBLICATION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !self.kind.is_known() {

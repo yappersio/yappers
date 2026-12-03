@@ -26,6 +26,7 @@ pub const EXPLICIT_AUTHORITY_BYTES: u64 = CONTACT_AUTHORITY_BYTES + EXPLICIT_WIR
 pub const EXPLICIT_RECOVERY_BYTES: u64 = 128 * 1024 * 1024 + EXPLICIT_WIRE_HEADROOM;
 const DAY_MS: u64 = 86_400_000;
 const SNAPSHOT_INTERVAL_MS: u64 = 60_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(in crate::mailbox) const MAX_BUDGET_ROWS: u64 = 8193;
 
 /// Stable local recovery allowance identity; reconnects retain the original nonce's budget.

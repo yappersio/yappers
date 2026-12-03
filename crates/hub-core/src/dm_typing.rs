@@ -16,6 +16,7 @@ pub const DM_TYPING_EXTENSION_BYTES: usize = 128;
 // Conservative positional postcard maxima: WireVersion u16(3), two
 // AccountIds(64), DeviceId(32), generation u32(5), sequence u64(10), bool(1).
 // The128-byte region includes its own prefix. Fixed exporter proof: 32 bytes.
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_UNSIGNED_ENCODING: usize = 3 + 64 + 32 + 5 + 10 + 1 + DM_TYPING_EXTENSION_BYTES;
 const _: () = assert!(MAX_UNSIGNED_ENCODING <= DM_TYPING_BODY_BYTES - 32);
 const _: () = assert!(32 + MAX_UNSIGNED_ENCODING <= DM_TYPING_BODY_BYTES);
@@ -33,7 +34,9 @@ pub struct DmTypingUnsigned {
 impl private::Sealed for DmTypingUnsigned {}
 impl CanonicalBody for DmTypingUnsigned {
     const BODY_NAME: &'static str = "dm-typing-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_TYPING_BODY_BYTES - 32;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_TYPING_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -59,7 +62,9 @@ pub struct DmTypingNotice {
 impl private::Sealed for DmTypingNotice {}
 impl CanonicalBody for DmTypingNotice {
     const BODY_NAME: &'static str = "dm-typing-notice-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_TYPING_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_TYPING_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.unsigned.ext)
