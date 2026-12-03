@@ -798,6 +798,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   timelineDegradedTitle: "Bu kanal yenilenemedi",
   removedMemberMayRead: "Bir yönetici çevrimiçi olana kadar, çıkarılan bir üye buradaki yeni mesajları okuyabilir.",
   channelStartLine: "Bu kanalın başlangıcı.",
+  channelStartDivider: (channelName: string) => `#${channelName} kanalının başlangıcı`,
+  groupStartDivider: (groupName: string) => `${groupName} grubunun başlangıcı`,
   groupStartWelcome: (groupName: string) => `${groupName} grubuna hoş geldin`,
   groupStartLine: "Bu grubun başlangıcı.",
   authorYou: "Sen",

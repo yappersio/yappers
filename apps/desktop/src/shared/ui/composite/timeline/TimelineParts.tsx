@@ -218,3 +218,39 @@ export function ArrivalSlot({
   }, [elements, targetKey]);
   return <Effect targetRef={targetRef} />;
 }
+
+// ---------------------------------------------------------------------------
+// The history's start.
+
+/** Stands in for the name in a catalog sentence, so the name keeps its own direction. */
+const NAME_SLOT = "\u0001";
+
+/**
+ * The start of a history (owner 2026-12-04): one quiet line like a date divider, a thin rule with
+ * short centred text ("Start of #rules"), in the timeline's head. It takes the date divider's
+ * look in every skin. `phrase` builds the sentence, around `name` (user text) when it names it.
+ */
+export function TimelineStartDivider({
+  name,
+  phrase,
+}: {
+  name: string;
+  phrase(name: string): string;
+}) {
+  const parts = phrase(NAME_SLOT).split(NAME_SLOT);
+  const [before, after = ""] = parts;
+  return (
+    <div data-scope="timeline" data-part="date-divider" data-kind="start" role="separator"
+      aria-label={phrase(name)}
+      className="hub-has-scope hub-scope-timeline hub-has-part hub-part-date-divider"
+    >
+      <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true"
+        className="hub-has-scope hub-scope-timeline hub-has-part hub-part-divider-label"
+      >
+        {before}
+        {parts.length > 1 && <bdi data-user-text="">{name}</bdi>}
+        {after}
+      </span>
+    </div>
+  );
+}

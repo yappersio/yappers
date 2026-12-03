@@ -80,8 +80,7 @@ export const messagesMessages = {
   conversationWith: (name: string) => `Conversation with ${name}`,
   conversationActions: (name: string) => `Conversation with ${name}: more actions`,
   openProfile: (name: string) => `${name}'s profile`,
-  conversationStart:
-    "This is the start of your conversation on this device.",
+  conversationStartDivider: "Start of the conversation on this device",
   conversationStartEmpty:
     "Say hello.",
 

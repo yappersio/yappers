@@ -828,6 +828,8 @@ export const scopedSpacesMessages = {
   timelineDegradedTitle: "Couldn't refresh channel",
   removedMemberMayRead: "A removed member may still read new messages here until an admin is online.",
   channelStartLine: "This is the start of the channel.",
+  channelStartDivider: (channelName: string) => `Start of #${channelName}`,
+  groupStartDivider: (groupName: string) => `Start of ${groupName}`,
   groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
   groupStartLine: "This is the start of the group.",
   authorYou: "You",

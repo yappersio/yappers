@@ -759,3 +759,24 @@ describe.each(LOCALES)("HubTimeline (%s)", (locale) => {
     expect(part(html, "timeline", "root").attrs["data-windowed"]).toBe("");
   });
 });
+
+// Owner 2026-12-04: a history's start is one quiet divider line, the name kept as user text even
+// where the language puts it mid-sentence.
+describe("TimelineStartDivider", () => {
+  it("draws one separator line with the name isolated inside the phrase", async () => {
+    const { TimelineStartDivider } = await import("./timeline/TimelineParts");
+    const html = renderToStaticMarkup(
+      <TimelineStartDivider name="rules" phrase={(name) => `#${name} kanalının başlangıcı`} />,
+    );
+    expect(html).toContain('role="separator"');
+    expect(html).toContain('data-part="date-divider"');
+    expect(html).toContain('data-kind="start"');
+    expect(html).toContain('aria-label="#rules kanalının başlangıcı"');
+    expect(html).toContain('#<bdi data-user-text="">rules</bdi> kanalının başlangıcı');
+    const plain = renderToStaticMarkup(
+      <TimelineStartDivider name="Aiko" phrase={() => "Start of the conversation on this device"} />,
+    );
+    expect(plain).not.toContain("Aiko");
+    expect(plain).toContain("Start of the conversation on this device");
+  });
+});

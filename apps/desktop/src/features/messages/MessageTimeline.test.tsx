@@ -201,10 +201,29 @@ describe("MessageTimeline groups and ticks", () => {
     expect(divider).not.toContain("data-read");
   });
 
-  it("opens with the conversation's start once no older page is left", () => {
+  // Owner 2026-12-04: a history opens with one quiet divider line, not a block; an empty
+  // conversation keeps the person and a hello.
+  it("opens with the conversation's start divider once no older page is left", () => {
     const html = render([fixture()]);
+    expect(hasPart(html, "messages-start", "root")).toBe(false);
+    const head = parseMarkup(html);
+    const found: MarkupNode[] = [];
+    const visit = (node: MarkupNode) => {
+      if (node.attrs["data-part"] === "date-divider" && node.attrs["data-kind"] === "start") found.push(node);
+      node.children.forEach(visit);
+    };
+    visit(head);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.attrs.role).toBe("separator");
+    expect(found[0]!.attrs["aria-label"]).toBe("Start of the conversation on this device");
+    expect(textContent(found[0]!)).toBe("Start of the conversation on this device");
+  });
+
+  it("keeps the person and a hello for an empty conversation", () => {
+    const html = render([]);
     expect(hasPart(html, "messages-start", "root")).toBe(true);
-    expect(html).toContain("This is the start of your conversation on this device.");
+    expect(html).toContain("Say hello.");
+    expect(html).not.toContain('data-kind="start"');
   });
 });
 

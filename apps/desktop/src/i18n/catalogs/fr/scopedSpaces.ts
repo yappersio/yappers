@@ -896,6 +896,8 @@ export const scopedSpacesMessages = {
   timelineDegradedTitle: "Impossible d'actualiser le salon",
   removedMemberMayRead: "Un membre retiré peut encore lire les nouveaux messages ici jusqu'à ce qu'un admin soit en ligne.",
   channelStartLine: "C'est le début du salon.",
+  channelStartDivider: (channelName: string) => `Début de #${channelName}`,
+  groupStartDivider: (groupName: string) => `Début de ${groupName}`,
   groupStartWelcome: (groupName: string) => `Bienvenue dans ${groupName}`,
   groupStartLine: "C'est le début du groupe.",
   authorYou: "Toi",
