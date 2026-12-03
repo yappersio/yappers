@@ -22,21 +22,27 @@ pub(crate) const fn prefix(mut value: usize) -> usize {
     bytes
 }
 impl<const N: usize> WireMaximum for BoundedBytes<N> {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = prefix(N) + N;
 }
 impl<T, const N: usize> WireMaximum for CanonicalBytes<T, N> {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = prefix(N) + N;
 }
 impl<T: WireMaximum, const N: usize> WireMaximum for BoundedVec<T, N> {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = prefix(N) + N * T::MAX;
 }
 impl<T: WireMaximum> WireMaximum for Option<T> {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = 1 + T::MAX;
 }
 impl<A: WireMaximum, B: WireMaximum> WireMaximum for (A, B) {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = A::MAX + B::MAX;
 }
 impl<const N: usize> WireMaximum for [u8; N] {
+    /// bound: object -- the encoded size of one value of this type; nothing accumulates.
     const MAX: usize = N;
 }
 macro_rules! widths {

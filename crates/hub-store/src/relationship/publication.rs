@@ -46,28 +46,46 @@ use super::{
     reservation::{self, RelationshipPeerReservation},
 };
 
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_ACTIVE_PUBLICATIONS_PER_ACCOUNT: u32 = 128;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_ACTIVE_PUBLICATIONS_PER_DIRECTORY: u32 = 512;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS: usize = 128;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_ACTIVE_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 16 * 1024 * 1024;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_ACTIVE_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 64 * 1024 * 1024;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_STAGING_ROWS_PER_ACCOUNT: u32 = 128;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_STAGING_ROWS_PER_DIRECTORY: u32 = 512;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_STAGING_BYTES_PER_ACCOUNT: u64 = 64 * 1024 * 1024;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_STAGING_BYTES_PER_DIRECTORY: u64 = 64 * 1024 * 1024;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
+/// bound: live -- publications in flight; freed when published.
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT: u64 = 2 * 1024 * 1024;
 /// Saved relationship document bytes of one account: every relationship document it may
 /// retain (live peers plus retired evidence) at the largest document a store saves. Lifetime
 /// caps audit 2026-11-29 (L9): the old fixed 8 GiB total was a lifetime wall, reached by a
 /// circle's accumulated history while every document stayed inside its own bound; derived
 /// from those bounds, the total never refuses a document they admit.
+///
+/// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
+/// it follows the retained relationship peers, which still count retired peers for life (L11).
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 =
     super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS as u64
         * crate::documents::MAX_DOCUMENT_BYTES as u64;
 /// The same derivation for a directory: four accounts' live peers plus the directory's retired
 /// evidence, each at the largest saved document.
+///
+/// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
+/// it follows the retained relationship peers, which still count retired peers for life (L11).
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 =
     (super::repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
         + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)

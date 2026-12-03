@@ -79,7 +79,9 @@ pub struct SpaceRecoveryDirectory {
 impl private::Sealed for SpaceRecoveryDirectory {}
 impl CanonicalBody for SpaceRecoveryDirectory {
     const BODY_NAME: &'static str = "space-recovery-directory-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_RECOVERY_DIRECTORY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

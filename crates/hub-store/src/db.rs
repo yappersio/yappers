@@ -21,6 +21,8 @@ const QUEUE_CLOCK_CONTEXT: &str = "hub.outbox-queue-clock.v1";
 /// The most one reading of the outbox queue clock moves past the monotonic time that passed: a
 /// long sleep, or a long time closed, counts a day at a time. Bound class: per-reading credit;
 /// time frees it.
+///
+/// bound: object -- one reading's step; time frees it.
 const QUEUE_CLOCK_MAX_STEP_MS: u64 = 24 * 60 * 60 * 1_000;
 
 pub struct Store {

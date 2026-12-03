@@ -42,6 +42,8 @@ use crate::{Store, StoreError, schema};
 const KEY_BYTES: usize = AccountId::BYTE_LEN * 2;
 
 /// The most block intervals kept per blocked peer: past it, the oldest go.
+///
+/// bound: live -- per blocked peer; the oldest interval is dropped.
 pub(crate) const MAX_BLOCK_INTERVALS_PER_PEER: usize = 16;
 
 /// An interval row's key: the account, the peer, the block's operation.

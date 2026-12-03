@@ -14,8 +14,12 @@ pub enum ReceiptScanIssue {
     TooLarge,
 }
 /// Maximum entries inspected in one receipt opportunity or maintenance page.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_RECEIPT_SCAN_ROWS: usize = 64;
 /// Maximum encoded keys and values admitted to one receipt scan.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RECEIPT_SCAN_BYTES: usize = 1024 * 1024;
 
 pub(super) enum Kind {

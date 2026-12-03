@@ -20,6 +20,8 @@ macro_rules! mailbox_body {
         impl $name {
             /// Structural maximum including collection prefixes, full scalar
             /// widths and the reserved extension region. Aggregate caps may be smaller.
+            ///
+            /// bound: object -- the size of one item; nothing accumulates.
             pub const STRUCTURAL_MAX_BYTES: usize = $ext
                 $(+ <$ty as $crate::mailbox::limits::WireMaximum>::MAX)*;
             /// Exact canonical signature preimage body: omit only this body's
@@ -32,7 +34,9 @@ macro_rules! mailbox_body {
         impl $crate::codec::private::Sealed for $name {}
         impl $crate::codec::CanonicalBody for $name {
             const BODY_NAME: &'static str = stringify!($name);
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_BODY_BYTES: usize = $max;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_EXTENSION_BYTES: usize = $ext;
             const RETAIN_UNKNOWN_IN_PARENT: bool = $crate::mailbox::macros::body_retention!($($retention)?);
             fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {

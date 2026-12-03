@@ -394,7 +394,9 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for VoiceStateUnsigned {}
 impl CanonicalBody for VoiceStateUnsigned {
     const BODY_NAME: &'static str = "voice-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = VOICE_STATE_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = VOICE_STATE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -414,6 +416,7 @@ impl CanonicalBody for SignedVoiceState {
     }
 
     const BODY_NAME: &'static str = "signed-voice-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIGNED_VOICE_STATE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

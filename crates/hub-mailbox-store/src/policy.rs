@@ -33,4 +33,6 @@ pub(crate) const WAKE_DEADLINE_MS: u64 = 120_000;
 pub(crate) const WAKE_LEASE_MS: u64 = 5_000;
 
 /// Conservative maximum retention in this release, used for authority retirement.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub(crate) const MAX_RETENTION_DAYS: u16 = 30;

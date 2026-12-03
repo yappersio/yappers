@@ -729,6 +729,7 @@ impl ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessagePayload {}
 impl CanonicalBody for ChannelMessagePayload {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
@@ -752,6 +753,7 @@ impl CanonicalBody for ChannelMessagePayload {
     }
 
     const BODY_NAME: &'static str = "channel-message-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -761,12 +763,14 @@ impl CanonicalBody for ChannelMessagePayload {
 
 impl private::Sealed for ChannelMessageAttachmentReference {}
 impl CanonicalBody for ChannelMessageAttachmentReference {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_ATTACHMENT_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-message-attachment-reference-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -776,12 +780,14 @@ impl CanonicalBody for ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessageReplyReference {}
 impl CanonicalBody for ChannelMessageReplyReference {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-message-reply-reference-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize =
         CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + CHANNEL_MESSAGE_REPLY_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

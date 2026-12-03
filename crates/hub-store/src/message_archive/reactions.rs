@@ -35,22 +35,29 @@ use hub_crypto::{
 use redb::{ReadableDatabase, ReadableTable};
 
 /// The emoji one reactor may have present on one DM at a time.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_DM_REACTION_EMOJI: usize = 20;
 /// D1-01: the rows one reactor's group on one DM holds, present and withdrawn alike. A
 /// withdrawal is never evicted to make room for another emoji: a sibling that had not read
 /// it from the history log yet would hold the withdrawn emoji and refuse the one that
 /// replaced it. A new emoji past this many rows is refused like one past
 /// [`MAX_DM_REACTION_EMOJI`].
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_DM_REACTION_ROWS: usize = MAX_DM_REACTION_EMOJI * 2;
 const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
 const TARGET_BYTES: usize = 32 + 32 + 16;
 const KEY_BYTES: usize = GROUP_BYTES + 32;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
     + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
 /// The stored reaction row's format: its seal is bound by a local reaction seal id.
 const REACTION_ROW_VERSION: u16 = 1;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-reaction.v1";
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_REACTION_VALUE_BYTES: usize =
     2 + 32 + 4 + 1 + 16 + 32 + 8 + 8 + 4 + MAX_REACTION_SEALED_BYTES + CHECKSUM_BYTES;
 
@@ -571,6 +578,7 @@ pub(super) fn max_value_bytes() -> usize {
 }
 
 pub(super) const REACTION_KEY_BYTES: usize = KEY_BYTES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(super) const MAX_REACTION_GROUP: usize = MAX_DM_REACTION_ROWS;
 
 #[derive(Clone, Copy)]

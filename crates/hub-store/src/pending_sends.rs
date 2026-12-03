@@ -28,12 +28,20 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 /// The most unsent messages one owner keeps.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_PENDING_SENDS_PER_OWNER: usize = 256;
 /// The most bytes one sealed send intent may take.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PENDING_SEND_SEALED_BYTES: usize = 68 * 1024;
 /// The most receipts of committed requests one owner keeps.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_SEND_RECEIPTS_PER_OWNER: usize = 256;
 /// The longest error code a failed row keeps.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PENDING_SEND_ERROR_CODE_BYTES: usize = 64;
 
 const OWNER_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4;

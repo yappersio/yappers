@@ -404,6 +404,8 @@ where
 /// sender's word, bounded only by the bytes left in the message, which an element's minimum
 /// encoding (one byte) undercuts by its in-memory size; past this, the vector grows as elements
 /// actually decode (serde's own `size_hint::cautious` rule).
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_PREALLOCATED_BYTES: usize = 1024 * 1024;
 
 fn cautious_capacity<T>(declared: Option<usize>) -> usize {

@@ -178,12 +178,14 @@ pub(crate) fn validate_chunk_ranges(
 
 impl private::Sealed for SpaceBlobGetIntentV1 {}
 impl CanonicalBody for SpaceBlobGetIntentV1 {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "space-blob-get-intent-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_BLOB_GET_INTENT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

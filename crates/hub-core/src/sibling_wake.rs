@@ -10,10 +10,15 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// bound: live -- a live set; removing an item frees its place.
 pub const MAX_WAKE_CHANNELS: usize = 512;
 /// As many muted Spaces as the notification settings keep (`MAX_MUTED_SPACES`).
+///
+/// bound: live -- follows the live Spaces and member devices; freed on leave.
 pub const MAX_WAKE_MUTED_SPACES: usize = 256;
 /// Per signed update, not a retention limit. Checkpoints retain every channel's latest position.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_WAKE_READS: usize = 128;
 // A full wake state (see `ACCOUNT_OPERATION_BODY_BYTES`) fits an account operation body.
 const _: () = assert!(
@@ -52,7 +57,9 @@ pub struct SiblingWakeState {
 impl private::Sealed for SiblingWakeState {}
 impl CanonicalBody for SiblingWakeState {
     const BODY_NAME: &'static str = "sibling-wake-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = crate::limits::ACCOUNT_OPERATION_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -85,7 +92,9 @@ pub struct SiblingWakeReads {
 impl private::Sealed for SiblingWakeReads {}
 impl CanonicalBody for SiblingWakeReads {
     const BODY_NAME: &'static str = "sibling-wake-reads-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 14_336;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

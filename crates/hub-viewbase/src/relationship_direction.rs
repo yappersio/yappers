@@ -11,6 +11,7 @@ use hub_core::{
 
 use crate::relationship_lane::{RelationshipLaneReduction, RelationshipLaneSelector};
 
+/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
 pub const MAX_RELATIONSHIP_DIRECTION_CANDIDATE_LANES: usize = 512;
 
 #[derive(Clone)]

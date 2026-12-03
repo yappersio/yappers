@@ -733,6 +733,7 @@ impl private::Sealed for PairingSessionOffer {}
 
 impl CanonicalBody for PairingSessionOffer {
     const BODY_NAME: &'static str = "pairing-session-offer-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_SESSION_OFFER_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -744,12 +745,14 @@ impl CanonicalBody for PairingSessionOffer {
 impl private::Sealed for PairingQrPayload {}
 
 impl CanonicalBody for PairingQrPayload {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "pairing-qr-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_QR_PAYLOAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -761,6 +764,7 @@ impl CanonicalBody for PairingQrPayload {
 impl private::Sealed for PairingApproverChallenge {}
 
 impl CanonicalBody for PairingApproverChallenge {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 512;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
@@ -776,6 +780,7 @@ impl CanonicalBody for PairingApproverChallenge {
     }
 
     const BODY_NAME: &'static str = "pairing-approver-challenge-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_APPROVER_CHALLENGE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -787,6 +792,7 @@ impl CanonicalBody for PairingApproverChallenge {
 impl private::Sealed for PairingPreAuthorizationTranscript {}
 
 impl CanonicalBody for PairingPreAuthorizationTranscript {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 512;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.challenge.ext)
@@ -798,6 +804,7 @@ impl CanonicalBody for PairingPreAuthorizationTranscript {
     }
 
     const BODY_NAME: &'static str = "pairing-pre-authorization-transcript-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -809,12 +816,14 @@ impl CanonicalBody for PairingPreAuthorizationTranscript {
 impl private::Sealed for PairingConfirmation {}
 
 impl CanonicalBody for PairingConfirmation {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "pairing-confirmation-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_CONFIRMATION_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -826,12 +835,14 @@ impl CanonicalBody for PairingConfirmation {
 impl private::Sealed for PairingCompletion {}
 
 impl CanonicalBody for PairingCompletion {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "pairing-completion-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_COMPLETION_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -867,12 +878,14 @@ impl PairingStableDeviceProof {
 }
 impl private::Sealed for PairingStableDeviceProofUnsigned {}
 impl CanonicalBody for PairingStableDeviceProofUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "pairing-stable-device-proof-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -883,12 +896,14 @@ impl CanonicalBody for PairingStableDeviceProofUnsigned {
 impl private::Sealed for PairingAuthorizationRequest {}
 
 impl CanonicalBody for PairingAuthorizationRequest {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "pairing-authorization-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_REQUEST_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

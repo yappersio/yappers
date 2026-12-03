@@ -33,6 +33,8 @@ mailbox_body! {
     }; validate = validate_backfill
 }
 /// Maximum canonical `SlotRecord` body with a maximal sealed registration.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const SLOT_RECORD_MAX_BYTES: usize = 32
     + (2 + 313)
     + 1

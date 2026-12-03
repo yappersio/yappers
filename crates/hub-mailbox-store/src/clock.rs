@@ -70,6 +70,8 @@ pub(crate) const EARLIEST_TRUSTED_WALL_MS: u64 = 1_767_225_600_000;
 /// short `not_after`, so the shortest fence retention past expiry is that
 /// skew. A larger step back could accept again a copy whose fence is gone;
 /// it stays frozen until `--acknowledge-clock-correction`.
+///
+/// bound: object -- one clock settle step, not a count.
 pub(crate) const MAX_SETTLE_DROP_MS: u64 = ALLOWED_CLOCK_SKEW_MS - 60_000;
 
 impl ClockState {

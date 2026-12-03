@@ -14,6 +14,8 @@ pub const INNER_LENGTH_PREFIX_BYTES: usize = core::mem::size_of::<u32>();
 /// Authentication-tag width of the frozen outer HPKE suite.
 pub const OUTER_TAG_BYTES: usize = 16;
 /// Frozen mailbox artifact ceiling; the broader house packet frame cap is separate.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ARTIFACT_BYTES: usize = 267662;
 
 crate::wire::open_u16_registry!(

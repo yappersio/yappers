@@ -42,6 +42,8 @@ use hub_crypto::{
 use redb::{ReadableDatabase, ReadableTable};
 
 /// The most vote rows one (account, peer, target) holds: one per participant.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_DM_POLL_VOTES: usize = 2;
 
 const TARGET_KEY_BYTES: usize = 32 + 32 + 16;
@@ -57,6 +59,7 @@ const VOTE_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-vote.v1";
 const END_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-end.v1";
 const TALLY_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-tally.v1";
 const POLL_TALLY_BYTES: usize = 2 + 1 + POLL_OPTIONS * 4 + 4 + 8 + CHECKSUM_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_DEFINITION_BYTES: usize = 2
     + 32
     + 4
@@ -71,12 +74,16 @@ const MAX_DEFINITION_BYTES: usize = 2
     + 4
     + MAX_SEALED_LOCAL_MESSAGE_BYTES
     + CHECKSUM_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_VOTE_BYTES: usize =
     2 + 32 + 4 + 1 + 16 + 32 + 8 + 8 + 2 + 4 + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_END_BYTES: usize =
     2 + 32 + 4 + 1 + 16 + 32 + 32 + 8 + 8 + 4 + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
 
 /// The largest pending poll row's stored encoding.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_PENDING_POLL_BYTES: usize = if MAX_DEFINITION_BYTES > MAX_VOTE_BYTES {
     if MAX_DEFINITION_BYTES > MAX_END_BYTES {
         MAX_DEFINITION_BYTES

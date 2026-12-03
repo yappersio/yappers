@@ -19,17 +19,30 @@ const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
 const USAGE_BYTES: usize = 2 + 8 + 8;
 const ATTEMPT_BYTES: usize = 2 + 8 + 8;
+/// bound: live -- pending deliveries; given up as not delivered after 30 days, or cancelled on
+/// unfriend (R4/ST-04).
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
+/// bound: live -- pending deliveries; given up as not delivered after 30 days, or cancelled on
+/// unfriend (R4/ST-04).
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
+/// bound: live -- finished deliveries; the oldest are dropped.
 const MAX_TERMINAL_DELIVERIES: usize = 10_000;
+/// bound: live -- the newest attempt rows of one delivery; older rows are deleted and retries go on.
 const MAX_ATTEMPTS_PER_DELIVERY: u32 = 64;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ATTEMPT_QUERY: usize = 50;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_DELIVERY_ID_ATTEMPTS: usize = 4;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ENQUEUE_PREFLIGHT_ATTEMPTS: usize = 8;
 /// One deliberate carrier renewal per mailbox copy lifetime must fit a message pending for
 /// years; the pending-byte quota, not this count, is the storage bound.
+///
+/// bound: object -- revisions of one delivery; one out of revisions is given up as not delivered,
+/// with Send again (R5/ST-03).
 const MAX_REVISIONS_PER_DELIVERY: u32 = 64;
 const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
 const USAGE_KEY: &str = "pending";
 

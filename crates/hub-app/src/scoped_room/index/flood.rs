@@ -71,12 +71,18 @@ use super::*;
 /// on another member's device: 32 MiB, some 100,000 ordinary messages or a
 /// thousand of the largest. An honest member never meets it; a flood stops
 /// there per channel, whatever its devices.
+///
+/// bound: stranger -- a byte rate per author that drains over an hour; an object past it is
+/// listed without its object and fetched later (SP-2).
 pub(in crate::scoped_room) const OBJECT_BUDGET_BYTES: u64 = 32 * 1_024 * 1_024;
 
 /// The most channel-object bytes one author's messages take across a whole
 /// Space on another member's device: 256 MiB, eight channels' worth at the
 /// channel budget. It stops a flood spread over many channels, which the
 /// channel budget alone multiplies.
+///
+/// bound: stranger -- a byte rate per author that drains over an hour; an object past it is
+/// listed without its object and fetched later (SP-2).
 pub(in crate::scoped_room) const SPACE_OBJECT_BUDGET_BYTES: u64 = 256 * 1_024 * 1_024;
 
 /// The time a full budget takes to drain: one hour of this device's clock.

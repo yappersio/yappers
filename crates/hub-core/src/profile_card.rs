@@ -151,7 +151,9 @@ pub enum ProfileCardShapeError {
 impl private::Sealed for ProfileCardUnsigned {}
 impl CanonicalBody for ProfileCardUnsigned {
     const BODY_NAME: &'static str = "profile-card-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -167,7 +169,9 @@ impl CanonicalBody for ProfileCardUnsigned {
 impl private::Sealed for ProfileCard {}
 impl CanonicalBody for ProfileCard {
     const BODY_NAME: &'static str = "profile-card-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

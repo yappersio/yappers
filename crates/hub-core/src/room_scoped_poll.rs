@@ -95,7 +95,9 @@ impl PollDefinitionPayload {
 impl private::Sealed for PollDefinitionPayload {}
 impl CanonicalBody for PollDefinitionPayload {
     const BODY_NAME: &'static str = "room-scoped-poll-definition-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = POLL_DEFINITION_PAYLOAD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -293,7 +295,9 @@ impl PollVotePayload {
 impl private::Sealed for PollVotePayload {}
 impl CanonicalBody for PollVotePayload {
     const BODY_NAME: &'static str = "room-scoped-poll-vote-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = POLL_VOTE_PAYLOAD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -628,7 +632,9 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for RoomScopedPollDefinitionStateUnsigned {}
 impl CanonicalBody for RoomScopedPollDefinitionStateUnsigned {
     const BODY_NAME: &'static str = "room-scoped-poll-definition-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_DEFINITION_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -645,6 +651,7 @@ impl CanonicalBody for RoomScopedPollDefinitionState {
         crate::codec::validate_nested_body(&self.unsigned)
     }
     const BODY_NAME: &'static str = "room-scoped-poll-definition-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_DEFINITION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape().map_err(|_| {
@@ -656,7 +663,9 @@ impl CanonicalBody for RoomScopedPollDefinitionState {
 impl private::Sealed for RoomScopedPollVoteStateUnsigned {}
 impl CanonicalBody for RoomScopedPollVoteStateUnsigned {
     const BODY_NAME: &'static str = "room-scoped-poll-vote-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_VOTE_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -673,6 +682,7 @@ impl CanonicalBody for RoomScopedPollVoteState {
         crate::codec::validate_nested_body(&self.unsigned)
     }
     const BODY_NAME: &'static str = "room-scoped-poll-vote-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_VOTE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -683,7 +693,9 @@ impl CanonicalBody for RoomScopedPollVoteState {
 impl private::Sealed for RoomScopedPollEndStateUnsigned {}
 impl CanonicalBody for RoomScopedPollEndStateUnsigned {
     const BODY_NAME: &'static str = "room-scoped-poll-end-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_END_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -700,6 +712,7 @@ impl CanonicalBody for RoomScopedPollEndState {
         crate::codec::validate_nested_body(&self.unsigned)
     }
     const BODY_NAME: &'static str = "room-scoped-poll-end-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_POLL_END_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()

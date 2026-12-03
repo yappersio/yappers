@@ -15,8 +15,12 @@ use super::ticket::DeviceCertificate;
 use crate::codec::CanonicalBytes;
 
 /// Maximum encrypted bytes in one declared record page.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RECORD_PAGE_BYTES: usize = 262_000;
 /// Maximum total encrypted bytes in a recovery record.
+///
+/// bound: live -- the recovery record follows the live contacts.
 pub const MAX_RECORD_BYTES: usize = 128 * 1024 * 1024;
 /// The most bytes the account's Space directory adds to the recovery metadata's extension
 /// region: the canonical directory, its length prefix, the entry's field and length varints

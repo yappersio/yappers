@@ -11,24 +11,36 @@ pub(super) const GLOBAL_KEY: &[u8] = b"global";
 /// state table). Trusted manifests follow the accounts this device holds now: local accounts,
 /// relationship peers (live, at most `MAX_RELATIONSHIP_ROWS` each) and cached room peers (at
 /// most one per room-budget record); a peer's manifests go with its last closure.
+///
+/// bound: live -- manifests of accounts held now; a peer's manifests go with its last closure (A7).
 pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 1_000_000;
 /// Bound class: flood bound on strangers. While the store holds this many trusted manifests in
 /// all, a manifest of an account nothing holds (no local account, relationship reservation or
 /// governance closure: a stranger) is not stored; the stranger's next handshake brings it again
 /// once room-budget eviction released other strangers' manifests. The local account and every
 /// held account are never refused by it, so a flood cannot fill the disk or cost the user's own.
+///
+/// bound: stranger -- manifests of accounts nothing holds; freed when room-budget eviction
+/// releases their closure; held accounts never count against it.
 pub(super) const MAX_STRANGER_GATE_MANIFESTS_TOTAL: u64 = 200_000;
+/// bound: stranger -- manifests of accounts nothing holds; freed when room-budget eviction
+/// releases their closure; held accounts never count against it.
 pub(super) const MAX_STRANGER_GATE_MANIFEST_BYTES_TOTAL: u64 = 1024 * 1024 * 1024;
 /// Bound class: flood bound on strangers, one stranger's share: the most earlier manifests one
 /// Space account authority carries, plus its current one, each of the largest size. A member's
 /// handshake stores its closure before its manifests, and a member's whole authority always
 /// fits this share, so a long-lived member is never cut by it.
+///
+/// bound: stranger -- one stranger's share; freed with its closure.
 pub(super) const MAX_STRANGER_MANIFESTS: u64 =
     hub_viewbase::MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS as u64 + 1;
+/// bound: stranger -- one stranger's share; freed with its closure.
 pub(super) const MAX_STRANGER_MANIFEST_BYTES: u64 =
     MAX_STRANGER_MANIFESTS * MAX_STORED_MANIFEST_BYTES;
 /// The largest stored trusted manifest row: its value header and the largest legal manifest
 /// encoding (32 active devices and the full extension region).
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_STORED_MANIFEST_BYTES: u64 =
     (super::VALUE_HEADER_BYTES + hub_core::manifest::MANIFEST_MAX_ENCODING_BYTES) as u64;
 

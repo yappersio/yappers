@@ -37,7 +37,9 @@ pub struct ProfilePhotoResponse {
 impl private::Sealed for ProfilePhotoRequest {}
 impl CanonicalBody for ProfilePhotoRequest {
     const BODY_NAME: &'static str = "profile-photo-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PROFILE_PHOTO_REQUEST_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -53,7 +55,9 @@ impl WireBody for ProfilePhotoRequest {
 impl private::Sealed for ProfilePhotoResponse {}
 impl CanonicalBody for ProfilePhotoResponse {
     const BODY_NAME: &'static str = "profile-photo-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PROFILE_PHOTO_RESPONSE_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

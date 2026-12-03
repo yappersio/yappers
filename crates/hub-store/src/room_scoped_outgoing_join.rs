@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 /// The most join requests this device waits on at once.
+///
+/// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_OUTGOING_JOINS: usize = 32;
 /// How long a sent request is waited on: the life of the invite an approval
 /// mints.

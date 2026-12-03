@@ -13,6 +13,7 @@ use crate::{
 };
 
 pub const ACCOUNT_RECOVERY_BODY_BYTES: usize = 64 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_RECOVERY_GOVERNANCE_ENVELOPES: usize = 64;
 pub type RecoveryGovernanceEnvelopes =
     BoundedVec<GovernanceEnvelope, MAX_RECOVERY_GOVERNANCE_ENVELOPES>;
@@ -62,12 +63,14 @@ impl RecoveryProbe {
 
 impl private::Sealed for RecoveryProbeBody {}
 impl CanonicalBody for RecoveryProbeBody {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "account-recovery-probe-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -85,6 +88,7 @@ impl CanonicalBody for RecoveryProbe {
     }
 
     const BODY_NAME: &'static str = "account-recovery-probe-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -119,7 +123,14 @@ impl RecoveryClaimShapeError {
 
 /// A claimant fragment is distinct from its missing causal ancestry. Neither
 /// fragment count nor an authenticated fragment alone proves device authority.
+///
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane (after m19-epochs) removes it.
 pub const MAX_RECOVERY_CHAIN_OPERATIONS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane (after m19-epochs) removes it.
 pub const MAX_RECOVERY_CHAIN_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 pub const RECOVERY_HEADER_EXTENSION_BYTES: usize = 2_064;
 pub type RecoveryAuthorityHeads = BoundedVec<crate::ids::GovernanceOpId, 64>;

@@ -174,7 +174,9 @@ extensions! {
 /// 64-page bound. Pages are empty OpsPush carriers within the frozen 638-byte
 /// region ceiling, never combined with a full not-held list.
 pub const ROOM_SCOPED_OPENING_PAGE_ENTRIES: usize = ROOM_SCOPED_SESSION_REQUESTED_SCOPES;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_OPENING_MAX_PAGES: usize = ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_OPENING_MAX_TOPICS: usize =
     ROOM_SCOPED_OPENING_PAGE_ENTRIES * ROOM_SCOPED_OPENING_MAX_PAGES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

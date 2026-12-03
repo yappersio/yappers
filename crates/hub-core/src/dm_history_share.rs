@@ -44,6 +44,8 @@ pub const DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE: &str = "application/vnd.hub.dm-
 pub const DM_HISTORY_SHARE_GRANT_CONTENT_TYPE: &str = "application/vnd.hub.dm-history-grant.v1";
 
 /// #182: the longest range a request may name in days; zero means everything.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const DM_HISTORY_SHARE_MAX_DAYS: u32 = 3_650;
 
 /// #182: `DmHistoryMessage.ext` field 2 value for a copy a friend shared.

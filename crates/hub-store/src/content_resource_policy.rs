@@ -14,20 +14,28 @@ const BODY_BYTES: usize = 36;
 const CHECKSUM_BYTES: usize = 32;
 const RECORD_BYTES: usize = BODY_BYTES + CHECKSUM_BYTES;
 const CHECKSUM_CONTEXT: &str = "hub.content-resource-policy-store.v1";
+/// bound: object -- the size of one item; nothing accumulates.
 const DEFAULT_MAX_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND: u64 = 1024 * 1024;
 
 /// The most disk the settings may give copies of other people's files: no
 /// limit in practice, which the Settings page offers as "Unlimited". The
 /// store's free-space budget still keeps the disk from filling. The largest
 /// integer a JavaScript number holds exactly, so the page names it as is.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CONTENT_RESOURCE_DISK_BYTES: u64 = (1 << 53) - 1;
 /// The highest upload rate the settings may set.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND: u64 = 16 * 1024 * 1024 * 1024;
 /// The most copies of other people's files the settings may keep. With no
 /// byte limit this alone bounds the copies' physical blob rows, their owner
 /// and locator index rows and the files on disk, which every custody pass
 /// and every Settings read scans in full.
+///
+/// bound: live -- bounded by live state; old copies or chains are dropped.
 pub const MAX_CONTENT_RESOURCE_COPY_COUNT: u32 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -64,6 +64,8 @@ const QUEUE: usize = 64;
 /// Peers waiting for their manifest before their request can be checked. Bound class: in-memory
 /// work list; a full list folds into one check of every friend instead of dropping a check
 /// (never-brick R14).
+///
+/// bound: live -- an in-memory work list; a full list folds into one check of every friend (R14).
 const MAX_AWAITING: usize = 256;
 /// An armed end-of-window check that has not fired this long after its time is taken as lost
 /// (its task went with a runtime), so the peer can be armed again (never-brick NET-8).

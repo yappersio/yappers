@@ -456,12 +456,14 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
 
 impl private::Sealed for AccountOperationPayload {}
 impl CanonicalBody for AccountOperationPayload {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "account-operation-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -477,7 +479,9 @@ impl CanonicalBody for AccountOperationPayload {
 impl private::Sealed for ProfileSet {}
 impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = PROFILE_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -551,7 +555,9 @@ fn space_directory_selectors_are_valid(
 impl private::Sealed for SpaceDirectoryJoined {}
 impl CanonicalBody for SpaceDirectoryJoined {
     const BODY_NAME: &'static str = "space-directory-joined-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_JOINED_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -576,7 +582,9 @@ impl CanonicalBody for SpaceDirectoryJoined {
 impl private::Sealed for SpaceDirectoryLeft {}
 impl CanonicalBody for SpaceDirectoryLeft {
     const BODY_NAME: &'static str = "space-directory-left-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_LEFT_BYTES + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -596,9 +604,11 @@ impl CanonicalBody for SpaceDirectoryLeft {
 impl private::Sealed for AccountCheckpoint {}
 impl CanonicalBody for AccountCheckpoint {
     const BODY_NAME: &'static str = "account-checkpoint-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ACCOUNT_CHECKPOINT_BODY_BYTES;
     // H22: the region may fill what the core leaves of the body bound, so covered and retired
     // heads share it; `MAX_BODY_BYTES` still bounds the whole body.
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = ACCOUNT_CHECKPOINT_BODY_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

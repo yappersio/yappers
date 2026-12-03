@@ -22,9 +22,16 @@ pub use request::latest_pending_inbound;
 #[cfg(test)]
 mod request_tests;
 
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_EVENT_BYTES: usize = 4 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RELATIONSHIP_FREEZE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

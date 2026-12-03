@@ -54,6 +54,8 @@ pub(crate) mod mailbox;
 
 /// The most carrier intents one device keeps; the next one drops the one with the lowest
 /// `history_seq`.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const DM_SIBLING_CARRIER_MAX_INTENTS: usize = 1_024;
 
 /// The carrier key and revision counter's row of `dm_sibling_carrier`. A subject's log encoding

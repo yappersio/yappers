@@ -25,12 +25,21 @@ const PRUNED_VALUE_BYTES: usize = 2 + OperationId::BYTE_LEN + 1 + OperationId::B
 const PRUNED_RUN_VALUE_BYTES: usize = PRUNED_VALUE_BYTES + 8;
 const HEAD_BYTES: usize = 2 + 8 + OperationId::BYTE_LEN;
 const USAGE_BYTES: usize = 2 + 8 + 8 + 8;
+/// bound: history-pending:unowned -- L8: source selectors (device, generation) are never removed,
+/// so every device and generation ever paired counts; no lane owns it yet.
 pub const MAX_SOURCE_SELECTORS_PER_ACCOUNT: u64 = 100_000;
+/// bound: live -- the unpruned source operations of one account; pruned operations collapse into
+/// runs and leave the count (L7/A5).
 pub const MAX_SOURCE_OPERATIONS_PER_ACCOUNT: u64 = 1_000_000;
+/// bound: live -- source bytes; covered rows are pruned.
 pub const MAX_SOURCE_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_CHAIN_LOAD_RECORDS: u64 = 4_096;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_CHAIN_LOAD_BYTES: usize = 64 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_PAGE_RECORDS: usize = 1_024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SOURCE_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

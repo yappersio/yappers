@@ -49,15 +49,21 @@ pub struct ExportIgnore {
 
 /// BKP-03: the encoded bytes all [`AccountStateExportExt::ignores`] may take: an account and
 /// a varint time each.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_EXPORT_IGNORE_BYTES: usize = crate::limits::MAX_RELATIONSHIP_ROWS * (32 + 10) + 8;
 
 /// BKP-03: the encoded bytes all [`AccountStateExportExt::buddy_trust`] may take: one signed
 /// statement (about 140 bytes) per friend.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_EXPORT_BUDDY_TRUST_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * 160;
 
 /// #181: the encoded bytes all [`AccountStateExportExt::contact_names`] may take: about 45
 /// bytes a friend with a typical name (32-byte account, length, name), so every friend of a
 /// full list at typical lengths, and the most recently active ones beyond.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_EXPORT_CONTACT_NAME_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * 64;
 
 /// #181: a friend's last known display name; never friendship authority.
@@ -67,8 +73,10 @@ pub struct ExportContactName {
     pub display_name: BoundedString<{ crate::limits::DISPLAY_NAME_BYTES }>,
 }
 // Leaves envelope, nonce/tag and future envelope room inside the single-file ceiling.
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_STATE_EXPORT_BYTES: usize =
     crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES - 1024;
+/// bound: history-pending:m19-epochs -- L2: lanes and selectors of a pair are never retired.
 pub const MAX_EXPORT_RELATIONSHIPS: usize = crate::limits::TRUSTED_RELATIONSHIP_LANE_HEADS;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,7 +216,9 @@ impl CanonicalBody for AccountStateExport {
     }
 
     const BODY_NAME: &'static str = "account-state-export-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 4096
         + MAX_EXPORT_CONTACT_NAME_BYTES
         + MAX_EXPORT_IGNORE_BYTES

@@ -196,12 +196,14 @@ impl RoomJoinPreviewResponse {
 
 impl private::Sealed for RoomJoinPreviewRequest {}
 impl CanonicalBody for RoomJoinPreviewRequest {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-join-preview-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_REQUEST_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -212,12 +214,14 @@ impl CanonicalBody for RoomJoinPreviewRequest {
 
 impl private::Sealed for RoomJoinPreviewResponse {}
 impl CanonicalBody for RoomJoinPreviewResponse {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-join-preview-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_RESPONSE_BYTES;
 
     /// The preview's own region is held to its cap, and a critical field

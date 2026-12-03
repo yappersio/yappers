@@ -8,9 +8,16 @@ use hub_core::{
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use redb::{ReadableDatabase, ReadableTable};
 
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
+/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
+/// retired for life (strangers can drive it); the retired-peers lane (after m19-epochs)
+/// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     hub_core::limits::MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_INBOUND_PAGE: usize = 128;
 const DIRECTORY_KEY: &[u8] = b"";
 fn order_allocator_key(account: AccountId) -> [u8; 33] {

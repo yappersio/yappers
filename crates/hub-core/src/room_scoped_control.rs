@@ -688,6 +688,7 @@ canonical!(
 impl private::Sealed for SpaceTitleRecordSigned {}
 impl CanonicalBody for SpaceTitleRecordSigned {
     const BODY_NAME: &'static str = "space-title-record-signed-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_TITLE_RECORD_SIGNED_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Ok(())
@@ -696,6 +697,7 @@ impl CanonicalBody for SpaceTitleRecordSigned {
 impl private::Sealed for RoomScopedGenesisIdBody {}
 impl CanonicalBody for RoomScopedGenesisIdBody {
     const BODY_NAME: &'static str = "room-scoped-genesis-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_GENESIS_ID_BODY_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -705,7 +707,9 @@ impl CanonicalBody for RoomScopedGenesisIdBody {
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_CONTROL_ACTION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

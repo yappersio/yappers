@@ -315,12 +315,14 @@ impl SignedRoomJoinLinkRequest {
 
 impl private::Sealed for RoomJoinLinkRequestStatement {}
 impl CanonicalBody for RoomJoinLinkRequestStatement {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-join-link-request-statement-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomJoinLinkRequestStatement::validate_shape(self)
@@ -344,6 +346,7 @@ impl CanonicalBody for SignedRoomJoinLinkRequest {
     }
 
     const BODY_NAME: &'static str = "room-join-link-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         SignedRoomJoinLinkRequest::validate_shape(self)
@@ -401,12 +404,14 @@ canonical_body!(
 
 impl private::Sealed for RoomJoinLinkPossession {}
 impl CanonicalBody for RoomJoinLinkPossession {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-join-link-possession-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_POSSESSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomJoinLinkPossession::validate_shape(self)

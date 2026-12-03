@@ -40,13 +40,18 @@ pub(crate) use persistence::{refresh_exists_in_read, refresh_exists_in_write};
 
 const REFRESH_KEY_BYTES: usize = 64;
 const STAGING_KEY_BYTES: usize = 128;
+/// bound: live -- refreshes in flight; freed when the refresh finishes.
 const MAX_REFRESHES_PER_ACCOUNT: u32 = 512;
 /// Staging holds at most one peer's complete closure per account at the reachability ceiling
 /// ([`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`]), so a legitimate long-lived peer
 /// always stages; the directory holds two.
+/// bound: live -- refreshes in flight; freed when the refresh finishes.
 const MAX_STAGED_RECORDS_PER_ACCOUNT: u64 = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING as u64;
+/// bound: live -- refreshes in flight; freed when the refresh finishes.
 const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
+/// bound: live -- refreshes in flight; freed when the refresh finishes.
 const MAX_STAGED_RECORDS_PER_DIRECTORY: u64 = 2 * MAX_STAGED_RECORDS_PER_ACCOUNT;
+/// bound: live -- refreshes in flight; freed when the refresh finishes.
 const MAX_STAGED_BYTES_PER_DIRECTORY: u64 = 2 * MAX_STAGED_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

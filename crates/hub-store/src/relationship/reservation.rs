@@ -22,6 +22,7 @@ use super::{
     },
 };
 
+/// bound: object -- the size of one item; nothing accumulates.
 pub(super) const RESERVATION_QUOTA_BYTES: u64 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -196,7 +196,9 @@ impl DirectMessage {
 impl private::Sealed for DirectMessage {}
 impl CanonicalBody for DirectMessage {
     const BODY_NAME: &'static str = "direct-message-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -427,7 +429,9 @@ pub fn validate_poll_options(options: &PollOptions) -> Result<(), DirectMessageP
 impl private::Sealed for DirectMessagePoll {}
 impl CanonicalBody for DirectMessagePoll {
     const BODY_NAME: &'static str = "direct-message-poll-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -498,7 +502,9 @@ impl DirectMessagePollVote {
 impl private::Sealed for DirectMessagePollVote {}
 impl CanonicalBody for DirectMessagePollVote {
     const BODY_NAME: &'static str = "direct-message-poll-vote-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_VOTE_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -556,7 +562,9 @@ impl DirectMessagePollEnd {
 impl private::Sealed for DirectMessagePollEnd {}
 impl CanonicalBody for DirectMessagePollEnd {
     const BODY_NAME: &'static str = "direct-message-poll-end-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_END_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -619,7 +627,9 @@ impl DirectMessageGif {
 impl private::Sealed for DirectMessageGif {}
 impl CanonicalBody for DirectMessageGif {
     const BODY_NAME: &'static str = "direct-message-gif-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_GIF_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -853,7 +863,9 @@ impl DirectMessageAttachments {
 impl private::Sealed for DirectMessageAttachments {}
 impl CanonicalBody for DirectMessageAttachments {
     const BODY_NAME: &'static str = "direct-message-attachments-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -923,7 +935,9 @@ impl DirectMessageReaction {
 impl private::Sealed for DirectMessageReaction {}
 impl CanonicalBody for DirectMessageReaction {
     const BODY_NAME: &'static str = "direct-message-reaction-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_REACTION_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -974,7 +988,9 @@ impl DirectMessagePin {
 impl private::Sealed for DirectMessagePin {}
 impl CanonicalBody for DirectMessagePin {
     const BODY_NAME: &'static str = "direct-message-pin-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_PIN_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -1015,6 +1031,9 @@ extensions! {
 
 /// CLK-A17: the highest edit revision a receiver takes. One above it is refused, so an edit
 /// pinned at `u64::MAX` never outranks the next honest edit by saturation.
+///
+/// bound: counter -- an edit revision's width: one above the winning edit, so 2^32 edits of one DM
+/// are far past any real use.
 pub const MAX_EDIT_REVISION: u64 = 1 << 32;
 
 /// An edit of the DM delivered as `target`: its new text, never empty or
@@ -1042,7 +1061,9 @@ impl DirectMessageEdit {
 impl private::Sealed for DirectMessageEdit {}
 impl CanonicalBody for DirectMessageEdit {
     const BODY_NAME: &'static str = "direct-message-edit-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_EDIT_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -1081,7 +1102,9 @@ impl DirectMessageDelete {
 impl private::Sealed for DirectMessageDelete {}
 impl CanonicalBody for DirectMessageDelete {
     const BODY_NAME: &'static str = "direct-message-delete-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_DELETE_BYTES + FRAME_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

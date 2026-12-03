@@ -44,6 +44,7 @@ pub fn derive_room_category_id(
 impl private::Sealed for RoomCategoryIdBody {}
 impl CanonicalBody for RoomCategoryIdBody {
     const BODY_NAME: &'static str = "room-category-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_DOCUMENT_ID_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -26,6 +26,8 @@ pub const PUSH_GATEWAY_KEY_ID_BYTES: usize = 8;
 pub const PUSH_REGISTRATION_PADDED_BYTES: usize = 1_024;
 /// The largest registration plaintext: what the padding's two-byte length
 /// prefix leaves of the padded size.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PUSH_REGISTRATION_PLAIN_BYTES: usize = PUSH_REGISTRATION_PADDED_BYTES - 2;
 /// A sealed registration's ciphertext: the padded plaintext and its tag.
 pub const SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES: usize = PUSH_REGISTRATION_PADDED_BYTES + 16;
@@ -44,6 +46,8 @@ pub const MAILBOX_PUSH_REGISTER_BODY_BYTES: usize =
     1 + 1 + SEALED_PUSH_REGISTRATION_BODY_BYTES + 2 + SMALL_EXTENSION_BYTES;
 /// The longest push token a registration carries (an FCM token is about 163
 /// bytes, an APNs device token 32; Google gives no hard upper bound).
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PUSH_TOKEN_BYTES: usize = 512;
 /// A push route's key: the secret the device and its mailbox registration
 /// share, never sent to a provider in the clear.
@@ -106,6 +110,8 @@ pub fn parse_push_wake_tag(
     Some((nonce, tag))
 }
 /// The longest PushKit VoIP token.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PUSH_VOIP_TOKEN_BYTES: usize = 128;
 
 const _: () = assert!(
@@ -119,9 +125,13 @@ const _: () = assert!(
     "a maximal push registration must fit its padded plaintext"
 );
 /// Wakes in one batch a mailbox sends its gateway.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PUSH_WAKES_PER_BATCH: usize = 64;
 /// The largest signed wake batch body: version, mailbox, time and nonce, the
 /// wake list with each maximal sealed registration, and the region.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PUSH_WAKE_BATCH_BODY_BYTES: usize = 1
     + 32
     + 8
@@ -399,7 +409,9 @@ macro_rules! canonical_push {
         impl private::Sealed for $type {}
         impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_BODY_BYTES: usize = $max;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
             fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -453,6 +465,7 @@ canonical_push!(
 impl private::Sealed for SignedPushWakeBatch {}
 impl CanonicalBody for SignedPushWakeBatch {
     const BODY_NAME: &'static str = "signed-push-wake-batch-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_PUSH_WAKE_BATCH_BODY_BYTES + 128;
 }
 

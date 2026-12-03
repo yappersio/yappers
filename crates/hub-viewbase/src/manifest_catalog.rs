@@ -20,15 +20,27 @@ use crate::{
     reduce_governance,
 };
 
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane (after m19-epochs) removes it.
 pub const MAX_MANIFEST_GOVERNANCE_OPERATIONS: usize =
     hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
+/// bound: history-pending:gov-checkpoint -- L6: root governance grows with every device add,
+/// revoke and rotation for life; a ceiling far past real use only postpones the wall. The
+/// governance checkpoint lane (after m19-epochs) removes it.
 pub const MAX_MANIFEST_GOVERNANCE_BYTES: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
 /// Bound class: reachability ceiling. A catalog holds at most one manifest per accepted
 /// governance state of one account, plus its current one, and governance never exceeds
 /// [`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`] operations.
+///
+/// bound: history-pending:gov-checkpoint -- L5: one trusted manifest per accepted governance
+/// state, kept for life (bounded only by the L6 ceiling); the governance checkpoint lane
+/// removes it.
 pub const MAX_TRUSTED_MANIFESTS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING + 1;
 /// Bound class: per-exchange work bound. The most earlier manifests one Space account authority
 /// carries (ADR 0055 S37d); an exchange past it carries the newest. Nothing stored depends on it.
+///
+/// bound: object -- the earlier manifests one exchange carries; past it the newest are carried.
 pub const MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS: usize = 4_095;
 
 #[derive(Clone, Copy)]

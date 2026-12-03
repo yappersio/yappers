@@ -29,6 +29,8 @@ use crate::{
 };
 
 /// The largest payload one realtime frame carries (the webxdc limit).
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const WEBXDC_REALTIME_MAX_BYTES: usize = 128_000;
 
 /// One sender's sustained realtime rate, in payload bytes per second.
@@ -87,7 +89,9 @@ pub struct DmAppRealtimeUnsigned {
 impl private::Sealed for DmAppRealtimeUnsigned {}
 impl CanonicalBody for DmAppRealtimeUnsigned {
     const BODY_NAME: &'static str = "dm-app-realtime-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_APP_REALTIME_BODY_BYTES - 32;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_APP_REALTIME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -117,7 +121,9 @@ pub struct DmAppRealtimeFrame {
 impl private::Sealed for DmAppRealtimeFrame {}
 impl CanonicalBody for DmAppRealtimeFrame {
     const BODY_NAME: &'static str = "dm-app-realtime-frame-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DM_APP_REALTIME_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = DM_APP_REALTIME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.unsigned.ext)

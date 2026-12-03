@@ -18,7 +18,10 @@ use crate::{
 /// the recovery list of a full friend list (about 360 bytes a friend: contact, two route hints,
 /// last known name and backup-buddy statement) fits beside the fixed allocations of signed
 /// carry. A file is as large as its content; small accounts stay a few KiB.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 16 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
@@ -101,6 +104,7 @@ pub struct AccountBackupEnvelope {
 impl private::Sealed for AccountBackupMetadata {}
 impl CanonicalBody for AccountBackupMetadata {
     const BODY_NAME: &'static str = "account-backup-metadata-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
@@ -108,12 +112,14 @@ impl CanonicalBody for AccountBackupMetadata {
 }
 impl private::Sealed for AccountBackupUnsigned {}
 impl CanonicalBody for AccountBackupUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "account-backup-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.metadata.validate_shape()
@@ -128,6 +134,7 @@ impl CanonicalBody for AccountBackupEnvelope {
     }
 
     const BODY_NAME: &'static str = "account-backup-envelope-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.unsigned.metadata.validate_shape()

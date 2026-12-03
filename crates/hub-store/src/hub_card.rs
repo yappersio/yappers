@@ -55,30 +55,37 @@ const CURRENT_DESCRIPTOR_REVISION_BYTES: usize = 2 + 8 + 32;
 /// (owner 2026-11-22: one friend's card costs the same at 10,000 friends as at 1,000).
 const CARD_TOTALS_KEY: &[u8] = b"totals";
 const CARD_TOTALS_VERSION: u16 = 1;
+/// bound: object -- the size of one item; nothing accumulates.
 const CARD_TOTALS_BYTES: usize = 2 + 8 + 8;
 /// The revision row and the totals row sit beside the per-account descriptors.
 const CURRENT_DESCRIPTOR_SPECIAL_ROWS: usize = 2;
 const PREPARED_MUTATION_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-mutation.v1";
 const PREPARED_BATCH_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-batch.v1";
 const PREPARED_CONTACT_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-contact.v1";
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_PREPARED_WRITE_ATTEMPTS: usize = 4;
 
 // A descriptor carries one selected route plus at most one binding per active
 // device. It never carries whole historical rows or inline governance proofs.
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_CURRENT_DESCRIPTOR_BYTES: usize = CURRENT_DESCRIPTOR_HEADER_BYTES
     + 32
     + 1
     + AccountId::BYTE_LEN
     + (ACTIVE_DEVICES + 1) * HUB_CARD_NETWORK_BODY_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_STORED_HUB_CARD_BYTES: usize = VALUE_HEADER_BYTES
     + HUB_CARD_NETWORK_BODY_BYTES
     + DETACHED_AUTHORITY_HEADER_BYTES
     + DEVICE_MANIFEST_BODY_BYTES
     + MAX_PEER_GOVERNANCE_RECORDS * 32;
 
+/// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
 /// Every relationship peer's cards (a few devices each) beside Space members met without one:
 /// owner 2026-11-22, a full friend list never fills the card store.
+///
+/// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARDS_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 /// The card rows kept for relationship peers alone: a card of an account that is no relationship
 /// peer here (a code resolved, a stranger's request) never grows the table past
@@ -86,7 +93,9 @@ pub const MAX_HUB_CARDS_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PE
 /// devices' cards for every friend of a full list.
 pub const FRIEND_CARD_RESERVE: usize = 2 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 const _: () = assert!(FRIEND_CARD_RESERVE < MAX_HUB_CARDS_TOTAL);
+/// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
+/// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

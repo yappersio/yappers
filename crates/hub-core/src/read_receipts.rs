@@ -43,8 +43,12 @@ impl ReadReceipts {
 
 /// The highest revision that counts: far beyond any honest account's choices, so only a revision
 /// signed to pin the setting passes it.
+///
+/// bound: counter -- a choice revision's width; 2^32 choices are far past any real use.
 pub const MAX_REVISION: u64 = 1 << 32;
 /// The most choices one choice names as replaced: one per device an account may hold.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SUPERSEDES: usize = 32;
 
 /// One choice as [`choose`] reads it: the revision, the signed time, the operation id, the
@@ -122,8 +126,10 @@ pub fn replaced_by_next<Id: Ord + Copy>(
 impl private::Sealed for ReadReceipts {}
 impl CanonicalBody for ReadReceipts {
     const BODY_NAME: &'static str = "read-receipts-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 1_280;
     /// [`MAX_SUPERSEDES`] ids of 32 bytes, their length prefixes, the revision and the tags.
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 1_152;
 
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {

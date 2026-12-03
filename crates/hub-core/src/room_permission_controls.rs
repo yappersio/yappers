@@ -177,7 +177,9 @@ fn check_override(
 impl private::Sealed for RoomSpaceEveryonePermissionsSetAction {}
 impl CanonicalBody for RoomSpaceEveryonePermissionsSetAction {
     const BODY_NAME: &'static str = "room-space-everyone-permissions-set-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = EVERYONE_PERMISSIONS_ACTION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -186,7 +188,9 @@ impl CanonicalBody for RoomSpaceEveryonePermissionsSetAction {
 impl private::Sealed for RoomChannelPermissionOverrideSetAction {}
 impl CanonicalBody for RoomChannelPermissionOverrideSetAction {
     const BODY_NAME: &'static str = "room-channel-permission-override-set-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_PERMISSION_OVERRIDE_ACTION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -198,7 +202,9 @@ impl CanonicalBody for RoomChannelPermissionOverrideSetAction {
 impl private::Sealed for RoomCategoryPermissionOverrideSetAction {}
 impl CanonicalBody for RoomCategoryPermissionOverrideSetAction {
     const BODY_NAME: &'static str = "room-category-permission-override-set-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CATEGORY_PERMISSION_OVERRIDE_ACTION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -220,7 +226,9 @@ impl CanonicalBody for RoomCategoryPermissionOverrideSetAction {
 impl private::Sealed for RoomChannelPermissionSyncSetAction {}
 impl CanonicalBody for RoomChannelPermissionSyncSetAction {
     const BODY_NAME: &'static str = "room-channel-permission-sync-set-action-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_PERMISSION_SYNC_ACTION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

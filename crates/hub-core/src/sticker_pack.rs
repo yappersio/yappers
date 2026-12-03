@@ -28,12 +28,16 @@ use crate::{
 };
 
 /// The most stickers one pack lists.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const STICKER_PACK_MAX_STICKERS: usize = 120;
 /// A pack title's byte bound.
 pub const STICKER_PACK_TITLE_BYTES: usize = 64;
 /// One sticker's emoji keywords, at most this many bytes.
 pub const STICKER_KEYWORDS_BYTES: usize = 32;
 /// The most bytes all of a pack's stickers may declare together.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const STICKER_PACK_MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
 /// The manifest's extension region cap, its length prefix included.
 pub const STICKER_PACK_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
@@ -232,6 +236,8 @@ impl StickerPackItemKind {
 }
 
 /// The largest item a holder serves: a manifest or a sticker.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const STICKER_PACK_ITEM_MAX_BYTES: usize =
     if STICKER_PACK_MANIFEST_BYTES > STICKER_MAX_BYTES as usize {
         STICKER_PACK_MANIFEST_BYTES
@@ -269,7 +275,9 @@ pub struct StickerPackResponse {
 impl private::Sealed for StickerPackRequest {}
 impl CanonicalBody for StickerPackRequest {
     const BODY_NAME: &'static str = "sticker-pack-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = STICKER_PACK_REQUEST_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -293,7 +301,9 @@ impl WireBody for StickerPackRequest {
 impl private::Sealed for StickerPackResponse {}
 impl CanonicalBody for StickerPackResponse {
     const BODY_NAME: &'static str = "sticker-pack-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = STICKER_PACK_RESPONSE_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

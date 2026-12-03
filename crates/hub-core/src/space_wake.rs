@@ -289,7 +289,9 @@ macro_rules! canonical_space_wake {
         impl private::Sealed for $type {}
         impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_BODY_BYTES: usize = $max;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
             fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -328,7 +330,9 @@ canonical_space_wake!(
 impl private::Sealed for SealedSpaceWakeRegistration {}
 impl CanonicalBody for SealedSpaceWakeRegistration {
     const BODY_NAME: &'static str = "sealed-space-wake-registration-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SPACE_WAKE_SEALED_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

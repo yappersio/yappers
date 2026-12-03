@@ -14,6 +14,8 @@ use crate::ids::{ContentId, RoomOperationId};
 
 /// The most bytes one carried state blob may hold (compaction): a phone holds it whole, and
 /// it travels as one attachment.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const APP_CARRY_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A Yapp's mode, one byte on the wire. Every value decodes; [`Self::is_supported`] says

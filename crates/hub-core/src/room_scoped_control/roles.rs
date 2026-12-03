@@ -26,6 +26,8 @@ pub struct RoomRoleColor(u32);
 
 impl RoomRoleColor {
     /// White, the largest RGB value.
+    ///
+    /// bound: object -- a value range of one field, not a count.
     pub const MAX_RGB: u32 = 0x00FF_FFFF;
 
     /// Wraps `rgb`, refused past [`Self::MAX_RGB`].

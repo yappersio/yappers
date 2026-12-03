@@ -24,15 +24,28 @@ const VALUE_HEADER_BYTES: usize = 2 + 4;
 /// [`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`] operations, so neither the local account
 /// nor a legitimate peer, however many devices it pairs, ever meets it. It only stops a peer
 /// whose governance would be refused by every reader anyway.
+///
+/// bound: history-pending:gov-checkpoint -- L5: one trusted manifest per accepted governance
+/// state, kept for life (bounded only by the L6 ceiling); the governance checkpoint lane
+/// removes it.
 pub const MAX_MANIFESTS_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING + 1;
 /// Bound class: reachability ceiling, the byte companion of [`MAX_MANIFESTS_PER_ACCOUNT`]: the
 /// governance byte ceiling. A manifest of a few active devices is about 600 bytes, so a legitimate
 /// account fits hundreds of thousands of them.
+///
+/// bound: history-pending:gov-checkpoint -- L5: one trusted manifest per accepted governance
+/// state, kept for life (bounded only by the L6 ceiling); the governance checkpoint lane
+/// removes it.
 pub const MAX_MANIFEST_BYTES_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
+/// bound: live -- candidates in flight; freed when trusted or dropped.
 pub const MAX_MANIFEST_CANDIDATES_PER_ACCOUNT: usize = 512;
+/// bound: live -- candidates in flight; freed when trusted or dropped.
 pub const MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_MANIFEST_PAGE_RECORDS: usize = 256;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_MANIFEST_PAGE_BYTES: usize = 16 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_TRUSTED_MANIFEST_RECORD_BYTES: usize = VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

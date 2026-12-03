@@ -34,6 +34,7 @@ mod error;
 mod startup;
 pub use error::*;
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
 /// The pause before a runtime start tries again after a store race, times
 /// the attempt (see `start_stable_runtime`).
@@ -48,6 +49,9 @@ const RECOVER_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 
 /// [`SLOW_REFRESH_RETRY`]: the network runs on, degraded (`last_refresh_failure`), and still
 /// tries again by itself, so a newly paired sibling or an authority change is picked up once
 /// the cause clears even with no other route change (never-brick A9).
+///
+/// bound: object -- a failure streak before the slow retry; the streak resets on success and the
+/// retry never stops for good (A9).
 const MAX_REFRESH_RETRIES: u32 = 12;
 /// How often a refresh that kept failing past [`MAX_REFRESH_RETRIES`] is tried again.
 const SLOW_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);

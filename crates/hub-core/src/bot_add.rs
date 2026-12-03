@@ -219,7 +219,9 @@ pub const BOT_ADD_TICKET_BYTES: usize =
 impl private::Sealed for BotAddTicket {}
 impl CanonicalBody for BotAddTicket {
     const BODY_NAME: &'static str = "bot-add-ticket-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_TICKET_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -256,7 +258,9 @@ pub const BOT_ADD_PREVIEW_REQUEST_BYTES: usize =
 impl private::Sealed for BotAddPreviewRequest {}
 impl CanonicalBody for BotAddPreviewRequest {
     const BODY_NAME: &'static str = "bot-add-preview-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_PREVIEW_REQUEST_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -320,7 +324,9 @@ pub const BOT_ADD_PREVIEW_RESPONSE_BYTES: usize = 1
 impl private::Sealed for BotAddPreviewResponse {}
 impl CanonicalBody for BotAddPreviewResponse {
     const BODY_NAME: &'static str = "bot-add-preview-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_PREVIEW_RESPONSE_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -381,7 +387,9 @@ pub const BOT_ADD_REQUEST_UNSIGNED_BYTES: usize = 1
 impl private::Sealed for BotAddRequestUnsigned {}
 impl CanonicalBody for BotAddRequestUnsigned {
     const BODY_NAME: &'static str = "bot-add-request-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_REQUEST_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -420,6 +428,7 @@ pub const BOT_ADD_REQUEST_BYTES: usize = 1 + BOT_ADD_REQUEST_UNSIGNED_BYTES + 64
 impl private::Sealed for BotAddRequest {}
 impl CanonicalBody for BotAddRequest {
     const BODY_NAME: &'static str = "bot-add-request-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_REQUEST_BYTES;
 
     // The signed body's region is nested: it does not end this encoding (the
@@ -454,7 +463,9 @@ pub const BOT_ADD_RESPONSE_BYTES: usize =
 impl private::Sealed for BotAddResponse {}
 impl CanonicalBody for BotAddResponse {
     const BODY_NAME: &'static str = "bot-add-response-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = BOT_ADD_RESPONSE_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

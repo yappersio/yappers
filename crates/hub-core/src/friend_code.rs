@@ -55,6 +55,8 @@ pub const PERMANENT_CODE_BODY_CHARS: usize = 26;
 pub const PERMANENT_CODE_TEXT_BYTES: usize =
     PERMANENT_CODE_PREFIX.len() + PERMANENT_CODE_BODY_CHARS;
 /// The longest input [`FriendCode::parse`] looks at, whitespace included.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const PERMANENT_CODE_MAX_INPUT_CHARS: usize = 128;
 
 /// A lookup code's fingerprint, kept until its publisher rotates it.

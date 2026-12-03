@@ -37,6 +37,8 @@ use crate::{
 
 /// The content storage budget when the free space of the data folder's
 /// volume cannot be read.
+///
+/// bound: live -- device-local content budget; old content is evicted under it.
 pub const DEFAULT_CONTENT_STORAGE_BUDGET_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// The free space the content storage leaves on the data folder's volume.
 pub const CONTENT_STORAGE_FREE_RESERVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;

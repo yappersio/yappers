@@ -381,6 +381,8 @@ pub const REMOVED_CHAIN_BOUND: usize = 256;
 /// verdict about once per dependency that settles after it, and no acyclic
 /// dependency changes one this often, so a debug build asserts it is never
 /// hit: reaching it means a verdict oscillates.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_VERDICT_CHANGES: u32 = 64;
 
 #[cfg(test)]

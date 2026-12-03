@@ -46,12 +46,16 @@ use hub_core::mailbox::{
 pub(crate) const HOUR_MS: u64 = 3_600_000;
 pub(crate) const DAY_MS: u64 = 86_400_000;
 /// The wire ceiling of a work offer (`hub_core::mailbox::work`).
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub(crate) const MAX_BITS: u8 = hub_core::mailbox::work::MAX_WORK_BITS;
 
 /// Store-wide signups in one hour at which the signup floor reaches 12 bits.
 pub(crate) const SIGNUP_LOAD_PER_HOUR: u32 = 256;
 /// The most bits store-wide signup load alone asks (a burst raises the cost
 /// moderately; it never locks everyone out).
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub(crate) const SIGNUP_LOAD_MAX_BITS: u8 = 14;
 /// Extra bits per earlier signup from the same endpoint today.
 pub(crate) const REPEAT_SIGNUP_BITS: u8 = 4;
@@ -59,6 +63,8 @@ pub(crate) const REPEAT_SIGNUP_BITS: u8 = 4;
 pub(crate) const SIGNUPS_PER_ENDPOINT_PER_DAY: u32 = 2;
 /// The most bits a signup ever asks in total, however its parts add up, so
 /// a phone still finishes in reasonable time.
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub(crate) const SIGNUP_MAX_BITS: u8 = 14;
 /// Public stranger requests one sender (endpoint) may send per hour,
 /// store-wide; invitation requests have their own budget of the same size.
@@ -68,12 +74,16 @@ pub(crate) const FRESH_FREE_PER_HOUR: u32 = 5;
 /// Free requests per hour gained per day of a sender's age.
 pub(crate) const FREE_PER_DAY_OF_AGE: u32 = 10;
 /// The most free requests per hour an old sender earns.
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub(crate) const MAX_FREE_PER_HOUR: u32 = 100;
 /// Senders younger than this many days also pay a target's load.
 pub(crate) const YOUNG_SENDER_DAYS: u64 = 3;
 /// Admitted public requests to one target per hour before young senders pay.
 pub(crate) const TARGET_FREE_PER_HOUR: u32 = 32;
 /// The most bits a target's load asks of a young sender.
+///
+/// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
 pub(crate) const TARGET_LOAD_MAX_BITS: u8 = 16;
 /// Days a first activity marker waits for a second active day.
 pub(crate) const SEEN_DAYS: u64 = 7;
@@ -201,6 +211,8 @@ const BASELINE_WINDOWS: u64 = 12;
 /// The least baseline: a quiet store's first few signups are no wave.
 const BASELINE_FLOOR: u64 = 4;
 /// The most bits a signup wave adds.
+///
+/// bound: object -- a value range of one field, not a count.
 const WAVE_MAX_BITS: u8 = 12;
 
 /// The signup-wave term (owner decision 2026-11-29): a window with at least

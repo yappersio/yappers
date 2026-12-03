@@ -13,8 +13,14 @@ use hub_core::{
 use crate::relationship_direction::RelationshipDirectionReduction;
 mod history;
 
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_PAIR_EVENTS: usize = 4_096;
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_PAIR_CAUSAL_EDGES: usize = 135_168;
+/// bound: history-pending:m19-epochs -- L15: a relationship document keeps every event of the pair;
+/// per-pair totals need lane epochs.
 pub const MAX_RELATIONSHIP_PAIR_TRAVERSAL_STEPS: usize = 1_000_000;
 
 #[derive(Clone, Copy)]

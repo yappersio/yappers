@@ -14,7 +14,9 @@ use redb::{ReadableTable, ReadableTableMetadata};
 
 // Temporary technical guard for explicit rotation preparation only. This is
 // not an AL6 lifetime/reclaim contract; ordinary legacy writes never use it.
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_ORIGIN_ROWS: usize = hub_viewbase::domain::MAX_DOCUMENT_DESCRIPTORS;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_ORIGIN_BYTES: usize = 512;
 
 fn decode_origin(

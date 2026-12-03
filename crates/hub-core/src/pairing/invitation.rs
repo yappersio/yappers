@@ -67,7 +67,9 @@ impl private::Sealed for PairingInvitation {}
 
 impl CanonicalBody for PairingInvitation {
     const BODY_NAME: &'static str = "pairing-invitation-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_INVITATION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
@@ -162,7 +164,9 @@ impl private::Sealed for PairingInvitationOffer {}
 
 impl CanonicalBody for PairingInvitationOffer {
     const BODY_NAME: &'static str = "pairing-invitation-offer-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_INVITATION_OFFER_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
@@ -183,7 +187,9 @@ impl private::Sealed for PairingInvitationAccepted {}
 
 impl CanonicalBody for PairingInvitationAccepted {
     const BODY_NAME: &'static str = "pairing-invitation-accepted-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = PAIRING_INVITATION_ACCEPTED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {

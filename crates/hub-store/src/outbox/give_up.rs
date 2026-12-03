@@ -39,6 +39,8 @@ pub struct GiveUpCutoffs {
 }
 
 /// The most pending-index rows one give-up page looks at.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_GIVE_UP_PAGE: usize = 256;
 
 /// What one give-up page did.

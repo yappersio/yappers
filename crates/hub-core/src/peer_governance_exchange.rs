@@ -21,9 +21,13 @@ use crate::{
     wire::{Ed25519Signature, PeerGovernanceKind, PeerGovernanceRequestNonce, WireVersion},
 };
 
+/// bound: object -- bounds one read or exchange; nothing accumulates.
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 512;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PEER_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES: usize = MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
     + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
     + 128;

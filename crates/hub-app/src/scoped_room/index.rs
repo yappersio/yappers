@@ -178,12 +178,17 @@ pub(super) type IndexRowSnapshot = BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec
 
 /// How many operations a lane chain stores above its store floor (design
 /// section 3.2, decision 94), beyond any a statement's cutoff keeps.
+///
+/// bound: stranger -- operations a lane stores above its store floor, which only a denial sets; a
+/// fork sets no floor (SP-6), so only a denied lane meets it.
 const STORE_BOUND: u64 = 256;
 const HOSTILE_RETAINED_ROWS: usize = 256;
 /// H2: the most heads one writer lane scope (one account in one channel)
 /// holds while forks are admitted into it: a fork adds a head, and the
 /// store refuses a whole commit past its own head bound (1,024), which every
 /// device chain of the account shares. Honest chains hold one head each.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_LANE_FORK_HEADS: usize = 256;
 
 /// The fallout rows an admission's own transaction writes (design section 5.8).
@@ -198,6 +203,8 @@ const DRAIN_CHUNK_ROWS: usize = 4_096;
 /// one exact anchor, chain/held/refusal rows, up to three profile tasks
 /// (two rows each), and one suffix task: at most thirteen writes. Reserve
 /// fourteen before another operation, with the usual cursor write after.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_RECOMPUTE_ROWS: usize = 14;
 
 /// OR-3: how many operations held back as not due one release transaction
@@ -221,6 +228,8 @@ const INDEX_VERSION: u32 = 4;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
+///
+/// bound: live -- a ring per channel: the oldest late arrival goes.
 const MAX_LATE_UNREAD_PER_CHANNEL: usize = 100;
 
 const ZERO_ID: [u8; 32] = [0; 32];

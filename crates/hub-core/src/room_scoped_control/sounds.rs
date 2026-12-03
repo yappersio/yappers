@@ -49,6 +49,7 @@ impl RoomSoundName {
 impl private::Sealed for RoomSoundName {}
 impl CanonicalBody for RoomSoundName {
     const BODY_NAME: &'static str = "RoomSoundName";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 2 + ROOM_SOUND_NAME_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -94,6 +95,7 @@ impl RoomSoundEmoji {
 impl private::Sealed for RoomSoundEmoji {}
 impl CanonicalBody for RoomSoundEmoji {
     const BODY_NAME: &'static str = "RoomSoundEmoji";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 1 + ROOM_SOUND_EMOJI_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -135,6 +137,7 @@ impl RoomSoundClipRef {
 impl private::Sealed for RoomSoundClipRef {}
 impl CanonicalBody for RoomSoundClipRef {
     const BODY_NAME: &'static str = "room-sound-clip-ref-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SOUND_CLIP_REF_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

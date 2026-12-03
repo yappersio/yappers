@@ -14,6 +14,7 @@ use std::ops::Bound;
 
 use crate::{RoomScopedAdmissionError, Store};
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE: usize = 64;
 const KEY_BYTES: usize = 96;
 const CURSOR_BYTES: usize = 98;

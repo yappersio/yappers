@@ -77,8 +77,11 @@ use super::{
     encode_current_revision, encode_value,
 };
 
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_LOCAL_ROUTES_TOTAL: usize = 64;
+/// bound: live -- bounded by live state; rows of finished or removed items are deleted.
 const MAX_LOCAL_ROUTE_BYTES_TOTAL: usize = 16 * 1024 * 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_LOCAL_ROUTE_GUARD_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES + 16 * 1024;
 const PREPARED_LOCAL_ROUTE_DOMAIN: &str = "hub.prepared-local-mailbox-route.v1";
 const TRUSTED_MANIFEST_GLOBAL_STATE_KEY: &[u8] = b"global";

@@ -553,12 +553,14 @@ impl RoomScopedFrame {
 
 impl private::Sealed for RoomScopedHello {}
 impl CanonicalBody for RoomScopedHello {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-scoped-hello-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -577,6 +579,7 @@ impl CanonicalBody for RoomScopedTranscript {
     }
 
     const BODY_NAME: &'static str = "room-scoped-transcript-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -587,12 +590,14 @@ impl CanonicalBody for RoomScopedTranscript {
 
 impl private::Sealed for RoomScopedProofUnsigned {}
 impl CanonicalBody for RoomScopedProofUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-scoped-proof-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -610,6 +615,7 @@ impl CanonicalBody for SignedRoomScopedProof {
     }
 
     const BODY_NAME: &'static str = "room-scoped-proof-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -620,12 +626,14 @@ impl CanonicalBody for SignedRoomScopedProof {
 
 impl private::Sealed for RoomScopedReady {}
 impl CanonicalBody for RoomScopedReady {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-scoped-ready-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -643,7 +651,9 @@ impl CanonicalBody for RoomScopedFrame {
     }
 
     const BODY_NAME: &'static str = "room-scoped-frame-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

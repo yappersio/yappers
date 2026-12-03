@@ -16,15 +16,26 @@ use crate::codec::CanonicalBytes;
 /// room for a large circle (owner decision 2026-11-22: no friend-count wall).
 /// The store charges every grant's bytes to the allocation's control budget,
 /// so bytes, not this count, are the working bound.
+///
+/// bound: live -- live grants; freed when a grant is revoked.
 pub const MAX_ACTIVE_GRANTS: usize = 32_768;
 /// Maximum revoked or opaque grant decisions one ledger holds at once. A revoked decision is
 /// held only until its store applies it (the revision floor then stands for it), so this
 /// bounds revocations in flight and opaque future decisions, never the contacts ever revoked.
+///
+/// bound: live -- active grants and revocations in flight; a revoked decision leaves the ledger
+/// once its store applies it under the revision floor (L12).
 pub const MAX_RETIRED_GRANTS: usize = 65_536;
 /// Combined bounded grant ledger count, including opaque no-rights decisions.
+///
+/// bound: live -- active grants and revocations in flight; a revoked decision leaves the ledger
+/// once its store applies it under the revision floor (L12).
 pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
 /// Structural maximum of [`StoreGrantState`]: every decision at its 221-byte
 /// framed maximum, plus the store identity, count prefix and extension region.
+///
+/// bound: live -- active grants and revocations in flight; a revoked decision leaves the ledger
+/// once its store applies it under the revision floor (L12).
 pub const STORE_GRANT_STATE_MAX_BYTES: usize = 21_725_267;
 
 crate::wire::open_u16_registry!(

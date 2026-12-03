@@ -167,6 +167,7 @@ impl private::Sealed for RoomPermissions {}
 
 impl CanonicalBody for RoomPermissions {
     const BODY_NAME: &'static str = "RoomPermissions";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 10;
 }
 
@@ -210,6 +211,7 @@ impl private::Sealed for RoomHistoryEntitlement {}
 
 impl CanonicalBody for RoomHistoryEntitlement {
     const BODY_NAME: &'static str = "RoomHistoryEntitlement";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 3;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

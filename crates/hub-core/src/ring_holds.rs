@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The most holds one device's record carries: the longest-lasting ones are kept.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const MAX_RING_HOLDS: usize = 32;
 /// The largest record: version, count, and each caller with a ten-byte varint end.
 pub const RING_HOLDS_BODY_BYTES: usize =
@@ -46,7 +48,9 @@ pub struct RingHolds {
 impl private::Sealed for RingHolds {}
 impl CanonicalBody for RingHolds {
     const BODY_NAME: &'static str = "ring-holds-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RING_HOLDS_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)

@@ -551,6 +551,8 @@ impl Standing {
 /// room's genesis-generation operations across all three scopes (space
 /// governance, channel authority, writer lane), the same order of magnitude
 /// as one scope-log document's own action limit.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_SCOPED_SPACE_OPERATIONS: usize = crate::MAX_SCOPED_LOG_ACTIONS;
 
 /// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
@@ -3061,6 +3063,8 @@ fn settle_unadmitted(
 /// lose their own standing to another revocation two or three; more are
 /// needed only when they do, and a set of such revocations that never
 /// settles stops here, deterministically.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_ENFORCEMENT_PASSES: usize = 8;
 
 /// The governance phase of [`fold_to_fixed_point`] (see "Denials", "Roles

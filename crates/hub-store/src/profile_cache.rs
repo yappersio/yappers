@@ -19,12 +19,17 @@ const VALUE_HEADER_BYTES: usize = 2 + 8 + 4;
 const CACHE_KEY_BYTES: usize = AccountId::BYTE_LEN * 2;
 const INDEX_SEPARATOR: u8 = 0xff;
 const INDEX_MARKER: &[u8] = &[1];
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_NORMALIZED_QUERY_BYTES: usize = 512;
 
 /// All supported live relationships and the owner, with room for convergent overshoot.
+///
+/// bound: live -- follows the live relationships; freed when a contact is removed.
 pub const MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT: usize =
     hub_core::limits::MAX_VISIBLE_PROFILE_ACCOUNTS;
+/// bound: live -- a cache; entries of contacts no longer visible are evicted.
 pub const MAX_PROFILE_CACHE_ENTRIES_TOTAL: usize = 65_536;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_PROFILE_SEARCH_RESULTS: usize = 50;
 
 #[cfg(any(test, feature = "test-support"))]

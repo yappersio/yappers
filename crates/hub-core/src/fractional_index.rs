@@ -64,6 +64,8 @@ use crate::{bounded::BoundedBytes, limits::ROOM_SCOPED_ORDER_KEY_BYTES};
 const MIN_DIGIT: u8 = 0x21; // '!'
 /// Largest byte this module ever generates or accepts as a "digit" (`~`,
 /// the last printable, non-DEL ASCII character).
+///
+/// bound: object -- a value range of one field, not a count.
 const MAX_DIGIT: u8 = 0x7E; // '~'
 /// Roughly the middle of the `MIN_DIGIT..=MAX_DIGIT` alphabet: the seed for
 /// [`OrderKey::first`], chosen so an empty list's first item leaves
@@ -75,6 +77,8 @@ const BASE: u8 = MAX_DIGIT - MIN_DIGIT + 1;
 /// Longest key [`OrderKey::spread`] writes: half the wire bound, so a
 /// respaced run always leaves at least as many bytes for later moves as it
 /// uses.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 const SPREAD_MAX_BYTES: usize = ROOM_SCOPED_ORDER_KEY_BYTES / 2;
 
 /// A bounded, non-empty ASCII byte string, compared bytewise, that orders

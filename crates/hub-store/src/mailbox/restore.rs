@@ -28,6 +28,9 @@ pub(in crate::mailbox) use evidence::retain_received;
 pub use evidence::{RecoveredEvidence, RecoveredEvidencePage};
 
 /// Maximum encrypted pages retained for one local acquisition/publication job.
+///
+/// bound: live -- pages of restore jobs in flight; undecodable job rows are deleted with their
+/// pages (R12).
 pub const MAX_STAGED_RECORD_PAGES: u32 = 1024;
 
 /// Exact durable acquisition state; completion means encrypted framing, not trusted account state.

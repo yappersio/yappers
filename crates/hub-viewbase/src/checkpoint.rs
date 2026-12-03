@@ -1101,8 +1101,8 @@ fn checkpoint_body(operation: &SignedOp) -> Option<AccountCheckpoint> {
 /// selector with a head is covered at it, except a revoked one whose head reaches the sequence a
 /// removal froze it at and none of whose operations is current: that one is retired (H22). The
 /// entries `applied` itself retired first ride along once more, when they fit. Pins S without the
-/// checkpoint's own id; its signed id cannot hash itself. Covered and retired heads share the body
-/// bound: when they do not fit, the retirements Rule M does not ask for are listed only as far as
+/// checkpoint's own id; its signed id cannot hash itself. Covered and retired heads share the
+/// body bound: when they do not fit, the retirements Rule M does not ask for are listed only as far as
 /// they fit, and the rest wait, uncovered, for a later rotation. `None` when no selector has a head, the covered
 /// and required retired selectors alone exceed one checkpoint, or the result would not cover
 /// `applied` (Rule M).

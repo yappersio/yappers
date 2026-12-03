@@ -193,7 +193,9 @@ impl private::Sealed for ReceiptUnsigned {}
 
 impl CanonicalBody for ReceiptUnsigned {
     const BODY_NAME: &'static str = "receipt-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -210,7 +212,9 @@ impl private::Sealed for Receipt {}
 
 impl CanonicalBody for Receipt {
     const BODY_NAME: &'static str = "receipt-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

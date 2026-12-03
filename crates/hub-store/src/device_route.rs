@@ -31,6 +31,7 @@ const ROUTE_STATE_VALUE_VERSION: u16 = 1;
 const DIGEST_BYTES: usize = DeviceRouteEnvelopeDigest::BYTE_LEN;
 const ROUTE_STATE_FIXED_BYTES: usize =
     2 + 8 + 1 + DIGEST_BYTES + 4 + 8 + 1 + 2 * DIGEST_BYTES + 8 + 1;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_VALUE_BYTES: usize = ROUTE_STATE_FIXED_BYTES + DEVICE_ROUTE_ENVELOPE_BODY_BYTES;
 
 pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteState};
@@ -38,12 +39,22 @@ pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteSta
 /// Bound label (never-brick A6/ST-01, 2026-11-29): class = live state. A new row of an account
 /// first drops that account's rows whose device generation its current manifest no longer
 /// lists, so the rows follow the account's active devices, never its device history.
+///
+/// bound: live -- routes of the active devices of held accounts; rows of unlisted generations and
+/// retired peers are dropped (A6/ST-01).
 pub const MAX_DEVICE_ROUTES_PER_ACCOUNT: usize = 1_024;
 /// Every relationship peer's devices (a few each): owner 2026-11-22, a full friend list never
 /// fills the route store. Bound label (never-brick A6): class = live state; a retired peer's
 /// rows go with its retirement unless another local account still holds that peer.
+///
+/// bound: live -- routes of the active devices of held accounts; rows of unlisted generations and
+/// retired peers are dropped (A6/ST-01).
 pub const MAX_DEVICE_ROUTES_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
+/// bound: live -- routes of the active devices of held accounts; rows of unlisted generations and
+/// retired peers are dropped (A6/ST-01).
 pub const MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT: usize = 2 * 1024 * 1024;
+/// bound: live -- routes of the active devices of held accounts; rows of unlisted generations and
+/// retired peers are dropped (A6/ST-01).
 pub const MAX_DEVICE_ROUTE_BYTES_TOTAL: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

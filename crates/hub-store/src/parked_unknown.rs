@@ -22,8 +22,11 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, StoreResult, schema};
 
 /// The most rows one peer keeps parked; over it, its oldest go.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
 pub const MAX_PARKED_UNKNOWN_PER_PEER: usize = 1_000;
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_PARKED_PREPARED_ATTEMPTS: usize = 8;
 
 /// The key of the row that holds the level the table was last settled at.

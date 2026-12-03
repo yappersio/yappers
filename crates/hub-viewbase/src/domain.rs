@@ -13,6 +13,8 @@ use hub_core::{
 
 use crate::source::AcceptedSourceOperation;
 
+/// bound: live -- account documents held now (current core generation, notes, activity); a
+/// rotation detaches old core generations (A3/A11).
 pub const MAX_DOCUMENT_DESCRIPTORS: usize = 4_096;
 
 /// The account's bounded explicit document descriptors. Generation numbers never

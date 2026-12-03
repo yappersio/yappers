@@ -22,15 +22,23 @@ pub const STICKER_TITLE_BYTES: usize = 64;
 
 /// The largest width or height a sticker may claim, and the size the import
 /// pipeline fits an image inside.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const STICKER_MAX_DIMENSION: u16 = 320;
 
 /// The largest canonical WebP a sticker may be.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const STICKER_MAX_BYTES: u64 = 512 * 1024;
 
 /// The most frames an animated sticker may have.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const STICKER_MAX_FRAMES: u32 = 60;
 
 /// The longest one loop of an animated sticker may run, in milliseconds.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const STICKER_MAX_DURATION_MS: u32 = 3_000;
 
 /// The shortest time one frame of an animated sticker may show, in

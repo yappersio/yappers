@@ -41,12 +41,17 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 const KEY_BYTES: usize = AccountId::BYTE_LEN + AudioSessionId::BYTE_LEN;
 const CHECKSUM_BYTES: usize = 32;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_RECORD_BYTES: usize = 4 * 1024;
 
 /// The most sessions inside their retention horizon the table holds, for all accounts and peers.
+///
+/// bound: live -- sessions inside the retention horizon; freed as they age out.
 pub const MAX_AUDIO_SESSION_RECORDS: usize = 4_096;
 /// The most sessions inside their retention horizon one local account holds with one peer, so
 /// one contact's recent sessions cannot take the whole table.
+///
+/// bound: live -- sessions inside the retention horizon; freed as they age out.
 pub const MAX_AUDIO_SESSION_RECORDS_PER_PEER: usize = MAX_AUDIO_SESSION_RECORDS / 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

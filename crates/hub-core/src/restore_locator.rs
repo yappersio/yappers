@@ -47,6 +47,8 @@ pub const fn restore_seal_step(generation: u32) -> u32 {
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
 /// The longest a locator may live: the backup search after a restore (#32) renews one about
 /// hourly for its whole window, so a friend's lookup at any time finds it.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How long a restore rendezvous grant stays valid from its issue: long enough
 /// that a restore works for years after the last device went silent. The owner
@@ -135,12 +137,14 @@ impl RecoveryHolderHint {
 }
 impl private::Sealed for RecoveryHolderHint {}
 impl CanonicalBody for RecoveryHolderHint {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "account-recovery-holder-hint-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize =
         RESTORE_LOCATOR_BODY_BYTES + 64 + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -200,12 +204,14 @@ impl RestoreLocatorBody {
 }
 impl private::Sealed for RestoreLocatorBody {}
 impl CanonicalBody for RestoreLocatorBody {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "account-restore-locator-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RESTORE_LOCATOR_BODY_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.account_id.as_bytes() == &[0; 32]
@@ -266,7 +272,9 @@ impl std::fmt::Debug for RestoreRendezvousGrant {
 impl private::Sealed for RestoreRendezvousGrant {}
 impl CanonicalBody for RestoreRendezvousGrant {
     const BODY_NAME: &'static str = "account-restore-rendezvous-grant-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = 256 + SMALL_EXTENSION_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
@@ -302,6 +310,7 @@ impl CanonicalBody for SignedRestoreRendezvousGrant {
     }
 
     const BODY_NAME: &'static str = "account-restore-rendezvous-grant-signed-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = RestoreRendezvousGrant::MAX_BODY_BYTES + 128;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.root_signature.as_bytes() == &[0; 64] {

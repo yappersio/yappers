@@ -7,10 +7,18 @@ use hub_core::{
 
 use crate::domain::{CausalDomainNode, DecodedDomainBody, DecodedDomainOperation};
 
+/// bound: live -- the unpruned source operations of one account; pruned operations collapse into
+/// runs and leave the count (L7/A5).
 pub const MAX_PROFILE_INPUT_OPERATIONS: usize = 1_000_000;
+/// bound: live -- linear in the unpruned source operations one reduction reads; pruned operations
+/// leave it (L7/A5).
 pub const MAX_PROFILE_GRAPH_EDGES: usize = 10_000_000;
+/// bound: live -- linear in the unpruned source operations one reduction reads; pruned operations
+/// leave it (L7/A5).
 pub const MAX_PROFILE_TRAVERSAL_STEPS: usize = 10_000_000;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_PROFILE_FRONTIER: usize = 32;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_TRACKED_MISSING_EVIDENCE: usize = 33;
 
 #[derive(Clone, Copy)]

@@ -5,6 +5,7 @@
 use super::sync_snapshot::bounded;
 use super::*;
 
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_HEADER_BYTES: usize = 4096;
 
 pub(super) fn key(account: AccountId) -> Vec<u8> {

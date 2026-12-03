@@ -18,6 +18,7 @@ use crate::{
 use hub_core::ids::{ContentId, RoomId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_ROW_BYTES: usize = 256;
 const CONTROL: &[u8] = b"pending";
 /// Prefix of a room's held-bytes counter: the sum of its interests' exact bytes, kept by every

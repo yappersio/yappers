@@ -775,12 +775,14 @@ impl SignedCheckpointAttestation {
 
 impl private::Sealed for CheckpointAttestationUnsigned {}
 impl CanonicalBody for CheckpointAttestationUnsigned {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "checkpoint-attestation-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHECKPOINT_ATTESTATION_UNSIGNED_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -798,6 +800,7 @@ impl CanonicalBody for SignedCheckpointAttestation {
     }
 
     const BODY_NAME: &'static str = "signed-checkpoint-attestation-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = SIGNED_CHECKPOINT_ATTESTATION_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

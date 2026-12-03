@@ -4,6 +4,8 @@ use super::*;
 use redb::WriteTransaction;
 
 /// Unfrozen work cannot retain a lifetime reservation while waiting for a peer.
+///
+/// bound: object -- one time window or age; nothing accumulates.
 pub const MAX_UNFROZEN_AGE_MS: u64 = hub_core::mailbox::provisioning::MAX_RETENTION_MS;
 const TAG: u8 = 0;
 

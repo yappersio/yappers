@@ -17,18 +17,30 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 /// A defensive per-device cap: four times the Spaces one account's directory
 /// may list at once.
+///
+/// bound: live -- follows the live Spaces and member devices; freed on leave.
 pub const MAX_SPACE_WAKE_MEMBERS: usize = 4 * hub_core::limits::SPACE_DIRECTORY_ROOMS;
+/// bound: live -- follows the live Spaces and member devices; freed on leave.
 const MAX_ROUTE_ENTRIES: usize = MAX_SPACE_WAKE_MEMBERS;
 /// The largest persistent member record one room may carry.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SPACE_WAKE_MEMBER_BYTES: usize = 8 * 1024;
 /// The largest persistent waker-side registration one member device may carry.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_SPACE_WAKE_REGISTRATION_BYTES: usize =
     hub_core::space_wake::SPACE_WAKE_REGISTRATION_BODY_BYTES + 2;
 /// A defensive per-room cap on one row per member device: sixteen times the
 /// five-thousand-member design point.
+///
+/// bound: live -- follows the live Spaces and member devices; freed on leave.
 pub const MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM: usize = 16_384;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_WAKERS: usize = 4;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_REGISTRATIONS: usize = 2;
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_CHANNELS: usize = hub_core::space_wake::SPACE_WAKE_CHANNELS;
 
 /// One channel's local notification choice, as last sent.

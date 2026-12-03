@@ -64,10 +64,14 @@ const DENIAL_KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN + RoomOpe
 /// generous ceiling far above any real Space's realistic approval backlog,
 /// kept as a hard bound so a runaway or abusive dialer cannot grow one
 /// room's book without limit.
+///
+/// bound: stranger -- join requests from strangers; expire after 30 days.
 pub const MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM: usize = 256;
 
 /// Per-store cap across every room (ADR 0055 plan slice S25b1): requests come from
 /// other people, so a runaway or abusive dialer cannot grow the book without limit.
+///
+/// bound: stranger -- join requests from strangers; expire after 30 days.
 pub const MAX_ROOM_SCOPED_JOIN_REQUESTS: usize = 4_096;
 /// A pending request older than this makes room for a new one in a full book.
 const JOIN_REQUEST_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;

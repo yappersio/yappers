@@ -29,9 +29,13 @@ const SUCCESS: &str = "compaction_success_s";
 const OUTCOME: &str = "compaction_outcome";
 /// An automatic compaction is never started on a file larger than this, because it cannot be
 /// cancelled; a compaction the user asked for has no size limit.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const AUTO_MAX_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// A phone's file cannot reach the desktop cap without filling its storage first.
+///
+/// bound: object -- the size of one item; nothing accumulates.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 const AUTO_MAX_BYTES: u64 = 2_000_000_000;
 /// The user asked for a compaction at the next start (value 1).

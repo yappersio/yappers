@@ -9,7 +9,9 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub(in crate::mailbox) const MAX_ROWS: usize = 1024;
+/// bound: object -- the size of one item; nothing accumulates.
 const MAX_BYTES: usize = 64 * 1024 * 1024 + MAX_ROWS * 256;
 
 mod proposals;

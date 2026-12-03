@@ -37,12 +37,14 @@ impl ChannelMessageTombstone {
 }
 impl private::Sealed for ChannelMessageTombstone {}
 impl CanonicalBody for ChannelMessageTombstone {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "channel-message-tombstone-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_TOMBSTONE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()

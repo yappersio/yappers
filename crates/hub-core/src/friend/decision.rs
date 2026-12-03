@@ -200,7 +200,9 @@ impl CanonicalBody for FriendDecisionPayload {
     }
 
     const BODY_NAME: &'static str = "friend-decision-payload-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = FRIEND_DECISION_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {

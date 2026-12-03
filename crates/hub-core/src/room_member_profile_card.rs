@@ -264,7 +264,9 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for RoomMemberProfileCardUnsigned {}
 impl CanonicalBody for RoomMemberProfileCardUnsigned {
     const BODY_NAME: &'static str = "room-member-profile-card-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -284,6 +286,7 @@ impl CanonicalBody for RoomMemberProfileCard {
     }
 
     const BODY_NAME: &'static str = "room-member-profile-card-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -33,6 +33,8 @@ use crate::{
 
 /// The most emoji one reactor's state holds on one message (owner decision
 /// on #51).
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_REACTION_STATE_EMOJI: usize = 20;
 
 /// The XChaCha20-Poly1305 nonce of a sealed set.
@@ -118,12 +120,14 @@ impl ReactionSetPayload {
 
 impl private::Sealed for ReactionSetPayload {}
 impl CanonicalBody for ReactionSetPayload {
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
         Some(&self.ext)
     }
 
     const BODY_NAME: &'static str = "room-scoped-reaction-set-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = REACTION_SET_PAYLOAD_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         ReactionSetPayload::validate_shape(self)
@@ -300,7 +304,9 @@ fn all_zero(bytes: &[u8]) -> bool {
 impl private::Sealed for RoomScopedReactionStateUnsigned {}
 impl CanonicalBody for RoomScopedReactionStateUnsigned {
     const BODY_NAME: &'static str = "room-scoped-reaction-state-unsigned-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_REACTION_STATE_UNSIGNED_BYTES;
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -320,6 +326,7 @@ impl CanonicalBody for RoomScopedReactionState {
     }
 
     const BODY_NAME: &'static str = "room-scoped-reaction-state-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_REACTION_STATE_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

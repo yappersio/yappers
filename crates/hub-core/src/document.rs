@@ -173,6 +173,7 @@ pub fn descriptor_shape_error(
 impl private::Sealed for RelationshipDocumentIdBody {}
 impl CanonicalBody for RelationshipDocumentIdBody {
     const BODY_NAME: &'static str = "relationship-document-id-body-v1";
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize = DOCUMENT_DESCRIPTOR_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

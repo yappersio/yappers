@@ -56,6 +56,8 @@ pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     const MAX_BODY_BYTES: usize;
     /// The most bytes this body's extension region may encode to, its length prefix included;
     /// 0 for a body that has no region.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     const MAX_EXTENSION_BYTES: usize = 0;
     /// Selective container entries may retain canonical unknown semantics as opaque
     /// counted data. Such entries confer no rights until a strict decode succeeds.
@@ -253,8 +255,10 @@ macro_rules! canonical_body {
 
         impl $crate::codec::CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
+            /// bound: object -- the size of one item; nothing accumulates.
             const MAX_BODY_BYTES: usize = $max;
             $(
+                /// bound: object -- the size of one item; nothing accumulates.
                 const MAX_EXTENSION_BYTES: usize = $ext;
 
                 fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {
@@ -262,6 +266,7 @@ macro_rules! canonical_body {
                 }
             )?
             $(
+                /// bound: object -- the size of one item; nothing accumulates.
                 const MAX_EXTENSION_BYTES: usize = $forward_cap;
 
                 fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {

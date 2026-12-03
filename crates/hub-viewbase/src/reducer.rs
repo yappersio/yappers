@@ -26,6 +26,8 @@ use crate::{
     space_directory::{SpaceDirectoryReduction, reduce_space_directory},
 };
 
+/// bound: live -- the unpruned source operations of one account; pruned operations collapse into
+/// runs and leave the count (L7/A5).
 pub const MAX_ACCOUNT_SOURCE_OPERATIONS: usize = 1_000_000;
 
 pub struct AccountReducerInput<'a> {

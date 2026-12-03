@@ -54,6 +54,8 @@ pub const HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE: u64 = 140;
 /// The most a legitimate bundle can cost per member device: a full chunk is
 /// 33,699 bytes for 128 devices (263 bytes each), plus its header share. A
 /// bundle above this is not justified by the line's members and is refused.
+///
+/// bound: live -- per live member device; freed when the device leaves.
 pub const MAX_HELD_BUNDLE_BYTES_PER_MEMBER_DEVICE: u64 = 320;
 
 /// The bytes one holder may keep for a Space, from the Space's own member
