@@ -918,9 +918,11 @@
 
   [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] {
-    position: absolute; width: 40px; height: 40px;
-    transition: left var(--hub-motion-fixed-630) var(--horizon-spring-ring),
-      top var(--hub-motion-fixed-630) var(--horizon-spring-ring);
+    /* Placed by translate from the arc pose the switcher sets, so the spring runs on the
+       compositor (the motion audit). */
+    position: absolute; left: 0; top: 0; width: 40px; height: 40px;
+    translate: var(--arc-action-x) var(--arc-action-y);
+    transition: translate var(--hub-motion-fixed-630) var(--horizon-spring-ring);
   }
   [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {

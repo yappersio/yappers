@@ -63,6 +63,10 @@
     {
       "key": "src/styles/features/webxdc.css|keyframes|max-block-size|@keyframes webxdc-pins-open",
       "reason": "The pinned Yapps strip reserves a new layout row above the chat when it first appears. A transform would overlap the messages instead of pushing them down; it is a one-shot, short open on a small row, not a scroll or continuous animation."
+    },
+    {
+      "key": "src/styles/features/spaces-channel.css|keyframes|inline-size|@keyframes space-search-open",
+      "reason": "The channel header's search field grows once from the 40 px search button to its 260 px field, anchored at the header's end, revealing its input behind overflow clipping. A scaleX would squash the input text, caret and icon; it is a one-shot 200 ms open of a small absolutely placed field that moves no layout around it."
     }
   ]
 }

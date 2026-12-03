@@ -291,7 +291,8 @@ function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
-    data-index={index} data-arc-action="" style={{ left: x - ACTION_PX / 2, top: y - ACTION_PX / 2 }}
+    data-index={index} data-arc-action=""
+    style={{ "--arc-action-x": `${x - ACTION_PX / 2}px`, "--arc-action-y": `${y - ACTION_PX / 2}px` } as CSSProperties}
     className="hub-scope-switcher hub-part-entry">
     <HubTooltip content={bindings["aria-label"]} placement="bottom-start"
       disabled={create && props.firstRunHint === "spaces"}>
