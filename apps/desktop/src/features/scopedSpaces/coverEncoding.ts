@@ -1,11 +1,14 @@
 // Preparing a Space banner or a channel cover on this device before it is sent: the picture is
 // cropped to a 4:1 band centred on the focal point the person chose, scaled down to at most
 // 1600 x 400, and re-encoded as a JPEG through a canvas. The re-encode drops everything the
-// original carried besides pixels (EXIF, GPS, thumbnails): the original bytes are never sent.
+// original carried besides pixels (EXIF, GPS, thumbnails): the original bytes are never sent. What
+// the webview itself writes beyond the backend's allow-list (WebKit's Exif and ICC segments) is
+// dropped from the result (`stripRoomImageMetadata`).
 // Quality then steps down until the file fits the limit. The sizing and the ladder are pure; the
 // canvas side is `canvasCoverEncoder`, swapped for a fake in tests.
 
 import type { PhotoSize } from "../../shared/ui/photo/cropModel";
+import { stripRoomImageMetadata } from "../../shared/ui/photo/roomImageMetadata";
 
 /** Width over height of every stored cover. */
 export const COVER_ASPECT = 4;
@@ -104,9 +107,9 @@ export async function encodeCover(
       const blob = await encoder.encode(width, height, quality);
       if (blob === null || blob.type !== "image/jpeg") return { kind: "failed", reason: encodable ? "too_large" : "unsupported" };
       encodable = true;
-      if (blob.size > 0 && blob.size <= COVER_MAX_BYTES) {
-        return { kind: "encoded", bytes: new Uint8Array(await blob.arrayBuffer()), width, height };
-      }
+      if (blob.size === 0) continue;
+      const bytes = stripRoomImageMetadata(new Uint8Array(await blob.arrayBuffer()), "image/jpeg");
+      if (bytes.byteLength <= COVER_MAX_BYTES) return { kind: "encoded", bytes, width, height };
     }
   }
   return { kind: "failed", reason: "too_large" };

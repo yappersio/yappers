@@ -5,6 +5,7 @@
 // not data:.
 
 import type { ScopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
+import { encodeScopedSpaceAvatar } from "../scopedSpaces/scopedAvatarActions";
 import type { SpaceTemplateIcon } from "./format";
 
 function base64Bytes(base64: string): Uint8Array {
@@ -65,10 +66,16 @@ async function pngBase64(dataBase64: string, mediaType: string): Promise<string 
   }
 }
 
-/** The base64 the Space avatar command takes, or `null` when the icon cannot be encoded. */
+/**
+ * The base64 the Space avatar command takes, or `null` when the icon cannot be encoded. It goes
+ * through the avatar encoding (`encodeScopedSpaceAvatar`) like a cropped icon, so a chunk the
+ * backend refuses -- an ICC profile a WebKit canvas wrote -- is dropped first.
+ */
 export async function iconAvatarBase64(icon: SpaceTemplateIcon): Promise<string | null> {
   const encoded = await pngBase64(icon.base64, icon.mediaType);
-  return encoded !== null && encoded.length > 0 ? encoded : null;
+  if (encoded === null || encoded.length === 0) return null;
+  const avatar = encodeScopedSpaceAvatar(base64Bytes(encoded), "image/png");
+  return avatar.kind === "valid" ? avatar.avatarBase64 : null;
 }
 
 /** A Space avatar as a template icon: PNG kept as it is, anything else re-encoded as PNG. */
