@@ -283,7 +283,7 @@ impl Drop for ResponsePermit {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     #[test]
     fn exact_response_bytes_enforce_connection_source_and_global_caps() {
