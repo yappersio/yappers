@@ -179,6 +179,18 @@ impl<'app> ProfilePublication<'app> {
                 .payload
                 .as_ref()
                 .expect("a due card has its signed payload");
+            // Hostile audit of land/c2: a card is an automatic delivery; a peer whose share of
+            // the pending queue is full gets it once its queue drains.
+            if matches!(
+                self.app
+                    .store()
+                    .outbox()
+                    .automatic_room(payload.local, peer),
+                Ok(false)
+            ) {
+                plan.report.skipped.push(peer);
+                continue;
+            }
             match self
                 .app
                 .friend_packet_authoring()

@@ -249,6 +249,12 @@ fn answer_peer(
         requeue_at(app, local, peer, window_end);
         return Ok(());
     }
+    // Hostile audit of land/c2: an answer is an automatic delivery; a friend whose share of the
+    // pending queue is full is answered when it asks again after it drains.
+    if !app.store().outbox().automatic_room(local, peer)? {
+        tracing::debug!("friend re-sync: this friend's share of the pending queue is full");
+        return Ok(());
+    }
     let now_ms = hub_core::time::unix_now_ms_saturating();
     let card = app
         .prepared_local_hub_card(now_ms)?

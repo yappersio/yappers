@@ -1752,6 +1752,12 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::NotExpired);
             }
             drop(revision);
+            if target == OutboxState::DeadLetter {
+                meta.ext.given_up = Some(given_up_digest(
+                    envelope.packet_id,
+                    envelope.recipient_manifest_id,
+                ));
+            }
             if target == OutboxState::Cancelled {
                 super::mailbox::cancel_compact(
                     write,
@@ -2099,12 +2105,26 @@ fn apply_receipt_in_write(
     })
 }
 
+/// The digest a given-up delivery keeps of its last revision's packet and recipient manifest.
+fn given_up_digest(
+    packet_id: hub_core::ids::PacketId,
+    recipient_manifest_id: hub_core::ids::ManifestId,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.outbox.given-up-revision.v1");
+    hasher.update(packet_id.as_bytes());
+    hasher.update(recipient_manifest_id.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 /// Never-brick R4: a delivery given up as not delivered whose receipt still arrives (the peer
 /// came back while a copy was held) was delivered after all: a real receipt is never ignored.
 /// Its revisions are gone, so the receipt is matched by what the given-up row still names: its
-/// own delivery id (only this device makes it), its route and a revision it reached; the peer's
-/// signature was verified by the caller and is checked against current authority here. The
-/// row keeps its terminal time and terminal index entry and archives the receipt.
+/// own delivery id (only this device makes it), its route, the given-up revision itself and
+/// that revision's packet id and recipient manifest id (kept as one digest). The peer's
+/// signature was verified by the caller; hostile audit of land/c2: the receiving device must
+/// also be active in the peer's current manifest, whatever closure the receipt was judged
+/// under, so a device the peer revoked since never settles it. The row keeps its terminal
+/// time and terminal index entry and archives the receipt.
 fn apply_late_receipt_in_write(
     write: &redb::WriteTransaction,
     receipt: &Receipt,
@@ -2116,11 +2136,35 @@ fn apply_late_receipt_in_write(
 ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
     let unsigned = &receipt.unsigned;
     if unsigned.status != ReceiptStatus::RECEIVED
-        || unsigned.delivery_revision > meta.active_revision
+        || unsigned.delivery_revision != meta.active_revision
         || unsigned.sender_account != meta.sender.account_id
         || unsigned.receiver_account != meta.to_account
+        || meta.ext.given_up
+            != Some(given_up_digest(
+                unsigned.packet_id,
+                unsigned.recipient_manifest_id,
+            ))
     {
         return Err(OutboxStoreError::ReceiptMismatch);
+    }
+    let current = crate::peer_governance::current_manifest_in_write(
+        write,
+        unsigned.sender_account,
+        unsigned.receiver_account,
+    )
+    .map_err(|_| OutboxStoreError::ReceiptAuthorityMismatch)?;
+    if !current.is_some_and(|manifest| {
+        manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == unsigned.receiving_device
+                    && entry.device_generation == unsigned.receiving_device_generation
+            })
+    }) {
+        return Err(OutboxStoreError::ReceiptAuthorityMismatch);
     }
     if let ReceiptSettlementAuthority::Current(authority_guard) = authority {
         if authority_guard.local_account() != unsigned.sender_account

@@ -9,9 +9,20 @@ use crate::{
 /// Metadata body format. Baseline 1 includes the queue sequence the pending index orders a
 /// route by; any other value is another build's row.
 pub const OUTBOX_METADATA_VERSION: u16 = 1;
+
+crate::codec::extensions! {
+    /// Optional house outbox metadata fields; every one is ignorable.
+    pub struct HouseOutboxMetadataExtensions {
+        /// Never-brick R4 (hostile audit of land/c2): a delivery given up as not delivered
+        /// keeps one digest of its given-up revision's packet id and recipient manifest id,
+        /// which a late receipt must name exactly.
+        4 => given_up: [u8; 32],
+    }
+}
+
 mailbox_body! {
     /// Current house outbox metadata; custody belongs only to ClientSendRow.
-    HouseOutboxMetadata, max=256, ext=64, {
+    HouseOutboxMetadata, max=256, ext=64, ext_type=HouseOutboxMetadataExtensions, {
         /// Exact local body discriminator, currently 1; no retired-layout reader.
         version: u16,
         /// Open local state: 1 pending, 2 delivered, 3 canceled, 4 expired, 5 dead letter.
