@@ -148,6 +148,7 @@ const ROUTES = {
       "notifications",
       "privacy",
       "contribution",
+      "storage",
       "voice",
       "notifications",
       "mailbox",

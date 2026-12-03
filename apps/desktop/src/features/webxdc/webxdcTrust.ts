@@ -17,11 +17,13 @@ export interface WebxdcTrustDocument {
   intro: boolean;
   /** Trusted bundle hashes, each with the name it was trusted under. */
   apps: Record<string, WebxdcTrustedApp>;
+  /** The effective Yapp storage quota the person agreed to, by bundle hash. */
+  quotas: Record<string, number>;
 }
 
 export type WebxdcTrustStorage = Pick<Storage, "getItem" | "setItem">;
 
-const EMPTY: WebxdcTrustDocument = { version: 1, intro: false, apps: {} };
+const EMPTY: WebxdcTrustDocument = { version: 1, intro: false, apps: {}, quotas: {} };
 
 function isTrustedApp(value: unknown): value is WebxdcTrustedApp {
   if (typeof value !== "object" || value === null) return false;
@@ -31,16 +33,22 @@ function isTrustedApp(value: unknown): value is WebxdcTrustedApp {
 
 /** The stored trust document, or none when the text is not this version's shape. */
 export function parseWebxdcTrust(text: string | null): WebxdcTrustDocument {
-  if (text === null) return { ...EMPTY, apps: {} };
+  if (text === null) return { ...EMPTY, apps: {}, quotas: {} };
   try {
     const parsed = JSON.parse(text) as Partial<WebxdcTrustDocument>;
     if (parsed.version !== 1 || typeof parsed.intro !== "boolean" || typeof parsed.apps !== "object" || parsed.apps === null) {
-      return { ...EMPTY, apps: {} };
+      return { ...EMPTY, apps: {}, quotas: {} };
     }
     const apps = parsed.apps as Record<string, unknown>;
-    return Object.values(apps).every(isTrustedApp) ? { version: 1, intro: parsed.intro, apps: apps as Record<string, WebxdcTrustedApp> } : { ...EMPTY, apps: {} };
+    const quotas = parsed.quotas as Record<string, unknown> | undefined;
+    const validQuotas = quotas === undefined || (typeof quotas === "object" && quotas !== null &&
+      Object.values(quotas).every((value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0));
+    return Object.values(apps).every(isTrustedApp) && validQuotas
+      ? { version: 1, intro: parsed.intro, apps: apps as Record<string, WebxdcTrustedApp>,
+          quotas: (quotas ?? {}) as Record<string, number> }
+      : { ...EMPTY, apps: {}, quotas: {} };
   } catch {
-    return { ...EMPTY, apps: {} };
+    return { ...EMPTY, apps: {}, quotas: {} };
   }
 }
 
@@ -59,7 +67,7 @@ export function createWebxdcTrust(storage: () => WebxdcTrustStorage | null = () 
     try {
       return parseWebxdcTrust(storage()?.getItem(KEY) ?? null);
     } catch {
-      return { ...EMPTY, apps: {} };
+      return { ...EMPTY, apps: {}, quotas: {} };
     }
   }
 
@@ -93,6 +101,14 @@ export function createWebxdcTrust(storage: () => WebxdcTrustStorage | null = () 
       const document = read();
       if (Object.hasOwn(document.apps, hash)) return false;
       return Object.values(document.apps).some((app) => sameName(app.name, name));
+    },
+    /** The effective quota the person agreed to for this bundle, 0 when never asked. */
+    quota(hash: string): number {
+      return read().quotas[hash] ?? 0;
+    },
+    grantQuota(hash: string, bytes: number): void {
+      const document = read();
+      write({ ...document, quotas: { ...document.quotas, [hash]: bytes } });
     },
   };
 }

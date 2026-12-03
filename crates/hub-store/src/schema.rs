@@ -428,6 +428,10 @@ pub(crate) const CONTENT_PIN_HASHES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_pin_hashes");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
+/// Device-local "stop resharing" rows: per exact content id or chat, empty
+/// values. They grant nothing and never affect the user's own devices.
+pub(crate) const STORAGE_UNSHARE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("storage_unshare");
 pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::RECORDS;
 pub(crate) const PHYSICAL_BLOB_OWNERS: TableDefinition<&[u8], &[u8]> =

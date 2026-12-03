@@ -447,6 +447,54 @@
   inline-size: 100%;
 }
 
+/* Storage: the usage card's bars, the per-chat rows, the file browser and
+   the two space-freeing groups. Only tokens; the phone stacks the toolbar. */
+.storage-summary { display: grid; gap: var(--hub-space-3); }
+.storage-total { display: grid; gap: var(--hub-space-2); }
+.storage-total > strong[data-type="metric"] { font: var(--hub-type-metric); }
+.storage-kind { display: grid; gap: var(--hub-space-1); }
+.storage-chats { display: grid; gap: var(--hub-space-1); margin-block-start: var(--hub-space-3); }
+.storage-chat, .storage-yapp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  border-top: 1px solid var(--hub-border-quiet);
+}
+.storage-chat > div, .storage-yapp > div { display: grid; min-width: 0; gap: var(--hub-space-1); }
+.storage-chat bdi, .storage-yapp bdi, .storage-file-text bdi { overflow-wrap: anywhere; }
+.storage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-block-end: var(--hub-space-2);
+}
+.storage-toolbar > .hub-scope-select.hub-part-root { flex: 1 1 10rem; }
+.storage-empty { margin: 0; color: var(--hub-text-muted); }
+.storage-scroller { max-block-size: min(55dvh, 28rem); overflow-y: auto; overscroll-behavior: contain; }
+.storage-files { position: relative; list-style: none; margin: 0; padding: 0; }
+.storage-file {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+.storage-file-text { display: grid; min-width: 0; flex: 1; gap: var(--hub-space-1); }
+.storage-file-text > span { color: var(--hub-text-muted); overflow-wrap: anywhere; }
+.storage-badges { display: flex; flex-wrap: wrap; gap: var(--hub-space-1); }
+.storage-prune-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); }
+.storage-limit { display: contents; }
+@container hub-stage (width < 560px) {
+  .storage-toolbar > .hub-scope-select.hub-part-root { flex-basis: 100%; }
+  .storage-file { align-items: flex-start; }
+}
+
 /* Voice: the device pickers' labels read as the input mode's and the key's field labels do (the
    select's own caption label suits the voice panel's compact popover, not a settings card), and
    in a card each picker is a row too (F02): its label left, the select right. */
