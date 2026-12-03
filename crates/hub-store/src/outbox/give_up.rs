@@ -140,13 +140,12 @@ impl OutboxRepository<'_> {
             let outbox = write.open_table(schema::OUTBOX)?;
             let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
             let mut last = None;
-            let mut examined = 0;
-            for row in index.range::<&[u8]>((lower, Included(end.as_slice())))? {
+            let rows = index.range::<&[u8]>((lower, Included(end.as_slice())))?;
+            for (examined, row) in rows.enumerate() {
                 if examined == limit {
                     page.next_cursor = last.map(PendingRouteCursor);
                     break;
                 }
-                examined += 1;
                 let (key, _) = row?;
                 let key = pending_index::index_key(key.value())?;
                 last = Some(key);

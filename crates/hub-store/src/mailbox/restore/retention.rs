@@ -120,7 +120,8 @@ impl MailboxRepository<'_> {
                 // staging space for good. A live publication still naming it keeps it (it is
                 // that publication's state).
                 if key.value().len() == maximum
-                    && let Ok(job) = <[u8; 16]>::try_from(&key.value()[prefix.len()..])
+                    && let Some(job_bytes) = key.value().get(prefix.len()..)
+                    && let Ok(job) = <[u8; 16]>::try_from(job_bytes)
                     && table
                         .get(publication::key(account, job).as_slice())?
                         .is_none()

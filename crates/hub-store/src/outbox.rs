@@ -1707,7 +1707,10 @@ mod tests {
         let write = store.database().begin_write().unwrap();
         {
             let mut table = write.open_table(schema::OUTBOX).unwrap();
-            let value = table.get(delivery_id.as_bytes().as_slice()).unwrap().unwrap();
+            let value = table
+                .get(delivery_id.as_bytes().as_slice())
+                .unwrap()
+                .unwrap();
             let mut meta = decode_meta(value.value()).unwrap();
             drop(value);
             meta.queued_at_ms = queued_at_ms;
@@ -2099,9 +2102,15 @@ mod tests {
         let queued_at = |id: DeliveryId| {
             let read = store.database().begin_read().unwrap();
             let table = read.open_table(schema::OUTBOX).unwrap();
-            decode_meta(table.get(id.as_bytes().as_slice()).unwrap().unwrap().value())
-                .unwrap()
-                .queued_at_ms
+            decode_meta(
+                table
+                    .get(id.as_bytes().as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+            .queued_at_ms
         };
         assert_eq!(queued_at(queued), now);
         let month_on = now + UNDELIVERED_AFTER_MS;
