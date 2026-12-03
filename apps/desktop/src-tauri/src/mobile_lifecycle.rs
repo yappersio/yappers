@@ -4,6 +4,9 @@ use tauri::{App, AppHandle, Manager, RunEvent};
 
 const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The app webview's label (`tauri.conf.json`), as on the desktop.
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
+
 pub fn install(_app: &mut App) -> tauri::Result<()> {
     Ok(())
 }

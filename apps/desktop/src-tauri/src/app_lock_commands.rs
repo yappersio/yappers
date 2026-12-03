@@ -121,6 +121,7 @@ pub async fn app_lock(
     let status = state.app_lock()?;
     // Delivered notices show message text and sender names outside this window: a lock must
     // retract them before the lock screen is the only thing the app shows.
+    #[cfg(desktop)]
     crate::system_notification::retract_all(&app);
     // #173 D5: the Locked chats session closes with the app lock.
     state.chat_lock_close();

@@ -1289,6 +1289,7 @@ pub fn run() {
             screen_share_commands::screen_share_revoke_draw,
             screen_share_commands::screen_share_request_draw,
             screen_share_commands::screen_share_send_stroke,
+            #[cfg(desktop)]
             screen_share_commands::screen_share_control_prepare,
             screen_share_commands::screen_share_answer_control,
             screen_share_commands::screen_share_revoke_control,
@@ -1596,6 +1597,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
+    #[cfg(desktop)]
     screen_share_control::spawn_watch(app.clone(), runtime);
     window_lifecycle::spawn_dormancy_watch(app.clone(), runtime);
     deadhand_commands::install(app, runtime);
@@ -1611,6 +1613,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     }
     // F10: a start that is already locked clears the notices a crash or kill of the previous
     // run left readable beside the locked app.
+    #[cfg(desktop)]
     if state.app_ui_locked() {
         system_notification::retract_all(app);
     }
