@@ -1028,14 +1028,7 @@ impl DesktopState {
             .as_ref()
             .ok()
             .and_then(|response| parse_delivery_id(&response.delivery_id).ok());
-        hub_app::finish_direct_message_sticker_send(
-            &self.app,
-            local_account,
-            peer_account,
-            &staged,
-            delivered,
-            now_ms(),
-        );
+        hub_app::finish_direct_message_sticker_send(&staged, delivered, now_ms());
         sent
     }
 

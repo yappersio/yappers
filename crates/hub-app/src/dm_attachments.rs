@@ -87,29 +87,30 @@ const MAX_FETCH_SOURCES: usize = 6;
 /// The most files whose next fetch [`FetchRotations`] remembers.
 const MAX_FETCH_ROTATIONS: usize = 1_024;
 
+// Per test thread (a tokio test runs on its own thread), so tests running side by side never
+// count each other's index loads.
 #[cfg(test)]
-static REUSE_INDEX_PAGE_READS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-static REUSE_INDEX_PAGE_COUNTING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static REUSE_INDEX_PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REUSE_INDEX_PAGE_COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[cfg(test)]
 pub(crate) fn begin_reuse_index_page_count() {
-    REUSE_INDEX_PAGE_READS.store(0, std::sync::atomic::Ordering::Release);
-    REUSE_INDEX_PAGE_COUNTING.store(true, std::sync::atomic::Ordering::Release);
+    REUSE_INDEX_PAGE_READS.with(|reads| reads.set(0));
+    REUSE_INDEX_PAGE_COUNTING.with(|counting| counting.set(true));
 }
 
 #[cfg(test)]
 pub(crate) fn take_reuse_index_page_reads() -> usize {
-    REUSE_INDEX_PAGE_COUNTING.store(false, std::sync::atomic::Ordering::Release);
-    REUSE_INDEX_PAGE_READS.swap(0, std::sync::atomic::Ordering::AcqRel)
+    REUSE_INDEX_PAGE_COUNTING.with(|counting| counting.set(false));
+    REUSE_INDEX_PAGE_READS.with(|reads| reads.replace(0))
 }
 
 #[cfg(test)]
 fn note_reuse_index_page_read() {
-    if REUSE_INDEX_PAGE_COUNTING.load(std::sync::atomic::Ordering::Acquire) {
-        REUSE_INDEX_PAGE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if REUSE_INDEX_PAGE_COUNTING.with(std::cell::Cell::get) {
+        REUSE_INDEX_PAGE_READS.with(|reads| reads.set(reads.get() + 1));
     }
 }
 
@@ -163,13 +164,100 @@ enum DmStagingSource {
 /// reused from an earlier sticker DM this account sent in the same
 /// conversation. Every staged sticker ends in
 /// [`finish_direct_message_sticker_send`], which alone decides whether the
-/// file's outgoing pin is released.
-#[derive(Clone, Debug)]
+/// file's outgoing pin is released; one dropped unfinished (a send cancelled
+/// or panicked) ends as a failed send.
+#[derive(Debug)]
 pub struct StagedDirectMessageSticker {
     pub attachment: DirectMessageAttachment,
     pub reused: bool,
     /// The sticker's id (the BLAKE3 of its canonical bytes).
     pub sticker_id: [u8; 32],
+    claim: DmStickerSendClaim,
+}
+
+/// One send's hold on a sticker file in the conversation's reuse index, as a
+/// guard: it ends once, by [`finish_direct_message_sticker_send`], by a refusal
+/// while staging, or as a failed send when it is dropped unfinished, so a
+/// cancelled or panicked send never keeps the file's count (and its pin) up.
+struct DmStickerSendClaim {
+    index: Arc<crate::sticker_reuse::DmStickerReuseIndex>,
+    store: Arc<hub_store::Store>,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    sticker_id: [u8; 32],
+    attachment: DirectMessageAttachment,
+    ended: std::sync::atomic::AtomicBool,
+}
+
+impl DmStickerSendClaim {
+    fn new(
+        app: &HubApp,
+        local_account: AccountId,
+        peer_account_id: AccountId,
+        sticker_id: [u8; 32],
+        attachment: DirectMessageAttachment,
+    ) -> Self {
+        Self {
+            index: Arc::clone(&app.dm_sticker_reuse),
+            store: app.shared_store(),
+            local_account,
+            peer_account_id,
+            sticker_id,
+            attachment,
+            ended: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Ends the hold as the send went: `delivered` names its DM, `None` a failure.
+    fn finish(&self, delivered: Option<DeliveryId>, now_ms: u64) {
+        if self.ended.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        if self.index.finish(
+            self.local_account,
+            self.peer_account_id,
+            &self.sticker_id,
+            self.attachment.content_id,
+            delivered,
+        ) {
+            release_outgoing_pins(&self.store, std::slice::from_ref(&self.attachment), now_ms);
+        }
+    }
+
+    /// Ends the hold of a claimed file this send cannot use: it is forgotten
+    /// once no live send holds it, and its pin released if no DM went out with it.
+    fn refuse(self) {
+        if self.ended.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        if self.index.refuse(
+            self.local_account,
+            self.peer_account_id,
+            &self.sticker_id,
+            self.attachment.content_id,
+        ) {
+            release_outgoing_pins(
+                &self.store,
+                std::slice::from_ref(&self.attachment),
+                system_now_ms(),
+            );
+        }
+    }
+}
+
+impl Drop for DmStickerSendClaim {
+    fn drop(&mut self) {
+        self.finish(None, system_now_ms());
+    }
+}
+
+impl std::fmt::Debug for DmStickerSendClaim {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DmStickerSendClaim")
+            .field("content_id", &self.attachment.content_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One file a DM is about to carry: the picked file, its name, and the media
@@ -527,13 +615,14 @@ pub async fn stage_direct_message_sticker(
 ) -> Result<StagedDirectMessageSticker, DirectMessageAttachmentError> {
     require_contact(app, local_account, peer_account_id)?;
     let sticker_id = *blake3::hash(&bytes).as_bytes();
-    if let Some(attachment) =
+    if let Some(claim) =
         reusable_dm_sticker(app, blobs, device, local_account, peer_account_id, &bytes).await?
     {
         return Ok(StagedDirectMessageSticker {
-            attachment,
+            attachment: claim.attachment.clone(),
             reused: true,
             sticker_id,
+            claim,
         });
     }
     let attachment = stage_one(
@@ -560,6 +649,13 @@ pub async fn stage_direct_message_sticker(
         },
     );
     Ok(StagedDirectMessageSticker {
+        claim: DmStickerSendClaim::new(
+            app,
+            local_account,
+            peer_account_id,
+            sticker_id,
+            attachment.clone(),
+        ),
         attachment,
         reused: false,
         sticker_id,
@@ -573,27 +669,16 @@ pub async fn stage_direct_message_sticker(
 /// delivered with it -- the pin is one per file, shared by every DM that
 /// reuses it. The conversation's other stickers stay indexed.
 pub fn finish_direct_message_sticker_send(
-    app: &HubApp,
-    local_account: AccountId,
-    peer_account_id: AccountId,
     staged: &StagedDirectMessageSticker,
     delivered: Option<DeliveryId>,
     now_ms: u64,
 ) {
-    if app.dm_sticker_reuse.finish(
-        local_account,
-        peer_account_id,
-        &staged.sticker_id,
-        staged.attachment.content_id,
-        delivered,
-    ) {
-        release_direct_message_attachments(app, std::slice::from_ref(&staged.attachment), now_ms);
-    }
+    staged.claim.finish(delivered, now_ms);
 }
 
 /// The one file of this account's own sticker DM to `peer_account_id` that
 /// names `bytes`' id, is held here and decrypts to exactly `bytes`, from the
-/// conversation's sticker index.
+/// conversation's sticker index, claimed for this send.
 async fn reusable_dm_sticker(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
@@ -601,7 +686,7 @@ async fn reusable_dm_sticker(
     local_account: AccountId,
     peer_account_id: AccountId,
     bytes: &[u8],
-) -> Result<Option<DirectMessageAttachment>, DirectMessageAttachmentError> {
+) -> Result<Option<DmStickerSendClaim>, DirectMessageAttachmentError> {
     let sticker_id = *blake3::hash(bytes).as_bytes();
     if app
         .dm_sticker_reuse
@@ -617,29 +702,18 @@ async fn reusable_dm_sticker(
     else {
         return Ok(None);
     };
-    // A claimed file this send cannot use is let go again and forgotten.
-    let refuse = || {
-        let release = app.dm_sticker_reuse.finish(
-            local_account,
-            peer_account_id,
-            &sticker_id,
-            candidate.attachment.content_id,
-            None,
-        );
-        app.dm_sticker_reuse
-            .remove(local_account, peer_account_id, &sticker_id);
-        if release {
-            release_direct_message_attachments(
-                app,
-                std::slice::from_ref(&candidate.attachment),
-                system_now_ms(),
-            );
-        }
-    };
+    // Held from here as a guard: a cancelled check below still lets it go.
+    let claim = DmStickerSendClaim::new(
+        app,
+        local_account,
+        peer_account_id,
+        sticker_id,
+        candidate.attachment.clone(),
+    );
     // Its pin must still be held; a delivered file must also still be the
     // one its DM names (the DM is still archived and decrypts to `bytes`).
     if !direct_message_attachment_is_local(app, &candidate.attachment) {
-        refuse();
+        claim.refuse();
         return Ok(None);
     }
     if let Some(delivery_id) = candidate.delivery_id {
@@ -655,11 +729,11 @@ async fn reusable_dm_sticker(
         )
         .await;
         if !held.is_ok_and(|held| held == bytes) {
-            refuse();
+            claim.refuse();
             return Ok(None);
         }
     }
-    Ok(Some(candidate.attachment))
+    Ok(Some(claim))
 }
 
 /// Reads every archived DM of the conversation once and maps each of this
@@ -825,7 +899,12 @@ pub async fn direct_message_sticker_bytes(
     if !sticker_bytes_match_marker(&bytes, &marker) {
         return Err(DirectMessageAttachmentError::ContentMismatch);
     }
-    match crate::store_local_sticker(app, &bytes) {
+    let stored = if direction == LocalMessageDirection::Incoming {
+        crate::sticker_store::store_received_sticker(app, &bytes)
+    } else {
+        crate::store_local_sticker(app, &bytes)
+    };
+    match stored {
         Ok(_) => {
             if direction == LocalMessageDirection::Incoming {
                 release_dm_sticker_ciphertext(app, attachment.content_id, system_now_ms());
@@ -894,8 +973,17 @@ pub fn release_direct_message_attachments(
     attachments: &[DirectMessageAttachment],
     now_ms: u64,
 ) {
+    release_outgoing_pins(app.store(), attachments, now_ms);
+}
+
+/// [`release_direct_message_attachments`] on the store alone.
+fn release_outgoing_pins(
+    store: &hub_store::Store,
+    attachments: &[DirectMessageAttachment],
+    now_ms: u64,
+) {
     for attachment in attachments {
-        let Ok(Some(record)) = app.store().content_pins().get(attachment.content_id) else {
+        let Ok(Some(record)) = store.content_pins().get(attachment.content_id) else {
             continue;
         };
         let owner_id = pin_owner(LocalMessageDirection::Outgoing, attachment.content_id);
@@ -904,7 +992,7 @@ pub fn release_direct_message_attachments(
             .iter()
             .find(|reference| reference.owner_id == owner_id)
         {
-            let _ = app.store().content_pins().remove_reference(
+            let _ = store.content_pins().remove_reference(
                 attachment.content_id,
                 reference,
                 now_ms.max(record.last_used_at_ms),

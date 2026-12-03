@@ -589,11 +589,6 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
-    fn sticker_path(&self, sticker_id: &str) -> Result<PathBuf, DesktopStateError> {
-        let id = parse_sticker_id(sticker_id)?;
-        Ok(self.sticker_root().join(format!("{}.webp", encode_id(&id))))
-    }
-
     /// Stores sticker `bytes` the renderer holds -- a picked picture (an
     /// animation as it is, a still one cropped to PNG), a built-in pack's, a
     /// received sticker's, or a linked pack's converted image -- as a
@@ -717,18 +712,16 @@ impl DesktopState {
             ))
     }
 
-    /// Deletes a personal sticker's canonical file. Absent is fine: the
-    /// frontend's metadata is the list, and a file already gone leaves
-    /// nothing to remove.
+    /// Deletes a personal sticker's canonical file, unless a received
+    /// message still needs it. Absent is fine: the frontend's metadata is the
+    /// list, and a file already gone leaves nothing to remove.
     pub fn expressions_delete(&self, sticker_id: &str) -> Result<(), DesktopStateError> {
-        let path = self.sticker_path(sticker_id)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(DesktopStateError::Scoped(
-                ScopedErrorKind::StorageUnavailable,
-            )),
-        }
+        let id = parse_sticker_id(sticker_id)?;
+        // A file a received message still needs stays (the folder is shared).
+        self.sticker_folders()
+            .remove_sticker(&id)
+            .map(drop)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
     /// The Space's live sticker pack and whether it has a pack at all.

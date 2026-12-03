@@ -195,6 +195,41 @@ fn storing_a_held_sticker_again_reports_no_new_file() {
     assert_eq!(folders.write_sticker(&bytes).unwrap(), first_id);
 }
 
+/// Round-1 review: the sticker folder is shared, so a personal delete or a
+/// forward's cleanup never removes a file a received message still needs
+/// (the message let its own ciphertext go once the plaintext joined the
+/// store); any other file goes as before.
+#[test]
+fn a_sticker_a_received_message_needs_is_never_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let received = sticker(24, 11);
+    let personal = sticker(24, 12);
+    let received_id = folders.write_sticker(&received).unwrap();
+    let personal_id = folders.write_sticker(&personal).unwrap();
+    folders.keep_for_received(&received_id).unwrap();
+    assert!(!folders.remove_sticker(&received_id).unwrap());
+    assert_eq!(
+        folders.sticker(&received_id, received.len()),
+        Some(received.clone()),
+        "the received message still renders"
+    );
+    assert!(folders.remove_sticker(&personal_id).unwrap());
+    assert_eq!(folders.sticker(&personal_id, personal.len()), None);
+    assert!(
+        folders.remove_sticker(&personal_id).unwrap(),
+        "already gone"
+    );
+    // The marks live beside the folder: it still holds only stickers.
+    assert!(std::fs::read_dir(&folders.stickers).unwrap().all(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".webp")
+    }));
+}
+
 #[test]
 fn only_public_pack_items_are_served() {
     let root = tempfile::tempdir().unwrap();

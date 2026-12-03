@@ -31,3 +31,13 @@ pub fn local_sticker_bytes(app: &HubApp, sticker_id: &[u8; 32]) -> Option<Vec<u8
 pub fn store_local_sticker(app: &HubApp, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
     StickerPackFolders::of(app).write_sticker(bytes)
 }
+
+/// Keeps a received message's checked sticker `bytes` in the shared store for good: the mark
+/// goes first, so a personal delete or a forward's cleanup racing it never removes the file
+/// once the message has let its own ciphertext go
+/// ([`StickerPackFolders::remove_sticker`]).
+pub(crate) fn store_received_sticker(app: &HubApp, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
+    let folders = StickerPackFolders::of(app);
+    folders.keep_for_received(blake3::hash(bytes).as_bytes())?;
+    folders.write_sticker(bytes)
+}

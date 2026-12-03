@@ -203,6 +203,46 @@ impl StickerPackFolders {
         Ok((id, created))
     }
 
+    /// Where the marks of stickers a received message needs live: one empty file per sticker
+    /// id, beside the sticker folder (never in it, so the folder holds only stickers).
+    fn received_marks(&self) -> PathBuf {
+        self.stickers.with_file_name("stickers-received")
+    }
+
+    /// Marks sticker `id` as needed by a received message, whose own ciphertext was let go
+    /// once the plaintext joined this store: [`Self::remove_sticker`] keeps it from then on.
+    pub fn keep_for_received(&self, id: &[u8; 32]) -> std::io::Result<()> {
+        let marks = self.received_marks();
+        std::fs::create_dir_all(&marks)?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(marks.join(hex(id)))
+            .map(drop)
+    }
+
+    /// Whether a received message needs sticker `id` ([`Self::keep_for_received`]).
+    #[must_use]
+    pub fn kept_for_received(&self, id: &[u8; 32]) -> bool {
+        self.received_marks().join(hex(id)).exists()
+    }
+
+    /// Removes sticker `id`'s file unless a received message needs it: the folder is shared
+    /// by personal, received, pack and Space stickers, so a personal delete or a forward's
+    /// cleanup checks at the moment of removal. Answers whether the file went (or was
+    /// already gone).
+    pub fn remove_sticker(&self, id: &[u8; 32]) -> std::io::Result<bool> {
+        if self.kept_for_received(id) {
+            return Ok(false);
+        }
+        match std::fs::remove_file(self.stickers.join(format!("{}.webp", hex(id)))) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     fn published_path(&self, pack_id: &[u8; 16]) -> PathBuf {
         self.manifests.join(format!(
             "{}.manifest",

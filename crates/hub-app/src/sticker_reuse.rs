@@ -169,6 +169,39 @@ impl DmStickerReuseIndex {
         false
     }
 
+    /// Ends one send's hold on a claimed file it cannot use (its pin gone,
+    /// or a delivered DM no longer decrypting to it). While another send
+    /// still holds the file, the entry stays for that send's own end -- a
+    /// staging send still live keeps its entry, or its failure could never
+    /// release the pin. Otherwise the entry is forgotten; answers whether its
+    /// outgoing pin is to be released (a staged file no DM went out with).
+    pub(crate) fn refuse(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        sticker_id: &[u8; 32],
+        content_id: hub_core::ids::ContentId,
+    ) -> bool {
+        let mut state = self.state();
+        let Some(conversation) = state.conversations.get_mut(&(local, peer)) else {
+            return false;
+        };
+        let Some(entry) = conversation
+            .by_id
+            .get_mut(sticker_id)
+            .filter(|entry| entry.attachment.content_id == content_id)
+        else {
+            return false;
+        };
+        entry.users = entry.users.saturating_sub(1);
+        if entry.users > 0 {
+            return false;
+        }
+        let staged = entry.delivery_id.is_none();
+        conversation.by_id.remove(sticker_id);
+        staged
+    }
+
     /// Remembers an attachment this call just staged for `sticker_id`.
     pub(crate) fn remember(
         &self,
@@ -181,10 +214,6 @@ impl DmStickerReuseIndex {
             .entry((local, peer))
             .by_id
             .insert(sticker_id, entry);
-    }
-
-    pub(crate) fn remove(&self, local: AccountId, peer: AccountId, sticker_id: &[u8; 32]) {
-        self.state().entry((local, peer)).by_id.remove(sticker_id);
     }
 
     pub(crate) fn forget_conversation(&self, local: AccountId, peer: AccountId) {
