@@ -60,6 +60,8 @@ impl TestAccount {
             unlocked,
             blobs,
         } = self;
+        // The blob database is released only once its store shuts down.
+        blobs.shutdown().await.expect("shut the blob store down");
         drop((unlocked, blobs, app));
         let app = Arc::new(HubApp::open(Some(_dir.path())).expect("reopen app"));
         let unlocked = app
@@ -111,7 +113,21 @@ impl TestAccount {
     }
 }
 
-/// A clean 1600x400 JPEG, told apart by `marker`.
+/// A wall-clock time past the loss window of anything signed or landed now:
+/// a settle pass at it releases every waiting upload. Not `u64::MAX`, which
+/// the physical-blob store refuses as a removal time (its GC grace would
+/// overflow).
+pub(super) fn after_the_loss_window() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    now + 2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS
+}
+
+/// A clean 1600x400 JPEG, told apart by `marker`. A flat image's JPEG keeps
+/// only its quantized DC level, so markers a few apart can encode to the
+/// same bytes (30 and 31 do): use markers far apart.
 fn cover_jpeg(marker: u8) -> Vec<u8> {
     let pixels = vec![marker; 1600 * 400 * 3];
     let mut encoded = Vec::new();
@@ -150,20 +166,14 @@ fn setup_membership(owner: &TestAccount, member: &TestAccount, base_ms: u64) -> 
         .create_space(owner.device(), "Space", base_ms)
         .unwrap()
         .room_id;
-    member.app.scoped_rooms().register_account_authority(
-        owner
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-    owner.app.scoped_rooms().register_account_authority(
-        member
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
+    admit(owner, member, room_id, base_ms);
+    room_id
+}
+
+/// Lets `member` into `owner`'s Space `room_id`: an invite, the join, and the
+/// acceptance imported back, signed from `base_ms` on.
+fn admit(owner: &TestAccount, member: &TestAccount, room_id: RoomId, base_ms: u64) {
+    introduce(owner, member, room_id);
     let ticket = owner
         .app
         .scoped_rooms()
@@ -185,7 +195,23 @@ fn setup_membership(owner: &TestAccount, member: &TestAccount, base_ms: u64) -> 
         .scoped_rooms()
         .import_operations(room_id, vec![accept], Vec::new())
         .unwrap();
-    room_id
+}
+
+/// Registers each account's authority in `room_id` with the other.
+fn introduce(one: &TestAccount, other: &TestAccount, room_id: RoomId) {
+    one.app.scoped_rooms().register_account_authority(
+        other
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    other.app.scoped_rooms().register_account_authority(
+        one.app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
 }
 
 #[tokio::test]
@@ -317,7 +343,7 @@ async fn moving_the_focal_point_keeps_the_image_and_a_clear_releases_it() {
         .clear_cover(owner.device(), room_id, slot, 1_400)
         .unwrap();
     // The clear's upload waits out the loss window (2026-11-30 review).
-    super::space_covers::release_settled_image_uploads(&owner.app, u64::MAX);
+    super::space_covers::release_settled_image_uploads(&owner.app, after_the_loss_window());
     assert!(
         rooms
             .current_cover_reference(room_id, slot)
@@ -784,11 +810,15 @@ fn cover_jpeg_sized(width: u32, height: u32, marker: u8) -> Vec<u8> {
 }
 
 /// 2026-11-30 review: the uploader keeps its own original while the record
-/// that replaced it is inside the loss window. A member with `edit_info`
-/// replaces the owner's banner; the owner's later reduction of `edit_info`,
-/// signed before the replacement by more than the window, re-judges it
-/// (ADR 0066) and the original shows again -- still held, and readable.
-/// Fetched copies still go at once.
+/// that replaced it is inside the loss window. Members hold `edit_info`
+/// through Everyone; one sets the banner, another replaces it, and the
+/// owner's reduction of `edit_info` -- concurrent with the replacement, so
+/// not in its causal past, and signed before it by more than the window --
+/// reaches the uploader after the replacement. It re-judges the replacement
+/// (ADR 0066) and the original shows again: still held, and readable. (A
+/// loss whose author had already seen the replacement does not take it,
+/// however early it is dated, so the reduction must not be authored after
+/// the replacement reached its author.)
 #[tokio::test]
 async fn an_unsettled_replacement_keeps_the_uploaders_original() {
     use hub_core::{limits::ALLOWED_CLOCK_SKEW_MS, room_permissions::RoomPermissions};
@@ -799,15 +829,16 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
         .as_millis() as u64;
     let start = now - 10 * ALLOWED_CLOCK_SKEW_MS;
     let owner = TestAccount::create("covers-owner-7").await;
-    let member = TestAccount::create("covers-member-7").await;
-    let room_id = setup_membership(&owner, &member, start);
-    let everyone = |owner: &TestAccount| {
-        super::governance::state(&owner.app, room_id)
-            .unwrap()
-            .everyone_permissions()
-            .standing
-    };
-    let base = everyone(&owner);
+    let uploader = TestAccount::create("covers-member-7").await;
+    let replacer = TestAccount::create("covers-replacer-7").await;
+    let room_id = setup_membership(&owner, &uploader, start);
+    introduce(&uploader, &replacer, room_id);
+    admit(&owner, &replacer, room_id, start + 40);
+    let space = authoring::space_scope(room_id);
+    let base = super::governance::state(&owner.app, room_id)
+        .unwrap()
+        .everyone_permissions()
+        .standing;
     owner
         .app
         .scoped_rooms()
@@ -818,8 +849,10 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
             start + 100,
         )
         .unwrap();
+    sync_scope(&owner, &uploader, room_id, space);
+    sync_scope(&owner, &replacer, room_id, space);
     let original = cover_jpeg(20);
-    owner
+    uploader
         .set(
             room_id,
             CoverSlot::SpaceBanner,
@@ -829,17 +862,27 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
         )
         .await
         .unwrap();
-    let held = owner
+    let held = uploader
         .app
         .scoped_rooms()
         .current_cover_reference(room_id, CoverSlot::SpaceBanner)
         .unwrap()
         .unwrap();
     let key = PhysicalBlobKey::from_bytes(*held.ciphertext_blob_hash.as_bytes());
-    sync_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    sync_scope(&uploader, &replacer, room_id, space);
+    sync_scope(&uploader, &owner, room_id, space);
 
-    // The member replaces it a moment ago, inside the loss window.
-    member
+    // The owner takes edit_info back, signed long before the replacement and
+    // before it has seen it.
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(owner.device(), room_id, base, start + 300)
+        .unwrap();
+
+    // The other member, not yet holding the reduction, replaces the banner a
+    // moment ago, inside the loss window.
+    replacer
         .set(
             room_id,
             CoverSlot::SpaceBanner,
@@ -849,8 +892,8 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
         )
         .await
         .unwrap();
-    sync_scope(&member, &owner, room_id, authoring::space_scope(room_id));
-    let replaced = owner
+    sync_scope(&replacer, &uploader, room_id, space);
+    let replaced = uploader
         .app
         .scoped_rooms()
         .current_cover_reference(room_id, CoverSlot::SpaceBanner)
@@ -858,29 +901,25 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
         .unwrap();
     assert_ne!(replaced.ciphertext_blob_hash, held.ciphertext_blob_hash);
     assert!(
-        owner.app.store().physical_blobs().is_held(key).unwrap(),
+        uploader.app.store().physical_blobs().is_held(key).unwrap(),
         "the original stays while its replacement is unsettled"
     );
 
-    // The owner takes edit_info back, signed long before the replacement.
-    owner
-        .app
-        .scoped_rooms()
-        .set_everyone_permissions(owner.device(), room_id, base, start + 300)
-        .unwrap();
-    let shown = owner
+    // The reduction reaches the uploader and re-judges the replacement.
+    sync_scope(&owner, &uploader, room_id, space);
+    let shown = uploader
         .app
         .scoped_rooms()
         .current_cover_reference(room_id, CoverSlot::SpaceBanner)
         .unwrap()
         .unwrap();
     assert_eq!(shown.ciphertext_blob_hash, held.ciphertext_blob_hash);
-    super::space_covers::release_settled_image_uploads(&owner.app, u64::MAX);
-    assert!(owner.app.store().physical_blobs().is_held(key).unwrap());
-    let image = owner
+    super::space_covers::release_settled_image_uploads(&uploader.app, after_the_loss_window());
+    assert!(uploader.app.store().physical_blobs().is_held(key).unwrap());
+    let image = uploader
         .app
         .scoped_rooms()
-        .cover_image(&owner.blobs, room_id, CoverSlot::SpaceBanner)
+        .cover_image(&uploader.blobs, room_id, CoverSlot::SpaceBanner)
         .await
         .unwrap()
         .expect("the original shows again");
@@ -917,7 +956,7 @@ async fn a_restart_inside_the_wait_still_releases_the_replaced_upload() {
         .unwrap();
     let key = PhysicalBlobKey::from_bytes(*first.ciphertext_blob_hash.as_bytes());
     owner
-        .set(room_id, slot, Some(cover_jpeg(31)), (50, 50), now - 800)
+        .set(room_id, slot, Some(cover_jpeg(130)), (50, 50), now - 800)
         .await
         .unwrap();
     assert!(
