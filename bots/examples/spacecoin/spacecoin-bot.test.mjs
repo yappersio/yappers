@@ -19,8 +19,8 @@ const MEMBERS = {
   [ADA]: { account: ADA, name: "Ada", owner: false, admin: false, roles: [], bot: false },
   [EMRE]: { account: EMRE, name: "Emre", owner: false, admin: false, roles: [], bot: false },
 };
-const addrOf = (account) => `addr-${account.slice(0, 4)}`.padEnd(64, "0");
-const codeOf = (account) => addrOf(account).slice(0, 8);
+const addrOf = (account) => account.slice(0, 4).padEnd(64, "0");
+const codeOf = (account) => addrOf(account).slice(0, 12);
 
 class FakeServer {
   constructor({ kv = new Map() } = {}) {
@@ -96,9 +96,11 @@ class FakeServer {
       this.waiters.push(waiter);
     });
   }
-  /** A member's /coin command; resolves with the bot's reply text. */
+  /** A member's /coin command; resolves with the bot's reply text, which only they get. */
   async coin(account, args, mentions = [], { name = "coin", via } = {}) {
-    return (await this.command(account, args, mentions, { name, via })).text;
+    const answer = await this.command(account, args, mentions, { name, via });
+    assert.equal(answer.ephemeral, true, `a command's answer is the invoker's alone: ${answer.text}`);
+    return answer.text;
   }
   /** A command event; resolves with the bot's whole answer (text, components). */
   async command(account, args, mentions = [], { name = "coin", via } = {}) {
@@ -209,7 +211,6 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
   assert.match(await server.coin(ADA, "buy elma 1"), /35 coins and 3 elma/);
 
   assert.match(await server.coin(ADA, `transfer @${EMRE} 15`), /you have 20/);
-  assert.match(await server.coin(ADA, `balance @${EMRE}`), /15 coins/);
   // A typed `@Name` is the event's mention.
   assert.match(await server.coin(ADA, "transfer @Emre 1", [BOT, EMRE]), /you have 19/);
   assert.match(await server.coin(ADA, `transfer @${EMRE} -1`), /^Usage/);
@@ -219,7 +220,7 @@ test("shop, transfers and admin commands share the one ledger", async (t) => {
   await server.call(EMRE, "info");
   await server.call(EMRE, "claim");
   const asked = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 5 });
-  assert.deepEqual([asked.ok, asked.to_name, asked.amount, asked.balance], [true, "Emre", 5, undefined]);
+  assert.deepEqual([asked.ok, asked.to_name, asked.to_code, asked.amount, asked.balance], [true, "Emre", codeOf(EMRE), 5, undefined]);
   assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 20, "nothing moves before Confirm");
   const paid = await server.call(ADA, "confirm", { token: asked.token });
   assert.deepEqual([paid.ok, paid.balance, paid.to_name], [true, 15, "Emre"]);
@@ -288,7 +289,8 @@ test("a transfer the AI ran waits for the invoker's own Confirm", async (t) => {
   // The AI's command line names Emre by id; nothing moves yet.
   const card = await server.command(ADA, `transfer @${EMRE} 30`, [], { via: "ai" });
   const buttons = card.components[0].buttons;
-  assert.match(card.text, /send 30 coins to Emre for you. Nothing moves until you confirm/);
+  assert.match(card.text, /send 30 coins to Emre \(@e1e1e1e1e1e1\) for you. Nothing moves until you confirm/);
+  assert.equal(card.ephemeral, undefined, "the card with its buttons stays in the channel");
   assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 50);
   // Someone else cannot press it; the invoker can, once.
   assert.match(await server.press(EMRE, buttons[0].custom_id), /Only the member/);
@@ -366,13 +368,84 @@ test("a member's answers carry only that member's own balance", async (t) => {
   const ada = await server.call(ADA, "info");
   assert.equal(ada.balance, 77);
   const asked = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 7 });
-  assert.deepEqual(Object.keys(asked).sort(), ["amount", "ok", "to_name", "token"], "the payee's balance is not in it");
+  assert.deepEqual(Object.keys(asked).sort(), ["amount", "ok", "to_code", "to_name", "token"], "the payee's balance is not in it");
   const paid = await server.call(ADA, "confirm", { token: asked.token });
   assert.equal(paid.balance, 70);
   assert.deepEqual(
     Object.keys(paid).sort(),
-    ["amount", "balance", "config", "elma", "ok", "to_name", "wait_ms"],
+    ["amount", "balance", "config", "elma", "ok", "to_code", "to_name", "wait_ms"],
     "the payer's own figures only"
   );
   assert.equal((await server.call(EMRE, "info")).balance, 17);
+});
+
+test("nobody reads another member's balance, and the card's lines name no one", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 40`);
+  await server.call(ADA, "info");
+  await server.call(EMRE, "info");
+  assert.match(await server.coin(EMRE, `balance @${ADA}`), /^Usage/);
+  assert.match(await server.coin(EMRE, "balance @Ada", [ADA]), /^Usage/);
+  assert.match(await server.coin(ADA, "balance"), /You have 40 coins/);
+  await server.call(ADA, "claim");
+  await server.coin(ADA, `transfer @${EMRE} 5`);
+  const published = JSON.stringify(server.updates.map((update) => update.payload));
+  for (const secret of [addrOf(ADA), addrOf(EMRE), codeOf(ADA), "Ada", "Emre", ADA, EMRE]) {
+    assert.equal(published.includes(secret), false, `the card shows ${secret}`);
+  }
+  const lines = server.lastState().feed;
+  assert.deepEqual(lines.map((line) => Object.keys(line).sort()), lines.map(() => ["at", "k", "x"]));
+});
+
+test("one waiting confirmation per member, expired ones swept at every new one", async (t) => {
+  const kv = new Map();
+  const server = await started(t, kv);
+  await server.admin(OWNER, `grant @${ADA} 50`);
+  await server.call(EMRE, "claim");
+  kv.set(`scp:${"3".repeat(24)}`, { v: 1, space: "s", invoker: EMRE, card: true, expires_ms: 1 });
+  kv.set(`scpi:s:${EMRE}`, { v: 1, nonce: "3".repeat(24) });
+  const tokens = [];
+  for (let index = 0; index < 30; index += 1) {
+    tokens.push((await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 1 })).token);
+  }
+  const waiting = [...kv.keys()].filter((key) => key.startsWith("scp:"));
+  assert.deepEqual(waiting, [`scp:${tokens.at(-1)}`], "the newest one only; the expired one is gone");
+  assert.equal(kv.has(`scpi:s:${EMRE}`), false);
+  assert.equal((await server.call(ADA, "confirm", { token: tokens[0] })).code, "expired");
+  // The AI's card replaces it too.
+  await server.command(ADA, "buy elma 1", [], { via: "ai" });
+  assert.equal((await server.call(ADA, "confirm", { token: tokens.at(-1) })).code, "expired");
+  assert.equal([...kv.keys()].filter((key) => key.startsWith("scp:")).length, 1);
+});
+
+test("a confirmation is decided only where it was made", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 50`);
+  await server.call(EMRE, "claim");
+  // The AI's buy card: its nonce on the Yapp's confirm moves nothing.
+  const card = await server.command(ADA, "buy elma 1", [], { via: "ai" });
+  const nonce = card.components[0].buttons[0].custom_id.split(":")[2];
+  const misused = await server.call(ADA, "confirm", { token: nonce });
+  assert.deepEqual([misused.ok, misused.code], [false, "invalid"]);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 50);
+  assert.match(await server.press(ADA, card.components[0].buttons[0].custom_id), /Bought 1 elma/);
+  // The Yapp's transfer: its token on a button moves nothing.
+  const asked = await server.call(ADA, "transfer", { to: codeOf(EMRE), amount: 5 });
+  assert.match(await server.press(ADA, `sc:ok:${asked.token}`), /no longer valid/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 25);
+  assert.equal((await server.call(ADA, "confirm", { token: asked.token })).ok, true);
+});
+
+test("a purchase never costs more than the member agreed to", async (t) => {
+  const server = await started(t);
+  await server.admin(OWNER, `grant @${ADA} 100`);
+  const card = await server.command(ADA, "buy elma 2", [], { via: "ai" });
+  assert.match(card.text, /buy 2 elma for 50 coins for you/);
+  await server.admin(OWNER, "price elma 30");
+  assert.match(await server.press(ADA, card.components[0].buttons[0].custom_id), /price changed \(60 coins now\): nothing was bought/);
+  assert.equal(server.kv.get(`sc:s:a:${ADA}`).balance, 100);
+  const refused = await server.call(ADA, "buy", { item: "elma", n: 1, max_cost: 25 });
+  assert.deepEqual([refused.ok, refused.code, refused.cost], [false, "price_changed", 30]);
+  const bought = await server.call(ADA, "buy", { item: "elma", n: 1, max_cost: 30 });
+  assert.deepEqual([bought.ok, bought.balance], [true, 70]);
 });

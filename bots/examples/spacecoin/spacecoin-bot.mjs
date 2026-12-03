@@ -9,7 +9,9 @@
 // `/coin` is for everyone; `/coinadmin` (grant, reset, price, cooldown, a new card) is marked
 // `admin` and `destructive`: the host lets only the Space owner or an Admin type it, and the
 // bot's AI agent never runs it. A `/coin transfer` or `/coin buy` the AI ran for a member
-// (`via: "ai"`) moves nothing until that member presses Confirm on the bot's card.
+// (`via: "ai"`) moves nothing until that member presses Confirm on the bot's card. Command
+// answers go to the invoker alone (ephemeral); nobody can ask for another member's balance, and
+// the card's lines name no one.
 //
 // kv layout (per Space; nothing published carries an account id):
 //   sc:<space>            the Space's config, card, feed (a few recent lines), seq
@@ -17,7 +19,9 @@
 //   sc:<space>:a:<acct>   one member's account: balance, elma, last claim, card address, name
 //   sc:i:<instance>       which Space a card belongs to
 //   scj:<space>           a change of several accounts, written first as one record (journal)
-//   scp:<nonce>           a confirmation the AI's request waits for; scpi:<space>:<acct> its id
+//   scp:<nonce>           a confirmation waiting for its member (the AI's card or the Yapp's
+//                         transfer); scpi:<space>:<acct> its id: one per member, a newer one
+//                         replaces it, expired ones are swept at every new one
 
 import { randomBytes } from "node:crypto";
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
@@ -40,6 +44,7 @@ import {
   infoUpdate,
   isWalletCode,
   transfer,
+  WALLET_CODE_LENGTH,
 } from "./yapp/ledger.js";
 
 const HEX = /^@?([0-9a-f]{64})$/;
@@ -55,7 +60,7 @@ const COMMANDS = [
   },
 ];
 
-const USAGE = "Usage: /coin start | balance [@user] | claim | transfer @user <amount> | buy elma [n]";
+const USAGE = "Usage: /coin start | balance | claim | transfer @user <amount> | buy elma [n]";
 const ADMIN_USAGE =
   "Usage: /coinadmin grant @user <amount> | reset @user | price elma <n> | cooldown <minutes> | start";
 
@@ -77,16 +82,28 @@ bot.on("command", async (event) => {
   try {
     const answer = event.name === "coin" ? await command(event) : await adminCommand(event);
     if (typeof answer === "string") {
-      await bot.reply(event, answer);
+      await tell(event, answer);
     } else {
       await bot.send({ space: event.space, channel: event.channel, thread: event.thread ?? undefined,
         replyTo: event.message?.id, ...answer });
     }
   } catch (error) {
     if (error?.code === "rate_limited") return;
-    await bot.reply(event, `Spacecoin could not do that (${error?.code ?? "internal"}).`).catch(() => {});
+    await tell(event, `Spacecoin could not do that (${error?.code ?? "internal"}).`).catch(() => {});
   }
 });
+
+/** A command's answer, for its invoker alone: the server sends it as a DM to them. */
+function tell(event, text) {
+  return bot.send({
+    space: event.space,
+    channel: event.channel,
+    thread: event.thread ?? undefined,
+    replyTo: event.message?.id,
+    text,
+    ephemeral: true,
+  });
+}
 
 bot.onComponent("sc:", async (interaction) => {
   await ready;
@@ -124,7 +141,8 @@ async function loadSpace(space) {
     instance: typeof held?.instance === "string" ? held.instance : null,
     channel: typeof held?.channel === "string" ? held.channel : null,
     message_id: typeof held?.message_id === "string" ? held.message_id : null,
-    feed: Array.isArray(held?.feed) ? held.feed.slice(-LIMITS.MAX_FEED) : [],
+    feed: (Array.isArray(held?.feed) ? held.feed.slice(-LIMITS.MAX_FEED) : []).map((entry) =>
+      feedEntry(entry?.k, entry?.x, entry?.at)),
     seq: isCount(held?.seq, 0, Number.MAX_SAFE_INTEGER) ? held.seq : 0,
   };
 }
@@ -222,17 +240,17 @@ async function opClaim(space, account, now, who = {}) {
     const held = loaded.get(account);
     learn(held, record.instance, who.addr, who.name);
     const result = claim(held, record.config, now);
-    if (result.ok) pushFeed(record.feed, feedEntry("claim", held.addr ?? "", held.name, result.amount, now));
+    if (result.ok) pushFeed(record.feed, feedEntry("claim", result.amount, now));
     return { ...result, elma: held.elma };
   });
 }
 
-async function opBuy(space, account, item, count, now, who = {}) {
+async function opBuy(space, account, item, count, now, who = {}, maxCost = undefined) {
   return mutate(space, [account], async (record, loaded) => {
     const held = loaded.get(account);
     learn(held, record.instance, who.addr, who.name);
-    const result = buy(held, record.config, item, count);
-    if (result.ok) pushFeed(record.feed, feedEntry("buy", held.addr ?? "", held.name, count, now));
+    const result = buy(held, record.config, item, count, maxCost);
+    if (result.ok) pushFeed(record.feed, feedEntry("buy", count, now));
     return result;
   });
 }
@@ -243,7 +261,7 @@ async function opTransfer(space, from, to, amount, now, who = {}) {
     const payer = loaded.get(from);
     learn(payer, record.instance, who.addr, who.name);
     const result = transfer(payer, loaded.get(to), amount);
-    if (result.ok) pushFeed(record.feed, feedEntry("transfer", payer.addr ?? "", payer.name, amount, now));
+    if (result.ok) pushFeed(record.feed, feedEntry("transfer", amount, now));
     return result;
   });
 }
@@ -252,7 +270,7 @@ async function opGrant(space, to, amount, now) {
   return mutate(space, [to], async (record, loaded) => {
     const held = loaded.get(to);
     const result = grant(held, amount);
-    if (result.ok) pushFeed(record.feed, feedEntry("grant", held.addr ?? "", held.name, amount, now));
+    if (result.ok) pushFeed(record.feed, feedEntry("grant", amount, now));
     return result;
   });
 }
@@ -382,13 +400,14 @@ function register(instance, space) {
   card.handle(
     "buy",
     async (interaction) => {
-      const { item = "elma", n = 1 } = interaction.params ?? {};
-      await answer(interaction, await mine(interaction, await opBuy(space, interaction.sender, item, n, Date.now(), who(interaction))));
+      const { item = "elma", n = 1, max_cost: maxCost } = interaction.params ?? {};
+      const bought = await opBuy(space, interaction.sender, item, n, Date.now(), who(interaction), maxCost);
+      await answer(interaction, await mine(interaction, bought));
     },
     {
       params: {
         type: "object",
-        properties: { item: { type: "string" }, n: { type: "integer" } },
+        properties: { item: { type: "string" }, n: { type: "integer" }, max_cost: { type: "integer" } },
         required: [],
         additionalProperties: false,
       },
@@ -408,12 +427,10 @@ function register(instance, space) {
       if (!target || target === interaction.sender) return answer(interaction, { ok: false, code: "unknown_member" });
       const name = await memberName(space, target);
       if (name === null) return answer(interaction, { ok: false, code: "unknown_member" });
-      const token = randomBytes(12).toString("hex");
-      await bot.kv.set(pendingKey(token), {
-        v: 1, space, invoker: interaction.sender, name: "", card: true,
-        action: { kind: "transfer", to: target, amount }, expires_ms: Date.now() + CONFIRM_MS,
+      const token = await putPending(space, interaction.sender, {
+        name: "", card: true, action: { kind: "transfer", to: target, amount },
       });
-      await answer(interaction, { ok: true, token, amount, to_name: name });
+      await answer(interaction, { ok: true, token, amount, to_name: name, to_code: to });
     },
     {
       params: {
@@ -429,11 +446,16 @@ function register(instance, space) {
     "confirm",
     async (interaction) => {
       const token = String(interaction.params?.token ?? "");
-      const decided = await takePending(token, interaction.sender);
+      // Only a confirmation this card's transfer made, in this Space.
+      const decided = await takePending(token, interaction.sender, (held) =>
+        held.card === true && held.space === space && held.action?.kind === "transfer");
       if (!decided.pending) return answer(interaction, { ok: false, code: decided.code });
       const { action } = decided.pending;
       const result = await opTransfer(space, interaction.sender, action.to, action.amount, Date.now(), who(interaction));
-      await answer(interaction, await mine(interaction, { ...result, to_name: (await memberName(space, action.to)) ?? "" }));
+      const toCode = (await loadAccount(space, action.to)).addr?.slice(0, WALLET_CODE_LENGTH) ?? "";
+      await answer(interaction, await mine(interaction, {
+        ...result, to_name: (await memberName(space, action.to)) ?? "", ...(toCode ? { to_code: toCode } : {}),
+      }));
     },
     {
       params: {
@@ -466,17 +488,37 @@ async function memberName(space, account) {
 }
 
 /**
- * Takes a waiting confirmation for `sender`, once: under its lock it is read and spent before
- * anything moves, so two presses at once decide once.
+ * A new confirmation for `invoker` in `space`: one per member, so a newer one replaces the older
+ * (the index names it), and every write first sweeps the expired ones. Answers its nonce.
  */
-async function takePending(nonce, sender) {
+async function putPending(space, invoker, record) {
+  const nonce = randomBytes(12).toString("hex");
+  const index = pendingIndexKey(space, invoker);
+  await withLocks([index], async () => {
+    await sweepConfirmations();
+    const previous = await bot.kv.get(index);
+    if (typeof previous?.nonce === "string") await bot.kv.delete(pendingKey(previous.nonce));
+    await bot.kv.set(pendingKey(nonce), { v: 1, space, invoker, ...record, expires_ms: Date.now() + CONFIRM_MS });
+    await bot.kv.set(index, { v: 1, nonce });
+  });
+  return nonce;
+}
+
+/**
+ * Takes a waiting confirmation for `sender`, once: under its lock it is read and spent before
+ * anything moves, so two presses at once decide once. `fits(held)` says whether this path may
+ * decide it (a card's confirm, a button); one that does not stays untouched.
+ */
+async function takePending(nonce, sender, fits) {
   if (!/^[0-9a-f]{24}$/.test(nonce)) return { code: "invalid" };
   return withLocks([pendingKey(nonce)], async () => {
     const held = await bot.kv.get(pendingKey(nonce));
     if (!held || held.v !== 1) return { code: "expired", answer: "This was already decided or has expired." };
     if (sender !== held.invoker) return { code: "forbidden", answer: "Only the member it is for can confirm this." };
+    if (!fits(held)) return { code: "invalid", answer: "This card is no longer valid." };
     await bot.kv.delete(pendingKey(nonce));
-    if (!held.card) await bot.kv.delete(pendingIndexKey(held.space, held.invoker));
+    const index = pendingIndexKey(held.space, held.invoker);
+    if ((await bot.kv.get(index))?.nonce === nonce) await bot.kv.delete(index);
     if (Date.now() > held.expires_ms) return { code: "expired", answer: "This has expired. Nothing moved." };
     return { pending: held };
   });
@@ -533,6 +575,8 @@ function refusalText(result, extra = "") {
       return "You cannot pay yourself.";
     case "balance_full":
       return "That balance is full.";
+    case "price_changed":
+      return `The price changed (${result.cost} coins now): nothing was bought.`;
     case "invalid":
       return `That amount is out of range.${extra}`;
     default:
@@ -557,10 +601,10 @@ async function command(event) {
       return "Spacecoin is ready: claim coins in the card.";
     }
     case "balance": {
-      const target = tokens.length ? memberArg(tokens[0]) : invoker;
-      if (!target) return USAGE;
-      const held = await loadAccount(space, target);
-      return `${target === invoker ? "You have" : "They have"} ${held.balance} coins and ${held.elma} elma.`;
+      // Only one's own, and only to oneself (the answer is ephemeral).
+      if (tokens.length) return USAGE;
+      const held = await loadAccount(space, invoker);
+      return `You have ${held.balance} coins and ${held.elma} elma.`;
     }
     case "claim": {
       const result = await opClaim(space, invoker, now, { name });
@@ -579,7 +623,11 @@ async function command(event) {
       const count = tokens.length > 1 ? intArg(tokens[1]) : 1;
       if (count === null) return USAGE;
       const action = { kind: "buy", item: "elma", n: count };
-      if (event.via === "ai") return askConfirm(event, action, `buy ${count} elma`);
+      if (event.via === "ai") {
+        // The card names the cost now; a higher price at the press refuses.
+        const cost = (await loadSpace(space)).config.prices.elma * count;
+        return askConfirm(event, { ...action, max_cost: cost }, `buy ${count} elma for ${cost} coins`);
+      }
       return runAction(space, invoker, action, now, name);
     }
     default:
@@ -593,7 +641,7 @@ async function runAction(space, invoker, action, now, name) {
     const result = await opTransfer(space, invoker, action.to, action.amount, now, { name });
     return result.ok ? `Sent ${action.amount} coins: you have ${result.balance}.` : refusalText(result);
   }
-  const result = await opBuy(space, invoker, "elma", action.n, now, { name });
+  const result = await opBuy(space, invoker, "elma", action.n, now, { name }, action.max_cost);
   return result.ok
     ? `Bought ${action.n} elma for ${result.cost}: ${result.balance} coins and ${result.elma} elma.`
     : refusalText(result, ` Buy 1 to ${LIMITS.MAX_ITEMS} at a time.`);
@@ -614,17 +662,13 @@ async function askConfirm(event, action, what) {
     } catch {
       return "That account is not a member of this Space; nothing was sent.";
     }
-    what = `send ${action.amount} coins to ${cleanName(member.name) || "a member without a name"}`;
+    // The name and the account's handle (the start of its id): a lookalike name shows.
+    const handle = `@${action.to.slice(0, 12)}`;
+    what = `send ${action.amount} coins to ${cleanName(member.name) || "a member without a name"} (${handle})`;
   }
-  const nonce = randomBytes(12).toString("hex");
-  const index = pendingIndexKey(event.space, invoker);
-  const previous = await bot.kv.get(index);
-  if (typeof previous?.nonce === "string") await bot.kv.delete(pendingKey(previous.nonce));
-  await bot.kv.set(pendingKey(nonce), {
-    v: 1, space: event.space, channel: event.channel, invoker, name: event.invoker.name ?? "",
-    action, expires_ms: Date.now() + CONFIRM_MS,
+  const nonce = await putPending(event.space, invoker, {
+    channel: event.channel, name: event.invoker.name ?? "", action,
   });
-  await bot.kv.set(index, { v: 1, nonce });
   return {
     text: `An AI asked to ${what} for you. Nothing moves until you confirm; only you can.`,
     components: [{ buttons: [
@@ -640,7 +684,8 @@ async function confirmPressed(interaction) {
   if (!/^[0-9a-f]{24}$/.test(nonce ?? "") || (verb !== "ok" && verb !== "no")) {
     return interaction.reply({ ephemeral: "This card is no longer valid." });
   }
-  const decided = await takePending(nonce, interaction.sender);
+  // Only a confirmation the AI's card made: a Yapp transfer's is confirmed in the Yapp.
+  const decided = await takePending(nonce, interaction.sender, (held) => held.card !== true);
   if (!decided.pending) return interaction.reply({ ephemeral: decided.answer ?? "This card is no longer valid." });
   const pending = decided.pending;
   if (verb === "no") return interaction.reply({ ephemeral: "Cancelled. Nothing moved." });

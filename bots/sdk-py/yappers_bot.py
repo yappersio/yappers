@@ -200,7 +200,10 @@ class Bot:
         sticker: dict[str, Any] | None = None,
         embeds: list[Any] | None = None,
         components: list[Any] | None = None,
+        ephemeral: bool = False,
     ) -> "MessageRef":
+        """Sends a message; `ephemeral` with `reply_to` a recent command invocation sends it
+        to the invoker alone (as a DM)."""
         fields: dict[str, Any] = {
             "space": space,
             "channel": channel,
@@ -218,6 +221,8 @@ class Bot:
             fields["embeds"] = _plain(embeds)
         if components is not None:
             fields["components"] = _plain(components)
+        if ephemeral:
+            fields["ephemeral"] = True
         result = await self._request("send_message", fields)
         return MessageRef(self, space, channel, result)
 

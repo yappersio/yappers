@@ -334,6 +334,8 @@ export interface SendOptions {
   sticker?: Sticker;
   embeds?: Embed[];
   components?: ComponentRow[];
+  /** With `replyTo` a recent command invocation: the invoker alone gets it (as a DM). */
+  ephemeral?: boolean;
 }
 
 export interface EditOptions {
