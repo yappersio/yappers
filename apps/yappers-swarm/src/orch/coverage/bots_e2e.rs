@@ -13,8 +13,8 @@
 //!    A second run for the same message is refused `already_ran`.
 //! 3. **Spacecoin under the bot.** `/coin start`; the member claims twice from the card (the
 //!    second answers `cooldown`), pays the owner by card and by `/coin transfer`, is refused a
-//!    purchase without coins and an admin grant; the owner grants by command; the member buys
-//!    elma. Every step is checked in the bot's kv and in the state the members' devices hold.
+//!    purchase without coins; the member's `/coinadmin grant` is dropped by the host, the
+//!    owner's lands; the member buys elma. Every step is checked in the bot's kv and in the state the members' devices hold.
 //! 4. **Spacecoin hosted by a person.** The owner posts the Yapp (no bot); the member's claim,
 //!    purchase and transfer are request updates; the owner's page is simulated by
 //!    `bots/examples/spacecoin/e2e/page-host-pass.mjs` (the Yapp's own host code under node)
@@ -30,7 +30,6 @@ use super::yappers_server_samples::{
 };
 use super::{call, pair, poll, spaces::space_pair_with};
 use crate::orch::exec::Exec;
-use hub_bot_host::account::{AccountCall, BotAccount};
 use hub_bot_host::control::ControlCommand;
 use hub_bot_host::kv::KvStore;
 use hub_desktop_lib::headless_account::LoadedBot;
@@ -411,25 +410,29 @@ impl Ctx<'_> {
         if poor["ok"] != false || poor["code"] != "insufficient" {
             return Err(format!("a purchase without coins answered {poor}"));
         }
-        // A member's admin command is refused; the owner's is applied.
+        // `/coinadmin` is the Space owner's and Admins' (the host drops a member's): the
+        // member's grant of 1000 never lands, the owner's later grant of 100 does.
         self.send(
             &self.member,
-            &format!("/coin grant @{} 1000", self.member_id),
+            &format!("/coinadmin grant @{} 1000", self.member_id),
         )
         .await?;
-        wait_bot_said(coin, &self.space, &self.channel, "Only the Space owner").await?;
+        self.send(
+            &self.owner,
+            &format!("/coinadmin grant @{} 100", self.member_id),
+        )
+        .await?;
+        wait_key(kv, &member_key, |held| held["balance"] == 103).await?;
+        tokio::time::sleep(Duration::from_secs(5)).await;
         if kv
             .get(&member_key)
             .ok()
             .flatten()
             .map(|held| held["balance"].clone())
-            != Some(json!(3))
+            != Some(json!(103))
         {
-            return Err("a member's grant changed the ledger".into());
+            return Err("a member's /coinadmin grant changed the ledger".into());
         }
-        self.send(&self.owner, &format!("/coin grant @{} 100", self.member_id))
-            .await?;
-        wait_key(kv, &member_key, |held| held["balance"] == 103).await?;
         let bought = self
             .host_call(
                 &self.member,
@@ -869,43 +872,5 @@ async fn wait_key_match(
             return Err(format!("no {prefix} value matched"));
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-}
-
-/// Waits until the bot's own account sent a message containing `needle` in the channel.
-async fn wait_bot_said(
-    bot: &LoadedBot,
-    space: &str,
-    channel: &str,
-    needle: &str,
-) -> Result<(), String> {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Ok(page) = bot
-            .account
-            .call(AccountCall::Messages {
-                space: space.to_owned(),
-                channel: channel.to_owned(),
-                thread: None,
-                limit: 50,
-            })
-            .await
-            && page["messages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|message| {
-                    message["authorAccountId"].as_str() == bot.account.account_id().as_deref()
-                        && message["content"]["text"]
-                            .as_str()
-                            .is_some_and(|text| text.contains(needle))
-                })
-        {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("the bot never said {needle:?}"));
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
