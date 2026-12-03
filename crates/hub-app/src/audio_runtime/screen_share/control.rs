@@ -224,6 +224,20 @@ pub trait WindowJudge: Send + Sync {
     fn app_window_at(&self, x: i32, y: i32) -> bool;
     /// Whether the foreground window is Yappers's.
     fn foreground_is_app(&self) -> bool;
+    /// Whether the foreground window lies on `monitor`, the shared one: keys
+    /// and text reach the focused window, so they go only to one the
+    /// controller can see. A platform that cannot tell answers `true`.
+    fn foreground_on_monitor(&self, monitor: MonitorRect) -> bool {
+        let _ = monitor;
+        true
+    }
+    /// Whether the window at this absolute point is the shell's taskbar or
+    /// Start window, refused a click while shortcuts are off. A platform that
+    /// cannot tell reliably answers `false`.
+    fn shell_window_at(&self, x: i32, y: i32) -> bool {
+        let _ = (x, y);
+        false
+    }
 }
 
 /// How long since the sharer's own, non-injected input: the local-input-wins
@@ -259,6 +273,12 @@ pub struct InjectReport {
     pub local_input: bool,
     /// A Yappers window was in front or under the pointer.
     pub app_window: bool,
+    /// A key or text event found the focused window off the shared monitor:
+    /// the batch stopped and held input was released.
+    pub off_monitor: bool,
+    /// A click on the shell's taskbar or Start window was dropped while
+    /// shortcuts are off.
+    pub shell_window: bool,
     /// A blocked OS shortcut was dropped.
     pub blocked_shortcut: bool,
     /// The target runs elevated; nothing more was injected.
@@ -433,6 +453,27 @@ impl RemoteControl {
                 report.app_window = true;
                 self.release_all_locked();
                 return report;
+            }
+            // Keys and text go to the focused window: only one on the shared
+            // monitor, which the controller sees, ever takes them.
+            if !is_held_up
+                && matches!(
+                    event.kind,
+                    ControlEvent::KEY_DOWN | ControlEvent::KEY_UP | ControlEvent::TEXT
+                )
+                && !self.windows.foreground_on_monitor(monitor)
+            {
+                report.off_monitor = true;
+                self.release_all_locked();
+                return report;
+            }
+            if !is_held_up
+                && !allow_shortcuts
+                && event.kind == ControlEvent::BUTTON_DOWN
+                && self.windows.shell_window_at(point.0, point.1)
+            {
+                report.shell_window = true;
+                break;
             }
             if is_held_up && event.kind == ControlEvent::BUTTON_UP {
                 // Never release a drag over Yappers: the last point that
@@ -656,9 +697,11 @@ pub fn blocked_shortcut(
     match platform {
         ControlPlatform::Windows => {
             // Win+anything and a Win tap; Alt+Tab; Ctrl+Esc (with or without
-            // Shift).
+            // Shift); Alt+Esc and Alt+Shift+Esc, which cycle windows across
+            // every monitor.
             meta || key == ControlKey::META
                 || (alt && key == ControlKey::TAB)
+                || (alt && key == ControlKey::ESCAPE)
                 || (control && key == ControlKey::ESCAPE)
         }
         ControlPlatform::MacOs => {
@@ -1653,6 +1696,10 @@ impl InputInjector for FakeInjector {
 pub struct FakeWindows {
     pub app_point: Mutex<Option<(i32, i32)>>,
     pub foreground: Mutex<bool>,
+    /// The foreground window is on another monitor than the shared one.
+    pub off_monitor: Mutex<bool>,
+    /// The point where the shell's taskbar is.
+    pub shell_point: Mutex<Option<(i32, i32)>>,
 }
 
 #[cfg(any(test, feature = "swarm-hooks"))]
@@ -1663,6 +1710,14 @@ impl WindowJudge for FakeWindows {
 
     fn foreground_is_app(&self) -> bool {
         *lock(&self.foreground)
+    }
+
+    fn foreground_on_monitor(&self, _monitor: MonitorRect) -> bool {
+        !*lock(&self.off_monitor)
+    }
+
+    fn shell_window_at(&self, x: i32, y: i32) -> bool {
+        *lock(&self.shell_point) == Some((x, y))
     }
 }
 
@@ -3024,7 +3079,17 @@ mod tests {
             code: ControlKey::ESCAPE.0,
             ..event(ControlEvent::KEY_DOWN)
         };
-        for blocked in [&win_r, &alt_tab, &ctrl_esc] {
+        let alt_esc = ControlEvent {
+            kind: ControlEvent::KEY_DOWN,
+            modifiers: ControlEvent::ALT,
+            code: ControlKey::ESCAPE.0,
+            ..event(ControlEvent::KEY_DOWN)
+        };
+        let alt_shift_esc = ControlEvent {
+            modifiers: ControlEvent::ALT | ControlEvent::SHIFT,
+            ..alt_esc.clone()
+        };
+        for blocked in [&win_r, &alt_tab, &ctrl_esc, &alt_esc, &alt_shift_esc] {
             assert!(blocked_shortcut(
                 ControlPlatform::Windows,
                 blocked,
@@ -3262,6 +3327,63 @@ mod tests {
             injector.recorded().last().unwrap().event.kind,
             ControlEvent::BUTTON_UP
         );
+    }
+
+    /// Hostile audit of land/c2: a key or text event while the focused window
+    /// is on another monitor than the shared one is dropped, and the keys the
+    /// controller held are released; a held key's own up still goes out.
+    #[test]
+    fn a_key_with_focus_off_the_shared_monitor_is_dropped_and_held_keys_release() {
+        let (control, injector, windows, _) = harness();
+        control.inject(
+            &[key_event(
+                ControlEvent::KEY_DOWN,
+                ControlKey::SHIFT.0,
+                ControlEvent::SHIFT,
+            )],
+            false,
+        );
+        *lock(&windows.off_monitor) = true;
+        for typed in [
+            key_event(ControlEvent::KEY_DOWN, ControlKey::A.0, ControlEvent::SHIFT),
+            text("hello"),
+        ] {
+            let report = control.inject(&[typed], false);
+            assert!(report.off_monitor);
+            assert_eq!(report.injected, 0);
+        }
+        assert!(!injector.recorded().iter().any(|event| {
+            event.event.kind == ControlEvent::TEXT
+                || (event.event.kind == ControlEvent::KEY_DOWN
+                    && event.event.code == ControlKey::A.0)
+        }));
+        assert!(injector.released().iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
+        }));
+    }
+
+    /// Hostile audit of land/c2: with shortcuts off, a click on the shell's
+    /// taskbar or Start window is dropped; a grant allowing shortcuts clicks it.
+    #[test]
+    fn a_click_on_the_taskbar_is_dropped_while_shortcuts_are_off() {
+        let (control, injector, windows, _) = harness();
+        *lock(&windows.shell_point) = Some((1_099, 699));
+        let click = ControlEvent {
+            x: 65_535,
+            y: 65_535,
+            ..key_event(ControlEvent::BUTTON_DOWN, 1, 0)
+        };
+        let report = control.inject(std::slice::from_ref(&click), false);
+        assert!(report.shell_window);
+        assert!(
+            !injector
+                .recorded()
+                .iter()
+                .any(|event| event.event.kind == ControlEvent::BUTTON_DOWN)
+        );
+        let report = control.inject(&[click], true);
+        assert!(!report.shell_window);
+        assert_eq!(report.injected, 1);
     }
 
     #[test]

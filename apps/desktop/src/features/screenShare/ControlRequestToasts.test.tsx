@@ -20,7 +20,7 @@ describe("the sharer's control request", () => {
       "Ada wants to control your mouse and keyboard.",
     );
     expect(text.controlRequestBody).toBe(
-      "They will be able to do anything you can on this computer.",
+      "They will have full access to your desktop on the shared screen and can open any app or setting there, even with system shortcuts off.",
     );
     expect(text.controlCtrlAltDel).toBe("Ctrl+Alt+Del can't be sent.");
 
@@ -37,7 +37,7 @@ describe("the sharer's control request", () => {
       />,
     );
     expect(textContent(parseMarkup(markup))).toContain("Ada wants to control your mouse and keyboard.");
-    expect(textContent(parseMarkup(markup))).toContain("They will be able to do anything you can on this computer.");
+    expect(textContent(parseMarkup(markup))).toContain("They will have full access to your desktop on the shared screen and can open any app or setting there, even with system shortcuts off.");
     expect(textContent(parseMarkup(markup))).toContain("Ctrl+Alt+Del can't be sent.");
   });
 
