@@ -251,7 +251,7 @@
 
 .hub-expression-sticker-add span {
   font-size: var(--hub-font-size-xs);
-  line-height: 1.2;
+  line-height: var(--hub-line-control);
 }
 
 .hub-expression-sticker-add:hover {
@@ -575,7 +575,7 @@
   overflow-wrap: anywhere;
 }
 
-.hub-sticker-catalog-text > [data-type="label"] {
+.hub-sticker-catalog-text > [data-type="row-title"] {
   color: var(--hub-text-primary);
 }
 

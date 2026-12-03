@@ -432,7 +432,7 @@
   }
 
   .hub-scope-quality-fields .hub-scope-segmented.hub-part-item-label {
-    font-size: 0.8125rem;
+    font-size: var(--hub-font-size-xs);
   }
 }
 

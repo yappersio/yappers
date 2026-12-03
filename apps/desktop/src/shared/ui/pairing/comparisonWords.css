@@ -185,7 +185,7 @@
       > li
       > .hub-scope-button[data-size] {
       padding-inline: 0;
-      font-size: 9px;
+      font-size: calc(var(--hub-font-size-2xs) - var(--hub-space-0-5));
       letter-spacing: 0;
     }
 
@@ -194,7 +194,7 @@
       > li
       > .hub-scope-button[data-size]
       [data-part="label"] {
-      font-size: 9px;
+      font-size: calc(var(--hub-font-size-2xs) - var(--hub-space-0-5));
       letter-spacing: 0;
     }
   }
@@ -264,8 +264,8 @@
       .hub-scope-dialog:has(.hub-scope-pairing.hub-part-comparison, .hub-scope-pairing.hub-part-word-pick)
       .hub-scope-dialog.hub-part-title {
       overflow: visible;
-      font-size: var(--hub-type-panel-size);
-      line-height: var(--hub-type-panel-line);
+      font-size: var(--hub-font-size-lg);
+      line-height: var(--hub-line-xl);
       text-overflow: clip;
       white-space: normal;
     }

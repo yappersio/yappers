@@ -755,7 +755,7 @@
   block-size: clamp(48px, 34cqi, 136px);
   border-radius: var(--hub-radius-avatar);
   box-shadow: var(--night-station-ring);
-  font-size: 46px;
+  font-size: clamp(var(--hub-font-size-xl), 11.5cqi, calc(var(--hub-font-size-4xl) * 1.4375));
 }
 
 /* The pack's speaking ring draws the ripples; the tile draws none of its own. */
@@ -1578,7 +1578,7 @@
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: clamp(40px, 32cqi, 108px);
   block-size: clamp(40px, 32cqi, 108px);
-  font-size: 35px;
+  font-size: clamp(var(--hub-font-size-lg), 10.5cqi, calc(var(--hub-font-size-4xl) * 1.09375));
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-badge {

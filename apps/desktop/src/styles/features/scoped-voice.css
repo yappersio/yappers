@@ -72,7 +72,7 @@
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  line-height: 20px;
+  line-height: var(--hub-line-md);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -174,7 +174,7 @@
   flex: 1 1 auto;
   min-inline-size: 10ch;
   overflow: hidden;
-  line-height: 18px;
+  line-height: var(--hub-line-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -325,7 +325,7 @@
   gap: 6px;
   margin: 0;
   color: var(--hub-voice-panel-live);
-  line-height: 1.25;
+  line-height: var(--hub-line-control);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -379,7 +379,7 @@
   block-size: 16px;
   color: var(--hub-voice-panel-fg-muted);
   font: var(--hub-type-meta);
-  line-height: 16px;
+  line-height: var(--hub-line-xs);
 }
 
 .hub-scope-voice-panel.hub-part-where > * {
@@ -635,7 +635,6 @@
   padding-inline-start: 12px;
   border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
   color: var(--hub-text-tertiary);
-  line-height: 18px;
   white-space: nowrap;
   font: var(--hub-type-caption);
   font-stretch: var(--hub-type-caption-stretch);
@@ -1285,7 +1284,6 @@
   gap: 4px;
   min-width: 0;
   color: var(--hub-text-primary);
-  line-height: 18px;
   font: var(--hub-type-author);
   font-stretch: var(--hub-type-author-stretch);
   letter-spacing: var(--hub-type-author-tracking);

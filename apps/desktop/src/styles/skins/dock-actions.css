@@ -264,20 +264,10 @@
   border-radius: 0;
   background: var(--hub-surface-overlay-solid);
 }
-.hub-exp-terminal .hub-scope-dialog.hub-part-content[data-add-space] .hub-part-title {
-  font-family: var(--hub-font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
 .hub-exp-terminal .hub-dock-add-choice-title {
   font: var(--hub-type-meta);
   font-stretch: var(--hub-type-meta-stretch);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.hub-exp-terminal .hub-scope-dialog.hub-part-content[data-add-space] .hub-part-title {
-  font-family: var(--hub-font-mono);
-  letter-spacing: 0.08em;
+  letter-spacing: var(--hub-tracking-caps);
   text-transform: uppercase;
 }
 .hub-exp-terminal .hub-dock-add-choice-description {

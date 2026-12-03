@@ -17,13 +17,7 @@ main[data-lock-background]:not([data-lock-background="art"]) .hub-scope-onboardi
   background: transparent;
 }
 
-.hub-exp-sky .hub-scope-lock.hub-part-time {
-  font-size: clamp(54px, 5.2vw, 76px);
-  letter-spacing: -0.02em;
-}
-
 .hub-exp-night .hub-scope-lock.hub-part-time {
-  font-size: clamp(60px, 5.8vw, 84px);
   color: var(--hub-text-primary);
   text-shadow: 0 0 var(--hub-space-3) color-mix(in srgb, var(--hub-accent) 38%, transparent);
 }
@@ -32,30 +26,11 @@ main[data-lock-background]:not([data-lock-background="art"]) .hub-scope-onboardi
   color: var(--hub-accent);
 }
 
-.hub-exp-lens .hub-scope-lock.hub-part-time {
-  font-size: clamp(44px, 4vw, 60px);
-  font-weight: 300;
-  letter-spacing: -0.03em;
-}
-
-.hub-exp-horizon .hub-scope-lock.hub-part-time {
-  font-size: clamp(56px, 5.4vw, 78px);
-  letter-spacing: 0.04em;
-}
-
 .hub-exp-pixel .hub-scope-lock.hub-part-time {
-  font-size: clamp(36px, 3.4vw, 48px);
   /* the board's own plates: a hard one-pixel-step shadow */
   text-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
 }
 
-.hub-exp-relay .hub-scope-lock.hub-part-time {
-  font-size: clamp(46px, 4.4vw, 64px);
-  letter-spacing: 0.04em;
-}
-
 .hub-exp-terminal .hub-scope-lock.hub-part-time {
-  font-size: clamp(36px, 4vw, 56px);
-  letter-spacing: 0.08em;
   color: var(--hub-accent);
 }

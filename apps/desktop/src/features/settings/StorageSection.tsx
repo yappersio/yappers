@@ -308,7 +308,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             description={text.storageUsageDescription(size(snapshot.totalBytes))}>
             <div className="storage-summary">
               <div className="storage-total">
-                <strong data-type="metric">{size(snapshot.totalBytes)}</strong>
+                <strong data-type="space-title" data-numeric="">{size(snapshot.totalBytes)}</strong>
                 <span data-type="caption">
                   {shareableLimit ? text.storageNoLimit : text.storageOfLimit(size(limit))}
                 </span>

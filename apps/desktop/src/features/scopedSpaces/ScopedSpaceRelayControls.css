@@ -45,7 +45,7 @@
 }
 .space-cover-relay-address {
   overflow-wrap: anywhere;
-  font: var(--hub-type-mono);
+  font: var(--hub-type-code);
   text-transform: none;
 }
 .space-cover-relay-state {

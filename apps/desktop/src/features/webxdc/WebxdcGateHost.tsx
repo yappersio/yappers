@@ -148,7 +148,7 @@ export function WebxdcGateHost() {
         <div {...scope("permission")}>
           <div {...scope("app-head")}>
             <WebxdcAppIcon />
-            <span data-type="label" dir="auto" {...scope("app-name")}>{name}</span>
+            <span data-type="row-title" dir="auto" {...scope("app-name")}>{name}</span>
           </div>
           <HubCallout tone="info" icon={<BellRing aria-hidden="true" size={16} />}>
             {text.permissionText(name)}
@@ -210,7 +210,7 @@ export function WebxdcGateHost() {
           <figcaption data-type="caption" {...scope("self-label")}>{text.trustSelfLabel}</figcaption>
           <div {...scope("app-head")}>
             <WebxdcAppIcon />
-            <span data-type="label" dir="auto" {...scope("app-name")}>{name}</span>
+            <span data-type="row-title" dir="auto" {...scope("app-name")}>{name}</span>
           </div>
           {description !== null && (
             <p data-type="body" dir="auto" {...scope("trust-description")}>{description}</p>

@@ -330,8 +330,8 @@
 }
 
 .hub-scope-message-row.hub-part-row[data-emoji-only] .hub-scope-message-row.hub-part-body {
-  font-size: 2em;
-  line-height: 1.2;
+  font-size: var(--hub-font-size-emoji-only);
+  line-height: var(--hub-line-control);
 }
 
 /* ------------------------------------------------------------------------------------------ */

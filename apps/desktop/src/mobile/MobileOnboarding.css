@@ -66,8 +66,8 @@
     max-block-size: 100%;
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-title {
-    font-size: var(--hub-space-5);
-    line-height: 1.4;
+    font-size: var(--hub-font-size-2xl);
+    line-height: var(--hub-line-2xl);
     text-wrap: pretty;
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-topline {

@@ -120,7 +120,7 @@ function LinkAddSheet({ src }: { src: string }) {
           </figcaption>
           <div data-scope="webxdc-gate" data-part="app-head" className="hub-has-scope hub-scope-webxdc-gate hub-has-part hub-part-app-head">
             <WebxdcAppIcon />
-            <span data-type="label" dir="auto">{preview.name}</span>
+            <span data-type="row-title" dir="auto">{preview.name}</span>
           </div>
           {preview.description !== null && <p data-type="body" dir="auto">{preview.description}</p>}
           {preview.author !== null && (

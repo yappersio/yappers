@@ -493,10 +493,10 @@
   font-family: var(--hub-font-mono);
   /* A one-line `YAPPERS:` code (34 characters) at the control size, on one
      line in the dialog's code column; it is pasted or scanned, never read out. */
-  font-size: var(--hub-type-control-size);
+  font-size: var(--hub-font-size-sm);
   font-weight: var(--hub-type-strong-weight);
   font-variant-numeric: tabular-nums;
-  line-height: 1.4;
+  line-height: var(--hub-line-sm);
   overflow-wrap: anywhere;
   user-select: all;
 }
@@ -645,10 +645,10 @@
   margin: 0;
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
-  font-size: calc(var(--hub-type-body-size, 15px) * 1.2);
+  font-size: var(--hub-font-size-xl);
   font-weight: var(--hub-type-strong-weight);
-  line-height: 1.2;
-  letter-spacing: 0.08em;
+  line-height: var(--hub-line-control);
+  letter-spacing: var(--hub-tracking-caps);
   user-select: all;
 }
 

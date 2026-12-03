@@ -115,7 +115,7 @@
   display: grid;
   place-items: center;
   block-size: 32px;
-  font-size: 24px;
+  font-size: var(--hub-icon-2xl);
   line-height: 1;
 }
 
@@ -281,7 +281,7 @@
 
 .soundboard-credit-emoji {
   grid-row: span 2;
-  font-size: 18px;
+  font-size: var(--hub-icon-lg);
   line-height: 1;
 }
 
@@ -484,7 +484,7 @@
   block-size: 32px;
   border-radius: var(--hub-radius-md);
   background: var(--hub-surface-sunken);
-  font-size: 18px;
+  font-size: var(--hub-icon-lg);
   line-height: 1;
 }
 

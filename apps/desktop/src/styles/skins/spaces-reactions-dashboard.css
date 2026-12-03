@@ -23,7 +23,7 @@
   }
 
   .hub-scope-reaction.hub-part-emoji {
-    font-size: 13px;
+    font-size: var(--hub-font-size-sm);
   }
 
   /* .react.is-mine: sky-100 on a sky-300 ring, the count in sky-700 */

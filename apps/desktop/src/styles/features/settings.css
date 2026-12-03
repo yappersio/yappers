@@ -451,7 +451,6 @@
    the two space-freeing groups. Only tokens; the phone stacks the toolbar. */
 .storage-summary { display: grid; gap: var(--hub-space-3); }
 .storage-total { display: grid; gap: var(--hub-space-2); }
-.storage-total > strong[data-type="metric"] { font: var(--hub-type-metric); }
 .storage-kind { display: grid; gap: var(--hub-space-1); }
 .storage-chats { display: grid; gap: var(--hub-space-1); margin-block-start: var(--hub-space-3); }
 .storage-chat, .storage-yapp {

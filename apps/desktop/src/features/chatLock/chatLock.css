@@ -19,7 +19,7 @@
   margin: 0;
   color: var(--hub-text-strong);
   font: inherit;
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .locked-chat-gate-line {
