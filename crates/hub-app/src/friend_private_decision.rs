@@ -648,10 +648,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     }
 
     /// Owner 2026-11-22: a stranger's request left unanswered for
-    /// [`UNANSWERED_REQUEST_LIFETIME_MS`] is ignored and retired, oldest arrival first, at most
+    /// [`UNANSWERED_REQUEST_LIFETIME_MS`] expires, oldest arrival first, at most
     /// [`EXPIRY_SWEEP_REQUESTS`] a pass, so the pending window frees itself without anyone's
     /// action. The walk stops at the first request still inside its lifetime: arrival order
     /// follows creation closely enough, and a request that arrived late only expires later.
+    /// A stranger's pair (nothing but the peer's own requests) is forgotten whole, so an
+    /// expired stranger keeps no live or retired peer slot (R2/NET-10); any other pair is
+    /// ignored and retired. Every device reaches the same end at the same signed time.
     /// Returns how many expired.
     pub(crate) fn expire_unanswered_requests(
         &self,
@@ -680,10 +683,47 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 let Some((request, created_at)) =
                     self.unanswered_request_created_at(account, peer)?
                 else {
+                    // A stranger whose request no longer waits (withdrawn by its own lane
+                    // event) leaves nothing behind either.
+                    if self
+                        .app
+                        .store()
+                        .relationships()
+                        .forget_stranger_pair(account, peer)?
+                    {
+                        self.app
+                            .account_view_after_write(account)
+                            .map_err(|error| end_friendship_error(error.into()))?;
+                        self.app.notify_account_state_changed(account);
+                        expired += 1;
+                    }
                     continue;
                 };
                 if now_ms.saturating_sub(created_at) < UNANSWERED_REQUEST_LIFETIME_MS {
                     return Ok(expired);
+                }
+                if self
+                    .app
+                    .store()
+                    .relationships()
+                    .forget_stranger_pair(account, peer)?
+                {
+                    self.app
+                        .account_view_after_write(account)
+                        .map_err(|error| end_friendship_error(error.into()))?;
+                    self.app.notify_account_state_changed(account);
+                    expired += 1;
+                    continue;
+                }
+                // A stranger's pair held by a publication in flight just now is tried again on
+                // the next sweep; only a pair with history of its own is ignored and retired.
+                if self
+                    .app
+                    .store()
+                    .relationships()
+                    .is_stranger_pair(account, peer)?
+                {
+                    continue;
                 }
                 self.apply(
                     device,
@@ -702,100 +742,6 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             }
         }
         Ok(expired)
-    }
-
-    /// R4 admits one replacement only after an actual local IGNORE+RETIRE.
-    /// Arrival order is Store-owned; remote timestamps never choose a victim.
-    pub(crate) fn evict_oldest_pending(
-        &self,
-        device: &DeviceKeyBundle,
-        exclude: AccountId,
-        now_ms: u64,
-        wait: SettleWait,
-    ) -> Result<bool, FriendPrivateDecisionError> {
-        let identity = self
-            .app
-            .store()
-            .local_identity()?
-            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
-        let account = identity.account_id();
-        let Some((mut budget, after)) = self.app.action_slots.reserve_eviction(account, now_ms)
-        else {
-            return Ok(false);
-        };
-        let (view, receipt) = self.app.friend_view(account, wait)?;
-        let page = self
-            .app
-            .store()
-            .relationships()
-            .oldest_pending_inbound(account, after, 128)?;
-        if page.evidence_revision != receipt.revision() {
-            return Ok(false);
-        }
-        let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
-        let select = |peer| {
-            if peer == exclude {
-                return None;
-            }
-            contacts
-                .binary_search_by_key(&peer, |contact| contact.peer_account)
-                .ok()
-                .map(|index| &contacts[index])
-                .filter(|contact| {
-                    contact.state == ContactState::PENDING
-                        && contact
-                            .requested
-                            .as_ref()
-                            .is_some_and(|request| request.event_account != account)
-                })
-                .and_then(|contact| contact.request_id.map(|request| (peer, request)))
-        };
-        let mut oldest = page
-            .entries
-            .iter()
-            .find_map(|entry| select(entry.peer_account));
-        if oldest.is_none() && page.next_sequence.is_none() {
-            // A request learned only from a sibling's synced relationship
-            // document has no local arrival row. The separate page lists
-            // such reservations in reservation order; it never fabricates a
-            // local arrival time or sequence.
-            let legacy = self.app.store().relationships().synced_inbound_order(
-                account,
-                self.app.action_slots.synced_eviction_cursor(account),
-                128,
-            )?;
-            if legacy.evidence_revision != receipt.revision() {
-                return Ok(false);
-            }
-            oldest = legacy.peer_accounts.iter().find_map(|peer| select(*peer));
-            self.app
-                .action_slots
-                .set_synced_eviction_cursor(account, legacy.next_document_id);
-        }
-        let Some((peer, request)) = oldest else {
-            self.app
-                .action_slots
-                .eviction_cursor(account, page.next_sequence);
-            return Ok(false);
-        };
-        // A signed IGNORE is a real mutation even if a racing metadata quota
-        // later prevents RETIRE; charge it and refuse the replacement honestly.
-        self.apply(
-            device,
-            peer,
-            Some(request),
-            FriendPrivateDecisionKind::Ignored,
-            now_ms,
-            wait,
-        )?;
-        budget.spend();
-        self.app.action_slots.eviction_cursor(account, None);
-        self.app
-            .action_slots
-            .set_synced_eviction_cursor(account, None);
-        Ok(self
-            .retire_ended_settled(device, peer, now_ms, wait)?
-            .is_some())
     }
 
     /// A full inbound window makes room for the current request by locally dropping the

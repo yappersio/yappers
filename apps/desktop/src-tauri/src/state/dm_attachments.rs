@@ -818,6 +818,7 @@ impl DesktopState {
     /// with no lock held -- a large file makes it slow -- and frames the DM
     /// under `operations`, then queues the typed draft through `send_packet_for_request`,
     /// which takes what it needs itself.
+    #[allow(clippy::too_many_arguments)]
     async fn author_dm_attachments(
         &self,
         peer_account: AccountId,

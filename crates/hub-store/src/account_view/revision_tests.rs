@@ -964,3 +964,37 @@ fn other_peers_evidence_leaves_an_untouched_accepted_contact_authorized_in_write
         "the friend's own evidence changed"
     );
 }
+
+/// A relationship document left with no reservation is not a forgotten stranger: the view
+/// leaves the row out and warns, never silently.
+#[test]
+fn a_document_with_no_reservation_warns() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let local = AccountId::from_bytes([0xB1; 32]);
+    let peer = AccountId::from_bytes([0xB2; 32]);
+    let descriptor = crate::relationship::request_nodes::descriptor(local, peer).unwrap();
+    let mut document = hub_viewbase::RelationshipDocument::new(descriptor.id_body.clone()).unwrap();
+    let saved = document.save().unwrap();
+    let write = crate::durable_write(&store.database()).unwrap();
+    crate::documents::replace_relationship_document_in_transaction(
+        &write,
+        &descriptor,
+        None,
+        &saved.heads,
+        &saved.bytes,
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let before = super::MISSING_RESERVATION_WARNINGS.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        store
+            .account_views()
+            .load_peer_evidence_in_read(local, peer)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::MISSING_RESERVATION_WARNINGS.load(std::sync::atomic::Ordering::Relaxed) > before
+    );
+}

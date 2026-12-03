@@ -287,6 +287,13 @@
   margin-block-start: 0;
 }
 
+/* The mailbox signup notice's morph slot takes the callout's place after the rows: the row above
+   keeps its padding but drops its divider, and the callout inside the slot keeps the frame. */
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-part-row, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):has(+ .hub-scope-mailbox-signup-slot) {
+  border-bottom: none;
+}
+
 /* Notices in a row of their own: one small gap between them. */
 .hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root {
   margin-block-start: var(--hub-space-2);

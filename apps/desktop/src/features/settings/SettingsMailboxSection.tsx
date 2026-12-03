@@ -14,6 +14,7 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { MailboxSignupNotice } from "../mailbox/MailboxSignupNotice";
 import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { parseMailboxRouteText } from "./mailboxSettingsModel";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -29,9 +30,10 @@ export function SettingsMailboxSection() {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const busy = useRef(false);
+  const pending = useRef(false);
   const community = useCommunityCatalog();
   async function load() {
-    if (busy.current) return;
+    if (busy.current) { pending.current = true; return; }
     busy.current = true;
     try {
       const value = await getMailboxSettings();
@@ -41,6 +43,10 @@ export function SettingsMailboxSection() {
     } finally {
       busy.current = false;
       if (mounted.current) setLoading(false);
+      if (pending.current) {
+        pending.current = false;
+        if (mounted.current) void load();
+      }
     }
   }
   useEffect(() => {
@@ -95,8 +101,9 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
         <SettingsRow label={text.deliveryHealth}>
           <span data-type="body">{text.health[settings.deliveryHealth]}</span>
         </SettingsRow>
-        {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
+        {settings.status === "setup_pending" && settings.signup === null && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
         {settings.pendingDevices > 0 && <SettingsResult tone="warning">{formatNumber(settings.pendingDevices, localeTag, 0)} {text.switch.devicesPending}</SettingsResult>}
+        <MailboxSignupNotice status={settings.signup} />
       </SettingsGroup>
       {community !== null && <CommunityMailboxesGroup state={community} inUse={mailboxStoresInUse(settings)}
         canChange={settings.canChange} disabled={false}

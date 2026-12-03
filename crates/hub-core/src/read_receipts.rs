@@ -119,6 +119,22 @@ pub fn replaced_by_next<Id: Ord + Copy>(
         .collect()
 }
 
+impl private::Sealed for ReadReceipts {}
+impl CanonicalBody for ReadReceipts {
+    const BODY_NAME: &'static str = "read-receipts-v1";
+    const MAX_BODY_BYTES: usize = 1_280;
+    /// [`MAX_SUPERSEDES`] ids of 32 bytes, their length prefixes, the revision and the tags.
+    const MAX_EXTENSION_BYTES: usize = 1_152;
+
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,21 +229,5 @@ mod tests {
         assert_eq!(z.supersedes, vec![2, 8]);
         let (chosen, _) = choose(&[pinned, z]);
         assert_eq!(chosen.map(|c| c.operation_id), Some(3));
-    }
-}
-
-impl private::Sealed for ReadReceipts {}
-impl CanonicalBody for ReadReceipts {
-    const BODY_NAME: &'static str = "read-receipts-v1";
-    const MAX_BODY_BYTES: usize = 1_280;
-    /// [`MAX_SUPERSEDES`] ids of 32 bytes, their length prefixes, the revision and the tags.
-    const MAX_EXTENSION_BYTES: usize = 1_152;
-
-    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
-        Some(&self.ext)
-    }
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        Ok(())
     }
 }
