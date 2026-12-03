@@ -12,7 +12,7 @@
 }
 
 [data-command-palette].hub-scope-dialog.hub-part-content {
-  --_width: 640px;
+  --_width: var(--hub-width-dialog-lg);
   /* No visible header: the body (input and results) and the footer. */
   grid-template-rows: minmax(0, 1fr) auto;
   max-height: min(72vh, 640px);

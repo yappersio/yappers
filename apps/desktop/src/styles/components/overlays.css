@@ -528,7 +528,7 @@
  * Popover and HoverCard (design-system 6.25): sm 240, md 320, lg 400.
  */
 :is(.hub-scope-popover, .hub-scope-hover-card).hub-part-content {
-  --_width: 320px;
+  --_width: var(--hub-width-popover-md);
   display: grid;
   width: min(var(--_width), var(--hub-available-width, var(--_width)));
   max-height: var(--hub-available-height, none);
@@ -540,11 +540,11 @@
 }
 
 :is(.hub-scope-popover, .hub-scope-hover-card).hub-part-content[data-size="sm"] {
-  --_width: 240px;
+  --_width: var(--hub-width-popover-sm);
 }
 
 :is(.hub-scope-popover, .hub-scope-hover-card).hub-part-content[data-size="lg"] {
-  --_width: 400px;
+  --_width: var(--hub-width-popover-lg);
 }
 
 .hub-scope-hover-card.hub-part-content {
@@ -675,7 +675,7 @@
   --hub-dialog-inset-end: var(--hub-space-4);
   --_travel: 8px;
   --_scale: 0.98;
-  --_width: 520px;
+  --_width: var(--hub-width-dialog-md);
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
@@ -716,9 +716,9 @@
   transition: none;
 }
 
-.hub-scope-dialog.hub-part-content[data-size="sm"] { --_width: 400px; }
-.hub-scope-dialog.hub-part-content[data-size="lg"] { --_width: 680px; }
-.hub-scope-dialog.hub-part-content[data-size="xl"] { --_width: 880px; }
+.hub-scope-dialog.hub-part-content[data-size="sm"] { --_width: var(--hub-width-dialog-sm); }
+.hub-scope-dialog.hub-part-content[data-size="lg"] { --_width: var(--hub-width-dialog-lg); }
+.hub-scope-dialog.hub-part-content[data-size="xl"] { --_width: var(--hub-width-dialog-xl); }
 
 .hub-scope-dialog.hub-part-content:is([data-status="initial"], [data-status="close"]) {
   opacity: 0;
@@ -788,6 +788,7 @@
 }
 
 .hub-scope-dialog.hub-part-description {
+  max-inline-size: var(--hub-measure-prose);
   color: var(--hub-text-secondary);
 }
 
