@@ -26,7 +26,10 @@ pub(super) const ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
 pub(super) const ESTABLISHED_RESPONSE_OVERFLOW_BYTES: usize = 512 * 1024;
 /// The hard total every established allocation's slice is drawn from together: past it, a
 /// small reply comes from the shared overflow and then the normal lanes, so any number of
-/// established allocations with unread replies holds at most this much.
+/// established allocations with unread replies holds at most this much. About 128
+/// established attackers leaving replies unread can exhaust it (128 slices of
+/// [`ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT`]); every other established user then falls back to
+/// the overflow and the stranger lanes, never below their fairness.
 pub(super) const ESTABLISHED_RESPONSE_POOL_BYTES: usize = 16 * 1024 * 1024;
 /// MB-6: what one source's large replies may hold, so holding the large lane with unread
 /// replies takes eight places rather than four.

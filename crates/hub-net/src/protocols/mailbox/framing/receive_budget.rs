@@ -1,4 +1,11 @@
 //! Hierarchical incremental byte reservations isolate connections and transport sources.
+//!
+//! Residual limit: an established allocation's guaranteed slice is drawn from one
+//! [`ESTABLISHED_RECEIVE_POOL_BYTES`] pool, 128 slices of
+//! [`ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT`]. About 128 established attackers (accounts that
+//! passed admission) stalling small frames together can exhaust it; every other established
+//! user then reads small frames from the shared overflow and the stranger lanes, as before
+//! the slices existed, so service degrades to the stranger lanes' fairness, never below it.
 
 use super::{ClientError, RECEIVE_BYTES};
 use crate::protocols::mailbox::SessionBinding;
