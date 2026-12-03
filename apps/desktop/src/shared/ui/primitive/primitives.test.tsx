@@ -751,14 +751,20 @@ describe("slider, tabs, disclosure, file trigger, copy field, search field (Y16,
 
   it("HubCopyField's button is an action named with the value's label, and the full value is readable", () => {
     const html = renderToStaticMarkup(
-      <HubCopyField value="7f3a91c208e4b5d6" label="Cihaz kimliği" copyLabel="Kopyala" copiedLabel="Kopyalandı" format="middle" />,
+      <HubCopyField value="7f3a91c208e4b5d6" label="Cihaz kimliği" copyLabel="Kopyala" copiedLabel="Kopyalandı" />,
     );
     const button = byRole(html, "button", "Kopyala Cihaz kimliği");
     expect(button).not.toBeNull();
     expect(button?.attrs["aria-pressed"]).toBeUndefined();
     expect(partAttrs(html, "copy-field", "value")[0]).toMatchObject({ "aria-hidden": "true" });
     expect(partAttrs(html, "copy-field", "value")[0]["aria-label"]).toBeUndefined();
+    // One line cut in the middle: the start can ellipsize, the last six characters always show,
+    // and the whole value is what assistive technology reads.
+    expect(partAttrs(html, "copy-field", "head")[0]).toMatchObject({ "data-truncate": "" });
+    expect(html).toContain(">7f3a91c208<");
+    expect(html).toContain(">e4b5d6<");
     expect(html).toContain(">7f3a91c208e4b5d6<");
+    expect(partAttrs(html, "text-field", "control")[0]).toMatchObject({ "data-readonly": "" });
   });
 
   it("HubSearchField hides its visual Kbd and puts aria-keyshortcuts on the input", () => {

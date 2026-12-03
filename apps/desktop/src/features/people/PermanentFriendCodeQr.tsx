@@ -106,7 +106,6 @@ export function PermanentFriendCodeQr({
         copyLabel={text.copyLink}
         copiedLabel={messages.ui.copyField.copied}
         failedLabel={messages.ui.copyField.failed}
-        format="code"
       />
       <p data-scope="short-code" data-part="caption" data-type="caption"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
@@ -168,7 +167,6 @@ export function FullLinkDisclosure({
           copyLabel={text.copyLink}
           copiedLabel={messages.ui.copyField.copied}
           failedLabel={messages.ui.copyField.failed}
-          format="middle"
         />
         <p data-scope="short-code" data-part="caption" data-type="caption"
           className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"

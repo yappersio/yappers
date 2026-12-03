@@ -572,7 +572,7 @@
 
 .hub-scope-onboarding.hub-part-word-grid[data-hidden] .hub-part-word {
   color: var(--hub-text-tertiary);
-  letter-spacing: 0.1em;
+  letter-spacing: var(--hub-tracking-caps);
 }
 
 /* What Copy and Save came to (test round 1, J), in the card's reserved feedback area: the buttons
@@ -721,10 +721,6 @@
 .hub-scope-pairing.hub-part-countdown {
   margin: 0;
   color: var(--hub-text-secondary);
-}
-
-.hub-scope-pairing.hub-part-meta > .hub-scope-copy-field.hub-part-root {
-  max-inline-size: 100%;
 }
 
 /* Pairing centres its code or its motif in the frame. */

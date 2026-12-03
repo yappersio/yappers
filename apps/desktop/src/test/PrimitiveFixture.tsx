@@ -795,7 +795,6 @@ function UtilitySection({ copy, messages }: { copy: Copy; messages: Messages }) 
           label={copy.deviceId}
           copyLabel={messages.ui.copyField.copy}
           copiedLabel={messages.ui.copyField.copied}
-          format="middle"
         />
       </Cell>
       <Cell title={copy.qrLabel}>

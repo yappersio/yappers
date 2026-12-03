@@ -1563,30 +1563,39 @@
 }
 .hub-scope-status.hub-part-action { margin-inline-start: var(--hub-space-1); }
 
-/* CopyField (6.41) */
+/* CopyField (6.41): a read-only text field (the text field's own frame, so every look draws it as
+   it draws a field) holding the value on one line, its copy button inline at the field's end.
+   A value too long for the field is cut in the middle: the start ends in an ellipsis and the
+   last characters (the tail) always show, so a link never breaks after "https:" and a code is
+   never split across lines. */
 .hub-scope-copy-field.hub-part-root {
-  display: inline-grid;
-  grid-template-columns: minmax(0, auto) auto;
-  align-items: center;
-  column-gap: var(--hub-space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--hub-space-1);
+  inline-size: 100%;
+  min-inline-size: 0;
   max-inline-size: 100%;
+  text-align: start;
+}
+.hub-scope-copy-field.hub-part-root > .hub-scope-text-field.hub-part-control {
+  min-inline-size: 0;
+  padding-inline-end: var(--hub-space-1);
 }
 .hub-scope-copy-field.hub-part-value {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--hub-font-mono);
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
   color: var(--hub-text-primary);
+  white-space: nowrap;
   user-select: text;
 }
-/* A whole code: never cut, broken after its colon when the line is short. */
-.hub-scope-copy-field.hub-part-value[data-format="code"] {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.hub-scope-copy-field.hub-part-head {
+  flex: 0 1 auto;
+}
+.hub-scope-copy-field.hub-part-tail {
+  flex: none;
 }
 .hub-scope-copy-field.hub-part-message {
-  grid-column: 1 / -1;
   min-block-size: 1lh;
   color: var(--hub-danger-ink);
 }
