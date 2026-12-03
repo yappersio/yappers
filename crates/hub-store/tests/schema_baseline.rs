@@ -286,6 +286,7 @@ const EXPECTED_TABLES: [&str; 290] = [
     "room_scoped_automod_fingerprints",
     "room_scoped_object_reclaims",
     "room_scoped_object_budgets",
+    "room_scoped_object_references",
     "thread_local_state",
     "room_scoped_op_rows",
     "room_scoped_postings",
