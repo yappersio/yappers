@@ -541,12 +541,14 @@ mod tests {
     }
 
     /// Round-2 review question: does RNNoise after AGC2 stack its own attenuation on the WebRTC
-    /// chain's? A measurement, run by hand (`--ignored --nocapture`): the same voiced, noisy
-    /// signal through the default chain with the AI noise suppression off and on; the level of
-    /// the last second of each, in dBFS.
+    /// chain's? A synthetic-tone level check only, run by hand (`--ignored --nocapture`): a gated
+    /// harmonic tone in white noise through the default chain with the AI noise suppression off
+    /// and on; the level of the last second of each, in dBFS. The tone is not speech, so this is
+    /// no evidence about speech quality or speech level: that needs real speech recordings and
+    /// PESQ/ViSQOL, never this number.
     #[test]
-    #[ignore = "a measurement, not a check"]
-    fn measure_rnnoise_after_agc_level() {
+    #[ignore = "a synthetic-tone level check, not a check of speech"]
+    fn synthetic_tone_level_with_rnnoise_after_agc() {
         let run = |ai: bool| {
             let config = VoiceProcessingConfig {
                 ai_noise_suppression: ai,
@@ -591,7 +593,7 @@ mod tests {
         let off = run(false);
         let on = run(true);
         println!(
-            "RNNoise after AGC2: off {off:.1} dBFS, on {on:.1} dBFS, difference {:.1} dB",
+            "synthetic tone (not speech), RNNoise after AGC2: off {off:.1} dBFS, on {on:.1} dBFS,              difference {:.1} dB",
             on - off
         );
     }
