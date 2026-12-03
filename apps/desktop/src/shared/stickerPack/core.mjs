@@ -125,7 +125,8 @@ const u32be = (bytes, at) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes
 const u32le = (bytes, at) => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 
 /**
- * The frame size a JPEG header declares (SOF0/1/2), or null when it carries none before its scan.
+ * The frame size a JPEG header declares (any start of frame: C0-CF but DHT C4, JPG C8 and DAC CC),
+ * or null when it carries none before its scan.
  * @param {Uint8Array} bytes
  */
 function jpegSize(bytes) {
