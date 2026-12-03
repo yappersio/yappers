@@ -72,7 +72,7 @@ fn states(network: &PushNetwork) -> Snapshot {
             .into_iter()
             .map(|(key, (_, state))| (key, state))
             .collect(),
-        reads: observed_reads(&prepared.base.domain().decoded),
+        reads: observed_reads(&reduction.domain().decoded),
         siblings,
     }
 }
