@@ -35,7 +35,7 @@ pub(crate) fn decode_row<T: CanonicalBody>(row: &[u8]) -> Result<T, RowError> {
 }
 
 /// The quota bytes of one stored event row: its canonical body.
-pub(super) fn stored_event_bytes(row: &[u8]) -> Result<u64, RelationshipStoreError> {
+pub(crate) fn stored_event_bytes(row: &[u8]) -> Result<u64, RelationshipStoreError> {
     row_body::<SignedRelationshipEvent>(row)
         .ok()
         .and_then(|body| u64::try_from(body.len()).ok())
@@ -67,7 +67,7 @@ pub(super) fn decode_reduction(
         .map_err(|_| RelationshipStoreError::Corrupt("relationship reduction is invalid"))
 }
 
-pub(super) fn decode_event(
+pub(crate) fn decode_event(
     local_account: AccountId,
     event_id: RelationshipEventId,
     bytes: &[u8],

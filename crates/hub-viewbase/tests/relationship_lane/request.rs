@@ -276,7 +276,7 @@ fn mailbox_request_future_critical_record_is_retained_without_consent() {
 }
 
 fn add_future_critical(request: &mut RequestPlain) {
-    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 7])
+    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 9, 1, 7])
         .unwrap()
         .unknown;
 }

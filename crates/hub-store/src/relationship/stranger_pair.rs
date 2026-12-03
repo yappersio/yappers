@@ -176,10 +176,8 @@ impl LaneIndexSource for redb::ReadTransaction {
 }
 
 /// Drops the peer's own lane events toward `local` -- their rows, lane index and lane
-/// reductions -- and returns the event count and bytes they held.
-// TODO(M19 merge): also drop the pair's `relationship_direction_usage` counter rows for the
-// peer's direction here, in this same write, once the M19 lane's counter table is on this
-// branch.
+/// reductions per epoch and the peer's direction usage of them -- and returns the event count
+/// and bytes they held.
 fn forget_peer_lanes_in_write(
     write: &redb::WriteTransaction,
     local: AccountId,
@@ -191,14 +189,14 @@ fn forget_peer_lanes_in_write(
         let mut indexed = Vec::new();
         for entry in index.range(start.as_slice()..=end.as_slice())? {
             let (key, _) = entry?;
-            let (_, selector, _, event_id) = keys::decode_lane_index_key(key.value())?;
-            indexed.push((key.value().to_vec(), selector, event_id));
+            let (_, selector, epoch, _, event_id) = keys::decode_lane_index_key(key.value())?;
+            indexed.push((key.value().to_vec(), selector, epoch, event_id));
         }
         indexed
     };
     let (mut count, mut bytes) = (0_u64, 0_u64);
-    let mut selectors = std::collections::BTreeSet::new();
-    for (key, selector, event_id) in indexed {
+    let mut epochs = std::collections::BTreeSet::new();
+    for (key, selector, epoch, event_id) in indexed {
         write
             .open_table(schema::RELATIONSHIP_LANE_INDEX)?
             .remove(key.as_slice())?;
@@ -212,12 +210,15 @@ fn forget_peer_lanes_in_write(
                 .ok_or(RelationshipStoreError::Corrupt("peer lane bytes overflow"))?;
             count += 1;
         }
-        selectors.insert(keys::lane_selector_key(local, selector));
+        epochs.insert(keys::epoch_lane_key(local, selector, epoch));
     }
-    let mut reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
-    for selector in selectors {
-        reductions.remove(selector.as_slice())?;
+    {
+        let mut reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
+        for epoch in epochs {
+            reductions.remove(epoch.as_slice())?;
+        }
     }
+    super::direction_usage::remove_events(write, local, peer, peer, count, bytes)?;
     Ok((count, bytes))
 }
 

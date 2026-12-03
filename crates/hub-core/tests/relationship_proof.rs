@@ -9,8 +9,9 @@ use hub_core::{
     limits::{RELATIONSHIP_LANE_PROOF_BYTES, RELATIONSHIP_LANE_PROOF_CARRIER_BYTES},
     relationship::{
         RelationshipContactAccepted, RelationshipContactRemoved, RelationshipEventIdBody,
-        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
-        SignedRelationshipEvent, derive_relationship_event_id,
+        RelationshipEventIdExtensions, RelationshipEventUnsigned, RelationshipLaneClosed,
+        RelationshipLaneEvents, RelationshipLaneProof, SignedRelationshipEvent,
+        derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_smt::{
@@ -71,15 +72,54 @@ fn active_proof() -> RelationshipLaneProof {
     }
 }
 
+/// ADR 0065: the largest proof is an epoch past the first: the previous epoch's closing event
+/// as its anchor, then 63 events (the 64th slot is the epoch's own closing event, which a
+/// proof never targets).
 fn largest_shape_valid_active_proof() -> RelationshipLaneProof {
     let requested_event_id = RelationshipEventId::from_bytes([1; 32]);
     let causal_parents = (1..=32)
         .map(|marker| RelationshipEventId::from_bytes([marker; 32]))
         .collect::<Vec<_>>();
-    let mut events = Vec::with_capacity(64);
+    let sign = |id_body: RelationshipEventIdBody| {
+        let event_id = derive_relationship_event_id(&id_body).unwrap();
+        SignedRelationshipEvent {
+            version: WireVersion::new(),
+            unsigned: RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id,
+                id_body,
+            },
+            device_signature: Ed25519Signature::from_bytes([6; 64]),
+        }
+    };
+    let anchor = sign(RelationshipEventIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: account(1),
+        peer_account: account(2),
+        author_device_id: DeviceId::from_bytes([4; 32]),
+        author_device_generation: u32::MAX,
+        author_manifest_id: ManifestId::from_bytes([5; 32]),
+        lane_seq: 64,
+        previous_event_id: Some(RelationshipEventId::from_bytes([200; 32])),
+        causal_parents: BoundedVec::new(causal_parents.clone()).unwrap(),
+        created_at_ms: u64::MAX,
+        event_kind: RelationshipEventKind::LANE_CLOSED,
+        event_body: BoundedBytes::new(
+            encode_canonical_body(&RelationshipLaneClosed {
+                version: WireVersion::new(),
+                peer_account: account(2),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+        .unwrap(),
+    });
+    let anchor_id = anchor.unsigned.event_id;
+    let mut events = vec![anchor];
     let mut previous_event_id = None;
 
-    for lane_seq in 1..=64 {
+    for lane_seq in 1..=63 {
         let selected = RelationshipContactAccepted {
             ext: Default::default(),
             version: WireVersion::new(),
@@ -87,8 +127,13 @@ fn largest_shape_valid_active_proof() -> RelationshipLaneProof {
             peer_account: account(2),
             requested_event_id,
         };
+        let mut parents = causal_parents.clone();
+        if lane_seq == 1 {
+            parents[31] = anchor_id;
+            parents.sort_unstable();
+        }
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: RelationshipEventIdExtensions::at(1, (lane_seq == 1).then_some(anchor_id)),
             version: WireVersion::new(),
             account_id: account(1),
             peer_account: account(2),
@@ -97,22 +142,14 @@ fn largest_shape_valid_active_proof() -> RelationshipLaneProof {
             author_manifest_id: ManifestId::from_bytes([5; 32]),
             lane_seq,
             previous_event_id,
-            causal_parents: BoundedVec::new(causal_parents.clone()).unwrap(),
+            causal_parents: BoundedVec::new(parents).unwrap(),
             created_at_ms: u64::MAX,
             event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
         };
-        let event_id = derive_relationship_event_id(&id_body).unwrap();
-        events.push(SignedRelationshipEvent {
-            version: WireVersion::new(),
-            unsigned: RelationshipEventUnsigned {
-                version: WireVersion::new(),
-                event_id,
-                id_body,
-            },
-            device_signature: Ed25519Signature::from_bytes([6; 64]),
-        });
-        previous_event_id = Some(event_id);
+        let event = sign(id_body);
+        previous_event_id = Some(event.unsigned.event_id);
+        events.push(event);
     }
 
     RelationshipLaneProof {
@@ -255,7 +292,7 @@ fn largest_shape_valid_active_proof_stays_bounded_by_nested_cap() {
     let proof = largest_shape_valid_active_proof();
     let nested = encode_canonical_body(&proof).unwrap();
 
-    assert_eq!(nested.len(), 88_642);
+    assert_eq!(nested.len(), 88_878);
     assert!(nested.len() <= RELATIONSHIP_LANE_PROOF_BYTES);
     assert_eq!(proof.events.len(), 64);
     assert!(encode_canonical_body(&RelationshipLaneProofCarrier::active(proof)).is_ok());

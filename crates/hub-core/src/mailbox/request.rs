@@ -165,6 +165,12 @@ crate::codec::extensions! {
         3 => mailbox: RequestMailbox,
         /// Live author route for first contact without mailbox credentials.
         5 => direct_card: BoundedBytes<2048>,
+        /// The newest request node of the same sender (a relationship request node id) the
+        /// author device held when it signed this one. The node it names, and every node that
+        /// one names in turn, is superseded: it is never pending again and an acceptance of it
+        /// does not count. Concurrent nodes name none of each other and both stay live. Critical:
+        /// it changes the consent verdict.
+        7 => supersedes: [u8; 32],
     }
 }
 mailbox_body! {
@@ -182,7 +188,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Signed consent shared by live first contact and mailbox delivery.
-    RequestPlain, max=3638, ext=2840, ext_type=RequestPlainExtensions, {
+    RequestPlain, max=3672, ext=2874, ext_type=RequestPlainExtensions, {
         /// Stable request identity.
         request_id: [u8; 16],
         /// Account author of the first-contact request.

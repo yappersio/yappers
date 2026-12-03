@@ -5,10 +5,10 @@ use hub_core::{
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{
         FROZEN_RELATIONSHIP_LANE_PROOF_BYTES, RELATIONSHIP_FREEZE_OPENING_BYTES,
-        RELATIONSHIP_FREEZE_OPENINGS, RELATIONSHIP_LANE_OVERFLOW_EVENTS,
+        RELATIONSHIP_FREEZE_OPENINGS, RELATIONSHIP_LANE_EVENTS, RELATIONSHIP_LANE_OVERFLOW_EVENTS,
         RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
-    relationship::SignedRelationshipEvent,
+    relationship::{RelationshipEventIdBody, SignedRelationshipEvent, event_sort_key, follows},
     relationship_smt::RelationshipLaneFreezeOpening,
     wire::SparseMerkleRoot,
 };
@@ -139,6 +139,12 @@ impl RelationshipLaneReduction {
             selector_evidence_present,
         }
     }
+
+    /// Marks the lane's generation as removed by `governance_op_id`, as a frozen lane is.
+    pub(crate) fn freeze_for_test(&mut self, governance_op_id: GovernanceOpId) {
+        self.effective_freezes
+            .push(EffectiveRelationshipFreeze { governance_op_id });
+    }
 }
 
 impl RelationshipLaneReduction {
@@ -261,6 +267,51 @@ impl RelationshipLaneReduction {
         }
     }
 
+    /// ADR 0065: the events of a lane proof for the accepted `target`: its path back to the start
+    /// of its epoch, then, for a later epoch, the closing event before it and as much of the end
+    /// of that epoch as fits, at most 64 events in lane order. `None` when `target` is not
+    /// accepted.
+    #[must_use]
+    pub fn proof_events(
+        &self,
+        target: RelationshipEventId,
+    ) -> Option<Vec<SignedRelationshipEvent>> {
+        let accepted: BTreeMap<_, _> = self
+            .accepted
+            .iter()
+            .map(|event| (event.unsigned.event_id, event))
+            .collect();
+        let target_event = accepted.get(&target)?;
+        let epoch = target_event.unsigned.id_body.lane_epoch();
+        let mut proof = Vec::new();
+        let mut current = Some(target);
+        while let Some(id) = current {
+            let Some(event) = accepted.get(&id) else {
+                break;
+            };
+            let body = &event.unsigned.id_body;
+            if body.lane_epoch() != epoch || proof.len() == RELATIONSHIP_LANE_EVENTS {
+                break;
+            }
+            proof.push((*event).clone());
+            current = body.lane_predecessor();
+        }
+        while let Some(id) = current {
+            let Some(event) = accepted.get(&id) else {
+                break;
+            };
+            if proof.len() == RELATIONSHIP_LANE_EVENTS
+                || event.unsigned.id_body.lane_epoch() + 1 != epoch
+            {
+                break;
+            }
+            proof.push((*event).clone());
+            current = event.unsigned.id_body.previous_event_id;
+        }
+        proof.sort_by_key(event_sort_key);
+        Some(proof)
+    }
+
     #[must_use]
     pub fn verified_event_count(&self) -> usize {
         self.verified_event_count
@@ -271,9 +322,9 @@ impl RelationshipLaneReduction {
         self.selector_evidence_present
     }
 
-    /// VB-4: whether the lane holds more events than a lane may (65 valid, or more than 65 at
-    /// all). Such a lane is denied in reduction -- none of its events counts -- while the
-    /// document that carries it still commits, so siblings converge on it.
+    /// VB-4: whether one epoch of the lane holds more events than an epoch may (65 valid, or
+    /// more than 65 at all). Such a lane is denied in reduction -- none of its events counts --
+    /// while the document that carries it still commits, so siblings converge on it.
     #[must_use]
     pub fn overflowed(&self) -> bool {
         self.overflowed
@@ -325,9 +376,9 @@ pub fn reduce_relationship_lane(
     if input.governance.reduction().account_id != input.selector.event_account {
         return Err(RelationshipLaneReduceError::GovernanceAccountMismatch);
     }
-    // VB-4: a lane past its overflow size is denied, never refused: the union carrying it
-    // commits, and none of its events counts.
-    if input.events.len() > RELATIONSHIP_LANE_OVERFLOW_EVENTS {
+    // VB-4: a lane epoch past its overflow size is denied, never refused: the union carrying it
+    // commits, and none of its events counts. ADR 0065: the bound is per epoch.
+    if max_epoch_count(input.events.iter()) > RELATIONSHIP_LANE_OVERFLOW_EVENTS {
         let mut output = empty_output(input.selector, input.governance);
         output.selector_evidence_present = true;
         output.overflowed = true;
@@ -346,7 +397,7 @@ pub fn reduce_relationship_lane(
     if !input.freeze_openings.is_empty() {
         enforce_frozen_carrier_bytes(raw_event_bytes, opening_bytes)?;
     }
-    let ordinary_raw_size = input.events.len() <= 64;
+    let ordinary_raw_size = max_epoch_count(input.events.iter()) <= 64;
     if ordinary_raw_size {
         enforce_raw_lane_bytes(raw_event_bytes)?;
     }
@@ -391,7 +442,7 @@ pub fn reduce_relationship_lane(
     output.verified_events = valid.values().cloned().collect();
     output.selector_evidence_present |= !valid.is_empty();
 
-    if valid.len() == RELATIONSHIP_LANE_OVERFLOW_EVENTS {
+    if max_epoch_count(valid.values()) == RELATIONSHIP_LANE_OVERFLOW_EVENTS {
         output.overflowed = true;
         reject_all_valid(
             &mut output,
@@ -458,11 +509,7 @@ pub fn reduce_relationship_lane(
 
     let graph = reduce_graph(valid, &mut output);
     if generation.freezes.is_empty() {
-        accept_common_heads(
-            graph,
-            &mut output,
-            RelationshipLaneRejectionReason::Fork { divergence_seq: 1 },
-        );
+        accept_segments(graph, &mut output);
     } else {
         reduce_frozen(
             input.selector,
@@ -596,14 +643,73 @@ fn validate_copy(
         accepted_governance,
         manifests,
     )?;
-    verify_relationship_event_signature(signing_key, event)
-        .map_err(|_| CopyFailure::Rejected(RelationshipLaneRejectionReason::InvalidSignature))
+    verify_signature_once(signing_key, event)
+        .map_err(|()| CopyFailure::Rejected(RelationshipLaneRejectionReason::InvalidSignature))
 }
 
+/// Signatures this process verified, as digests of (key, event id, signature): a lane event is
+/// content-addressed and immutable, so its signature under one key verifies once. A reduction
+/// re-reads a pair's whole history; without this every action would re-verify every signature
+/// it ever held (cost growing with history). Bounded: the set starts over when full.
+static VERIFIED_SIGNATURES: std::sync::Mutex<BTreeSet<[u8; 32]>> =
+    std::sync::Mutex::new(BTreeSet::new());
+const VERIFIED_SIGNATURES_HELD: usize = 1 << 16;
+thread_local! {
+    static SIGNATURE_VERIFICATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many relationship event signatures this thread actually verified (memo misses): the
+/// per-action work a reduction does on signatures, which must not grow with history.
+#[must_use]
+pub fn relationship_signature_verifications() -> u64 {
+    SIGNATURE_VERIFICATIONS.with(std::cell::Cell::get)
+}
+
+fn verify_signature_once(
+    signing_key: hub_core::wire::Ed25519PublicKey,
+    event: &SignedRelationshipEvent,
+) -> Result<(), ()> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(signing_key.as_bytes());
+    hasher.update(event.unsigned.event_id.as_bytes());
+    hasher.update(&event.device_signature.into_bytes());
+    let digest = *hasher.finalize().as_bytes();
+    let held = |set: &BTreeSet<[u8; 32]>| set.contains(&digest);
+    if VERIFIED_SIGNATURES
+        .lock()
+        .map(|set| held(&set))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    SIGNATURE_VERIFICATIONS.with(|count| count.set(count.get() + 1));
+    verify_relationship_event_signature(signing_key, event).map_err(|_| ())?;
+    if let Ok(mut set) = VERIFIED_SIGNATURES.lock() {
+        if set.len() >= VERIFIED_SIGNATURES_HELD {
+            set.clear();
+        }
+        set.insert(digest);
+    }
+    Ok(())
+}
+
+/// The most events any one lane epoch holds among `events`, copies included (ADR 0065).
+fn max_epoch_count<'a>(events: impl Iterator<Item = &'a SignedRelationshipEvent>) -> usize {
+    let mut counts = BTreeMap::<u32, usize>::new();
+    for event in events {
+        *counts
+            .entry(event.unsigned.id_body.lane_epoch())
+            .or_default() += 1;
+    }
+    counts.into_values().max().unwrap_or(0)
+}
+
+/// Checks each event's raw size and returns the raw bytes of the largest lane epoch: a lane
+/// carrier holds one epoch (ADR 0065), so its byte bound is per epoch.
 fn preflight_events(
     events: &[SignedRelationshipEvent],
 ) -> Result<usize, RelationshipLaneReduceError> {
-    let mut total = 0_usize;
+    let mut totals = BTreeMap::<u32, usize>::new();
     for (index, event) in events.iter().enumerate() {
         let actual = postcard::experimental::serialized_size(event)
             .map_err(|_| RelationshipLaneReduceError::RawSize)?;
@@ -614,9 +720,12 @@ fn preflight_events(
                 limit: SIGNED_RELATIONSHIP_EVENT_BYTES,
             });
         }
-        total = total.saturating_add(actual);
+        let total = totals
+            .entry(event.unsigned.id_body.lane_epoch())
+            .or_default();
+        *total = total.saturating_add(actual);
     }
-    Ok(total)
+    Ok(totals.into_values().max().unwrap_or(0))
 }
 
 fn enforce_raw_lane_bytes(actual: usize) -> Result<(), RelationshipLaneReduceError> {
@@ -676,7 +785,6 @@ fn enforce_frozen_carrier_bytes(
 
 struct LaneGraph {
     complete: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
-    heads: Vec<RelationshipEventId>,
 }
 
 fn reduce_graph(
@@ -690,18 +798,35 @@ fn reduce_graph(
     ordered.sort_by_key(event_sort_key);
     let mut complete = BTreeMap::new();
     let mut anchors = BTreeMap::new();
+    // Valid events this pass held back for a missing predecessor, by id.
+    let mut waiting = BTreeMap::new();
 
     for event in ordered {
         let id = event.unsigned.event_id;
         let body = &event.unsigned.id_body;
-        if body.lane_seq == 1 {
+        let Some(predecessor) = body.lane_predecessor() else {
             anchors.insert(id, body.author_manifest_id);
             complete.insert(id, event);
             continue;
+        };
+        if !complete.contains_key(&predecessor)
+            && body.lane_seq == 1
+            && waiting
+                .get(&predecessor)
+                .is_some_and(|closing: &SignedRelationshipEvent| {
+                    opens_after(&closing.unsigned.id_body, body)
+                })
+        {
+            // ADR 0065: a signed closing event opens the next epoch even where this holder lacks
+            // events before it (a carrier of a later epoch holds only that closing event). It
+            // starts a segment of the lane; see `accept_segments` for how segments combine.
+            let closing: SignedRelationshipEvent =
+                waiting.remove(&predecessor).expect("waiting closing event");
+            output.buffered.retain(|item| item.event_id != predecessor);
+            buffered_ids.remove(&predecessor);
+            anchors.insert(predecessor, closing.unsigned.id_body.author_manifest_id);
+            complete.insert(predecessor, closing);
         }
-        let predecessor = body
-            .previous_event_id
-            .expect("validated relationship event");
         let Some(previous) = complete.get(&predecessor) else {
             if buffered_ids.contains(&predecessor) {
                 output.buffered.push(BufferedRelationshipEvent {
@@ -709,6 +834,7 @@ fn reduce_graph(
                     reason: RelationshipLaneBufferReason::PredecessorBuffered { predecessor },
                 });
                 buffered_ids.insert(id);
+                waiting.insert(id, event);
             } else if rejected_ids.contains(&predecessor) || all_ids.contains(&predecessor) {
                 output.rejected.push(RejectedRelationshipEvent {
                     event_id: id,
@@ -721,10 +847,11 @@ fn reduce_graph(
                     reason: RelationshipLaneBufferReason::MissingPredecessor { predecessor },
                 });
                 buffered_ids.insert(id);
+                waiting.insert(id, event);
             }
             continue;
         };
-        if previous.unsigned.id_body.lane_seq.checked_add(1) != Some(body.lane_seq) {
+        if !opens_after(&previous.unsigned.id_body, body) {
             output.rejected.push(RejectedRelationshipEvent {
                 event_id: id,
                 reason: RelationshipLaneRejectionReason::InvalidPredecessor { predecessor },
@@ -732,7 +859,13 @@ fn reduce_graph(
             rejected_ids.insert(id);
             continue;
         }
-        let anchor = anchors[&predecessor];
+        // A new epoch may take a new authorization anchor (ADR 0065): a manifest change never
+        // strands a lane, because the device closes the epoch under the old one.
+        let anchor = if body.lane_seq == 1 {
+            body.author_manifest_id
+        } else {
+            anchors[&predecessor]
+        };
         if body.author_manifest_id != anchor {
             output.rejected.push(RejectedRelationshipEvent {
                 event_id: id,
@@ -744,39 +877,184 @@ fn reduce_graph(
         anchors.insert(id, anchor);
         complete.insert(id, event);
     }
-
-    let predecessors: BTreeSet<_> = complete
-        .values()
-        .filter_map(|event| event.unsigned.id_body.previous_event_id)
-        .collect();
-    let mut heads: Vec<_> = complete
-        .keys()
-        .filter(|id| !predecessors.contains(id))
-        .copied()
-        .collect();
-    heads.sort_unstable();
-    LaneGraph { complete, heads }
+    LaneGraph { complete }
 }
 
-fn accept_common_heads(
+/// One segment of a lane's complete events: its root (the lane's first event, or (ADR 0065) a
+/// signed closing event whose earlier history this holder lacks) and its members in lane order.
+struct Segment<'a> {
+    root: &'a SignedRelationshipEvent,
+    members: Vec<&'a SignedRelationshipEvent>,
+}
+
+/// The lane's segments in lane order, each member placed once (one pass over the events).
+fn segments(complete: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>) -> Vec<Segment<'_>> {
+    let mut ordered: Vec<_> = complete.values().collect();
+    ordered.sort_by_key(|event| event_sort_key(event));
+    let mut root_of = BTreeMap::<RelationshipEventId, usize>::new();
+    let mut segments: Vec<Segment<'_>> = Vec::new();
+    for event in ordered {
+        let id = event.unsigned.event_id;
+        let index = match event
+            .unsigned
+            .id_body
+            .lane_predecessor()
+            .and_then(|previous| root_of.get(&previous).copied())
+        {
+            Some(index) => index,
+            None => {
+                segments.push(Segment {
+                    root: event,
+                    members: Vec::new(),
+                });
+                segments.len() - 1
+            }
+        };
+        root_of.insert(id, index);
+        segments[index].members.push(event);
+    }
+    segments
+}
+
+/// Whether `root` starts a segment that conflicts with what the earlier segments reached (their
+/// highest position): only a closing event may start a later segment, and only past it. The
+/// earlier segments holding the closing event's own place, or the place before it, means two
+/// histories of one place: fork evidence.
+fn overlaps(root: &SignedRelationshipEvent, reached: Option<(u32, u32)>) -> bool {
+    let Some(top) = reached else {
+        return false;
+    };
+    let (epoch, seq) = root.unsigned.id_body.lane_position();
+    !root.unsigned.id_body.closes_lane_epoch() || top >= (epoch, seq.saturating_sub(1))
+}
+
+/// The highest position among `members`.
+fn top_position(members: &[&SignedRelationshipEvent]) -> Option<(u32, u32)> {
+    members
+        .iter()
+        .map(|event| event.unsigned.id_body.lane_position())
+        .max()
+}
+
+/// The common prefix of the paths from `heads` back to their segment's root.
+fn segment_prefix(
+    heads: &[RelationshipEventId],
+    complete: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
+) -> Vec<RelationshipEventId> {
+    let paths: Vec<_> = heads
+        .iter()
+        .filter_map(|head| path_to_root(*head, complete))
+        .collect();
+    common_prefix(&paths)
+}
+
+/// The members of `segment` no other member follows.
+fn segment_heads(segment: &Segment<'_>) -> Vec<RelationshipEventId> {
+    let predecessors: BTreeSet<_> = segment
+        .members
+        .iter()
+        .filter_map(|event| event.unsigned.id_body.lane_predecessor())
+        .collect();
+    segment
+        .members
+        .iter()
+        .map(|event| event.unsigned.event_id)
+        .filter(|id| !predecessors.contains(id))
+        .collect()
+}
+
+/// Walks the lane's segments in order with the rules both the unfrozen and the frozen
+/// reduction share: a segment keeps the common prefix of its heads; a fork inside a segment, two
+/// segments starting at one place, or a segment overlapping an earlier one ends the lane there.
+/// `stop_at` (a frozen lane's cutoff segment) ends the walk before that segment. Returns the
+/// accepted ids, the rejection of each other walked member, and whether the walk ended on fork
+/// evidence, with the highest position reached.
+struct SegmentWalk {
+    accepted: BTreeSet<RelationshipEventId>,
+    reasons: BTreeMap<RelationshipEventId, RelationshipLaneRejectionReason>,
+    ended: bool,
+    reached: Option<(u32, u32)>,
+}
+
+fn walk_segments(
+    segments: &[Segment<'_>],
+    stop_at: usize,
+    complete: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
+) -> SegmentWalk {
+    let mut walk = SegmentWalk {
+        accepted: BTreeSet::new(),
+        reasons: BTreeMap::new(),
+        ended: false,
+        reached: None,
+    };
+    for (index, segment) in segments.iter().enumerate().take(stop_at) {
+        let position = segment.root.unsigned.id_body.lane_position();
+        let starts_together = segments
+            .get(index + 1)
+            .is_some_and(|next| next.root.unsigned.id_body.lane_position() == position)
+            || index
+                .checked_sub(1)
+                .and_then(|previous| segments.get(previous))
+                .is_some_and(|previous| previous.root.unsigned.id_body.lane_position() == position);
+        if walk.ended || starts_together || overlaps(segment.root, walk.reached) {
+            walk.ended = true;
+            for event in &segment.members {
+                walk.reasons.insert(
+                    event.unsigned.event_id,
+                    RelationshipLaneRejectionReason::Fork { divergence_seq: 1 },
+                );
+            }
+            continue;
+        }
+        let heads = segment_heads(segment);
+        let prefix = segment_prefix(&heads, complete);
+        let divergence_seq = prefix.len().saturating_add(1) as u16;
+        let prefix: BTreeSet<_> = prefix.into_iter().collect();
+        for event in &segment.members {
+            let id = event.unsigned.event_id;
+            if prefix.contains(&id) {
+                walk.accepted.insert(id);
+            } else {
+                walk.reasons
+                    .insert(id, RelationshipLaneRejectionReason::Fork { divergence_seq });
+            }
+        }
+        walk.ended |= heads.len() > 1;
+        walk.reached = walk.reached.max(top_position(&segment.members));
+    }
+    walk
+}
+
+/// Accepts what an unfrozen lane's complete events prove: with the whole history there is one
+/// segment and this is the common prefix of all heads, as for one continuous lane.
+fn accept_segments(graph: LaneGraph, output: &mut RelationshipLaneReduction) {
+    let segments = segments(&graph.complete);
+    let walk = walk_segments(&segments, segments.len(), &graph.complete);
+    drop(segments);
+    finish_walk(
+        graph,
+        walk,
+        output,
+        RelationshipLaneRejectionReason::Fork { divergence_seq: 1 },
+    );
+}
+
+fn finish_walk(
     graph: LaneGraph,
+    walk: SegmentWalk,
     output: &mut RelationshipLaneReduction,
     fallback: RelationshipLaneRejectionReason,
 ) {
-    let paths: Vec<_> = graph
-        .heads
-        .iter()
-        .filter_map(|head| path_to_root(*head, &graph.complete))
-        .collect();
-    let prefix = common_prefix(&paths);
-    let divergence_seq = prefix.len().saturating_add(1) as u16;
-    let reason = match fallback {
-        RelationshipLaneRejectionReason::Fork { .. } => {
-            RelationshipLaneRejectionReason::Fork { divergence_seq }
+    for (event_id, event) in graph.complete {
+        if walk.accepted.contains(&event_id) {
+            output.accepted.push(event);
+        } else {
+            output.rejected.push(RejectedRelationshipEvent {
+                event_id,
+                reason: walk.reasons.get(&event_id).copied().unwrap_or(fallback),
+            });
         }
-        other => other,
-    };
-    accept_ids(graph.complete, &prefix, output, reason);
+    }
 }
 
 /// Each of `freezes` cuts the lane at the head its own opening names. A lane that holds no
@@ -893,15 +1171,40 @@ fn reduce_frozen(
         .cloned()
         .collect();
 
-    let paths: Vec<_> = selected_heads
+    // ADR 0065: the cutoff is the earliest segment holding a selected head; earlier segments
+    // count as an unfrozen lane's would (a holder lacking the events between two segments keeps
+    // what a holder of the whole history keeps), and nothing after the cutoff counts.
+    let segments = segments(&graph.complete);
+    let segment_of = |id: RelationshipEventId| {
+        segments.iter().position(|segment| {
+            segment
+                .members
+                .iter()
+                .any(|event| event.unsigned.event_id == id)
+        })
+    };
+    let cutoff = selected_heads
         .iter()
-        .filter_map(|head| path_to_root(*head, &graph.complete))
-        .collect();
-    debug_assert_eq!(paths.len(), selected_heads.len());
-    let prefix = common_prefix(&paths);
-    accept_ids(
-        graph.complete,
-        &prefix,
+        .filter_map(|head| segment_of(*head))
+        .min()
+        .unwrap_or(0);
+    let mut walk = walk_segments(&segments, cutoff, &graph.complete);
+    if let Some(segment) = segments.get(cutoff)
+        && !walk.ended
+        && !overlaps(segment.root, walk.reached)
+    {
+        let heads: Vec<_> = selected_heads
+            .iter()
+            .copied()
+            .filter(|head| segment_of(*head) == Some(cutoff))
+            .collect();
+        walk.accepted
+            .extend(segment_prefix(&heads, &graph.complete));
+    }
+    drop(segments);
+    finish_walk(
+        graph,
+        walk,
         output,
         RelationshipLaneRejectionReason::FreezeExcluded,
     );
@@ -919,6 +1222,18 @@ fn opening_proves(
         && opening.verify_membership_for_root(root).unwrap_or(false)
 }
 
+/// [`follows`], with ADR 0065's rate rule: an epoch closed before its last slot opens the next
+/// one only under another manifest (a manifest change is the one reason to close early), so a
+/// device cannot churn epochs.
+fn opens_after(previous: &RelationshipEventIdBody, next: &RelationshipEventIdBody) -> bool {
+    follows(previous, next)
+        && !(previous.closes_lane_epoch()
+            && previous.lane_seq < RELATIONSHIP_LANE_EVENTS_U32
+            && previous.author_manifest_id == next.author_manifest_id)
+}
+
+const RELATIONSHIP_LANE_EVENTS_U32: u32 = hub_core::limits::RELATIONSHIP_LANE_EVENTS as u32;
+
 fn path_to_root(
     head: RelationshipEventId,
     events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
@@ -928,8 +1243,15 @@ fn path_to_root(
     for _ in 0..=events.len() {
         let event = events.get(&current)?;
         reversed.push(current);
-        match event.unsigned.id_body.previous_event_id {
-            Some(previous) => current = previous,
+        match event.unsigned.id_body.lane_predecessor() {
+            Some(previous) if events.contains_key(&previous) => current = previous,
+            // The lane's first event, or a closing event the carrier starts at (ADR 0065):
+            // the reduction already admitted it as a start.
+            Some(_) if event.unsigned.id_body.closes_lane_epoch() => {
+                reversed.reverse();
+                return Some(reversed);
+            }
+            Some(_) => return None,
             None => {
                 reversed.reverse();
                 return Some(reversed);
@@ -953,25 +1275,6 @@ fn common_prefix(paths: &[Vec<RelationshipEventId>]) -> Vec<RelationshipEventId>
         .take_while(|index| paths.iter().all(|path| path[*index] == first[*index]))
         .map(|index| first[index])
         .collect()
-}
-
-fn accept_ids(
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
-    accepted_ids: &[RelationshipEventId],
-    output: &mut RelationshipLaneReduction,
-    rejection: RelationshipLaneRejectionReason,
-) {
-    let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
-    for (event_id, event) in events {
-        if accepted.contains(&event_id) {
-            output.accepted.push(event);
-        } else {
-            output.rejected.push(RejectedRelationshipEvent {
-                event_id,
-                reason: rejection,
-            });
-        }
-    }
 }
 
 fn buffer_all_valid(
@@ -1003,8 +1306,4 @@ fn sort_output(output: &mut RelationshipLaneReduction) {
     output.accepted_head = output.accepted.last().map(|event| event.unsigned.event_id);
     output.buffered.sort_by_key(|event| event.event_id);
     output.rejected.sort_by_key(|event| event.event_id);
-}
-
-fn event_sort_key(event: &SignedRelationshipEvent) -> (u32, RelationshipEventId) {
-    (event.unsigned.id_body.lane_seq, event.unsigned.event_id)
 }

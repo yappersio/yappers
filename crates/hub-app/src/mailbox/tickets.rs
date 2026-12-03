@@ -189,6 +189,10 @@ pub fn compose_request(
                 ext: Default::default(),
             }),
             author_manifest_id: Some(anchor.into_bytes()),
+            supersedes: store
+                .relationships()
+                .newest_own_request_node(account, draft.recipient)
+                .map_err(hub_store::mailbox::MailboxError::from)?,
             ..Default::default()
         },
     })?)

@@ -46,20 +46,22 @@ pub(super) fn build_routes(
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     // T8: a relationship publication left for the network holds its gate, which refuses an
-    // ordinary view rebuild (SW-23). Routes are read-only, so they fold the complete evidence
-    // for reading, as the account projection does, and the network starts to complete it.
+    // ordinary view rebuild (SW-23). Routes are read-only, so they read the published rows with
+    // the moved peers reduced again, as the account projection does, and the network starts to
+    // complete it.
     let checkpoint = match app.rebuild_account_view(identity.account_id()) {
         Ok(checkpoint) => checkpoint,
         Err(error) if error.publication_in_flight() => {
-            crate::account_view_publication::prepare_account_view_for_reading(
-                app.store(),
+            crate::account_view_publication::read_account_view_unpublished(
+                app,
                 identity.account_id(),
-                None,
-            )
-            .map_err(crate::RebuildAccountViewError::from)?
-            .checkpoint
-            .checkpoint()
-            .clone()
+            )?
+            .materialize_checkpoint()
+            .map_err(|error| {
+                crate::RebuildAccountViewError::Store(
+                    hub_store::AccountViewCheckpointStoreError::Store(error),
+                )
+            })?
         }
         Err(error) => return Err(error.into()),
     };

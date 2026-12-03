@@ -30,7 +30,7 @@ fn states(network: &PushNetwork) -> Snapshot {
     let Ok(authority) = network.app.current_manifest_authority(network.account_id) else {
         return Snapshot::default();
     };
-    let Ok(prepared) = crate::account_view_publication::prepare_account_view_for_reading(
+    let Ok(reduction) = crate::account_view_publication::prepare_account_reduction_for_reading(
         network.app.store(),
         network.account_id,
         Some(&authority),
@@ -43,7 +43,7 @@ fn states(network: &PushNetwork) -> Snapshot {
         network.device.device_id(),
         network.device.generation(),
     );
-    let records = prepared.base.domain().decoded.iter().filter_map(|op| {
+    let records = reduction.domain().decoded.iter().filter_map(|op| {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
             return None;
         };
@@ -64,7 +64,7 @@ fn states(network: &PushNetwork) -> Snapshot {
             .into_iter()
             .map(|(key, (_, state))| (key, state.clone()))
             .collect(),
-        reads: observed_reads(&prepared.base.domain().decoded),
+        reads: observed_reads(&reduction.domain().decoded),
         siblings,
     }
 }

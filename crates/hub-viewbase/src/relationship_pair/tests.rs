@@ -2,7 +2,8 @@
 use super::*;
 use crate::relationship_test_support::{
     TestEvent, accepted, accepted_after, account, direction, event_id, numbered_request,
-    removal_of, removed, request_id, requested, unknown_kind, withdrawn,
+    removal_of, removed, request_id, requested, requested_at, requested_superseding, unknown_kind,
+    withdrawn,
 };
 
 /// VB-2: 1,500 open requests whose acceptances are chained (each names the previous one)
@@ -377,4 +378,209 @@ fn reduce(
         peer_direction: &peer_direction,
     })
     .unwrap()
+}
+
+/// ADR 0065: a closing event changes nothing in the pair and passes its lane's order through: a
+/// removal in the next epoch, naming the closing event, ends the friendship accepted in the
+/// epoch before, exactly as without epochs. A closing event whose earlier history the holder
+/// lacks leaves nothing waiting.
+#[test]
+fn a_lane_closing_event_links_its_epochs_without_effect() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let closing = lane_closing_after(local, peer, event_id(&acceptance), 3);
+    let removal = in_next_epoch(removed(local, peer, &acceptance, 4), &closing);
+    let result = reduce(
+        local,
+        peer,
+        direction(
+            local,
+            peer,
+            vec![acceptance.clone(), closing.clone(), removal.clone()],
+        ),
+        direction(peer, local, vec![request.clone()]),
+    );
+    assert_eq!(result.contact(), None);
+    assert!(result.accepted_event(event_id(&removal)).is_some());
+    assert!(result.accepted_event(event_id(&closing)).is_none());
+    assert!(result.buffered().is_empty() && result.rejected().is_empty());
+
+    let gap_closing = lane_closing_after(local, peer, RelationshipEventId::from_bytes([77; 32]), 5);
+    let second = requested(peer, local, 6);
+    let second_acceptance = in_next_epoch(accepted(local, peer, &second, 7), &gap_closing);
+    let after_gap = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![gap_closing, second_acceptance.clone()]),
+        direction(peer, local, vec![second]),
+    );
+    assert_eq!(after_gap.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(after_gap.buffered().is_empty());
+}
+
+fn lane_closing_after(
+    author: AccountId,
+    peer: AccountId,
+    previous: RelationshipEventId,
+    marker: u8,
+) -> TestEvent {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        ids::{DeviceId, ManifestId},
+        relationship::{
+            RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneClosed,
+            SignedRelationshipEvent, derive_relationship_event_id,
+        },
+        wire::{Ed25519Signature, RelationshipEventKind},
+    };
+    let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: author,
+        peer_account: peer,
+        author_device_id: DeviceId::from_bytes([marker; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([marker; 32]),
+        lane_seq: 64,
+        previous_event_id: Some(previous),
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        created_at_ms: u64::from(marker),
+        event_kind: RelationshipEventKind::LANE_CLOSED,
+        event_body: BoundedBytes::new(
+            encode_canonical_body(&RelationshipLaneClosed {
+                version: WireVersion::new(),
+                peer_account: peer,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+        .unwrap(),
+    };
+    TestEvent::Lane(SignedRelationshipEvent {
+        version: WireVersion::new(),
+        unsigned: RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        },
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
+    })
+}
+
+/// `event` moved to the first place of the epoch after `closing`, naming it.
+fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
+    use hub_core::relationship::{
+        RelationshipCausalParents, RelationshipEventIdExtensions, derive_relationship_event_id,
+    };
+    let TestEvent::Lane(mut event) = event else {
+        panic!("a lane event");
+    };
+    let closing = event_id(closing);
+    let body = &mut event.unsigned.id_body;
+    let mut parents = body.causal_parents.as_slice().to_vec();
+    parents.push(closing);
+    parents.sort_unstable();
+    body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
+    body.ext = RelationshipEventIdExtensions::at(1, Some(closing));
+    event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
+    TestEvent::Lane(event)
+}
+
+/// Rule 2.1 (causal supersession), test 1: a request signed while its device's clock ran
+/// years ahead, then withdrawn, never blocks a later request from a correct clock: the later
+/// node names it, and nothing compares clocks.
+#[test]
+fn a_far_future_request_never_blocks_a_later_one_from_a_correct_clock() {
+    let local = account(1);
+    let peer = account(2);
+    let years_ahead = requested_at(local, peer, 1, 10 * 365 * 24 * 60 * 60 * 1000);
+    let withdrawal = withdrawn(local, peer, &years_ahead, 2);
+    let later = requested_superseding(local, peer, 3, 5_000, &years_ahead);
+    let pending = reduce(
+        local,
+        peer,
+        direction(
+            local,
+            peer,
+            vec![years_ahead.clone(), withdrawal.clone(), later.clone()],
+        ),
+        direction(peer, local, vec![]),
+    );
+    let contact = pending.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&later)));
+
+    let acceptance = accepted(peer, local, &later, 4);
+    let friends = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![years_ahead, withdrawal, later]),
+        direction(peer, local, vec![acceptance]),
+    );
+    assert_eq!(friends.contact().unwrap().state, ContactState::ACCEPTED);
+}
+
+/// Rule 2.1, test 2: two sibling devices request at once, neither holding the other's node;
+/// both nodes stay live and the peer's acceptance of either one stands.
+#[test]
+fn a_sibling_race_leaves_both_requests_live() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let withdrawal = withdrawn(local, peer, &first, 2);
+    let left = requested_superseding(local, peer, 3, 30, &first);
+    let right = requested_superseding(local, peer, 4, 31, &first);
+    for chosen in [&left, &right] {
+        let acceptance = accepted(peer, local, chosen, 5);
+        let result = reduce(
+            local,
+            peer,
+            direction(
+                local,
+                peer,
+                vec![
+                    first.clone(),
+                    withdrawal.clone(),
+                    left.clone(),
+                    right.clone(),
+                ],
+            ),
+            direction(peer, local, vec![acceptance]),
+        );
+        let contact = result.contact().unwrap();
+        assert_eq!(contact.state, ContactState::ACCEPTED);
+        assert_eq!(contact.request_id, Some(request_id(chosen)));
+    }
+}
+
+/// Rule 2.1: a superseded request is closed, transitively: an acceptance of a node a later
+/// node names, directly or through another node, does not count (replay safety once its own
+/// closure is pruned).
+#[test]
+fn an_acceptance_of_a_superseded_request_does_not_count() {
+    let local = account(1);
+    let peer = account(2);
+    let oldest = requested(local, peer, 1);
+    let middle = requested_superseding(local, peer, 2, 20, &oldest);
+    let newest = requested_superseding(local, peer, 3, 30, &middle);
+    for replayed in [&oldest, &middle] {
+        let acceptance = accepted(peer, local, replayed, 4);
+        let result = reduce(
+            local,
+            peer,
+            direction(
+                local,
+                peer,
+                vec![oldest.clone(), middle.clone(), newest.clone()],
+            ),
+            direction(peer, local, vec![acceptance.clone()]),
+        );
+        let contact = result.contact().unwrap();
+        assert_eq!(contact.state, ContactState::PENDING);
+        assert_eq!(contact.request_id, Some(request_id(&newest)));
+        assert!(result.rejected_event(event_id(&acceptance)).is_some());
+    }
 }

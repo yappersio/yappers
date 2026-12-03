@@ -390,7 +390,7 @@ fn friend_decision_keeps_independent_outer_limit_and_frame_mapping() {
     encode_canonical_body(&decision).unwrap();
 
     assert_eq!(FRIEND_DECISION_BODY_BYTES, 524_288);
-    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3704);
+    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3738);
     assert_eq!(
         FriendDecisionBody::MAX_BODY_BYTES,
         FRIEND_DECISION_BODY_BYTES

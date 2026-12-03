@@ -164,37 +164,51 @@ impl HubApp {
     /// `account_id`'s view after a friend operation's own durable write: rebuilt and
     /// published, or, when that is refused -- a relationship publication that began meanwhile
     /// holds its gate -- read from a fold of the same evidence, as the Space directory does;
-    /// that publication publishes the view (SW-26).
+    /// that publication publishes the view (SW-26). Another local write that moves the view
+    /// between its publication and this read (many accepts of one account at once) is read the
+    /// same way: the caller's write is durable, so it must never be reported as one that lost
+    /// and may be made again.
     pub(crate) fn account_view_after_write(
         &self,
         account_id: AccountId,
     ) -> Result<Arc<ValidatedAccountViewCheckpoint>, RebuildAccountViewError> {
-        match self.current_view(account_id) {
-            Ok(_) => {
-                let checkpoint = self
-                    .store()
-                    .account_views()
-                    .materialize_current_checkpoint(account_id)?
-                    .ok_or(RebuildAccountViewError::Store(
-                        hub_store::AccountViewCheckpointStoreError::CandidateChanged,
-                    ))?;
-                let (validated, receipt) = self
-                    .store()
-                    .account_views()
-                    .validated_view_for_checkpoint((*checkpoint).clone())?;
-                self.remember_network_route_projection(Arc::clone(&validated), receipt);
-                Ok(validated)
-            }
-            Err(error) => Ok(
-                crate::account_view_publication::prepare_account_view_for_reading(
-                    self.store(),
-                    account_id,
-                    None,
-                )
-                .map_err(|_| error)?
-                .checkpoint,
-            ),
-        }
+        let error = match self.current_view(account_id) {
+            Ok(_) => match self.published_view_after_write(account_id) {
+                Ok(validated) => return Ok(validated),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        Ok(
+            crate::account_view_publication::prepare_account_view_for_reading(
+                self.store(),
+                account_id,
+                None,
+            )
+            .map_err(|_| error)?
+            .checkpoint,
+        )
+    }
+
+    /// The view the store holds as current, validated with a fresh receipt; `CandidateChanged`
+    /// or `CandidateMismatch` when another write moved it since it was published.
+    fn published_view_after_write(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Arc<ValidatedAccountViewCheckpoint>, RebuildAccountViewError> {
+        let checkpoint = self
+            .store()
+            .account_views()
+            .materialize_current_checkpoint(account_id)?
+            .ok_or(RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+            ))?;
+        let (validated, receipt) = self
+            .store()
+            .account_views()
+            .validated_view_for_checkpoint((*checkpoint).clone())?;
+        self.remember_network_route_projection(Arc::clone(&validated), receipt);
+        Ok(validated)
     }
 
     /// The block standing for `peer_account` after a friend operation's own durable write: the

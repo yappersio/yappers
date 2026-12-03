@@ -154,6 +154,10 @@ pub fn author_request(
                     signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
                     ext: hub_core::mailbox::request::RequestPlainExtensions {
                         author_manifest_id: Some(card.unsigned.manifest_id.into_bytes()),
+                        supersedes: store
+                            .relationships()
+                            .newest_own_request_node(account, input.draft.recipient)
+                            .map_err(hub_store::mailbox::MailboxError::from)?,
                         direct_card: Some(
                             device
                                 .encode_direct_friend_card(card)

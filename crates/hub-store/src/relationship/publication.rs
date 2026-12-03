@@ -1670,10 +1670,11 @@ fn document_contains_event(
     snapshot: &RelationshipDocumentSnapshot,
     target_event_id: RelationshipEventId,
 ) -> Result<bool, RelationshipStoreError> {
-    let mut document = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
-        .map_err(|_| {
-            RelationshipStoreError::Corrupt("published relationship document is invalid")
-        })?;
+    let mut document =
+        RelationshipDocument::load_at(descriptor.id_body.clone(), &snapshot.heads, &snapshot.bytes)
+            .map_err(|_| {
+                RelationshipStoreError::Corrupt("published relationship document is invalid")
+            })?;
     Ok(document
         .records()
         .map_err(|_| RelationshipStoreError::Corrupt("published relationship records are invalid"))?
@@ -1970,6 +1971,9 @@ pub(crate) fn publish_authored_relationship_in_write(
         &directory_usage,
         descriptor.id_body.peer_account,
     )?;
+    let document =
+        super::prune::prune_pair_in_write(write, local_account, descriptor.id_body.peer_account)?
+            .unwrap_or(document);
     Ok(AuthoredRelationshipPublication {
         target_event_id,
         document,

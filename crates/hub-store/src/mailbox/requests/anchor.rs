@@ -10,7 +10,7 @@ use hub_viewbase::{
     request_anchor::{RequestAnchorError, RequestAnchorSearch},
 };
 use std::{
-    collections::VecDeque,
+    collections::BTreeMap,
     sync::{Mutex, OnceLock},
 };
 use zeroize::Zeroize;
@@ -21,6 +21,20 @@ struct Key {
     generation: u32,
     authorization: [u8; 32],
     heads: Vec<GovernanceOpId>,
+}
+
+/// The certified author a search is kept for; each holds at most two governance frontiers.
+type Author = (AccountId, DeviceId, u32, [u8; 32]);
+
+impl Key {
+    fn author(&self) -> Author {
+        (
+            self.account,
+            self.device,
+            self.generation,
+            self.authorization,
+        )
+    }
 }
 #[derive(Clone)]
 enum Search {
@@ -58,8 +72,80 @@ struct Cached {
     key: Key,
     keys: CachedKeys,
     search: Search,
+    used: u64,
 }
-static CACHE: OnceLock<Mutex<VecDeque<Cached>>> = OnceLock::new();
+
+/// M19 3.3: the kept searches by author, with their use order, so a lookup and a keep are point
+/// reads and the least recently used entry leaves first without a walk over every entry.
+#[derive(Default)]
+struct AnchorCache {
+    used: u64,
+    entries: BTreeMap<Author, Vec<Cached>>,
+    order: BTreeMap<u64, Author>,
+    held: usize,
+}
+
+impl AnchorCache {
+    fn touch(&mut self) -> u64 {
+        self.used += 1;
+        self.used
+    }
+
+    /// Takes out the entry for `key` with exactly `certificate`'s keys.
+    fn take(&mut self, key: &Key, certificate: &DeviceCertificate) -> Option<Cached> {
+        let author = key.author();
+        let entries = self.entries.get_mut(&author)?;
+        let index = entries.iter().position(|entry| {
+            entry.key == *key
+                && entry.keys.signing_key == certificate.signing_key
+                && entry.keys.encryption_key == certificate.encryption_key
+        })?;
+        let entry = entries.remove(index);
+        if entries.is_empty() {
+            self.entries.remove(&author);
+        }
+        self.order.remove(&entry.used);
+        self.held -= 1;
+        Some(entry)
+    }
+
+    /// Keeps `entry` as the most recently used one.
+    fn put(&mut self, mut entry: Cached) {
+        entry.used = self.touch();
+        self.order.insert(entry.used, entry.key.author());
+        self.entries
+            .entry(entry.key.author())
+            .or_default()
+            .push(entry);
+        self.held += 1;
+    }
+
+    /// Drops the least recently used entry of `author`, or of all when `author` is `None`.
+    fn evict_oldest(&mut self, author: Option<&Author>) {
+        let oldest = match author {
+            Some(author) => self
+                .entries
+                .get(author)
+                .and_then(|entries| entries.iter().map(|entry| entry.used).min()),
+            None => self.order.keys().next().copied(),
+        };
+        let Some(used) = oldest else {
+            return;
+        };
+        let Some(author) = self.order.remove(&used) else {
+            return;
+        };
+        if let Some(entries) = self.entries.get_mut(&author) {
+            entries.retain(|entry| entry.used != used);
+            if entries.is_empty() {
+                self.entries.remove(&author);
+            }
+        }
+        self.held -= 1;
+    }
+}
+
+static CACHE: OnceLock<Mutex<AnchorCache>> = OnceLock::new();
 
 #[cfg(test)]
 fn cached_account_entries(account: AccountId) -> usize {
@@ -67,9 +153,11 @@ fn cached_account_entries(account: AccountId) -> usize {
         cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .iter()
-            .filter(|entry| entry.key.account == account)
-            .count()
+            .filter(|(author, _)| author.0 == account)
+            .map(|(_, entries)| entries.len())
+            .sum()
     })
 }
 
@@ -81,10 +169,9 @@ const CACHE_ENTRIES: usize =
 /// stays in this process.
 pub fn forget_process_state() {
     if let Some(cache) = CACHE.get() {
-        cache
+        *cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = AnchorCache::default();
     }
 }
 #[cfg(test)]
@@ -107,18 +194,13 @@ fn checkout(
             .get_or_init(Mutex::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = cache.iter().position(|entry| {
-            entry.key == key
-                && entry.keys.signing_key == certificate.signing_key
-                && entry.keys.encryption_key == certificate.encryption_key
-        }) && let Some(entry) = cache.remove(index)
-        {
+        if let Some(entry) = cache.take(&key, certificate) {
             let search = if derive {
                 entry.search.clone()
             } else {
                 Search::Binding(entry.search.binding())
             };
-            cache.push_back(entry);
+            cache.put(entry);
             if !derive || !matches!(search, Search::Binding(Ok(()))) {
                 return (key, search);
             }
@@ -151,51 +233,28 @@ fn retain(key: Key, certificate: &DeviceCertificate, mut search: Search) {
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(index) = cache.iter().position(|entry| {
-        entry.key == key
-            && entry.keys.signing_key == certificate.signing_key
-            && entry.keys.encryption_key == certificate.encryption_key
-    }) && let Some(entry) = cache.remove(index)
-    {
+    if let Some(entry) = cache.take(&key, certificate) {
         let previous = entry.search.progress();
         let next = search.progress();
         if previous >= next {
             search = entry.search;
         }
     }
-    while cache
-        .iter()
-        .filter(|entry| {
-            entry.key.account == key.account
-                && entry.key.device == key.device
-                && entry.key.generation == key.generation
-                && entry.key.authorization == key.authorization
-        })
-        .count()
-        >= 2
-    {
-        let oldest = cache.iter().position(|entry| {
-            entry.key.account == key.account
-                && entry.key.device == key.device
-                && entry.key.generation == key.generation
-                && entry.key.authorization == key.authorization
-        });
-        if let Some(oldest) = oldest {
-            cache.remove(oldest);
-        } else {
-            break;
-        }
+    let author = key.author();
+    while cache.entries.get(&author).map_or(0, Vec::len) >= 2 {
+        cache.evict_oldest(Some(&author));
     }
-    if cache.len() == CACHE_ENTRIES {
-        cache.pop_front();
+    if cache.held >= CACHE_ENTRIES {
+        cache.evict_oldest(None);
     }
-    cache.push_back(Cached {
+    cache.put(Cached {
         key,
         keys: CachedKeys {
             signing_key: certificate.signing_key,
             encryption_key: certificate.encryption_key,
         },
         search,
+        used: 0,
     });
 }
 /// Historical anchor lookup outcome, independent of current request permissions.

@@ -84,7 +84,8 @@ pub(crate) fn open_own_requests(
     let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
         return Ok(Vec::new());
     };
-    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let mut document =
+        hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
     let mut requests = Vec::new();
     let mut answered = BTreeSet::new();
     for record in document.records()? {
@@ -267,30 +268,124 @@ fn standing_from_accepted(
         .collect()
 }
 
-pub(super) fn next_lane_seq(
-    previous: Option<&SignedRelationshipEvent>,
-) -> Result<u32, AcceptFriendRequestError> {
-    previous.map_or(Ok(1), |event| {
-        event
-            .unsigned
-            .id_body
-            .lane_seq
+/// Where the next event of a lane goes (ADR 0065).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LanePlace {
+    pub(crate) epoch: u32,
+    pub(crate) lane_seq: u32,
+    pub(crate) previous: Option<RelationshipEventId>,
+    /// On an epoch's first event: the closing event of the epoch before.
+    pub(crate) opened_after: Option<RelationshipEventId>,
+}
+
+/// The place after `head`, the lane's newest event: the next sequence of its epoch, or the
+/// first of the next epoch after a closing event.
+pub(crate) fn next_lane_place(
+    head: Option<&SignedRelationshipEvent>,
+) -> Result<LanePlace, AcceptFriendRequestError> {
+    let Some(head) = head else {
+        return Ok(LanePlace {
+            epoch: 0,
+            lane_seq: 1,
+            previous: None,
+            opened_after: None,
+        });
+    };
+    let (epoch, lane_seq) = head.unsigned.id_body.lane_position();
+    if head.unsigned.id_body.closes_lane_epoch() {
+        return Ok(LanePlace {
+            epoch: epoch
+                .checked_add(1)
+                .ok_or(AcceptFriendRequestError::LaneSequenceExhausted)?,
+            lane_seq: 1,
+            previous: None,
+            opened_after: Some(head.unsigned.event_id),
+        });
+    }
+    Ok(LanePlace {
+        epoch,
+        lane_seq: lane_seq
             .checked_add(1)
-            .ok_or(AcceptFriendRequestError::LaneSequenceExhausted)
+            .ok_or(AcceptFriendRequestError::LaneSequenceExhausted)?,
+        previous: Some(head.unsigned.event_id),
+        opened_after: None,
     })
 }
 
-/// `event`'s active lane proof: `reduction`'s verified events in the
-/// (lane position, event id) order the proof's shape requires. The reduction
-/// keeps them by event id alone, which differs from that order once the lane
-/// holds two events -- a new request after an accepted one, as after an
-/// unblock (plan slice S40b).
+/// A lane closing event to write before the next event, when `head`'s epoch has no room left
+/// for anything but its closing event, or began under another manifest than `manifest_id`
+/// (a manifest change continues in a new epoch). The closing event keeps the epoch's manifest.
+pub(crate) fn close_lane_epoch_before(
+    head: Option<&SignedRelationshipEvent>,
+    manifest_id: hub_core::ids::ManifestId,
+) -> Option<(LanePlace, &SignedRelationshipEvent)> {
+    let head = head?;
+    let body = &head.unsigned.id_body;
+    if body.closes_lane_epoch()
+        || (body.lane_seq + 1 < hub_core::limits::RELATIONSHIP_LANE_EVENTS as u32
+            && body.author_manifest_id == manifest_id)
+    {
+        return None;
+    }
+    Some((
+        LanePlace {
+            epoch: body.lane_epoch(),
+            lane_seq: body.lane_seq + 1,
+            previous: Some(head.unsigned.event_id),
+            opened_after: None,
+        },
+        head,
+    ))
+}
+
+/// Signs the closing event `place` names, under the manifest of the epoch it closes.
+pub(crate) fn sign_lane_closing(
+    device: &DeviceKeyBundle,
+    peer_account: AccountId,
+    (place, head): (LanePlace, &SignedRelationshipEvent),
+    created_at_ms: u64,
+) -> Result<SignedRelationshipEvent, AcceptFriendRequestError> {
+    let head_body = &head.unsigned.id_body;
+    let id_body = RelationshipEventIdBody {
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(place.epoch, None),
+        version: WireVersion::new(),
+        account_id: head_body.account_id,
+        peer_account,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: head_body.author_manifest_id,
+        lane_seq: place.lane_seq,
+        previous_event_id: place.previous,
+        causal_parents: RelationshipCausalParents::new(Vec::new())?,
+        created_at_ms,
+        event_kind: RelationshipEventKind::LANE_CLOSED,
+        event_body: BoundedBytes::new(encode_canonical_body(
+            &hub_core::relationship::RelationshipLaneClosed {
+                version: WireVersion::new(),
+                peer_account,
+                ext: Default::default(),
+            },
+        )?)?,
+    };
+    Ok(device.sign_relationship_event(RelationshipEventUnsigned {
+        version: WireVersion::new(),
+        event_id: derive_relationship_event_id(&id_body)?,
+        id_body,
+    })?)
+}
+
+/// `event`'s active lane proof: `reduction`'s verified events of `event`'s lane epoch in the
+/// (epoch, sequence, event id) order the proof's shape requires, with the previous epoch's
+/// closing event as the anchor its first event names (ADR 0065). The epoch's 64th slot is its
+/// own closing event, which a decision never targets, so the anchor keeps the proof within
+/// its 64 events.
 pub(super) fn active_lane_proof(
     reduction: &hub_viewbase::RelationshipLaneReduction,
     event: &SignedRelationshipEvent,
 ) -> Result<RelationshipLaneProofCarrier, AcceptFriendRequestError> {
-    let mut events = reduction.verified_events().to_vec();
-    events.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
+    let events = reduction
+        .proof_events(event.unsigned.event_id)
+        .ok_or(AcceptFriendRequestError::EventRejected)?;
     Ok(RelationshipLaneProofCarrier::active(
         RelationshipLaneProof {
             version: WireVersion::new(),

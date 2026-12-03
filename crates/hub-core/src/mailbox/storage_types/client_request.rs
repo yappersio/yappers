@@ -55,7 +55,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// One signed logical first-contact attempt persisted before its first RequestPut.
-    ClientRequestIntent,max=43150,ext=520,ext_type=RequestIntentExtensions,{
+    ClientRequestIntent,max=43184,ext=520,ext_type=RequestIntentExtensions,{
         /// Local sender account.
         account:AccountId,
         /// Intended recipient account.
@@ -63,7 +63,7 @@ mailbox_body! {
         /// Exact stable signed request identity.
         request_id:[u8;16],
         /// Original signed request and offline reply ticket.
-        request:CanonicalBytes<RequestPlain,3638>,
+        request:CanonicalBytes<RequestPlain,3672>,
         /// Original fresh random intent seed, never logged.
         seed:[u8;32],
         /// One/two named stores with at most four retained authorized epoch variants each.

@@ -766,9 +766,11 @@ impl HubApp {
 }
 
 mod peer_reduction;
+pub(crate) use peer_reduction::read_account_view_unpublished;
 #[cfg(test)]
 pub(crate) use peer_reduction::{
-    take_account_folds_for_test, take_full_peer_folds_for_test, take_peer_reductions_for_test,
+    take_account_folds_for_test, take_full_peer_folds_for_test, take_pair_views_reduced_for_test,
+    take_peer_reductions_for_test, without_pair_view_cache,
 };
 
 #[cfg(test)]
@@ -793,6 +795,14 @@ pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
 thread_local! {
     static ROW_ORACLE: Cell<bool> = const { Cell::new(true) };
     static ORACLE_RUNS: Cell<usize> = const { Cell::new(0) };
+    /// Whole-account relationship folds run on this thread since the last call.
+    static WHOLE_ACCOUNT_FOLDS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test-only: how many whole-account relationship folds ran on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_whole_account_folds_for_test() -> usize {
+    WHOLE_ACCOUNT_FOLDS.with(|folds| folds.replace(0))
 }
 
 /// Test-only: how many oracle assertions actually ran on this thread.
@@ -832,7 +842,11 @@ pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
     let Ok(revision) = store.account_views().evidence_revision(account_id) else {
         panic!("account-view oracle could not read the evidence revision");
     };
-    let oracle = match prepare_rebuilt_account_view(store, account_id) {
+    // The oracle reduces every pair from its evidence, never from the pair view cache the
+    // published rows came through (M19 3.1: incremental equals full).
+    let oracle = match peer_reduction::without_pair_view_cache(|| {
+        prepare_rebuilt_account_view(store, account_id)
+    }) {
         Ok(oracle) => oracle,
         // The oracle reads complete evidence, which a relationship publication still in flight
         // refuses. That is not a row mismatch; the publication that closes the gate publishes
@@ -949,6 +963,28 @@ pub(crate) fn prepare_account_view_for_reading(
         None => None,
     };
     prepare_account_view_from_evidence(store, evidence, false, authority)
+}
+
+/// M19 3.4: the account half of the current view for a read that needs only the account's own
+/// core -- its domain operations, its Space directory -- and publishes nothing. It reads no
+/// relationship and folds no pair, so no relationship publication's gate refuses it (SW-23).
+pub(crate) fn prepare_account_reduction_for_reading(
+    store: &Store,
+    account_id: AccountId,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<hub_viewbase::AccountReduction, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_account_evidence_in_read(account_id)?;
+    let authority = match authority {
+        Some(authority) => {
+            let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
+            (authority.governance().reduction().governance_heads == durable_frontier)
+                .then_some(authority)
+        }
+        None => None,
+    };
+    Ok(peer_reduction::prepare_account_part(account_id, evidence, authority)?.base)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -1242,6 +1278,8 @@ fn reduce_local_account_evidence(
 /// A peer's validated context as the account view reduces it (H8).
 type PeerContext = hub_store::ValidatedPeerContext;
 mod request_nodes;
+#[cfg(test)]
+pub(crate) use request_nodes::take_request_verdicts_computed_for_test;
 mod request_parents;
 pub(crate) use request_parents::{PairRequestEvidence, accepted_pair_events, requested_parents};
 #[cfg(test)]
@@ -1466,69 +1504,274 @@ pub(crate) fn validate_synced_relationship_records(
     )
 }
 
+#[derive(Default)]
 struct GroupedRelationshipRecords {
     events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
     openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
     requests: Vec<hub_core::mailbox::request::RequestPlain>,
 }
 
-fn group_relationship_records(
-    descriptor: &RelationshipDocumentIdBody,
-    records: &[RelationshipDocumentRecord],
-) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
-    let mut events = BTreeMap::new();
-    let mut openings = BTreeMap::new();
-    let mut requests = Vec::new();
-    for record in records {
-        if record.validate_for_descriptor(descriptor).is_err() {
-            if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
-                continue;
+impl GroupedRelationshipRecords {
+    fn push(&mut self, record: DecodedRelationshipRecord) {
+        match record {
+            DecodedRelationshipRecord::Event(selector, event) => {
+                self.events.entry(selector).or_default().push(event);
             }
+            DecodedRelationshipRecord::Opening(selector, opening) => {
+                self.openings.entry(selector).or_default().push(opening);
+            }
+            DecodedRelationshipRecord::Request(request) => self.requests.push(request),
+        }
+    }
+
+    /// Every freeze opening must open a lane the records hold.
+    fn checked(self) -> Result<Self, AccountViewPublicationError> {
+        if self
+            .openings
+            .keys()
+            .any(|selector| !self.events.contains_key(selector))
+        {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
+        Ok(self)
+    }
+}
+
+/// One relationship document record, decoded and checked against its pair.
+#[derive(Clone)]
+enum DecodedRelationshipRecord {
+    Event(RelationshipLaneSelector, SignedRelationshipEvent),
+    Opening(RelationshipLaneSelector, RelationshipLaneFreezeOpening),
+    Request(hub_core::mailbox::request::RequestPlain),
+}
+
+/// Decodes `record` for `descriptor`'s pair; `None` for a request that does not belong to it,
+/// which stays inert in the document.
+fn decode_relationship_record(
+    descriptor: &RelationshipDocumentIdBody,
+    record: &RelationshipDocumentRecord,
+) -> Result<Option<DecodedRelationshipRecord>, AccountViewPublicationError> {
+    if record.validate_for_descriptor(descriptor).is_err() {
+        if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            return Ok(None);
+        }
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    Ok(Some(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            events
-                .entry(RelationshipLaneSelector {
+            DecodedRelationshipRecord::Event(
+                RelationshipLaneSelector {
                     event_account: body.account_id,
                     peer_account: body.peer_account,
                     device_id: body.author_device_id,
                     device_generation: body.author_device_generation,
-                })
-                .or_insert_with(Vec::new)
-                .push(event);
+                },
+                event,
+            )
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,
             >(record.value.as_slice())?;
-            requests.push(request);
+            DecodedRelationshipRecord::Request(request)
         } else {
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
             let head = &opening.lane_head;
-            openings
-                .entry(RelationshipLaneSelector {
+            DecodedRelationshipRecord::Opening(
+                RelationshipLaneSelector {
                     event_account: head.account_id,
                     peer_account: head.peer_account,
                     device_id: head.device_id,
                     device_generation: head.device_generation,
-                })
-                .or_insert_with(Vec::new)
-                .push(opening);
+                },
+                opening,
+            )
+        },
+    ))
+}
+
+fn group_relationship_records(
+    descriptor: &RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
+) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
+    let mut grouped = GroupedRelationshipRecords::default();
+    for record in records {
+        if let Some(decoded) = decode_relationship_record(descriptor, record)? {
+            grouped.push(decoded);
         }
     }
-    if openings
-        .keys()
-        .any(|selector| !events.contains_key(selector))
-    {
+    grouped.checked()
+}
+
+/// A record's place in its document: events and requests by event id, freeze openings by
+/// evidence id. Grouping in this order gives each lane its records in document order.
+type RecordPlace = (u8, [u8; 32]);
+
+fn record_place(record: &RelationshipDocumentRecord) -> RecordPlace {
+    if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
+        (
+            2,
+            record
+                .freeze_evidence_id
+                .map_or([0; 32], |id| id.into_bytes()),
+        )
+    } else {
+        (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
+    }
+}
+
+/// One pair document's decoded records at some heads.
+type DecodedRecords = BTreeMap<RecordPlace, Option<DecodedRelationshipRecord>>;
+
+struct DecodedDocument {
+    used: u64,
+    heads: Vec<[u8; 32]>,
+    records: Arc<DecodedRecords>,
+    /// Each record's place by its change hash: a newer revision without a change (ADR 0065
+    /// pruning) drops that record's place.
+    places: Arc<BTreeMap<[u8; 32], RecordPlace>>,
+}
+
+/// M19 3.2: each pair document's decoded records at its last heads. Like the loaded documents
+/// it is keyed by the exact heads, so a stale entry is never used, and a newer revision decodes
+/// only the records past them; a revision pruned of some records drops theirs. A memory cache; the least recently used pair leaves first.
+static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
+    Mutex::new((0, BTreeMap::new()));
+const DECODED_DOCUMENTS_HELD: usize = 1_024;
+
+/// Drops every pair's decoded records, so nothing of an account that left stays in this
+/// process (an account swap).
+pub(crate) fn forget_decoded_relationship_records() {
+    let mut held = DECODED_DOCUMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    held.1.clear();
+}
+
+fn decoded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
+    let mut key = [0_u8; 68];
+    key[..32].copy_from_slice(descriptor.owner_account.as_bytes());
+    key[32..64].copy_from_slice(descriptor.peer_account.as_bytes());
+    key[64..].copy_from_slice(&descriptor.generation.to_be_bytes());
+    key
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Pair document records decoded on this thread since the last call.
+    static RECORDS_DECODED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test-only: how many pair document records were decoded on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_records_decoded_for_test() -> usize {
+    RECORDS_DECODED.with(|decoded| decoded.replace(0))
+}
+
+/// M19 3.2: the pair document's records grouped by lane. The document is taken loaded at its
+/// heads, and only the records added since the pair's last decoded revision are decoded; the
+/// result equals [`group_relationship_records`] over every record in document order.
+fn grouped_pair_records(
+    descriptor: &RelationshipDocumentIdBody,
+    document: &AccountViewDocumentEvidence,
+) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
+    if document.descriptor.relationship.as_ref() != Some(descriptor) {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    Ok(GroupedRelationshipRecords {
-        events,
-        openings,
-        requests,
-    })
+    // The oracle decodes every record of the revision, never from what an earlier one decoded.
+    #[cfg(test)]
+    if peer_reduction::pair_view_cache_bypassed() {
+        let mut relationship =
+            RelationshipDocument::load_at(descriptor.clone(), &document.heads, &document.bytes)?;
+        if relationship.heads() != document.heads {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        return group_relationship_records(descriptor, &relationship.records()?);
+    }
+    let key = decoded_document_key(descriptor);
+    let previous = {
+        let mut held = DECODED_DOCUMENTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.0 += 1;
+        let used = held.0;
+        held.1.get_mut(&key).map(|decoded| {
+            decoded.used = used;
+            (
+                decoded.heads.clone(),
+                Arc::clone(&decoded.records),
+                Arc::clone(&decoded.places),
+            )
+        })
+    };
+    let records = match previous {
+        Some((heads, records, _)) if heads == document.heads => records,
+        previous => {
+            let mut relationship = RelationshipDocument::load_at(
+                descriptor.clone(),
+                &document.heads,
+                &document.bytes,
+            )?;
+            if relationship.heads() != document.heads {
+                return Err(AccountViewPublicationError::EvidenceMismatch);
+            }
+            // Each change is one standalone record, so the heads are every change: the records
+            // of changes the previous heads lack are new, and those of previous heads this
+            // revision lacks were pruned away.
+            let (previous_heads, mut decoded, mut places) = match previous {
+                Some((heads, records, places)) => (heads, (*records).clone(), (*places).clone()),
+                None => (Vec::new(), DecodedRecords::new(), BTreeMap::new()),
+            };
+            for head in &previous_heads {
+                if document.heads.binary_search(head).is_err()
+                    && let Some(place) = places.remove(head)
+                {
+                    decoded.remove(&place);
+                }
+            }
+            let added = relationship.records_since(&previous_heads);
+            #[cfg(test)]
+            RECORDS_DECODED.with(|count| count.set(count.get() + added.len()));
+            for (hash, record) in &added {
+                let place = record_place(record);
+                places.insert(*hash, place);
+                decoded.insert(place, decode_relationship_record(descriptor, record)?);
+            }
+            let decoded = Arc::new(decoded);
+            let mut held = DECODED_DOCUMENTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held.0 += 1;
+            let used = held.0;
+            if held.1.len() >= DECODED_DOCUMENTS_HELD
+                && !held.1.contains_key(&key)
+                && let Some(oldest) = held
+                    .1
+                    .iter()
+                    .min_by_key(|(_, decoded)| decoded.used)
+                    .map(|(key, _)| *key)
+            {
+                held.1.remove(&oldest);
+            }
+            held.1.insert(
+                key,
+                DecodedDocument {
+                    used,
+                    heads: document.heads.clone(),
+                    records: Arc::clone(&decoded),
+                    places: Arc::new(places),
+                },
+            );
+            decoded
+        }
+    };
+    let mut grouped = GroupedRelationshipRecords::default();
+    for record in records.values().flatten() {
+        grouped.push(record.clone());
+    }
+    grouped.checked()
 }
 
 #[derive(Clone, Copy)]
@@ -1647,6 +1890,8 @@ fn reduce_relationships(
     ),
     AccountViewPublicationError,
 > {
+    #[cfg(test)]
+    WHOLE_ACCOUNT_FOLDS.with(|folds| folds.set(folds.get() + 1));
     let documents = evidence
         .documents()
         .iter()
@@ -1664,106 +1909,42 @@ fn reduce_relationships(
             .get(&peer_account)
             .map_or(&[][..], Vec::as_slice)
     };
+    let authority = peer_reduction::PairAuthority {
+        local_account,
+        local_operations: evidence.governance(),
+        local_governance,
+        local_manifests,
+        local_dep: peer_reduction::local_dep(evidence.governance_frontier(), evidence.manifests()),
+        peers,
+    };
     let mut views = Vec::new();
     for reservation in evidence.reservations() {
         let peer_account = reservation.descriptor.peer_account;
-        let records = match documents.get(&peer_account) {
-            Some(document) => relationship_records(document)?,
-            None if !reservation.materialized => Vec::new(),
-            None => return Err(AccountViewPublicationError::EvidenceMismatch),
-        };
-        let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
-        let request_nodes = request_nodes::reduce(
+        let view = peer_reduction::reduce_pair_view(
             store,
-            std::mem::take(&mut grouped.requests),
-            grouped
-                .openings
-                .values()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>()
-                .into(),
-            evidence.governance(),
+            &authority,
+            reservation,
+            documents.get(&peer_account).copied(),
             evidence
                 .peer_governance()
                 .iter()
-                .find(|peer| peer.peer_account == peer_account)
-                .map_or(&[][..], |peer| peer.operations.as_slice()),
-            local_governance,
-            local_manifests,
-            peers,
-            &reservation.descriptor,
+                .find(|peer| peer.peer_account == peer_account),
+            peer_policies(peer_account),
         )?;
-        let reductions = reduce_relationship_lanes(
-            local_account,
-            peer_account,
-            local_governance,
-            local_manifests,
-            peers,
-            grouped,
-            MissingPeerAuthority::Buffer,
-        )?;
-        let mut local_lanes = Vec::new();
-        let mut peer_lanes = Vec::new();
-        for reduction in reductions {
-            if reduction.selector().event_account == local_account {
-                local_lanes.push(reduction);
-            } else {
-                peer_lanes.push(reduction);
-            }
-        }
-        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &request_nodes.local,
-            event_account: local_account,
-            peer_account,
-            lanes: &local_lanes,
-        })?;
-        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &request_nodes.peer,
-            event_account: peer_account,
-            peer_account: local_account,
-            lanes: &peer_lanes,
-        })?;
-        let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
-            let pair = reduce_relationship_pair(RelationshipPairInput {
-                local_account,
-                peer_account,
-                local_direction: &local_direction,
-                peer_direction: &peer_direction,
-            })?;
-            let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-                local_account,
-                peer_account,
-                source_operations: peer_policies(peer_account),
-                public_pair: &pair,
-            })?;
-            Ok(project_account_relationship(&pair, &policies)?)
-        })();
-        let view = match reduced {
-            Ok(view) => view,
-            // VB-2: a pair whose public evidence does not reduce (a work or size limit) is
-            // denied -- no contact from it, only the account's own blocks -- instead of failing
-            // every account-view rebuild.
-            Err(error) => {
-                tracing::warn!(
-                    peer = ?peer_account,
-                    %error,
-                    "account view: a relationship pair does not reduce; it is denied"
-                );
-                policy_only_view(local_account, peer_account, peer_policies(peer_account))?
-            }
-        };
-        views.push(view);
+        views.push(Arc::unwrap_or_clone(view));
     }
-    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
-    // no relationship document reserved -- has its pair reduced over no public event. A block
-    // that stands goes to the block index, never to the contacts, so no count refuses it and
-    // it takes no relationship slot.
     let reserved: BTreeSet<AccountId> = evidence
         .reservations()
         .iter()
         .map(|reservation| reservation.descriptor.peer_account)
         .collect();
+    store
+        .account_views()
+        .retain_pair_views(local_account, &reserved);
+    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
+    // no relationship document reserved -- has its pair reduced over no public event. A block
+    // that stands goes to the block index, never to the contacts, so no count refuses it and
+    // it takes no relationship slot.
     let mut unrelated_blocks = BTreeMap::new();
     let mut unrelated_intervals = BTreeMap::new();
     for peer_account in blocked_policy_peers(local_account, source_operations) {
@@ -1817,24 +1998,6 @@ fn policy_only_view(
         public_pair: &pair,
     })?;
     Ok(project_account_relationship(&pair, &policies)?)
-}
-
-fn relationship_records(
-    document: &AccountViewDocumentEvidence,
-) -> Result<
-    Vec<hub_core::relationship_publication::RelationshipDocumentRecord>,
-    AccountViewPublicationError,
-> {
-    let descriptor = document
-        .descriptor
-        .relationship
-        .clone()
-        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
-    let mut relationship = RelationshipDocument::load(descriptor, &document.bytes)?;
-    if relationship.save()?.heads != document.heads {
-        return Err(AccountViewPublicationError::EvidenceMismatch);
-    }
-    Ok(relationship.records()?)
 }
 
 fn build_evidence_frontier(

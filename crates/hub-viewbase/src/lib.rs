@@ -87,14 +87,15 @@ pub use relationship_document::{
     MAX_RELATIONSHIP_FREEZE_BYTES, RelationshipDocument, RelationshipDocumentBaseline,
     RelationshipDocumentError, RelationshipDocumentMetrics, RelationshipDocumentSnapshot,
     RelationshipRecordApply, RelationshipRecordChange, ValidatedRelationshipDocumentPublication,
-    prepare_relationship_document_publication,
+    forget_loaded_relationship_documents, prepare_relationship_document_publication,
+    relationship_records_validated,
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
     RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
     RelationshipLaneReduction, RelationshipLaneRejectionReason, RelationshipLaneSelector,
     RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
-    reduce_relationship_lane, reduce_relationship_request,
+    reduce_relationship_lane, reduce_relationship_request, relationship_signature_verifications,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,

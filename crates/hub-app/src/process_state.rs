@@ -54,7 +54,8 @@ pub struct ProcessStateBusy {
 /// runtime of an inactive slot -- is not the old account's work and must not
 /// fail the swap. The clean-image cache is cleared; the mailbox
 /// request-anchor cache and the macOS/iOS DEK cache are dropped and
-/// zeroized. Warning rate limits and removal-bypass windows are forgotten.
+/// zeroized. Warning rate limits and removal-bypass windows are forgotten, and
+/// so are the loaded relationship documents and their decoded records (M19).
 pub async fn forget_process_state(old: Option<&Arc<HubApp>>) -> Result<(), ProcessStateBusy> {
     crate::clean_image_cache().clear();
     hub_store::mailbox::requests::forget_anchor_cache();
@@ -63,6 +64,8 @@ pub async fn forget_process_state(old: Option<&Arc<HubApp>>) -> Result<(), Proce
     crate::account_sync::forget_process_state();
     crate::account_sync_runtime::forget_warn_state();
     crate::relationship_freeze_evidence::forget_process_state();
+    hub_viewbase::forget_loaded_relationship_documents();
+    crate::account_view_publication::forget_decoded_relationship_records();
 
     let manifest = crate::manifest_refresh::manifest_refresh_process_state(old);
     let users = ProcessStateUsers {

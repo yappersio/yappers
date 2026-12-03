@@ -20,13 +20,13 @@ pub(super) fn sibling_hold(
     now_ms: u64,
 ) -> Option<u64> {
     let authority = app.current_manifest_authority(account).ok()?;
-    let prepared = crate::account_view_publication::prepare_account_view_for_reading(
+    let reduction = crate::account_view_publication::prepare_account_reduction_for_reading(
         app.store(),
         account,
         Some(&authority),
     )
     .ok()?;
-    let records = prepared.base.domain().decoded.iter().filter_map(|op| {
+    let records = reduction.domain().decoded.iter().filter_map(|op| {
         let DecodedDomainBody::RingHolds(holds) = op.body() else {
             return None;
         };

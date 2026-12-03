@@ -29,23 +29,41 @@ impl FriendRequestAuthoring<'_> {
             .app
             .store()
             .relationships()
-            .load_lane(local_account, selector)?
+            .load_lane_recent(local_account, selector)?
             .map_or_else(Vec::new, |lane| lane.events);
-        let previous = lane_events
+        let head = lane_events
             .iter()
-            .max_by_key(|event| event.unsigned.id_body.lane_seq);
-        let lane_seq = next_lane_seq(previous)?;
+            .max_by_key(|event| hub_core::relationship::event_sort_key(event))
+            .cloned();
+        // ADR 0065: this device is its lane's only writer, so it alone closes a full epoch (or
+        // one begun under an older manifest) and continues in the next.
+        let closing = match close_lane_epoch_before(head.as_ref(), local.manifest.manifest_id) {
+            Some(place) => {
+                let closing = sign_lane_closing(device, peer_account, place, created_at_ms)?;
+                lane_events.push(closing.clone());
+                Some(closing)
+            }
+            None => None,
+        };
+        let place = next_lane_place(closing.as_ref().or(head.as_ref()))?;
+        let mut causal_parents = vec![draft.causal_parent];
+        causal_parents.extend(place.opened_after);
+        causal_parents.sort_unstable();
+        causal_parents.dedup();
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                place.epoch,
+                place.opened_after,
+            ),
             version: WireVersion::new(),
             account_id: local_account,
             peer_account,
             author_device_id: device.device_id(),
             author_device_generation: device.generation(),
             author_manifest_id: local.manifest.manifest_id,
-            lane_seq,
-            previous_event_id: previous.map(|event| event.unsigned.event_id),
-            causal_parents: RelationshipCausalParents::new(vec![draft.causal_parent])?,
+            lane_seq: place.lane_seq,
+            previous_event_id: place.previous,
+            causal_parents: RelationshipCausalParents::new(causal_parents)?,
             created_at_ms,
             event_kind: draft.event_kind,
             event_body: BoundedBytes::new(draft.event_body)?,
@@ -65,6 +83,9 @@ impl FriendRequestAuthoring<'_> {
             freeze_openings: &[],
             manifests: &local.catalog,
         })?;
+        if let Some(closing) = &closing {
+            require_accepted_event(&reduction, closing)?;
+        }
         require_accepted_event(&reduction, &event)?;
         let proof = active_lane_proof(&reduction, &event)?;
         let payload = FriendDecisionPayload {
@@ -79,8 +100,11 @@ impl FriendRequestAuthoring<'_> {
             },
         };
         let plaintext = encode_canonical_body(&payload)?;
-        let record = RelationshipDocumentRecord::relationship_event(&event)?;
-        let records = [record];
+        let mut records = Vec::with_capacity(2);
+        if let Some(closing) = &closing {
+            records.push(RelationshipDocumentRecord::relationship_event(closing)?);
+        }
+        records.push(RelationshipDocumentRecord::relationship_event(&event)?);
         let sender = SenderSelector {
             account_id: local_account,
             device_id: device.device_id(),

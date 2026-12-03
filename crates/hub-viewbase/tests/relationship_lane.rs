@@ -24,8 +24,12 @@ use hub_viewbase::{
     RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
     RelationshipLaneRejectionReason, RelationshipLaneSelector, reduce_relationship_lane,
 };
+#[path = "relationship_lane/epochs.rs"]
+mod epochs;
 #[path = "relationship_lane/request.rs"]
 mod request;
+#[path = "relationship_lane/selectors.rs"]
+mod selectors;
 
 #[test]
 fn active_lane_replay_gap_validation_and_copy_preference() {

@@ -68,12 +68,21 @@ impl StructuralReduction {
     }
 }
 
+/// The structure of one lane epoch (ADR 0065): every event must belong to `epoch`.
 pub(super) fn reduce(
     selector: RelationshipLaneSelector,
+    epoch: u32,
     events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
 ) -> Result<StructuralReduction, RelationshipStoreError> {
     if events.is_empty() {
         return Err(RelationshipStoreError::EmptyLane);
+    }
+    if events.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS
+        || events
+            .values()
+            .any(|event| event.unsigned.id_body.lane_epoch() != epoch)
+    {
+        return Err(RelationshipStoreError::InvalidVerifiedEvent);
     }
     let mut referenced = BTreeSet::new();
     for (event_id, event) in events {
