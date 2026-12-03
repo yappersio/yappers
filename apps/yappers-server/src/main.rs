@@ -8,6 +8,7 @@
 // Linux: the netlink types under the network stack nest deep enough that the
 // bot futures' Send checks pass rustc's default recursion limit of 128 (E0275).
 #![recursion_limit = "256"]
+mod browse;
 mod control;
 
 mod paths;
@@ -15,7 +16,7 @@ mod secret;
 mod update;
 
 use clap::{Args, Parser, Subcommand};
-use control::{McpAction, Request};
+use control::{McpAction, Request, StorageAction};
 use hub_bot_host::bot::{self, Origin};
 use hub_bot_host::control::{ControlCommand, SpaceMode};
 use hub_bot_host::files::private_directory;
@@ -58,6 +59,11 @@ enum Command {
     Bot {
         #[command(subcommand)]
         command: BotCommand,
+    },
+    /// Local storage of a bot or mirror account.
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommand,
     },
     /// Install the newest signed release, report it with --check, or `update rollback`.
     #[command(args_conflicts_with_subcommands = true)]
@@ -209,6 +215,54 @@ enum BotCommand {
         #[arg(long)]
         limit: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum StorageCommand {
+    /// Usage by chat and kind, with the Yapp state totals.
+    Du { bot: String },
+    /// Every local file the account can remove or stop sharing.
+    Ls {
+        bot: String,
+        /// attachments, stickers, avatars_covers, yapp_state or caches.
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Remove old local copies, oldest first. Last copies stay.
+    Prune {
+        bot: String,
+        /// 12h, 30d, 90d or 365d.
+        #[arg(long, default_value = "30d")]
+        older_than: String,
+        /// Keep the matching files at or under this many bytes, oldest first.
+        #[arg(long)]
+        target_bytes: Option<u64>,
+        /// A chat key from `ls`, such as dm:<account> or space:<room>.
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        /// Only count what would go; remove nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop (or resume) resharing one file or a whole chat.
+    Unshare {
+        bot: String,
+        /// A file key from `ls`.
+        #[arg(long, conflicts_with = "chat")]
+        file: Option<String>,
+        /// A chat key from `ls`.
+        #[arg(long, conflicts_with = "file")]
+        chat: Option<String>,
+        /// Put the file/chat back into resharing.
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Remove every evictable cache copy (never an own upload or a last copy).
+    Gc { bot: String },
+    /// Browse the account's storage in the terminal: chats, files, unshare and prune.
+    Browse { bot: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -434,6 +488,7 @@ async fn run(cli: Cli) -> Result<String, String> {
         Command::Run => daemon(&paths).await,
         Command::Status => forward(&paths, Request::Status).await,
         Command::Bot { command } => bot_command(&paths, command).await,
+        Command::Storage { command } => storage_command(&paths, command).await,
         Command::Version | Command::Update { .. } => unreachable!("answered above"),
     }
 }
@@ -1012,6 +1067,7 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::OwnerAllowInstall { bot, .. }
         | Request::BotAddCode { bot }
         | Request::BotAddPolicy { bot, .. }
+        | Request::Storage { bot, .. }
         | Request::BotKvLimit { bot, .. }
         | Request::AiBadge { bot, .. }
         | Request::AiConsentAsk { bot, .. }
@@ -1148,6 +1204,62 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(pretty(&answer))
+        }
+        Request::Storage {
+            bot,
+            storage: action,
+        } => {
+            let account = &loaded(&bot)?.account;
+            match action {
+                StorageAction::Du => {
+                    let mut snapshot = account
+                        .storage_snapshot()
+                        .await
+                        .map_err(|error| error.code)?;
+                    if let Some(object) = snapshot.as_object_mut() {
+                        object.remove("files");
+                        object.remove("unsharedScopes");
+                    }
+                    Ok(pretty(&snapshot))
+                }
+                StorageAction::Ls { kind } => {
+                    let mut snapshot = account
+                        .storage_snapshot()
+                        .await
+                        .map_err(|error| error.code)?;
+                    if let Some(kind) = kind
+                        && let Some(files) = snapshot["files"].as_array_mut()
+                    {
+                        files.retain(|file| file["kind"] == kind.as_str());
+                    }
+                    Ok(pretty(&snapshot))
+                }
+                StorageAction::Prune {
+                    older_than_ms,
+                    target_bytes,
+                    scope,
+                    kind,
+                    dry_run,
+                } => Ok(pretty(
+                    &account
+                        .storage_prune(older_than_ms, target_bytes, scope, kind, dry_run)
+                        .await
+                        .map_err(|error| error.code)?,
+                )),
+                StorageAction::Unshare {
+                    file,
+                    chat,
+                    unshared,
+                } => Ok(pretty(
+                    &account
+                        .storage_unshare(file, chat, unshared)
+                        .await
+                        .map_err(|error| error.code)?,
+                )),
+                StorageAction::Gc => Ok(pretty(
+                    &account.storage_gc().await.map_err(|error| error.code)?,
+                )),
+            }
         }
         Request::ScriptFile { bot, path } => {
             loaded(&bot)?
@@ -1768,6 +1880,75 @@ async fn remove_bot_files(paths: &Paths, bot: &str) -> Result<String, String> {
     }
     std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     Ok(format!("Deleted {bot}."))
+}
+
+async fn storage_command(paths: &Paths, command: StorageCommand) -> Result<String, String> {
+    let (bot, action) = match command {
+        StorageCommand::Du { bot } => (bot, StorageAction::Du),
+        StorageCommand::Ls { bot, kind } => (bot, StorageAction::Ls { kind }),
+        StorageCommand::Prune {
+            bot,
+            older_than,
+            target_bytes,
+            scope,
+            kind,
+            dry_run,
+        } => (
+            bot,
+            StorageAction::Prune {
+                older_than_ms: parse_storage_age(&older_than)?,
+                target_bytes,
+                scope,
+                kind,
+                dry_run,
+            },
+        ),
+        StorageCommand::Unshare {
+            bot,
+            file,
+            chat,
+            resume,
+        } => {
+            if file.is_none() && chat.is_none() {
+                return Err("give --file or --chat".into());
+            }
+            (
+                bot,
+                StorageAction::Unshare {
+                    file,
+                    chat,
+                    unshared: !resume,
+                },
+            )
+        }
+        StorageCommand::Gc { bot } => (bot, StorageAction::Gc),
+        StorageCommand::Browse { bot } => return browse::run(paths, bot).await,
+    };
+    forward(
+        paths,
+        Request::Storage {
+            bot,
+            storage: action,
+        },
+    )
+    .await
+}
+
+/// `12h`, `30d` or `365d` as milliseconds.
+fn parse_storage_age(text: &str) -> Result<u64, String> {
+    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    let value = number
+        .parse::<u64>()
+        .map_err(|_| format!("age must be 12h, 30d or 365d, not {text}"))?;
+    let unit_ms = match unit {
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return Err(format!("age must be 12h, 30d or 365d, not {text}")),
+    };
+    value
+        .checked_mul(unit_ms)
+        .filter(|milliseconds| *milliseconds > 0)
+        .ok_or_else(|| format!("age is out of range: {text}"))
 }
 
 async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, String> {
@@ -2419,6 +2600,69 @@ mod tests {
         assert_eq!(parse(&["run"]).unwrap().command, Command::Run);
         assert_eq!(parse(&["status"]).unwrap().command, Command::Status);
         assert_eq!(parse(&["version"]).unwrap().command, Command::Version);
+        assert!(matches!(
+            parse(&["storage", "du", "dice"]).unwrap().command,
+            Command::Storage {
+                command: StorageCommand::Du { .. }
+            }
+        ));
+        assert!(matches!(
+            parse(&["storage", "ls", "dice", "--kind", "attachments"])
+                .unwrap()
+                .command,
+            Command::Storage {
+                command: StorageCommand::Ls {
+                    kind: Some(ref kind), ..
+                }
+            } if kind == "attachments"
+        ));
+        assert!(matches!(
+            parse(&["storage", "prune", "dice", "--older-than", "90d", "--scope", "dm:a"])
+                .unwrap()
+                .command,
+            Command::Storage {
+                command: StorageCommand::Prune {
+                    ref older_than,
+                    dry_run: false,
+                    ..
+                }
+            } if older_than == "90d"
+        ));
+        assert!(matches!(
+            parse(&[
+                "storage",
+                "prune",
+                "dice",
+                "--target-bytes",
+                "0",
+                "--dry-run"
+            ])
+            .unwrap()
+            .command,
+            Command::Storage {
+                command: StorageCommand::Prune {
+                    target_bytes: Some(0),
+                    dry_run: true,
+                    ..
+                }
+            }
+        ));
+        assert_eq!(parse_storage_age("12h").unwrap(), 43_200_000);
+        assert_eq!(parse_storage_age("30d").unwrap(), 2_592_000_000);
+        assert!(parse_storage_age("0d").is_err());
+        assert!(parse_storage_age("30m").is_err());
+        assert!(matches!(
+            parse(&["storage", "gc", "dice"]).unwrap().command,
+            Command::Storage {
+                command: StorageCommand::Gc { .. }
+            }
+        ));
+        assert!(matches!(
+            parse(&["storage", "browse", "dice"]).unwrap().command,
+            Command::Storage {
+                command: StorageCommand::Browse { ref bot }
+            } if bot == "dice"
+        ));
         assert_eq!(
             parse(&["update", "rollback"]).unwrap().command,
             Command::Update {

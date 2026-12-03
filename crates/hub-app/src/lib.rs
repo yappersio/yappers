@@ -126,6 +126,7 @@ mod sticker_pack;
 mod sticker_pack_net;
 mod sticker_reuse;
 mod sticker_store;
+pub mod storage;
 #[cfg(feature = "swarm-hooks")]
 pub use dm_poke::DmPokeStats;
 pub use dm_poke::{DmPokeError, DmPokeEvent, DmPokeSendOutcome, DmPokeSender, DmPokeState};
@@ -280,6 +281,12 @@ pub use sticker_pack_net::{
     StickerPackFolders, StickerPackPeerDialer,
 };
 pub use sticker_store::{local_sticker_bytes, store_local_sticker};
+pub use storage::{
+    DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES, MAX_STORAGE_FILES, StorageFile, StorageKind,
+    StorageKindUsage, StoragePrune, StorageScanError, StorageScope, StorageSnapshot, StorageTarget,
+    StorageUsageRow, StorageYapp, YappQuotaDecision, evict_to_limit, eviction_order,
+    prune_candidates, storage_snapshot, yapp_storage_quota,
+};
 /// The token that stops a sticker pack copy, the request in flight included.
 pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 

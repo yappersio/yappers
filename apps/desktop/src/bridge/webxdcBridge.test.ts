@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  answerYappStorageQuota,
   parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
   parseWebxdcDraft,
@@ -57,23 +58,37 @@ describe("mini app bridge", () => {
       homepage: "https://yappers.io/yapps/chess",
       categories: ["games"],
       l10n: { tr: { name: "Satranç", description: null } },
+      storageQuotaBytes: 1_048_576,
       permissions: ["notifications", "net", 3, "notifications"],
     });
     // Known permissions once each; an unknown one is dropped, never a refusal.
     expect(manifest.permissions).toEqual(["notifications"]);
     expect(manifest.categories).toEqual(["games"]);
     expect(manifest.homepage).toBe("https://yappers.io/yapps/chess");
+    expect(manifest.storageQuotaBytes).toBe(1_048_576);
     expect(parseWebxdcManifest({
-      description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {}, permissions: [],
+      description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {},
+      storageQuotaBytes: null, permissions: [],
     }).homepage).toBeNull();
     expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
     expect(() => parseWebxdcManifest({
-      description: null, author: null, homepage: null, categories: ["other"], l10n: {}, permissions: [],
+      description: null, author: null, homepage: null, categories: ["other"], l10n: {},
+      storageQuotaBytes: null, permissions: [],
     })).toThrow();
     expect(() => parseWebxdcManifest({
-      description: null, author: null, homepage: null, categories: [], l10n: {}, permissions: [],
-      icon: "assets/icon.svg",
+      description: null, author: null, homepage: null, categories: [], l10n: {},
+      icon: "assets/icon.svg", storageQuotaBytes: null, permissions: [],
     })).toThrow();
+  });
+
+  it("records the accepted Yapp storage quota", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await answerYappStorageQuota("a".repeat(64), 1_048_576);
+    expect(invoke).toHaveBeenCalledWith("answer_yapp_storage_quota", {
+      bundleHash: "a".repeat(64),
+      bytes: 1_048_576,
+    });
+    await expect(answerYappStorageQuota("short", 1)).rejects.toThrow();
   });
 
   it("reads a Yapp's permission state and refuses an unknown one", () => {

@@ -415,6 +415,95 @@ impl HeadlessAccount {
         }))
     }
 
+    pub async fn storage_snapshot(&self) -> Result<Value, AccountError> {
+        let snapshot = self.state.storage_snapshot().await?;
+        value(snapshot)
+    }
+
+    /// Removes what the prune matches, or with `dry_run` only answers
+    /// `{"dryRun": true, "wouldRemove", "wouldFreeBytes"}` and removes nothing.
+    pub async fn storage_prune(
+        &self,
+        older_than_ms: u64,
+        target_bytes: Option<u64>,
+        scope_key: Option<String>,
+        kind: Option<String>,
+        dry_run: bool,
+    ) -> Result<Value, AccountError> {
+        let binding = self.storage_binding().await?;
+        let answer = self
+            .state
+            .storage_prune(
+                binding,
+                crate::state::StoragePruneInput {
+                    older_than_age_ms: Some(older_than_ms),
+                    target_bytes,
+                    scope_key,
+                    kind,
+                    dry_run,
+                },
+            )
+            .await
+            .map_err(AccountError::new)?;
+        if dry_run {
+            return Ok(json!({
+                "dryRun": true,
+                "wouldRemove": answer.removed,
+                "wouldFreeBytes": answer.freed_bytes,
+            }));
+        }
+        value(answer)
+    }
+
+    pub async fn storage_gc(&self) -> Result<Value, AccountError> {
+        let binding = self.storage_binding().await?;
+        value(
+            self.state
+                .storage_prune(
+                    binding,
+                    crate::state::StoragePruneInput {
+                        older_than_age_ms: None,
+                        target_bytes: Some(0),
+                        scope_key: None,
+                        kind: None,
+                        dry_run: false,
+                    },
+                )
+                .await
+                .map_err(AccountError::new)?,
+        )
+    }
+
+    pub async fn storage_unshare(
+        &self,
+        file: Option<String>,
+        chat: Option<String>,
+        unshared: bool,
+    ) -> Result<Value, AccountError> {
+        let (kind, key) = match (file, chat) {
+            (Some(file), None) => ("file", file),
+            (None, Some(chat)) => ("chat", chat),
+            _ => return Err(AccountError::new("storage_invalid_selection")),
+        };
+        self.state
+            .storage_unshare(crate::state::StorageUnshareInput {
+                kind: kind.to_owned(),
+                key,
+                unshared,
+            })
+            .await
+            .map_err(AccountError::new)?;
+        Ok(json!({ "unshared": unshared }))
+    }
+
+    async fn storage_binding(&self) -> Result<crate::state::LocalDeviceBinding, AccountError> {
+        let status = self.state.current_device_revocation().await?;
+        if status.revoked || status.reason.is_some() {
+            return Err(AccountError::new("device_revoked"));
+        }
+        Ok(status.binding)
+    }
+
     pub async fn spaces(&self) -> Result<Value, AccountError> {
         // A group chat is a scoped room on the same engine, so a bot's Spaces
         // are its Spaces and groups together: events, commands and replies
@@ -1375,6 +1464,22 @@ impl BotAccount for HeadlessAccount {
                 AccountCall::VerifyBotAddRequest { space, request } => {
                     self.verify_bot_add_request(space, request)
                 }
+                AccountCall::StorageSnapshot => self.storage_snapshot().await,
+                AccountCall::StoragePrune {
+                    older_than_ms,
+                    target_bytes,
+                    scope,
+                    kind,
+                    dry_run,
+                } => {
+                    self.storage_prune(older_than_ms, target_bytes, Some(scope), kind, dry_run)
+                        .await
+                }
+                AccountCall::StorageUnshare {
+                    file,
+                    chat,
+                    unshared,
+                } => self.storage_unshare(file, chat, unshared).await,
                 AccountCall::Status => self.status().await,
             }
         })

@@ -39,6 +39,8 @@ pub enum Request {
         bot: String,
         command: hub_bot_host::control::ControlCommand,
     },
+    /// `storage du|ls|prune|unshare|gc`: the bot's local files and Yapp state.
+    Storage { bot: String, storage: StorageAction },
     /// A script file the operator manages (never a remote owner's).
     ScriptFile { bot: String, path: String },
     /// `bot owner pair`: a one-time pairing code.
@@ -121,6 +123,29 @@ impl Request {
     fn streams(&self) -> bool {
         matches!(self, Self::McpStdio { .. })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum StorageAction {
+    Du,
+    Ls {
+        kind: Option<String>,
+    },
+    Prune {
+        older_than_ms: u64,
+        target_bytes: Option<u64>,
+        scope: Option<String>,
+        kind: Option<String>,
+        /// Only count what would go (`wouldRemove`, `wouldFreeBytes`).
+        dry_run: bool,
+    },
+    Unshare {
+        file: Option<String>,
+        chat: Option<String>,
+        unshared: bool,
+    },
+    Gc,
 }
 
 #[derive(Serialize, Deserialize)]
