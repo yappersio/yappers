@@ -232,6 +232,13 @@ impl Store {
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
+        // The queue clock never starts below a stamp the outbox already carries (a lost or
+        // damaged clock file would otherwise reset every queued delivery's age).
+        match crate::outbox::newest_queued_at_ms(&store) {
+            Ok(Some(newest)) => store.queue_clock.raise_total_to(newest),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(?error, "the outbox queue stamps could not be read"),
+        }
         // Identity and key material: without them the account cannot exist, so these stay fatal.
         crate::identity_init::recover_pending(&store)?;
         crate::account_restore::recover_pending(&store)?;

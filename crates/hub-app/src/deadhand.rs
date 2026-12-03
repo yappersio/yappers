@@ -42,6 +42,13 @@
 //!   before the grace ends never wipes, a clock set back again and again
 //!   never postpones the wipe, and an activity signed on a clock since set
 //!   back postpones it by one period at most.
+//!   A clock that booted in the past and is set right later in the same run
+//!   (a dead CMOS battery, an hour offline, then NTP) earns no wall-only time
+//!   for the years it returns over: after the counter recovers from a reading
+//!   it held for too long, a rise up to that old reading counts only the
+//!   monotonic time, and wall-only time is at most one step per real hour.
+//!   Residual threat: two forward jumps with a restart between them can still
+//!   arm and then wipe, since between runs only wall time exists.
 //!
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
