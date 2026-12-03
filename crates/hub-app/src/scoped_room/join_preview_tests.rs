@@ -902,6 +902,35 @@ fn a_source_flooding_unread_connections_leaves_room_for_others() {
     assert_eq!(waiting.len(), before);
 }
 
+/// Hostile audit of land/c2: two sources -- every relayed asker together and
+/// one direct /24 -- never hold every answering slot: a direct source holds
+/// one at a time and the relayed bucket its own share, so a third source is
+/// still answered.
+#[tokio::test(start_paused = true)]
+async fn two_sources_never_hold_every_preview_slot() {
+    let admission = Arc::new(PreviewAdmission::default());
+    let now = Instant::now();
+    let relayed = SourceAddress::of(None);
+    let direct = numbered_source(1);
+    let held: Vec<PreviewSlot> = (0..2 * PREVIEW_CONCURRENCY)
+        .filter_map(|n| {
+            let source = if n % 2 == 0 { relayed } else { direct };
+            admission.try_admit(endpoint_id_of(0x20 + n as u8), source, now)
+        })
+        .collect();
+    assert!(
+        held.len() < PREVIEW_CONCURRENCY,
+        "{} slots held",
+        held.len()
+    );
+    assert!(
+        admission
+            .try_admit(endpoint_id_of(0x60), numbered_source(2), now)
+            .is_some(),
+        "a third source is answered"
+    );
+}
+
 /// Hostile review of PR-2: a request answered `BUSY` for want of a slot
 /// spends none of its asker's window, so a busy moment never locks an honest
 /// asker out for the rest of the window.
