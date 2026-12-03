@@ -28,26 +28,6 @@ fn pending_due_key(
     key
 }
 
-impl OutboxRepository<'_> {
-    /// Whether one more automatic delivery from `local` to `peer` fits that peer's share:
-    /// fewer than [`AUTOMATIC_PENDING_PER_PEER`] deliveries pending on the route. One bounded
-    /// range read.
-    pub fn automatic_room(
-        &self,
-        local: AccountId,
-        peer: AccountId,
-    ) -> Result<bool, OutboxStoreError> {
-        let (start, end) = pending_route_bounds(local, peer);
-        let read = self.store.database().begin_read()?;
-        let index = read.open_table(schema::OUTBOX_PENDING_ROUTES)?;
-        let held = index
-            .range(start.as_slice()..=end.as_slice())?
-            .take(AUTOMATIC_PENDING_PER_PEER)
-            .count();
-        Ok(held < AUTOMATIC_PENDING_PER_PEER)
-    }
-}
-
 /// Retirement may not strand owned controls, including future retry rows.
 /// If128 examined rows do not prove this route empty of controls, fail closed;
 /// neither an ordinary due prefix nor a sender-wide prefix is sufficient.

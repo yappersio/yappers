@@ -464,25 +464,6 @@ pub(crate) fn snapshot_with_guard_in_read(
     Ok((snapshot, guard))
 }
 
-/// The peer's current manifest as this device holds its governance, read in `write`; `None`
-/// when it holds none.
-pub(crate) fn current_manifest_in_write(
-    write: &WriteTransaction,
-    local_account: AccountId,
-    peer_account: AccountId,
-) -> Result<Option<DeviceManifest>, PeerGovernanceStoreError> {
-    let operations = load_pair_in_write(write, local_account, peer_account)?;
-    if operations.is_empty() {
-        return Ok(None);
-    }
-    let operations: Vec<_> = operations.into_values().collect();
-    validate_complete_governance(peer_account, &operations)
-        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
-        .authority_snapshot()
-        .map(|authority| Some(authority.manifest().clone()))
-        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)
-}
-
 pub(crate) fn frontier_in_write(
     write: &WriteTransaction,
     local_account: AccountId,

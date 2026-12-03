@@ -151,6 +151,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::OUTBOX_ATTEMPTS)?;
     write.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
     write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    write.open_table(schema::OUTBOX_AUTOMATIC)?;
     write.open_table(schema::OUTBOX_PENDING_DUE)?;
     write.open_table(schema::STORE_AUDIT_STATE)?;
     write.open_table(schema::PACKET_ALLOCATORS)?;

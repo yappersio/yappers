@@ -194,6 +194,7 @@ fn queue_kind(
             lane: &lane,
             records: &records,
             growth,
+            resync_answer: false,
             mailbox: PacketSendOptions {
                 intent_seed: [244; 32],
                 receipts_allowed: false,

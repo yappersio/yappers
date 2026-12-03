@@ -153,6 +153,7 @@ impl OutboxRepository<'_> {
                 acceptance,
                 follow_up: input.follow_up,
                 dm_history_share: None,
+                resync_answer: input.resync_answer,
             }),
         )
     }
@@ -193,6 +194,7 @@ impl OutboxRepository<'_> {
                     owed_poll: input.owed_poll,
                 }),
                 dm_history_share: None,
+                resync_answer: false,
             }),
         )
     }
@@ -238,6 +240,7 @@ impl OutboxRepository<'_> {
                 mailbox: Some(mailbox),
                 acceptance: None,
                 dm_history_share,
+                resync_answer: false,
             }),
         )
     }

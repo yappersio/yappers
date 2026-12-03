@@ -316,11 +316,6 @@ fn ask(
     let queued = crate::run_store_work(|| -> Result<(), AskError> {
         let content_type = ContentType::new(PROFILE_CARD_REQUEST_CONTENT_TYPE.to_owned())
             .map_err(|_| "the profile card request content type is invalid")?;
-        // Hostile audit of land/c2: an ask is an automatic delivery; a peer whose share of the
-        // pending queue is full is asked again on the next retry or trigger.
-        if !app.store().outbox().automatic_room(local, peer)? {
-            return Err("the peer's share of the pending queue is full".into());
-        }
         let authority = app.current_manifest_authority(local)?;
         app.friend_packet_authoring().enqueue_with_payload_class(
             device,

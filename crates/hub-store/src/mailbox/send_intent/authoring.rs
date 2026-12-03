@@ -55,6 +55,9 @@ pub struct AuthoredRelationshipPacket<'a> {
     pub acceptance: Option<&'a crate::mailbox::tickets::PreparedRequestAcceptance>,
     /// Exact signed ticket control committed atomically after its matching acceptance packet.
     pub follow_up: Option<&'a super::CompactSend>,
+    /// Hostile audit of land/c2 (B2.4): an answer to an accepted friend's re-sync request, an
+    /// automatic delivery that replaces the one pending to that friend.
+    pub resync_answer: bool,
 }
 
 impl MailboxRepository<'_> {

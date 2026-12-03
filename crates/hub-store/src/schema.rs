@@ -271,6 +271,11 @@ pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
 // retry sweep reads its own rows in the order they were queued.
 pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_routes");
+// Hostile audit of land/c2 (B2.4): the latest automatic delivery of each kind (profile card,
+// profile-card ask, re-sync answer) from one account to one peer, keyed by sender account,
+// peer account and kind and holding its delivery id. A newer one replaces the pending one.
+pub(crate) const OUTBOX_AUTOMATIC: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_automatic");
 // The same pending deliveries by sender account and next retry time, so the earliest retry of a
 // sender is one row away (code review P1 #9). Derived like the route index.
 pub(crate) const OUTBOX_PENDING_DUE: TableDefinition<&[u8], u64> =
