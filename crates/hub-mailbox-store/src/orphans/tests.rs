@@ -86,13 +86,15 @@ fn an_unactivated_signup_is_reclaimed_after_seven_days_and_an_active_one_kept() 
     let (orphan, _) = plain_signup(&f, 3, 7).unwrap();
     assert!(certified(&f, orphan));
     assert!(certified(&f, f.allocation));
-    // Both enrollments, the two endpoints' days and the hour.
-    assert_eq!(signup_rows(&f), 5);
+    // Both enrollments, the two endpoints' days, the hour and the store's
+    // signup-wave window.
+    assert_eq!(signup_rows(&f), 6);
 
     advance(&mut f, 6 * DAY);
     let outcome = f.store.limits_turn(f.clock).unwrap();
-    // Only the past hour and days go; both enrollments wait out their week.
-    assert_eq!(outcome.processed, 3);
+    // Only the past hour, days and wave window go; both enrollments wait out
+    // their week.
+    assert_eq!(outcome.processed, 4);
     assert!(certified(&f, orphan));
     assert_eq!(signup_rows(&f), 2);
 

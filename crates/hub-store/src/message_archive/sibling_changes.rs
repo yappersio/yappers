@@ -126,10 +126,7 @@ pub(super) fn invalidate_incoming_tip_in_write(
 /// The local wall clock in Unix milliseconds, the time a local mutation is admitted at.
 pub(super) fn local_now_ms() -> Result<u64, MessageArchiveStoreError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => MessageArchiveStoreError::Clock,
-        ClockError::Overflow => MessageArchiveStoreError::ClockOutOfRange,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| MessageArchiveStoreError::ClockOutOfRange)
 }
 
 pub(super) fn bounded_record_time(created_at_ms: u64, admitted_at_ms: u64) -> u64 {

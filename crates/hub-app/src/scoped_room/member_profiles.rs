@@ -1535,6 +1535,13 @@ pub(super) fn member_display_names(
     {
         names.insert(local_account_id, profile.display_name.as_str().to_owned());
     }
+    // External findings 5, B14: the Space's word filter masks names in its views as it masks
+    // text; the signed profile is never changed.
+    if !state.word_filter_versions().is_empty() {
+        for name in names.values_mut() {
+            *name = super::word_filter::masked_text(app, state, name);
+        }
+    }
     names
 }
 
@@ -1560,6 +1567,8 @@ pub(super) struct PhotoMark {
     pub(super) photo_hash: Option<[u8; 32]>,
     /// The card declares the account automated (a bot).
     pub(super) automated: bool,
+    /// The card declares the bot AI-operated (docs/design/bot-mcp.md 5.8).
+    pub(super) ai_operated: bool,
 }
 
 /// What a member list shows of the current member `account_id` of
@@ -1583,6 +1592,11 @@ pub(super) fn member_name(
             .ok()
             .flatten()
             .unwrap_or(false);
+        let ai_operated = app
+            .profile_ai_operated(local_account_id, profile.operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(false);
         return Some((
             profile.display_name.as_str().to_owned(),
             PhotoMark {
@@ -1590,6 +1604,7 @@ pub(super) fn member_name(
                 has_avatar: reference.is_some(),
                 photo_hash: reference.map(|reference| reference.hash.into_bytes()),
                 automated,
+                ai_operated: automated && ai_operated,
             },
         ));
     }
@@ -1604,6 +1619,7 @@ pub(super) fn member_name(
                         has_avatar: name.photo.is_some(),
                         photo_hash: name.photo.map(|photo| photo.hash.into_bytes()),
                         automated: name.automated,
+                        ai_operated: name.ai_operated,
                     },
                 )
             })
@@ -1828,6 +1844,10 @@ pub(super) fn local_card(
         .profile_commands(account_id, profile.operation_id)
         .ok()
         .flatten()?;
+    let ai_operated = app
+        .profile_ai_operated(account_id, profile.operation_id)
+        .ok()
+        .flatten()?;
     let authority = app.scoped_rooms().local_account_authority(room_id).ok()?;
     let manifest = authority.current_manifest();
     let signed = device.sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
@@ -1854,6 +1874,7 @@ pub(super) fn local_card(
                 .flatten(),
             automated: automated.then_some(true),
             commands,
+            ai_operated: (automated && ai_operated).then_some(true),
             ..MemberCardExt::default()
         },
     });
@@ -1978,6 +1999,7 @@ mod tests {
             photo,
             invite: None,
             automated: false,
+            ai_operated: false,
             commands: None,
         };
         names.insert(row(account(1), Some(photo)));
@@ -2004,6 +2026,7 @@ mod tests {
             photo: None,
             invite: None,
             automated: false,
+            ai_operated: false,
             commands: None,
         };
         names.insert(row(1, "Caner MacBook"));
@@ -2056,6 +2079,7 @@ mod tests {
                 photo: None,
                 invite: None,
                 automated: false,
+                ai_operated: false,
                 commands: None,
             });
             names.search("can", None, 10, 40);
@@ -2100,6 +2124,7 @@ mod tests {
             photo: None,
             invite: None,
             automated: false,
+            ai_operated: false,
             commands: None,
         });
         assert_eq!(names.search("AYDIN", None, 1, 4).accounts, vec![account(1)]);

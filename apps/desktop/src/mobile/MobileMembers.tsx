@@ -14,6 +14,7 @@ import { useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
 import { BotBadge } from "../features/people/BotBadge";
 import { memberRolePills, RolePills } from "../features/scopedSpaces/RolePills";
+import { activityText } from "../shared/presence/presenceActivity";
 import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
@@ -133,6 +134,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
   const named = { ...view, name };
   const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const pills = memberRolePills(view, messages.scopedSpaces);
+  const activity = view.activity === null ? null : activityText(view.activity, messages.presence.activity);
   const color = useRoleColor(view.look.color);
   return <><div ref={row} className="mobile-member-row" tabIndex={-1} data-scope="space-members" data-part="row" data-account-id={view.accountId} data-actions-open={menu || roles || undefined}
     data-selecting={selecting || undefined} {...longPress}>
@@ -147,10 +149,15 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
         onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
           if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
         }}>
-        <span className="mobile-member-name" style={{ color }}>{name}</span>{view.member.automated && <BotBadge />}{notFriend}
+        <span className="mobile-member-name" style={{ color }}>{name}</span>{view.member.automated && <BotBadge ai={view.member.aiOperated === true} />}{notFriend}
       </button>
     </span>
-    {pills.length > 0
+    {activity !== null ? (
+      <span className="mobile-member-sub">
+        <span className="mobile-member-status mobile-member-activity" title={activity}>{activity}</span>
+        {pills.length > 0 && <RolePills pills={pills} moreLabel={messages.scopedSpaces.moreRoles} tabIndex={0} />}
+      </span>
+    ) : pills.length > 0
       ? <RolePills pills={pills} moreLabel={messages.scopedSpaces.moreRoles} tabIndex={0} />
       : <span className="mobile-member-status">{statusOf(view)}</span>}
     </div>

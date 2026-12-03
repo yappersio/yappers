@@ -538,6 +538,48 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         .outbox()
         .cancel(pending.envelope.delivery_id, 4001)
         .unwrap();
+    // Never-brick R3: a hold left by an ended publication (none in flight now) never keeps the
+    // pair from retiring; the retirement drops it.
+    let reservation_key = super::keys::reservation_key(
+        fixture.peer,
+        hub_core::document::derive_relationship_document_id(&RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: fixture.peer,
+            peer_account: fixture.account(),
+            generation: 1,
+        })
+        .unwrap(),
+    );
+    let held_reservation = || {
+        let read = store.database().begin_read().unwrap();
+        let table = read
+            .open_table(crate::schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .unwrap();
+        let bytes = table
+            .get(reservation_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        super::reservation::decode(&bytes).unwrap()
+    };
+    let mut row = held_reservation();
+    assert!(
+        row.install_hold(
+            hub_core::relationship_store::RelationshipPeerHoldReason::AUTHORITY_CHANGED
+        )
+        .unwrap()
+    );
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(crate::schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .unwrap()
+        .insert(
+            reservation_key.as_slice(),
+            super::reservation::encode(&row).unwrap().as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
     let candidate = store
         .account_views()
         .load_checkpoint_candidate(fixture.peer)
@@ -593,6 +635,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         store.documents().get_relationship(&peer_doc).unwrap(),
         Some(retained_doc)
     );
+    assert!(held_reservation().hold.is_none());
     let usage = store.relationships().usage(fixture.peer).unwrap();
     assert_eq!(usage.peer_reservation_count, 0);
     assert_eq!(usage.retired_peer_reservation_count, 1);

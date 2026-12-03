@@ -213,7 +213,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under another version read differently. A room whose meta row names
 /// any other version, or none, rebuilds before this device serves another
 /// read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -947,6 +947,13 @@ enum FalloutTask {
         latest: Option<(u64, RoomOperationId)>,
         cursor: Option<Vec<u8>>,
     },
+    /// The edits a finished [`Self::Aggregate`] recount left below its
+    /// winner, reclaimed a chunk at a time.
+    AggregateReclaim {
+        target: RoomOperationId,
+        latest: (u64, RoomOperationId),
+        cursor: Option<Vec<u8>>,
+    },
     Permissions {
         channel: Option<RoomChannelId>,
         revision: u64,
@@ -991,6 +998,17 @@ impl FalloutTask {
                 out.u32(*count);
                 out.optional_u64(latest.map(|(time, _)| time));
                 out.optional_id(latest.as_ref().map(|(_, id)| id.as_bytes()));
+                write_cursor(&mut out, cursor.as_deref());
+            }
+            Self::AggregateReclaim {
+                target,
+                latest,
+                cursor,
+            } => {
+                out.u8(5);
+                out.bytes(target.as_bytes());
+                out.u64(latest.0);
+                out.bytes(latest.1.as_bytes());
                 write_cursor(&mut out, cursor.as_deref());
             }
             Self::Chain {
@@ -1084,6 +1102,11 @@ impl FalloutTask {
                     cursor: read_cursor(&mut input)?,
                 })
             }
+            5 => Self::AggregateReclaim {
+                target: RoomOperationId::from_bytes(input.id()?),
+                latest: (input.u64()?, RoomOperationId::from_bytes(input.id()?)),
+                cursor: read_cursor(&mut input)?,
+            },
             _ => return Err(corrupt()),
         };
         input.finish()?;
@@ -1135,17 +1158,22 @@ fn before(key: &[u8]) -> Vec<u8> {
     previous
 }
 
-/// One room's content-index meta row (design section 3.3): its version,
-/// plus the fallout task numbering [`IndexBatch::enqueue`] already kept
-/// there before this slice -- unrelated to the version, kept in the same row
-/// since both are cheap, single-row, per-room facts.
+/// One room's content-index meta row (design section 3.3): its version and
+/// body rules, plus the fallout task numbering [`IndexBatch::enqueue`]
+/// already kept there before this slice -- unrelated to the version, kept in
+/// the same row since both are cheap, single-row, per-room facts.
 ///
-/// A room at any other version stays stale throughout the resumable rebuild.
-/// Its separate IndexMeta work receipt records the exact source revision,
+/// A room at any other version or body rules stays stale throughout the
+/// resumable rebuild. Its separate IndexMeta work receipt records the phase,
 /// scope, head and chain cursors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IndexMeta {
     version: u32,
+    /// The message body rules
+    /// ([`hub_core::channel_message_payload::BODY_RULES_VERSION`]) the index
+    /// was built under: other rules rebuild it, which fetches again the
+    /// objects the old rules could not read (`flood::Reclaim::Unreadable`).
+    body_rules: u32,
     fallout_seqno: u64,
 }
 
@@ -1153,8 +1181,16 @@ impl IndexMeta {
     const fn ready(fallout_seqno: u64) -> Self {
         Self {
             version: INDEX_VERSION,
+            body_rules: hub_core::channel_message_payload::BODY_RULES_VERSION,
             fallout_seqno,
         }
+    }
+
+    /// Whether this build reads the index as it stands: its format and its
+    /// body rules are this build's.
+    const fn current(&self) -> bool {
+        self.version == INDEX_VERSION
+            && self.body_rules == hub_core::channel_message_payload::BODY_RULES_VERSION
     }
 
     /// A meta row that reads as needing a rebuild whatever [`INDEX_VERSION`]
@@ -1172,6 +1208,7 @@ impl IndexMeta {
     const fn stale(fallout_seqno: u64) -> Self {
         Self {
             version: 0,
+            body_rules: 0,
             fallout_seqno,
         }
     }
@@ -1179,20 +1216,23 @@ impl IndexMeta {
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
         out.u32(self.version);
+        out.u32(self.body_rules);
         out.u64(self.fallout_seqno);
         out.finish()
     }
 
     /// Decodes a meta row. [`read_index_meta`] and [`index_ready`] treat a
-    /// row that does not decode, or names anything but exactly
-    /// [`INDEX_VERSION`], as "needs a rebuild".
+    /// row that does not decode, or is not [`Self::current`], as "needs a
+    /// rebuild".
     fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
         let mut input = RowReader(bytes);
         let version = input.u32()?;
+        let body_rules = input.u32()?;
         let fallout_seqno = input.u64()?;
         input.finish()?;
         Ok(Self {
             version,
+            body_rules,
             fallout_seqno,
         })
     }
@@ -1805,8 +1845,9 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 
 /// The channels whose shown messages a moderation record among `operations`
 /// changes (P-MODERATION-SCALE): a prune's or slow mode's own, and every
-/// channel `state` holds for a purge, the new-member wait or a void (hostile
-/// audit GV-1: a voided purge or prune shows its content again).
+/// channel `state` holds for a purge, the new-member wait, a timeout, the
+/// onboarding gate or a void (hostile audit GV-1: a voided purge or prune
+/// shows its content again).
 fn moderated_channels(
     state: &GovernanceState,
     operations: &[SignedRoomScopedOperation],
@@ -1818,7 +1859,9 @@ fn moderated_channels(
                 DecodedRoomScopedControlAction::MemberPurged(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
                 | DecodedRoomScopedControlAction::MemberTimedOut(_)
-                | DecodedRoomScopedControlAction::LossVoided(_),
+                | DecodedRoomScopedControlAction::LossVoided(_)
+                | DecodedRoomScopedControlAction::OnboardingSet(_)
+                | DecodedRoomScopedControlAction::OnboardingAccepted(_),
             ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
             Ok(
                 DecodedRoomScopedControlAction::ContentPruned(_)
@@ -3604,6 +3647,10 @@ impl<'a> IndexBatch<'a> {
             &position_key,
             encode_position(row.kind, previous),
         );
+        let already_stored = self
+            .rows
+            .get(Table::Content, &content_key(operation_id))?
+            .is_some();
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
         if row.standing == ContentStanding::NotDue {
@@ -3649,7 +3696,7 @@ impl<'a> IndexBatch<'a> {
         }
 
         match row.kind {
-            ContentKind::Create => self.store_create(operation_id, &row)?,
+            ContentKind::Create => self.store_create(operation_id, &row, already_stored)?,
             ContentKind::Edit | ContentKind::Tombstone => {
                 self.store_touch(operation_id, &row)?;
             }
@@ -3765,6 +3812,7 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         operation_id: RoomOperationId,
         row: &ContentRow,
+        already_stored: bool,
     ) -> Result<(), ScopedRoomError> {
         let live = self.judging != Judging::Rebuild;
         let arrived_after_removal = live && !self.backfill && {
@@ -3784,7 +3832,7 @@ impl<'a> IndexBatch<'a> {
                 None => false,
             }
         };
-        let message = MessageRow {
+        let mut message = MessageRow {
             chain: row.chain,
             seq: row.seq,
             created_at_ms: row.created_at_ms,
@@ -3795,11 +3843,30 @@ impl<'a> IndexBatch<'a> {
             received_at_ms: live.then(|| hub_core::time::unix_now_ms().ok()).flatten(),
             arrived_after_removal,
         };
+        // A re-store recounts the create from its touches; keep the aggregate
+        // this device already derived so the recount can drop its outgoing
+        // winner's reference before reclaiming it.
+        if already_stored
+            && let Some(raw) = self
+                .rows
+                .get(Table::Messages, &messages_key(operation_id))?
+        {
+            let previous = MessageRow::decode(&raw, row)?;
+            message.tombstones = previous.tombstones;
+            message.edit = previous.edit;
+            message.received_at_ms = previous.received_at_ms;
+            message.arrived_after_removal = previous.arrived_after_removal;
+        }
         self.rows.put(
             Table::Messages,
             &messages_key(operation_id),
             message.encode(),
         );
+        // Space flood #1: a create keeps its object, however many edits name
+        // the same one.
+        if !already_stored {
+            self.hold_create_object(operation_id)?;
+        }
         #[cfg(feature = "swarm-hooks")]
         if self.judging != Judging::Rebuild && row.listed() {
             crate::swarm_hooks::note_message_projected(
@@ -4159,15 +4226,13 @@ impl<'a> IndexBatch<'a> {
             }
         }
         let before = message;
+        let mut superseded = Vec::new();
         if kind == ContentKind::Tombstone {
             message.tombstones = u32::try_from(effective.len()).unwrap_or(u32::MAX);
         } else {
             // Touch keys ascend by `(created_at, op)`: the last one wins.
             message.edit = effective.last().copied();
-            // Space flood #1: every edit below the winner keeps no object.
-            for (_, edit) in effective.iter().rev().skip(1) {
-                self.reclaim_object(*edit, flood::Reclaim::Superseded)?;
-            }
+            superseded.extend(effective.iter().rev().skip(1).map(|(_, edit)| *edit));
         }
         self.write_aggregate(
             target,
@@ -4175,7 +4240,13 @@ impl<'a> IndexBatch<'a> {
             before,
             message,
             kind == ContentKind::Tombstone,
-        )
+        )?;
+        // Space flood #1: every edit below the winner keeps no object. Reclaim
+        // after the row moves, so an outgoing winner's reference has dropped.
+        for edit in superseded {
+            self.reclaim_object(edit, flood::Reclaim::Superseded)?;
+        }
+        Ok(())
     }
 
     /// What one touch of `kind` of `target`, at `touch` (its `(created_at, op)`), starting
@@ -4236,11 +4307,14 @@ impl<'a> IndexBatch<'a> {
             message.edit = previous;
         }
         // Space flood #1: an edit that is not the current revision keeps no
-        // object.
-        if !tombstone && message.edit != Some(touch) {
+        // object. Reclaim after the message row moves: the outgoing winner is
+        // still counted as live until `settle_winner` drops it.
+        let superseded = !tombstone && message.edit != Some(touch);
+        self.write_aggregate(target, &create, before, message, tombstone)?;
+        if superseded {
             self.reclaim_object(touch.1, flood::Reclaim::Superseded)?;
         }
-        self.write_aggregate(target, &create, before, message, tombstone)
+        Ok(())
     }
 
     /// The greatest edit of `target` with effect below `below`, walking down at most
@@ -4464,11 +4538,11 @@ impl<'a> IndexBatch<'a> {
             );
             return Ok(false);
         }
-        self.rows.delete(Table::Fallout, key);
         let Some(create) = self
             .content(target)?
             .filter(|row| row.kind == ContentKind::Create)
         else {
+            self.rows.delete(Table::Fallout, key);
             return Ok(true);
         };
         let mut message = self.message(target, &create)?;
@@ -4479,7 +4553,76 @@ impl<'a> IndexBatch<'a> {
             message.edit = latest;
         }
         self.write_aggregate(target, &create, before, message, tombstone)?;
+        if !tombstone && let Some(latest) = latest {
+            // The inline aggregate reclaims the losing edits after the row
+            // moves; the queued runner finishes that here, a chunk at a time.
+            self.rows.put(
+                Table::Fallout,
+                key,
+                FalloutTask::AggregateReclaim {
+                    target,
+                    latest,
+                    cursor: None,
+                }
+                .encode(),
+            );
+            return Ok(false);
+        }
+        self.rows.delete(Table::Fallout, key);
         Ok(true)
+    }
+
+    /// Reclaims the effective edits below `latest` that [`Self::Aggregate`]
+    /// left, one touch chunk per call.
+    fn run_aggregate_reclaim_task(
+        &mut self,
+        key: &[u8],
+        target: RoomOperationId,
+        latest: (u64, RoomOperationId),
+        cursor: Option<Vec<u8>>,
+    ) -> Result<bool, ScopedRoomError> {
+        let start = touches_key(
+            target,
+            ContentKind::Edit.code(),
+            0,
+            RoomOperationId::from_bytes(ZERO_ID),
+        )
+        .to_vec();
+        let end = touches_key(
+            target,
+            ContentKind::Edit.code(),
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        );
+        let from = cursor.as_deref().map_or(start, after);
+        let rows = self
+            .rows
+            .range(Table::Touches, &from, &end, PERMISSION_PAIR_CHUNK)?;
+        let mut done = cursor;
+        for (row_key, value) in &rows {
+            if TouchRow::decode(value)?.effect {
+                let (_, _, edit) = touch_of(row_key)?;
+                if edit != latest.1 {
+                    self.reclaim_object(edit, flood::Reclaim::Superseded)?;
+                }
+            }
+            done = Some(row_key.clone());
+        }
+        if rows.is_empty() {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        self.rows.put(
+            Table::Fallout,
+            key,
+            FalloutTask::AggregateReclaim {
+                target,
+                latest,
+                cursor: done,
+            }
+            .encode(),
+        );
+        Ok(false)
     }
 
     /// OR-3: writes `operation_id`'s due row while `row`, its content row,
@@ -5117,6 +5260,12 @@ impl<'a> IndexBatch<'a> {
                     Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
                         Some(action.target_account_id)
                     }
+                    // Space onboarding: an acceptance lifts the gate from
+                    // its author's content, which is judged again; the
+                    // Space's onboarding itself takes the broad path.
+                    Ok(DecodedRoomScopedControlAction::OnboardingAccepted(_)) => {
+                        Some(operation.unsigned.id_body.author_account_id)
+                    }
                     Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
                         Some(action.subject_account_id)
                     }
@@ -5402,7 +5551,7 @@ impl<'a> IndexBatch<'a> {
             .rows
             .get(Table::IndexMeta, &index_meta_key(self.room_id))?
         {
-            if IndexMeta::decode(&raw).map_or(true, |meta| meta.version != INDEX_VERSION) {
+            if IndexMeta::decode(&raw).map_or(true, |meta| !meta.current()) {
                 return Err(ScopedRoomError::Pending { missing: 0 });
             }
         } else if !empty_index_source(self.app.store(), self.room_id)? {
@@ -5931,6 +6080,14 @@ impl<'a> IndexBatch<'a> {
                 cursor.clone(),
             );
         }
+        if let FalloutTask::AggregateReclaim {
+            target,
+            latest,
+            cursor,
+        } = &task
+        {
+            return self.run_aggregate_reclaim_task(key, *target, *latest, cursor.clone());
+        }
         if let FalloutTask::Permissions {
             channel,
             revision,
@@ -5942,6 +6099,7 @@ impl<'a> IndexBatch<'a> {
         let (table, start, end, cursor) = match &task {
             FalloutTask::Permissions { .. }
             | FalloutTask::Aggregate { .. }
+            | FalloutTask::AggregateReclaim { .. }
             | FalloutTask::Derived(_) => {
                 unreachable!("handled above")
             }
@@ -6014,6 +6172,7 @@ impl<'a> IndexBatch<'a> {
                     }
                     FalloutTask::Permissions { .. }
                     | FalloutTask::Aggregate { .. }
+                    | FalloutTask::AggregateReclaim { .. }
                     | FalloutTask::Derived(_) => {
                         unreachable!("handled above")
                     }
@@ -6062,6 +6221,9 @@ impl<'a> IndexBatch<'a> {
                 latest: *latest,
                 cursor,
             },
+            FalloutTask::AggregateReclaim { .. } => {
+                unreachable!("aggregate reclaim keeps its own cursor")
+            }
             FalloutTask::Permissions {
                 channel, revision, ..
             } => FalloutTask::Permissions {
@@ -9530,13 +9692,7 @@ fn empty_index_source(store: &Store, room: RoomId) -> Result<bool, ScopedRoomErr
 pub(super) fn index_ready(store: &Store, room_id: RoomId) -> bool {
     match store.room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id)) {
         Ok(None) => empty_index_source(store, room_id).unwrap_or(false),
-        Ok(Some(raw)) => matches!(
-            IndexMeta::decode(&raw),
-            Ok(IndexMeta {
-                version: INDEX_VERSION,
-                ..
-            })
-        ),
+        Ok(Some(raw)) => IndexMeta::decode(&raw).is_ok_and(|meta| meta.current()),
         Err(_) => false,
     }
 }
@@ -9739,7 +9895,6 @@ fn upgrade_rows(
 }
 #[derive(Clone)]
 struct IndexUpgrade {
-    source: u64,
     phase: u8,
     scope: Option<RoomScopeId>,
     head: u32,
@@ -9748,7 +9903,6 @@ struct IndexUpgrade {
 impl IndexUpgrade {
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
-        out.u64(self.source);
         out.u8(self.phase);
         out.optional_id(self.scope.as_ref().map(RoomScopeId::as_bytes));
         out.u32(self.head);
@@ -9758,7 +9912,6 @@ impl IndexUpgrade {
     fn decode(raw: &[u8]) -> Result<Self, ScopedRoomError> {
         let mut input = RowReader(raw);
         let result = Self {
-            source: input.u64()?,
             phase: input.u8()?,
             scope: input.optional_id()?.map(RoomScopeId::from_bytes),
             head: input.u32()?,
@@ -9792,6 +9945,15 @@ fn upgrade_work_range(room: RoomId, done: Option<bool>) -> (Vec<u8>, Vec<u8>) {
     let mut end = start.clone();
     end.extend([255; 65]);
     (start, end)
+}
+/// Space flood #1: the audit's receipt that it charged `digest` already, so an
+/// object two publications name is charged once, as admission charges it. It
+/// lies in [`upgrade_work_range`], which phase 0 and the last phase clear.
+fn upgrade_charged_key(room: RoomId, digest: ChannelObjectCommitmentDigest) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.extend([UPGRADE_WORK_TAG, 3]);
+    key.extend(digest.as_bytes());
+    key
 }
 fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
     let mut key = room.as_bytes().to_vec();
@@ -9890,25 +10052,79 @@ fn upgrade_validate_header(
     }
     Ok(())
 }
-/// One upgrade chunk, under the room owner. False means actual durable work
-/// remains; missing ORIGINAL/index coverage returns Pending and waits for an
+/// How long one call of [`reconcile_index_upgrade_chunk`] runs chunks while
+/// its caller holds the room lock, so an upgrade neither stalls a send nor
+/// takes one transaction per lock hold in a room that is busy meanwhile.
+const UPGRADE_HOLD: std::time::Duration = std::time::Duration::from_millis(75);
+
+/// Upgrade chunks, under the room owner, for about [`UPGRADE_HOLD`]: at least
+/// one, each its own transaction. False means actual durable work remains;
+/// missing ORIGINAL/index coverage returns Pending and waits for an
 /// admission/recovery event, rather than creating an idle retry loop.
+///
+/// Progress survives admissions between calls. While the index is stale, no
+/// writer-lane content or object is admitted: judging one needs the current
+/// index codec (`IndexBatch::require_current_index_codec`), and its
+/// `Pending` refuses the whole batch. What an admission still commits --
+/// governance, keys -- records the topics it touches as permission markers
+/// and fallout (`IndexBatch::plan_governance`), which the last phase drains
+/// with every chain header current, re-scanning just those topics. So the
+/// job carries on at its phase whatever the room's revision did, and every
+/// call moves it at least one chunk.
 pub(super) fn reconcile_index_upgrade_chunk(
     app: &HubApp,
     room: RoomId,
 ) -> Result<bool, ScopedRoomError> {
+    #[cfg(test)]
+    let hold = UPGRADE_HOLD_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or(UPGRADE_HOLD);
+    #[cfg(not(test))]
+    let hold = UPGRADE_HOLD;
+    let started = std::time::Instant::now();
+    #[cfg(test)]
+    let mut chunks = 0_u64;
+    loop {
+        if reconcile_index_upgrade_step(app, room)? {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        {
+            chunks += 1;
+            UPGRADE_CALL_CHUNKS.with(|last| last.set(chunks));
+        }
+        if started.elapsed() >= hold {
+            return Ok(false);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many chunks this thread's last upgrade call committed
+    /// before it returned unfinished.
+    pub(super) static UPGRADE_CALL_CHUNKS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+    /// Test-only: the lock-hold budget this thread's upgrade calls use in
+    /// place of [`UPGRADE_HOLD`].
+    pub(super) static UPGRADE_HOLD_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// One upgrade chunk ([`reconcile_index_upgrade_chunk`]).
+fn reconcile_index_upgrade_step(app: &HubApp, room: RoomId) -> Result<bool, ScopedRoomError> {
     if index_ready(app.store(), room) {
         return Ok(true);
     }
     let source = app.store().room_scoped_revision(room)?;
     let job_key = upgrade_key(room);
+    // An admission since the last chunk moved the revision but none of the
+    // work done (see `reconcile_index_upgrade_chunk`): the job carries on.
     let mut job = app
         .store()
         .room_scoped_index_get(Table::IndexMeta, &job_key)?
         .and_then(|raw| IndexUpgrade::decode(&raw).ok())
-        .filter(|job| job.source == source)
         .unwrap_or(IndexUpgrade {
-            source,
             phase: 0,
             scope: None,
             head: 0,
@@ -9934,8 +10150,8 @@ pub(super) fn reconcile_index_upgrade_chunk(
     }
     match job.phase {
         0 => {
-            // Invalidate every old resumable accumulator on a source change.
-            // Prefix rows already written are re-judged again after this purge.
+            // Invalidate every old resumable accumulator when the upgrade
+            // starts. Prefix rows already written are re-judged after this purge.
             let (start, end) = (
                 fallout_key(room, RoomScopeId::from_bytes(ZERO_ID), 0),
                 fallout_key(room, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
@@ -9988,7 +10204,32 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         batch.rows.delete(Table::ObjectBudgets, key);
                     }
                     if rows.is_empty() {
-                        job.phase = 1;
+                        // Space flood #1: the room's live object references,
+                        // too, start again from nothing; the audit below
+                        // counts each create and each current edit anew.
+                        let (start, end) = (
+                            hub_store::object_references_key(
+                                room,
+                                ChannelObjectCommitmentDigest::from_bytes(ZERO_ID),
+                            ),
+                            hub_store::object_references_key(
+                                room,
+                                ChannelObjectCommitmentDigest::from_bytes(MAX_ID),
+                            ),
+                        );
+                        let rows = upgrade_rows(
+                            &batch.rows,
+                            Table::ObjectReferences,
+                            &start,
+                            &end,
+                            PERMISSION_PAIR_CHUNK,
+                        )?;
+                        for (key, _) in &rows {
+                            batch.rows.delete(Table::ObjectReferences, key);
+                        }
+                        if rows.is_empty() {
+                            job.phase = 1;
+                        }
                     }
                 }
             }
@@ -10087,9 +10328,15 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
                 }
                 // Space flood #1: the budgets, cleared in phase 0, are charged
-                // again from the objects held, one per audited publication.
+                // again from the objects held, once per object. A live
+                // admission between chunks cannot be counted twice: every
+                // commit that stores an object or a publication bumps the
+                // room's revision (`hub_store`'s admission commit), and a job
+                // of another `source` starts over at phase 0, which clears the
+                // budgets, the references and these receipts again.
                 if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
                     batch.recharge_object(id, &content)?;
+                    batch.recount_object_reference(id, &content)?;
                 }
                 // ADR 0066: the chain's times are derived from its stored
                 // positions; the chain's header is judged after them.
@@ -11151,6 +11398,7 @@ pub(super) fn simulate_pre_anchor_times_index_for_test(
         &index_meta_key(room_id),
         &IndexMeta {
             version: INDEX_VERSION - 1,
+            body_rules: hub_core::channel_message_payload::BODY_RULES_VERSION,
             fallout_seqno,
         }
         .encode(),
@@ -11171,7 +11419,7 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
     Table::ChainPositions,
     Table::ChainTimes,
     Table::LaneAnchors,
@@ -11190,6 +11438,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::KeyHistoryGrants,
     Table::SealHolders,
     Table::Fingerprints,
+    Table::ObjectReferences,
 ];
 
 /// A [`MessageRow`] value without its trailing receive time.

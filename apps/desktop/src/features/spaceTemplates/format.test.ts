@@ -45,12 +45,13 @@ function plan(overrides: Partial<SpaceTemplatePlan> = {}): SpaceTemplatePlan {
     categories: ["Info"],
     channels: [{
       name: "general", kind: "text", category: "Info", topic: null,
-      slowMode: 0, forumTags: [], readOnlyFor: [], privateTo: [],
+      slowMode: 0, forumTags: [], readOnlyFor: [], writers: [], privateTo: [],
     }],
     roles: [],
     automod: null,
     joinGuard: null,
     welcome: null,
+    onboarding: null,
     suggestedBots: [],
     stickerPacks: [],
     ...overrides,
@@ -122,6 +123,94 @@ describe("the Space template format", () => {
     const decoded = decodeSpaceTemplateLink(link!);
     expect(decoded).not.toBeNull();
     expect(parseSpaceTemplate(decoded!)).toEqual({ ok: true, plan: original });
+  });
+
+  it("round trips an onboarding through a file and a link", () => {
+    const original = plan({
+      roles: [{ name: "Elf", color: null, permissions: [], hoist: false }],
+      onboarding: {
+        welcome: "Hello",
+        rules: ["Be kind", "No spam"],
+        questions: [{
+          title: "Race",
+          multiple: false,
+          required: true,
+          options: [{ label: "Elf", roles: ["Elf"] }, { label: "Other", roles: [] }],
+        }],
+      },
+    });
+    expect(parseSpaceTemplate(serializeSpaceTemplate(original))).toEqual({ ok: true, plan: original });
+    const link = encodeSpaceTemplateLink(original);
+    expect(link).not.toBeNull();
+    const decoded = decodeSpaceTemplateLink(link ?? "");
+    expect(parseSpaceTemplate(decoded ?? "")).toEqual({ ok: true, plan: original });
+  });
+
+  it("reads an onboarding with defaults and drops empty rules", () => {
+    const result = parseSpaceTemplate(template({
+      roles: [{ name: "Elf" }],
+      onboarding: {
+        rules: ["  Be kind  ", "   "],
+        questions: [{ title: " Race ", options: [{ label: " Elf ", roles: ["Elf"] }] }],
+      },
+    }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.onboarding).toEqual({
+      welcome: "",
+      rules: ["Be kind"],
+      questions: [{
+        title: "Race",
+        multiple: false,
+        required: false,
+        options: [{ label: "Elf", roles: ["Elf"] }],
+      }],
+    });
+    // Nothing in it is no onboarding.
+    expect(parseSpaceTemplate(template({ onboarding: { rules: ["  "] } }))).toMatchObject({
+      ok: true,
+      plan: { onboarding: null },
+    });
+    expect(parseSpaceTemplate(template({ onboarding: null }))).toMatchObject({
+      ok: true,
+      plan: { onboarding: null },
+    });
+  });
+
+  it("enforces the onboarding's references, offerable roles and bounds", () => {
+    const question = (over: Record<string, unknown> = {}) => ({
+      title: "Race",
+      options: [{ label: "Elf", roles: ["Elf"] }],
+      ...over,
+    });
+    const code = (onboarding: unknown, roles: unknown[] = [{ name: "Elf" }]) => {
+      const result = parseSpaceTemplate(template({ roles, onboarding }));
+      return result.ok ? "ok" : result.code;
+    };
+    expect(code({ questions: [question()] })).toBe("ok");
+    expect(code({ questions: [question({ options: [{ label: "Orc", roles: ["Orc"] }] })] })).toBe("reference");
+    expect(code({ questions: [question()] }, [{ name: "Elf", permissions: ["kick"] }])).toBe("permission");
+    expect(code({ questions: [question()] }, [{ name: "Elf", permissions: ["send_message"] }])).toBe("ok");
+    expect(code("nope")).toBe("invalid");
+    expect(code({ rules: "no" })).toBe("invalid");
+    expect(code({ questions: [question({ multiple: "yes" })] })).toBe("invalid");
+    expect(code({ questions: [question({ options: [] })] })).toBe("invalid");
+    expect(code({ questions: [question({ title: "" })] })).toBe("name");
+    expect(code({ questions: [question({ title: "a\nb" })] })).toBe("name");
+    expect(code({ questions: [question({ options: [{ label: "x".repeat(61), roles: [] }] })] })).toBe("name");
+    expect(code({ welcome: "w".repeat(1_001) })).toBe("bound");
+    expect(code({ welcome: "w".repeat(1_000) })).toBe("ok");
+    expect(code({ rules: Array.from({ length: 11 }, () => "r") })).toBe("bound");
+    expect(code({ rules: ["r".repeat(301)] })).toBe("bound");
+    expect(code({ questions: Array.from({ length: 5 }, () => question()) })).toBe("bound");
+    const nine = Array.from({ length: 9 }, () => ({ label: "x", roles: [] }));
+    expect(code({ questions: [question({ options: nine })] })).toBe("bound");
+    const names = Array.from({ length: 17 }, (_, index) => `R${index}`);
+    const answers = names.map((name) => ({ label: name, roles: [name] }));
+    const defined = names.map((name) => ({ name }));
+    const two = [question({ options: answers.slice(0, 8) }), question({ options: answers.slice(8, 16) })];
+    expect(code({ questions: two }, defined)).toBe("ok");
+    expect(code({ questions: [...two, question({ options: answers.slice(16) })] }, defined)).toBe("bound");
   });
 
   it("refuses a link for a template too large to share that way", () => {
@@ -331,11 +420,75 @@ describe("the Space template format", () => {
 
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
-    expect(sources).toHaveLength(42);
+    expect(sources).toHaveLength(48);
     for (const { path, source } of sources) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result, path).toMatchObject({ ok: true });
     }
+  });
+
+  it("keeps Fantasy RPG's onboarding to its own offerable roles in every language", () => {
+    const found = builtinSpaceTemplateSources().filter(({ path }) => path.includes("/fantasy-rpg.json"));
+    expect(found).toHaveLength(6);
+    for (const { path, source } of found) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      const onboarding = result.plan.onboarding;
+      expect(onboarding, path).not.toBeNull();
+      if (onboarding === null) continue;
+      expect(onboarding.rules.length, path).toBeGreaterThanOrEqual(4);
+      const own = new Map(result.plan.roles.map((role) => [role.name, role]));
+      for (const question of onboarding.questions) {
+        expect(question.required, path).toBe(true);
+        expect(question.multiple, path).toBe(false);
+        for (const option of question.options) {
+          expect(option.roles.length, path).toBe(1);
+          for (const name of option.roles) {
+            expect(own.get(name)?.permissions, `${path} ${name}`).toEqual([]);
+          }
+        }
+      }
+      expect(onboarding.questions.map((question) => question.options.length), path).toEqual([4, 5]);
+    }
+  });
+
+  it("lets the Game Master write in Fantasy RPG's rules and lore in every language", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      if (!path.includes("/fantasy-rpg.json")) continue;
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      const master = result.plan.roles.find((role) => role.hoist);
+      expect(master, path).toBeDefined();
+      for (const channel of result.plan.channels.slice(0, 2)) {
+        expect(channel.readOnlyFor, path).toEqual(["@everyone"]);
+        expect(channel.writers, path).toEqual([master?.name]);
+      }
+    }
+  });
+
+  it("reads and writes a channel's writers, and refuses a bad writer list", () => {
+    const channel = (over: Record<string, unknown>) => ({
+      name: "rules", kind: "text", read_only_for: ["@everyone"], writers: ["Host"], ...over,
+    });
+    const code = (entry: Record<string, unknown>) => {
+      const result = parseSpaceTemplate(template({ roles: [{ name: "Host" }, { name: "Other" }], channels: [entry], categories: [] }));
+      return result.ok ? "ok" : result.code;
+    };
+    expect(code(channel({}))).toBe("ok");
+    expect(code(channel({ writers: ["Nobody"] }))).toBe("reference");
+    expect(code(channel({ read_only_for: [] }))).toBe("invalid");
+    expect(code(channel({ read_only_for: ["Other"] }))).toBe("invalid");
+    expect(code(channel({ read_only_for: ["@everyone", "Host"] }))).toBe("invalid");
+    expect(code(channel({ private_to: ["Host"] }))).toBe("invalid");
+    expect(code(channel({ writers: ["Host", "Host"] }))).toBe("duplicate");
+    const parsed = parseSpaceTemplate(template({ roles: [{ name: "Host" }], channels: [channel({})], categories: [] }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.plan.channels[0].writers).toEqual(["Host"]);
+    expect(parseSpaceTemplate(serializeSpaceTemplate(parsed.plan))).toEqual(parsed);
+    expect(serializeSpaceTemplate({ ...parsed.plan, channels: [{ ...parsed.plan.channels[0], writers: [] }] })).not.toContain("writers");
   });
 
   it("keeps the same shape in every language", () => {
@@ -385,6 +538,9 @@ describe("the Space template format", () => {
 
   it("creates no custom roles and no role-scoped access or AutoMod", () => {
     for (const { path, source } of builtinSpaceTemplateSources()) {
+      // Fantasy RPG is built on its race, class and Game Master roles (its
+      // onboarding offers them); its own tests below cover it.
+      if (path.includes("/fantasy-rpg.json")) continue;
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result.ok, path).toBe(true);
       if (!result.ok) continue;
@@ -405,7 +561,9 @@ describe("the Space template format", () => {
     for (const { path, source } of builtinSpaceTemplateSources()) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       if (!result.ok) continue;
-      expect(result.plan.welcome, path).not.toBeNull();
+      // Fantasy RPG welcomes through its onboarding instead.
+      if (path.includes("/fantasy-rpg.json")) expect(result.plan.onboarding, path).not.toBeNull();
+      else expect(result.plan.welcome, path).not.toBeNull();
       for (const channel of result.plan.channels) {
         if (channel.kind === "voice") continue;
         expect(channel.topic, `${path}/${channel.name}`).not.toBeNull();

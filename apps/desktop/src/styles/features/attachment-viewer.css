@@ -997,3 +997,8 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* The file menu's target around the content takes no box of its own: the content keeps its size. */
+.hub-scope-viewer.hub-part-menu-target {
+  display: contents;
+}

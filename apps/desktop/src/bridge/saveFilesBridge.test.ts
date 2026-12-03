@@ -1,14 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveLogs, saveRecoveryWords } from "./saveFilesBridge";
+import { saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
+import { saveLogs, saveRecoveryWords, saveStickerPack } from "./saveFilesBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
+vi.mock("../shared/platform/mobileRuntime", () => ({
+  isMobileRuntime: vi.fn(() => false),
+}));
+vi.mock("../mobile/androidAttachmentActions", () => ({
+  saveViaAndroidPicker: vi.fn(),
+}));
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
+  vi.mocked(isMobileRuntime).mockReturnValue(false);
+  vi.mocked(saveViaAndroidPicker).mockReset();
 });
 
 const REPORT = "Yappers diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
@@ -80,6 +90,33 @@ describe("saveRecoveryWords", () => {
     vi.mocked(invoke).mockRejectedValue({ code: "recovery_words_invalid" });
     await expect(saveRecoveryWords(WORDS, "Header", "Text")).rejects.toEqual({
       code: "recovery_words_invalid",
+    });
+  });
+});
+
+describe("saveStickerPack", () => {
+  const ZIP = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+
+  it("hands the zip to the desktop save dialog with the pack id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ destination: "C:\\Users\\deniz\\party.zip" });
+    await expect(saveStickerPack(ZIP, "party")).resolves.toEqual({ destination: "C:\\Users\\deniz\\party.zip" });
+    expect(invoke).toHaveBeenCalledWith("save_sticker_pack", ZIP, {
+      headers: { "x-yappers-pack-id": "party" },
+    });
+  });
+
+  it("stages the zip for the mobile system picker", async () => {
+    vi.mocked(isMobileRuntime).mockReturnValue(true);
+    vi.mocked(invoke).mockResolvedValue({ destination: "/cache/mobile-exports/x/party.zip" });
+    vi.mocked(saveViaAndroidPicker).mockImplementation(async (_fileName, _mediaType, stage) => {
+      const receipt = await stage();
+      return receipt === null ? null : { receipt, name: "party.zip" };
+    });
+    await expect(saveStickerPack(ZIP, "party")).resolves.toEqual({ destination: "party.zip" });
+    expect(saveViaAndroidPicker).toHaveBeenCalledWith("party.zip", "application/zip", expect.any(Function));
+    expect(invoke).toHaveBeenCalledWith("save_sticker_pack", {
+      bytes: [0x50, 0x4b, 0x03, 0x04],
+      packId: "party",
     });
   });
 });

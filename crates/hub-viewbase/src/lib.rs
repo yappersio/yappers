@@ -66,8 +66,9 @@ pub use hub_card_governance_bootstrap::{
 };
 pub use manifest_catalog::{
     HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS,
-    MAX_TRUSTED_MANIFESTS, ManifestCatalog, ManifestCatalogError, TrustedHistoricalManifest,
-    TrustedManifestAnchor, ValidatedManifest, evaluate_historical_packet_author,
+    MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS, MAX_TRUSTED_MANIFESTS, ManifestCatalog,
+    ManifestCatalogError, TrustedHistoricalManifest, TrustedManifestAnchor, ValidatedManifest,
+    evaluate_historical_packet_author,
 };
 pub use profile::{
     AcceptedProfileOperation, BufferedProfileOperation, ProfileBufferReason, ProfileReduction,
@@ -103,7 +104,6 @@ pub use relationship_pair::{
 };
 pub use relationship_private::{
     AcceptedPrivateRelationshipPolicy, BlockInterval, BufferedPrivateRelationshipPolicy,
-    MAX_PRIVATE_RELATIONSHIP_POLICIES, MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
     MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS, MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS,
     PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
     PrivateRelationshipPolicyKind, PrivateRelationshipPolicyReduceError,

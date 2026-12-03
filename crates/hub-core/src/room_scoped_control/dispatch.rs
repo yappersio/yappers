@@ -81,6 +81,8 @@ pub enum DecodedRoomScopedControlAction {
     ThreadCreated(RoomThreadCreatedAction),
     ThreadUpdated(RoomThreadUpdatedAction),
     ForumTagsSet(RoomForumTagsSetAction),
+    OnboardingSet(Box<RoomOnboardingSetAction>),
+    OnboardingAccepted(RoomOnboardingAcceptedAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -310,6 +312,14 @@ impl RoomScopedControlAction {
     }
     pub fn forum_tags_set(body: &RoomForumTagsSetAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::FORUM_TAGS_SET, body)
+    }
+    pub fn onboarding_set(body: &RoomOnboardingSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ONBOARDING_SET, body)
+    }
+    pub fn onboarding_accepted(
+        body: &RoomOnboardingAcceptedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ONBOARDING_ACCEPTED, body)
     }
     pub fn space_sound_removed(
         body: &RoomSpaceSoundRemovedAction,
@@ -610,6 +620,13 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceSoundRemoved)
             }
+            RoomScopedControlKind::ONBOARDING_SET => decode_canonical_body(self.body.as_slice())
+                .map(Box::new)
+                .map(DecodedRoomScopedControlAction::OnboardingSet),
+            RoomScopedControlKind::ONBOARDING_ACCEPTED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::OnboardingAccepted)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -754,6 +771,10 @@ pub fn decode_room_scoped_control_action(
         // the join guard is Space-wide, like the join policy.
         DecodedRoomScopedControlAction::MemberTimedOut(_)
         | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_) => public,
+        // Space onboarding: Space-wide, like the new-member wait; an
+        // acceptance names a membership, never a channel.
+        DecodedRoomScopedControlAction::OnboardingSet(_)
+        | DecodedRoomScopedControlAction::OnboardingAccepted(_) => public,
         // ADR 0062 R3: a device's past fix is Space-wide; it names chains by scope id only.
         DecodedRoomScopedControlAction::DevicePastFixed(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)

@@ -182,8 +182,16 @@ pub async fn scoped_send_message(
     mentions: Option<Vec<String>>,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     request_id: Option<String>,
+    forwarded: Option<bool>,
     state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
+    // Forwarding (the message menu's Forward) sends the text alone, labelled forwarded.
+    if forwarded == Some(true) {
+        return state
+            .scoped_forward_text(space_id, channel_id, text)
+            .await
+            .map_err(Into::into);
+    }
     state
         .scoped_send_text_for_request(
             space_id,

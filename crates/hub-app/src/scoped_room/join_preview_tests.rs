@@ -70,13 +70,6 @@ fn endpoint_id_of(byte: u8) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
-/// A distinct endpoint id per `n`, for filling the tracked-peer table.
-fn numbered_endpoint_id(n: usize) -> IrohEndpointId {
-    let mut bytes = [0_u8; 32];
-    bytes[..8].copy_from_slice(&(n as u64).to_be_bytes());
-    IrohEndpointId::from_bytes(bytes)
-}
-
 /// A dialable hint naming the answering endpoint at one public address
 /// (`MemoryNetwork` routes by id alone, so nothing is sent there), which a
 /// preview nobody asked for may dial (M-06).
@@ -847,69 +840,66 @@ async fn silent_links_hold_no_preview_slot() {
     drop(held);
 }
 
-/// Hostile audit PR-2: once the tracked-peer table is full, a new asker's
-/// window replaces the oldest instead of the new asker being refused (`BUSY`)
-/// for a whole window, so a flood of fresh endpoint ids cannot keep every
-/// later asker out.
-#[tokio::test(start_paused = true)]
-async fn a_full_peer_table_makes_room_for_a_new_asker() {
-    let mut limiter = PreviewLimiter::default();
-    let now = Instant::now();
-    for n in 0..PREVIEW_PEERS_TRACKED {
-        assert!(
-            limiter.allow(numbered_endpoint_id(n), now),
-            "asker {n} is answered"
-        );
-    }
-    assert!(
-        limiter.allow(numbered_endpoint_id(PREVIEW_PEERS_TRACKED), now),
-        "the full table evicts its oldest window instead of answering BUSY"
-    );
-}
-
 /// A direct source in the /24 `10.n.0.0`.
 fn numbered_source(n: usize) -> SourceAddress {
     let n = u8::try_from(n).expect("a small source number");
     SourceAddress::of(Some([10, n, 0, 1].into()))
 }
 
-/// Hostile review of PR-2: the answering device waits on at most
-/// [`PREVIEW_READS`] connections for their request, and on at most
-/// [`PREVIEW_READS_PER_SOURCE`] from one source, so one source's flood of
-/// silent connections leaves room for every other source; a finished read
-/// frees its place.
+/// Hostile review of PR-2 and external findings 5, A4: the answering device
+/// waits on at most [`PREVIEW_READS`] connections for their request and on at
+/// most [`PREVIEW_READS_PER_SOURCE`] from one source, never refusing a new one:
+/// an endpoint's new connection ends its own silent one, a source past its
+/// share ends its own oldest, and with every place taken the busiest source
+/// gives one up, so one source's flood never takes another source's place.
 #[test]
 fn a_source_flooding_unread_connections_leaves_room_for_others() {
-    let admission = Arc::new(PreviewAdmission::default());
+    /// Starts a read the way `PreviewAdmission::start_read` does; returns
+    /// the one it ended.
+    fn start(
+        waiting: &mut Vec<(IrohEndpointId, SourceAddress)>,
+        peer: IrohEndpointId,
+        source: SourceAddress,
+    ) -> Option<(IrohEndpointId, SourceAddress)> {
+        let ended = read_to_end(waiting, peer, source).map(|index| waiting.remove(index));
+        waiting.push((peer, source));
+        ended
+    }
     let flooder = SourceAddress::of(Some([203, 0, 113, 7].into()));
-    let mut held: Vec<PreviewRead> = (0..PREVIEW_READS_PER_SOURCE)
-        .map(|_| {
-            admission
-                .try_read(flooder)
-                .expect("within the source's share")
-        })
-        .collect();
-    assert!(
-        admission.try_read(flooder).is_none(),
-        "one source waits on no more than its share"
+    let mut waiting = Vec::new();
+    for n in 0..PREVIEW_READS_PER_SOURCE {
+        assert_eq!(start(&mut waiting, endpoint_id_of(n as u8), flooder), None);
+    }
+    let first = waiting[0];
+    assert_eq!(
+        start(&mut waiting, endpoint_id_of(0x40), flooder),
+        Some(first),
+        "past its share a source ends its own oldest"
     );
     for n in 0..PREVIEW_READS - PREVIEW_READS_PER_SOURCE {
-        held.push(
-            admission
-                .try_read(numbered_source(n))
-                .expect("another source still gets a place"),
+        let ended = start(
+            &mut waiting,
+            endpoint_id_of(0x80 + n as u8),
+            numbered_source(n),
         );
+        assert_eq!(ended, None, "another source still gets a place");
     }
-    let latecomer = numbered_source(PREVIEW_READS);
-    assert!(
-        admission.try_read(latecomer).is_none(),
-        "no more than the device's bound at once"
+    let ended = start(
+        &mut waiting,
+        endpoint_id_of(0xf0),
+        numbered_source(PREVIEW_READS),
+    )
+    .expect("every place is taken");
+    assert_eq!(ended.1, flooder, "the busiest source gives one up");
+    assert_eq!(waiting.len(), PREVIEW_READS);
+    let own = endpoint_id_of(0x85);
+    let before = waiting.len();
+    assert_eq!(
+        start(&mut waiting, own, numbered_source(5)),
+        Some((own, numbered_source(5))),
+        "an endpoint's new connection ends its own silent one"
     );
-    drop(held.pop());
-    assert!(
-        admission.try_read(latecomer).is_some(),
-        "a finished read frees its place"
-    );
+    assert_eq!(waiting.len(), before);
 }
 
 /// Hostile review of PR-2: a request answered `BUSY` for want of a slot
@@ -939,6 +929,50 @@ async fn a_busy_answer_spends_none_of_the_askers_window() {
         admission.try_admit(asker, source, now).is_some(),
         "the busy answers spent none of the asker's window"
     );
+
+/// External findings 5, A4: strangers who open preview connections and never ask hold no
+/// answering slot from an honest asker -- each new connection takes the slot of the oldest one
+/// still silent -- so the honest preview is answered, not refused as unreachable.
+#[tokio::test(start_paused = true)]
+async fn silent_preview_connections_never_crowd_out_an_honest_asker() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("a4-owner");
+    let invitee = TestAccount::create("a4-invitee");
+    let room_id = book_club(&owner, now);
+    let join_text = join_link(&owner, room_id);
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let remote = hub_net::IrohEndpointAddr::new(answering_secret().public());
+    let mut silent = Vec::new();
+    for byte in 0..u8::try_from(PREVIEW_CONCURRENCY * 2).unwrap() {
+        let dialer = network.dialer(endpoint_id_of(0x70 + byte));
+        silent.push(
+            dialer
+                .dial(remote.clone(), ROOM_JOIN_PREVIEW_ALPN)
+                .await
+                .expect("a silent stranger connects"),
+        );
+        tokio::task::yield_now().await;
+    }
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    let join = preview_over(&invitee, &*dialer, None, &cache, &join_text).await;
+    assert_eq!(join.status, ScopedJoinPreviewStatus::Revoked, "answered");
+    drop(silent);
+}
+
+/// External findings 5, A4: a flood of fresh asking endpoints never makes the answering
+/// device refuse a new honest one; the oldest window is forgotten to make room.
+#[tokio::test(start_paused = true)]
+async fn many_asking_endpoints_never_lock_a_new_one_out() {
+    let mut limiter = PreviewLimiter::default();
+    for index in 0..PREVIEW_PEERS_TRACKED * 2 {
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        assert!(limiter.allow(IrohEndpointId::from_bytes(bytes), Instant::now()));
+    }
+    assert!(limiter.allow(endpoint_id_of(0x64), Instant::now()));
+    assert!(limiter.windows.len() <= PREVIEW_PEERS_TRACKED);
 }
 
 /// A join link's Space code lives as long as the link: with no expiry it is

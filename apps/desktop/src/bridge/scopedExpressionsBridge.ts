@@ -1,3 +1,5 @@
+import { encodeBase64 } from "./base64";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 
 import { BridgeValidationError } from "./commandErrors";
@@ -146,6 +148,33 @@ export function stickerPackLinkSticker(link: string, file: string): Promise<Uint
     .then((value) => rawBytes(value, "sticker_pack_link_sticker"));
 }
 
+/** A sticker pack zip opened for import: the token its reads name, and its manifest. */
+export interface PackFilePreview {
+  token: string;
+  manifest: PackLinkPreview["manifest"];
+}
+
+/**
+ * Opens a sticker pack zip (the sticker pack maker's file) for import: the desktop reads it with
+ * the link import's rules and answers its manifest. The bytes go as the raw body; on Android, whose
+ * webview has no raw body, as one base64 string.
+ */
+export function stickerPackFileOpen(bytes: Uint8Array): Promise<PackFilePreview> {
+  const body = isMobileRuntime() ? { archive: encodeBase64(bytes) } : bytes;
+  return invoke<PackFilePreview>("sticker_pack_file_open", body);
+}
+
+/** One image of the open pack file, converted into a canonical sticker. */
+export function stickerPackFileSticker(token: string, file: string): Promise<Uint8Array> {
+  return invoke<ArrayBuffer>("sticker_pack_file_sticker", { token, file })
+    .then((value) => rawBytes(value, "sticker_pack_file_sticker"));
+}
+
+/** Forgets the open pack file. */
+export function stickerPackFileClose(token: string): Promise<void> {
+  return invoke("sticker_pack_file_close", { token });
+}
+
 export function expressionsDelete(stickerId: string): Promise<void> {
   return invoke("expressions_delete", { stickerId });
 }
@@ -162,6 +191,7 @@ export function scopedSendSticker(
   sticker: StickerSendInput,
   replyTo: string | null,
   thread: string | null = null,
+  forwarded = false,
 ): Promise<{ messageId: string; operationId: string }> {
   return invoke<{ messageId: string; operationId: string }>("scoped_send_sticker", {
     spaceId,
@@ -169,6 +199,7 @@ export function scopedSendSticker(
     sticker,
     replyTo,
     ...(thread === null ? {} : { thread }),
+    ...(forwarded ? { forwarded: true } : {}),
   });
 }
 

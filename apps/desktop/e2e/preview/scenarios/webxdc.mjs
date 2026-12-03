@@ -40,7 +40,58 @@ const BROWSE = [
   { kind: "click-target", selector: "[data-scope=webxdc-add][data-part=choices] li:nth-child(2) button" },
 ];
 
+// 2026-11-29: the Events Yapp asks for notifications; its card, the gate, App info, the pinned strip.
+const EVENTS_CARD = "[data-scope=webxdc-card]:has-text(\"Events\")";
+const OPEN_EVENTS = [
+  { kind: "wait-for", selector: `${EVENTS_CARD} [data-part=action] button` },
+  { kind: "click-target", selector: `${EVENTS_CARD} [data-part=action] button` },
+];
+
 export const WEBXDC_SCENARIOS = [
+  { id: "webxdc-trust-events", world: "default", route: KENJI_ROUTE, params: { webxdc: "intro-accepted", yapp: "events" }, steps: [
+    ...OPEN_EVENTS,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=trust] dd:has-text(\"reminders\")" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-trust-events-off", world: "default", route: KENJI_ROUTE, params: { webxdc: "intro-accepted", yapp: "events", notify: "off" }, steps: [
+    ...OPEN_EVENTS,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=trust] dd:has-text(\"Settings\")" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-permission", world: "default", route: KENJI_ROUTE, params: { webxdc: "intro-accepted", yapp: "events" }, steps: [
+    ...OPEN_EVENTS,
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=trust]" },
+    click("button", "webxdc.trustOpen"),
+    { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=permission]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-pins-dm", world: "default", route: KENJI_ROUTE, params: { yapp: "events" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-pins-channel", world: "default", route: TOKYO_GENERAL_ROUTE, params: { pins: "yapps" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-events-pane", world: "default", route: KENJI_ROUTE, params: { yapp: "events", notify: "granted" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "click-target", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "webxdc-info-events", world: "default", route: KENJI_ROUTE, params: { yapp: "events", notify: "granted" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "click-target", selector: "[data-scope=webxdc-pins][data-part=chip]" },
+    { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
+    click("button", "webxdc.paneInfo"),
+    { kind: "wait-for", selector: "[role=switch]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-settings-notifications", world: "default", route: "/settings/notifications", steps: [
+    { kind: "wait-for", selector: "text=Yapps can send notifications" },
+    { kind: "scroll-target", selector: "text=Yapps can send notifications" },
+    { kind: "wait", ms: 400 },
+  ] },
   { id: "webxdc-card", world: "default", route: KENJI_ROUTE, steps: SHOW_CARDS },
   { id: "webxdc-intro", world: "default", route: KENJI_ROUTE, params: { webxdc: "gate" }, steps: [
     ...OPEN_FIRST_APP,

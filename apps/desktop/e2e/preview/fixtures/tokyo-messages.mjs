@@ -80,7 +80,7 @@ export const TOKYO_MESSAGES = {
     ["kenji", 95, "Found an izakaya in Kamakura with 4.6 stars that fits all of us: https://izakaya.example.com/kamakura"],
     ["kenji", 94, "Menu attached", { attachments: [izakayaMenu] }],
     ["sofia", 90, "Is it vegetarian friendly?"],
-    ["kenji", 89, "They have a tofu course, so yes"],
+    ["kenji", 89, "They have a tofu course, so yes", { forwarded: true }],
     ["mert", 60, "booking it for 7?"],
     ["aiko", 58, "7 works. Under Tanaka please"],
     ["mert", 55, "done, booked for 7"],

@@ -1212,6 +1212,33 @@ impl Graph {
         self.buckets.get(&watch).map_or(&[], Vec::as_slice)
     }
 
+    /// CLK-1: the newest record of `chain`, present or stubbed, signed at or
+    /// before `at_most_ms`: its sequence, id and signed time; of two at one
+    /// sequence, the greater id. Reads the chain's records and every stub, so
+    /// only an author resuming below a record dated far ahead asks.
+    pub(super) fn chain_newest_within(
+        &self,
+        chain: &ChainRef,
+        at_most_ms: u64,
+    ) -> Option<(u64, RoomOperationId, u64)> {
+        let index = *self.chain_by_ref.get(chain)?;
+        let present = self.chains[index]
+            .nodes
+            .iter()
+            .map(|node| &self.nodes[*node])
+            .filter(|node| node.is_present())
+            .map(|node| (node.seq(), node.id(), node.body().created_at_ms));
+        let stubbed = self
+            .stubs
+            .iter()
+            .filter(|(_, stub)| stub.chain == index)
+            .map(|(id, stub)| (stub.seq, *id, stub.created_at_ms));
+        present
+            .chain(stubbed)
+            .filter(|(_, _, signed_at)| *signed_at <= at_most_ms)
+            .max_by_key(|(seq, id, _)| (*seq, *id))
+    }
+
     /// Whether the chain `chain` holds two records or stubs at one sequence.
     pub(super) fn chain_forked(&self, chain: &ChainRef) -> bool {
         self.chain_by_ref

@@ -14,6 +14,9 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
+        // Owner-approved 2026-11-30: a stopped app shares no activity, and the
+        // going-offline states below carry none anyway.
+        self.activity_status.clear();
         // Plan slice S44f: peers see this device go offline at once, its
         // going-offline states enqueued before the sessions end; best effort
         // and without waiting, so it costs the deadlines below nothing.

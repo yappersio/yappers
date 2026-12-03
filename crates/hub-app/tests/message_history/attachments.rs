@@ -381,7 +381,7 @@ async fn a_sticker_dm_is_sent_shown_checked_and_reused() {
         3_100,
     );
     assert!(!attachment().held, "a released copy is no longer held");
-    assert!(matches!(
+    assert_eq!(
         hub_app::direct_message_sticker_bytes(
             &fixture.app,
             &fixture.local.device,
@@ -390,7 +390,425 @@ async fn a_sticker_dm_is_sent_shown_checked_and_reused() {
             peer,
             messages[0].delivery_id,
         )
-        .await,
-        Err(DirectMessageAttachmentError::NotDownloaded)
-    ));
+        .await
+        .unwrap(),
+        sticker.bytes,
+        "the shared sticker store still renders a sticker whose file was released"
+    );
+}
+
+/// The path at which this account's canonical sticker `id` is kept.
+fn sticker_file_path(app: &HubApp, id: &[u8; 32]) -> std::path::PathBuf {
+    let name = id
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    app.store()
+        .data_dir()
+        .join(hub_app::STICKER_DIRECTORY)
+        .join(format!("{name}.webp"))
+}
+
+fn stored_sticker_files(app: &HubApp) -> usize {
+    std::fs::read_dir(app.store().data_dir().join(hub_app::STICKER_DIRECTORY))
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+fn sticker_dm_body(
+    sticker: &hub_app::ImportedSticker,
+    attachment: DirectMessageAttachment,
+) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageAttachments {
+        version: WireVersion::new(),
+        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        reply_to: None,
+        text: DirectMessageAttachmentsText::new(String::new()).unwrap(),
+        attachments: BoundedVec::new(vec![attachment]).unwrap(),
+        ext: hub_core::direct_message::DirectMessageAttachmentsExt {
+            sticker: Some(hub_core::sticker::StickerMarker {
+                title: sticker.title.clone(),
+                width: sticker.width,
+                height: sticker.height,
+                sticker_id: sticker.sticker_id,
+                pack_item: None,
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
+    })
+    .unwrap()
+}
+
+fn incoming_sticker_attachment(
+    sender: &LocalAccount,
+    sticker: &hub_app::ImportedSticker,
+) -> DirectMessageAttachment {
+    DirectMessageAttachment {
+        content_id: ContentId::from_bytes([0x71; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x72; 32]),
+        ciphertext_bytes: 400,
+        plaintext_bytes: sticker.bytes.len() as u64,
+        content_key: DirectMessageContentKey::from_bytes([0x73; 32]),
+        file_name: ContentFileName::new("sticker.webp".to_owned()).unwrap(),
+        media_type: ContentType::new("image/webp".to_owned()).unwrap(),
+        provider_device_id: sender.device.device_id(),
+        provider_device_generation: sender.device.generation(),
+        ext: Default::default(),
+    }
+}
+
+fn newest_delivery(app: &HubApp, local: AccountId, peer: AccountId) -> DeliveryId {
+    app.store()
+        .message_archive()
+        .page(local, peer, None, 10)
+        .unwrap()
+        .messages
+        .first()
+        .expect("the conversation has a newest message")
+        .delivery_id()
+}
+
+/// A receiver that already has the sticker from an installed pack renders it
+/// without reading or fetching the message's attachment.
+#[tokio::test]
+async fn a_receiver_with_the_pack_installed_renders_without_an_attachment_fetch() {
+    let fixture = Fixture::new().await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    hub_app::StickerPackFolders::of(&fixture.app)
+        .write_sticker(&sticker.bytes)
+        .unwrap();
+    let body = sticker_dm_body(
+        &sticker,
+        incoming_sticker_attachment(&fixture.peer, &sticker),
+    );
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &body,
+            0x31,
+            2_700,
+        )
+        .await;
+    let delivery = newest_delivery(&fixture.app, local, peer);
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            peer,
+            delivery,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes,
+    );
+}
+
+/// A file at the sticker's address that is not its bytes is ignored; the
+/// checked attachment is read and replaces the bad file.
+#[tokio::test]
+async fn a_mismatching_local_sticker_file_is_ignored_and_repaired_from_the_attachment() {
+    let fixture = Fixture::new().await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let staged = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        peer,
+        sticker.bytes.clone(),
+        2_700,
+    )
+    .await
+    .unwrap();
+    let marker = hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+        ext: Default::default(),
+    };
+    let path = sticker_file_path(&fixture.app, &sticker.sticker_id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"not the canonical sticker").unwrap();
+    assert!(
+        hub_app::StickerPackFolders::of(&fixture.app)
+            .sticker(
+                &sticker.sticker_id,
+                hub_core::sticker::STICKER_MAX_BYTES as usize
+            )
+            .is_none(),
+        "a mismatching file is no local sticker"
+    );
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message_sticker(local, peer, staged.attachment.clone(), marker, None)
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 2_800, 150);
+    let delivery = newest_delivery(&fixture.app, local, peer);
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            peer,
+            delivery,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes,
+    );
+    assert_eq!(
+        hub_app::StickerPackFolders::of(&fixture.app)
+            .sticker(
+                &sticker.sticker_id,
+                hub_core::sticker::STICKER_MAX_BYTES as usize
+            )
+            .unwrap(),
+        sticker.bytes,
+        "the checked attachment replaces the mismatching file"
+    );
+}
+
+/// Two conversations that receive one sticker keep one plaintext copy, and
+/// clearing one conversation leaves the other's sticker in place.
+#[tokio::test]
+async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() {
+    let fixture = Fixture::new().await;
+    let local = fixture.local_account_id();
+    let first_peer = fixture.peer_account_id();
+    let second_peer = super::content_friend::establish_accepted_peer_account_with(
+        &fixture.app,
+        &fixture.local,
+        super::THIRD_MNEMONIC,
+        80,
+        42,
+    )
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let mut first_attachment = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        first_peer,
+        sticker.bytes.clone(),
+        2_700,
+    )
+    .await
+    .unwrap()
+    .attachment;
+    first_attachment.provider_device_id = fixture.peer.device.device_id();
+    first_attachment.provider_device_generation = fixture.peer.device.generation();
+    let second_account = second_peer.root.account_id();
+    let mut second_attachment = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        second_account,
+        sticker.bytes.clone(),
+        2_750,
+    )
+    .await
+    .unwrap()
+    .attachment;
+    second_attachment.provider_device_id = second_peer.device.device_id();
+    second_attachment.provider_device_generation = second_peer.device.generation();
+    assert_ne!(
+        first_attachment.content_id, second_attachment.content_id,
+        "each conversation has its own encrypted copy"
+    );
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &sticker_dm_body(&sticker, first_attachment),
+            0x41,
+            2_800,
+        )
+        .await;
+    let first_delivery = newest_delivery(&fixture.app, local, first_peer);
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            first_peer,
+            first_delivery,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes,
+    );
+    assert_eq!(stored_sticker_files(&fixture.app), 1);
+
+    fixture
+        .receive_from(
+            &second_peer,
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &sticker_dm_body(&sticker, second_attachment),
+            0x42,
+            2_900,
+        )
+        .await;
+    let second_delivery = newest_delivery(&fixture.app, local, second_account);
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            second_account,
+            second_delivery,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes,
+        "the second conversation reads the one stored copy"
+    );
+    assert_eq!(stored_sticker_files(&fixture.app), 1);
+
+    fixture
+        .app
+        .message_history()
+        .clear_conversation(local, first_peer)
+        .unwrap();
+    assert_eq!(stored_sticker_files(&fixture.app), 1);
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            second_account,
+            second_delivery,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes,
+        "clearing one chat keeps the sticker the other uses"
+    );
+}
+
+/// A re-send whose earlier copy is older than the newest three archive pages
+/// still reuses that attachment instead of uploading a new one.
+#[tokio::test]
+async fn a_sticker_resend_beyond_three_archive_pages_reuses_its_attachment() {
+    let fixture = Fixture::new().await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let source = directory.path().join("sticker.webp");
+    std::fs::write(&source, &sticker.bytes).unwrap();
+    let staged = stage_direct_message_attachments(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        peer,
+        vec![DirectMessageOutgoingAttachment {
+            source_path: source,
+            file_name: ContentFileName::new("sticker.webp".to_owned()).unwrap(),
+            media_type: ContentType::new("image/webp".to_owned()).unwrap(),
+        }],
+        2_700,
+        None,
+    )
+    .await
+    .unwrap();
+    let marker = hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+        ext: Default::default(),
+    };
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message_sticker(local, peer, staged[0].clone(), marker, None)
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 2_800, 150);
+    for index in 0..301_u16 {
+        let mut salt = [0_u8; 16];
+        salt[0] = 1;
+        salt[1..3].copy_from_slice(&index.to_be_bytes());
+        let payload = encode_canonical_body(&DirectMessage {
+            version: WireVersion::new(),
+            id_salt: salt,
+            reply_to: None,
+            text: DirectMessageText::new("later".to_owned()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        let delivery = hub_store::dm_id_fixtures::bound_id_with_salt(local, salt);
+        let mut packet = [0_u8; 32];
+        packet[0] = 1;
+        packet[1..3].copy_from_slice(&index.to_be_bytes());
+        let at = 2_900 + u64::from(index);
+        fixture
+            .app
+            .store()
+            .message_archive()
+            .admit_copied(
+                &fixture.local.device,
+                local,
+                hub_store::CopiedArchiveMessage {
+                    sibling_device_id: fixture.local.device.device_id(),
+                    sibling_device_generation: fixture.local.device.generation(),
+                    peer_account_id: peer,
+                    direction: LocalMessageDirection::Outgoing,
+                    delivery_id: delivery,
+                    packet_id: hub_core::ids::PacketId::from_bytes(packet),
+                    created_at_ms: at,
+                    content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &payload,
+                },
+                at,
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+    }
+    let resent = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        peer,
+        sticker.bytes,
+        4_000,
+    )
+    .await
+    .unwrap();
+    assert!(resent.reused, "the old sticker copy is found and reused");
+    assert_eq!(resent.attachment.content_id, staged[0].content_id);
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { ScopedSendPace } from "../../bridge/scopedModerationBridge";
 import {
   composerPacingAfterSend,
   composerPacingOf,
@@ -107,11 +108,12 @@ describe("the composer's wait line", () => {
     composerSlowModeWait: (wait) => `slow ${wait}`,
     composerNewMemberWait: (wait) => `new ${wait}`,
     composerTimedOut: (until) => `timeout until ${until}`,
+    composerOnboardingPending: "finish onboarding",
   };
 
   it("counts down every wait but a timeout, which says when it ends", () => {
     const now = Date.UTC(2026, 10, 27, 10, 0, 0);
-    const wait = (pace: "tooFast" | "slowMode" | "newMemberWait" | "timedOut", leftMs: number) => ({
+    const wait = (pace: ScopedSendPace, leftMs: number) => ({
       pace, leftMs, untilMs: now + leftMs,
     });
     expect(composerPaceLine(wait("tooFast", 3_000), "en", text)).toBe("fast 0:3");
@@ -120,11 +122,13 @@ describe("the composer's wait line", () => {
     const timedOut = composerPaceLine(wait("timedOut", 3_600_000), "en", text);
     expect(timedOut.startsWith("timeout until ")).toBe(true);
     expect(timedOut.length).toBeGreaterThan("timeout until ".length);
+    expect(composerPaceLine(wait("onboardingPending", Number.MAX_SAFE_INTEGER), "en", text)).toBe("finish onboarding");
   });
 
   it("locks the text box for a new member's wait and a timeout only", () => {
     expect(paceLocksComposer("timedOut")).toBe(true);
     expect(paceLocksComposer("newMemberWait")).toBe(true);
+    expect(paceLocksComposer("onboardingPending")).toBe(true);
     expect(paceLocksComposer("slowMode")).toBe(false);
     expect(paceLocksComposer("tooFast")).toBe(false);
   });

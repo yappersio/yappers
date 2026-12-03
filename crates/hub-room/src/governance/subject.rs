@@ -44,6 +44,8 @@
 //! | `THREAD_CREATED` | `THREAD(own id)` | -- |
 //! | `THREAD_UPDATED` | `THREAD(thread)` | -- |
 //! | `FORUM_TAGS_SET` | `CHANNEL_FIELD(c, forum tags)` | -- |
+//! | `ONBOARDING_SET` | `SPACE_FIELD(onboarding)` | -- |
+//! | `ONBOARDING_ACCEPTED` | `ONBOARDED(incarnation)` | -- |
 //!
 //! An invite minted through a join link (6e E1) writes the link's subject
 //! when the link has a use limit, so a later invite's clock shows every use
@@ -113,6 +115,8 @@ pub(super) enum SubjectId {
     Sound(RoomOperationId),
     /// docs/design/threads.md: one thread's settings.
     Thread(RoomOperationId),
+    /// Space onboarding: one membership incarnation's acceptance.
+    Onboarded(RoomOperationId),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -195,6 +199,7 @@ impl SubjectId {
             SubjectKey::JoinLink(link) => Self::JoinLink(link),
             SubjectKey::Sound(sound_id) => Self::Sound(sound_id),
             SubjectKey::Thread(thread_id) => Self::Thread(thread_id),
+            SubjectKey::Onboarded(membership) => Self::Onboarded(membership),
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
@@ -309,6 +314,8 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::LossVoided(void) => vec![void.loss_operation_id],
         Action::SpaceSoundUpdated(update) => vec![update.sound_id],
         Action::SpaceSoundRemoved(removal) => vec![removal.sound_id],
+        Action::OnboardingAccepted(accepted) => vec![accepted.membership_operation_id],
+        Action::OnboardingSet(_) => Vec::new(),
         Action::ThreadUpdated(update) => vec![update.thread_id],
         Action::ThreadCreated(_) | Action::ForumTagsSet(_) => Vec::new(),
         Action::SpaceCreated(_)
@@ -566,6 +573,10 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::ThreadCreated(_) => vec![SubjectKey::Thread(operation.unsigned.operation_id)],
         Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],
         Action::ForumTagsSet(_) => vec![field_of(ChannelField::ForumTags)?],
+        Action::OnboardingSet(_) => vec![SubjectKey::SpaceField(SpaceField::Onboarding)],
+        Action::OnboardingAccepted(accepted) => {
+            vec![SubjectKey::Onboarded(accepted.membership_operation_id)]
+        }
         Action::Unknown(_) => return None,
     };
     Some(writes)

@@ -13,9 +13,9 @@ const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "c
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
   "attachments", "reactions", "gif"];
 /** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy, a poll,
- * a GIF reference that does not validate, a sticker). */
+ * a GIF reference that does not validate, a sticker, the forwarded label). */
 const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
-  "poll", "gifInvalid", "sticker"];
+  "poll", "gifInvalid", "sticker", "forwarded"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -87,6 +87,7 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.pinnedAtMs !== undefined) assertSafeCount(message.pinnedAtMs, "Pin time");
   if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
   if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
+  if (message.forwarded !== undefined) assertBoolean(message.forwarded, "Forwarded mark");
   const poll = message.poll === undefined || message.poll === null ? null : parseScopedPoll(message.poll);
   if (message.gifInvalid !== undefined) assertBoolean(message.gifInvalid, "GIF invalid mark");
   const gif = message.gif === null ? null : parseGif(message.gif);

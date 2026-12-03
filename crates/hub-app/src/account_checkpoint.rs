@@ -230,23 +230,14 @@ impl<'app> AccountCheckpointUseCases<'app> {
             .app
             .prepare_rebuilt_account_view(identity.account_id())?;
         self.retry(&mut prepared, |prepared| {
-            let latest = prepared
-                .base
-                .domain()
-                .decoded
-                .iter()
-                .filter_map(|operation| match operation.body() {
-                    DecodedDomainBody::ReadReceipts(receipts) => Some((
-                        operation.operation().unsigned.id_body.created_at_ms,
-                        operation.operation().unsigned.operation_id,
-                        receipts.enabled,
-                    )),
-                    _ => None,
-                })
-                .max();
-            if latest.is_some_and(|(_, _, held)| held == enabled) {
+            let choices =
+                crate::read_receipts::read_receipt_choices(&prepared.base.domain().decoded);
+            let (held, revision) = hub_core::read_receipts::choose(&choices);
+            if held.as_ref().is_some_and(|held| held.enabled == enabled) {
                 return Ok(Step::Idle);
             }
+            let replaced =
+                hub_core::read_receipts::replaced_by_next(&choices, held.as_ref(), revision, at);
             self.publish_own(
                 identity,
                 selector,
@@ -256,7 +247,14 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 encode_canonical_body(&hub_core::read_receipts::ReadReceipts {
                     version: hub_core::wire::WireVersion::new(),
                     enabled,
-                    ext: Default::default(),
+                    ext: hub_core::read_receipts::ReadReceiptsExt {
+                        revision: Some(revision),
+                        // `replaced_by_next` names at most MAX_SUPERSEDES.
+                        supersedes: (!replaced.is_empty())
+                            .then(|| hub_core::bounded::BoundedVec::new(replaced).ok())
+                            .flatten(),
+                        ..Default::default()
+                    },
                 })?,
                 at,
             )

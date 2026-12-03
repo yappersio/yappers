@@ -84,7 +84,6 @@ fn metadata() -> RecoveryMetadata {
         manifest: BoundedBytes::new(vec![]).unwrap(),
         governance_heads: BoundedVec::new(vec![]).unwrap(),
         contacts: BoundedVec::new(vec![]).unwrap(),
-        retired: BoundedVec::new(vec![]).unwrap(),
         ext: Default::default(),
     }
 }
@@ -98,8 +97,8 @@ fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
         RECOVERY_METADATA_EXT_BYTES,
         RECOVERY_METADATA_EXT_BASE_BYTES + RECOVERY_SPACES_EXT_BYTES
     );
-    assert_eq!(RECOVERY_METADATA_BYTES, 86_871_330);
-    assert_eq!(RECOVERY_START_BYTES, 86_871_768);
+    assert_eq!(RECOVERY_METADATA_BYTES, 79_990_047);
+    assert_eq!(RECOVERY_START_BYTES, 79_990_485);
 
     let mut with_field = metadata();
     with_field.ext.unknown.push(6, vec![0x5A; 4_000]);
@@ -121,7 +120,7 @@ fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
 }
 
 #[test]
-fn future_contact_and_retirement_states_do_not_block_recovery_metadata() {
+fn future_contact_states_do_not_block_recovery_metadata() {
     let mut metadata = metadata();
     let mut contact = RecoveryContactSummary {
         peer: AccountId::from_bytes([2; 32]),
@@ -134,14 +133,7 @@ fn future_contact_and_retirement_states_do_not_block_recovery_metadata() {
     contact.peer = AccountId::from_bytes([3; 32]);
     contact.state = RecoveryContactState::from_code(77).unwrap();
     let unknown_contact = future(&contact);
-    let unknown_retired = future(&RetiredContact {
-        account: AccountId::from_bytes([4; 32]),
-        grant_revision: 9,
-        state: RetiredContactState::from_code(78).unwrap(),
-        ext: Default::default(),
-    });
     metadata.contacts = BoundedVec::new(vec![known, unknown_contact.clone()]).unwrap();
-    metadata.retired = BoundedVec::new(vec![unknown_retired.clone()]).unwrap();
     let raw = encode_canonical_body(&metadata).unwrap();
     let decoded = decode_canonical_body::<RecoveryMetadata>(&raw).unwrap();
     assert_eq!(decoded.mailbox.decode().unwrap().mrs, [2; 32]);
@@ -153,17 +145,9 @@ fn future_contact_and_retirement_states_do_not_block_recovery_metadata() {
         decoded.contacts.as_slice()[1].decode(),
         Err(CanonicalWireError::Unknown(_))
     ));
-    assert!(matches!(
-        decoded.retired.as_slice()[0].decode(),
-        Err(CanonicalWireError::Unknown(_))
-    ));
     assert_eq!(
         decoded.contacts.as_slice()[1].as_bytes(),
         unknown_contact.as_bytes()
-    );
-    assert_eq!(
-        decoded.retired.as_slice()[0].as_bytes(),
-        unknown_retired.as_bytes()
     );
     assert_eq!(encode_canonical_body(&decoded).unwrap(), raw);
 }

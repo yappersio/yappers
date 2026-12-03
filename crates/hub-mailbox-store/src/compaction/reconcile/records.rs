@@ -17,7 +17,6 @@ pub(super) fn verify(
     usage: &AllocationUsage,
 ) -> Result<()> {
     let mut charged = 0;
-    let mut steady = 0;
     let mut candidates = 0;
     let mut authority = 0;
     for kind in [
@@ -142,10 +141,8 @@ pub(super) fn verify(
             return Err(StoreError::Integrity);
         }
         add(&mut charged, kind_charge)?;
-        add(&mut steady, kind_steady)?;
     }
     if charged != usage.record_bytes
-        || steady != usage.record_steady_bytes
         || candidates != u64::from(usage.record_candidates)
         || authority != u64::from(usage.authority_snapshots)
     {

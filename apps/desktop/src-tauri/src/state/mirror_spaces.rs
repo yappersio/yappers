@@ -716,7 +716,7 @@ mod tests {
             owner_device.signing_device(),
             room_id,
             member_account_id,
-            now_ms().unwrap(),
+            now_ms(),
         );
         owner_device.lock();
         let ticket = invited.unwrap();
@@ -727,7 +727,7 @@ mod tests {
             .unlock_local_device_platform_user()
             .await
             .unwrap();
-        let now = now_ms().unwrap();
+        let now = now_ms();
         let joined = member_rooms
             .request_join(device.signing_device(), &ticket, now)
             .and_then(|request| {

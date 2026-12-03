@@ -13,6 +13,7 @@ use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
 use crate::webxdc::{hints, js};
+pub(crate) use crate::yapp_notify::YappPermission;
 
 /// Note 33 section 2.1: 10 MB compressed, 30 MB unpacked, 500 entries.
 pub(crate) const MAX_ENTRIES: usize = 500;
@@ -29,8 +30,17 @@ const MAX_AUTHOR_BYTES: usize = 240;
 const MAX_HOMEPAGE_BYTES: usize = 2_048;
 const MAX_ICON_PATH_BYTES: usize = 256;
 const MAX_MANIFEST_LANGUAGES: usize = 16;
+/// The host's theme kit (`theme.rs`), served like `webxdc.js`: the host's file wins over an
+/// archive entry of the same name.
+pub(crate) const THEME_FILE: &str = "yappers-theme.css";
+/// The `@font-face` rules of the app's bundled fonts, for a themed Yapp (`theme.rs`).
+pub(crate) const FONTS_FILE: &str = "yappers-fonts.css";
 /// The fixed `[yappers] categories` list; anything else is ignored.
 const MANIFEST_CATEGORIES: &[&str] = &["games", "productivity", "social", "tools", "fun"];
+/// The most `[yappers] permissions` entries read; the rest are ignored.
+///
+/// bound: object -- the shape of one manifest; nothing accumulates.
+const MAX_MANIFEST_PERMISSIONS: usize = 32;
 
 /// The scheme wry serves the desktop view from; Tauri never registers it. The
 /// mobile views serve the same origin natively.
@@ -80,6 +90,33 @@ impl XdcArchive {
         self.manifest
             .as_ref()
             .and_then(|manifest| manifest.name.clone())
+    }
+
+    /// The known permissions the manifest asks for.
+    pub(crate) fn permissions(&self) -> &[YappPermission] {
+        self.manifest
+            .as_ref()
+            .map_or(&[][..], |manifest| manifest.metadata.permissions.as_slice())
+    }
+
+    /// Whether the manifest asks for the Yappers theme.
+    pub(crate) fn wants_theme(&self) -> bool {
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.metadata.theme_app)
+    }
+
+    /// The app's look a themed page starts with.
+    pub(crate) fn set_theme(&mut self, theme: Option<super::theme::YappTheme>) {
+        self.initial.theme = theme;
+    }
+
+    /// What the page learns about `webxdc.notifications` before its first line runs.
+    pub(crate) fn set_notifications(
+        &mut self,
+        notifications: Option<crate::yapp_notify::PermissionState>,
+    ) {
+        self.initial.notifications = notifications;
     }
 
     /// The engine self-test's one-page archive. It carries an empty initial
@@ -157,6 +194,13 @@ pub(crate) struct ManifestMetadata {
     #[serde(skip)]
     pub(crate) icon: Option<String>,
     pub(crate) l10n: BTreeMap<String, ManifestLocalized>,
+    /// The `[yappers] permissions` this host knows, in the order the manifest names them, each
+    /// once. An id this host does not know is dropped here and shown nowhere.
+    pub(crate) permissions: Vec<YappPermission>,
+    /// `[yappers] theme = "app"`: the Yapp uses the Yappers theme (`theme.rs`). Any other value
+    /// is ignored.
+    #[serde(skip)]
+    pub(crate) theme_app: bool,
 }
 
 /// One `[yappers.l10n.<lang>]` table; either field may be absent, in which case
@@ -231,6 +275,8 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         categories: manifest_categories(table.get("categories")),
         icon: None,
         l10n: BTreeMap::new(),
+        permissions: manifest_permissions(table.get("permissions")),
+        theme_app: table.get("theme").and_then(toml::Value::as_str) == Some("app"),
     };
     metadata.icon = table
         .get("icon")
@@ -284,6 +330,27 @@ fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
     categories
 }
 
+/// `[yappers] permissions = ["notifications", ...]`: the known ids, each once. Anything else (an
+/// unknown id, a non-string, a list that is not a list) is ignored: permissions only ever add.
+fn manifest_permissions(value: Option<&toml::Value>) -> Vec<YappPermission> {
+    let Some(values) = value.and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut permissions = Vec::new();
+    for id in values
+        .iter()
+        .take(MAX_MANIFEST_PERMISSIONS)
+        .filter_map(toml::Value::as_str)
+    {
+        if let Some(permission) = YappPermission::from_id(id.trim())
+            && !permissions.contains(&permission)
+        {
+            permissions.push(permission);
+        }
+    }
+    permissions
+}
+
 /// A declared icon path is a plain relative bundle path: no root, no `..`, no
 /// backslashes and no control characters.
 fn safe_bundle_path(value: &str) -> Option<&str> {
@@ -325,7 +392,7 @@ fn bounded_manifest_text(value: &str, max_chars: usize, max_bytes: usize) -> Opt
     let mut out = String::new();
     for (index, character) in value
         .chars()
-        .filter(|character| super::shown_in_a_name(*character))
+        .filter(|character| crate::yapp_notify::shown_in_a_name(*character))
         .enumerate()
     {
         if index >= max_chars || out.len() + character.len_utf8() > max_bytes {
@@ -384,7 +451,7 @@ fn api_needs_newer(value: &toml::Value) -> bool {
 fn plain_manifest_name(name: String) -> Option<String> {
     let name: String = name
         .chars()
-        .filter(|character| super::shown_in_a_name(*character))
+        .filter(|character| crate::yapp_notify::shown_in_a_name(*character))
         .take(MAX_NAME_CHARS)
         .collect();
     (!name.trim().is_empty()).then_some(name)
@@ -592,13 +659,31 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
             "text/javascript; charset=utf-8",
             js::WEBXDC_JS.as_bytes().to_vec(),
         )
+    } else if name == THEME_FILE {
+        (
+            "text/css; charset=utf-8",
+            super::theme::YAPPERS_THEME_CSS.as_bytes().to_vec(),
+        )
+    } else if name == FONTS_FILE && archive.wants_theme() {
+        (
+            "text/css; charset=utf-8",
+            super::theme::YAPPERS_FONTS_CSS.as_bytes().to_vec(),
+        )
+    } else if let Some(file) = name.strip_prefix(super::theme::FONTS_DIRECTORY)
+        && archive.wants_theme()
+    {
+        // The app's bundled fonts, only for a themed Yapp and only the faces its look names.
+        let Some(bytes) = super::theme::font_file(archive.initial.theme.as_ref(), file) else {
+            return not_found();
+        };
+        ("font/woff2", bytes.to_vec())
     } else {
         let Some(bytes) = archive.entries.get(&name) else {
             return not_found();
         };
         let content_type = content_type(&name);
         let body = if content_type.starts_with("text/html") {
-            match with_prelude(bytes, &js::prelude(&archive.initial)) {
+            match with_prelude(bytes, &js::prelude(&archive.initial), archive.wants_theme()) {
                 Some(body) => body,
                 None => {
                     return response(
@@ -828,13 +913,22 @@ pub(crate) fn content_type(name: &str) -> &'static str {
 /// run before the prelude. A page that is not UTF-8, or too malformed to scan
 /// for hints within the work bound, is refused rather than served without
 /// its sandbox.
-fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
+fn with_prelude(html: &[u8], prelude: &str, theme: bool) -> Option<Vec<u8>> {
     std::str::from_utf8(html).ok()?;
     let neutralized = hints::neutralize(html)?;
     let text = std::str::from_utf8(&neutralized).ok()?;
+    // A themed Yapp's kit comes before every style of its own, so its own styles still win.
+    let theme = if theme {
+        format!(
+            "<link data-yappers-theme rel=\"stylesheet\" href=\"{THEME_FILE}\">\
+<link data-yappers-fonts rel=\"stylesheet\" href=\"{FONTS_FILE}\">"
+        )
+    } else {
+        String::new()
+    };
     let tag = format!(
         "{meta}<script data-webxdc-prelude>{prelude}</script>\
-<script data-webxdc-api src=\"webxdc.js\"></script>",
+<script data-webxdc-api src=\"webxdc.js\"></script>{theme}",
         meta = hints::DNS_PREFETCH_OFF_META
     );
     let insert_at = leading_doctype_end(text).unwrap_or(0);
@@ -1626,6 +1720,178 @@ name = "Schach"
         .expect("summarizes");
         assert_eq!(summary.metadata.categories, ["games", "tools"]);
         assert_eq!(summary.metadata.icon.as_deref(), Some("assets/icon.svg"));
+    }
+
+    #[test]
+    fn manifest_permissions_keep_known_ids_once_and_ignore_the_rest() {
+        let metadata = metadata_of(
+            "name = \"Events\"
+[yappers]
+permissions = [\"notifications\", \"net\", 7, \" notifications \", \"wallet.sign\"]
+",
+        );
+        assert_eq!(metadata.permissions, [YappPermission::Notifications]);
+        // An unknown permission never refuses the Yapp: only `required` binds an older host.
+        assert!(!manifest_refused(
+            "name = \"A\"
+[yappers]
+permissions = [\"camera\", \"net\"]
+"
+        ));
+        assert!(
+            metadata_of(
+                "name = \"A\"
+[yappers]
+permissions = [\"net\"]
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        // Not a list, or outside `[yappers]`: no permission.
+        assert!(
+            metadata_of(
+                "name = \"A\"
+[yappers]
+permissions = \"notifications\"
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        assert!(
+            metadata_of(
+                "name = \"A\"
+permissions = [\"notifications\"]
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"E\"
+[yappers]
+permissions = [\"notifications\"]
+"
+                .as_slice(),
+                None,
+            ),
+        ]);
+        assert_eq!(archive.permissions(), [YappPermission::Notifications]);
+        assert_eq!(
+            serde_json::to_value(&archive.manifest.as_ref().unwrap().metadata.permissions).unwrap(),
+            serde_json::json!(["notifications"])
+        );
+    }
+
+    #[test]
+    fn a_themed_yapp_gets_the_bundled_faces_its_look_names_and_nothing_else() {
+        let get = |archive: &XdcArchive, path: &str| {
+            serve(
+                archive,
+                Request::get(format!("xdc://localhost/{path}"))
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+        };
+        let entries = |manifest: &'static str| {
+            [
+                ("index.html", b"ok".as_slice(), None),
+                ("manifest.toml", manifest.as_bytes(), None),
+            ]
+        };
+        let mut themed = archive(&entries("name = \"E\"\n[yappers]\ntheme = \"app\"\n"));
+        themed.set_theme(Some(super::super::theme::YappTheme {
+            look: "pixel-dark".to_owned(),
+            scheme: "dark".to_owned(),
+            vars: BTreeMap::from([(
+                "font-heading".to_owned(),
+                "\"Monda\", sans-serif".to_owned(),
+            )]),
+        }));
+        let font = get(&themed, "yappers-fonts/monda-latin.woff2");
+        assert_eq!(font.status(), StatusCode::OK);
+        assert!(font.body().starts_with(b"wOF2"));
+        assert_eq!(
+            get(&themed, "yappers-fonts/inter-latin.woff2").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(get(&themed, "yappers-fonts.css").status(), StatusCode::OK);
+        // A Yapp that did not opt in gets neither the faces nor their rules.
+        let plain = archive(&entries("name = \"P\"\n"));
+        assert_eq!(
+            get(&plain, "yappers-fonts/monda-latin.woff2").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&plain, "yappers-fonts.css").status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn a_themed_yapp_gets_the_kit_before_its_own_styles_and_others_never() {
+        let page = b"<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body></body></html>";
+        let themed = archive(&[
+            ("index.html", page.as_slice(), None),
+            ("yappers-theme.css", b"body { color: red }".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"Events\"\n[yappers]\ntheme = \"app\"\n".as_slice(),
+                None,
+            ),
+        ]);
+        assert!(themed.wants_theme());
+        let html = String::from_utf8(
+            serve(
+                &themed,
+                Request::get("xdc://localhost/index.html")
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+            .into_body(),
+        )
+        .unwrap();
+        let kit = html.find("data-yappers-theme").expect("the kit is linked");
+        assert!(kit < html.find("style.css").unwrap());
+        assert!(html.contains("data-yappers-fonts"));
+        // The host's kit wins over an archive entry of the same name.
+        let css = serve(
+            &themed,
+            Request::get("xdc://localhost/yappers-theme.css")
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(
+            css.body().as_slice(),
+            super::super::theme::YAPPERS_THEME_CSS.as_bytes()
+        );
+        // Without the flag (or any other value) nothing is linked.
+        for manifest in [
+            "name = \"A\"\n",
+            "name = \"A\"\n[yappers]\ntheme = \"dark\"\n",
+            "name = \"A\"\ntheme = \"app\"\n",
+        ] {
+            let plain = archive(&[
+                ("index.html", page.as_slice(), None),
+                ("manifest.toml", manifest.as_bytes(), None),
+            ]);
+            assert!(!plain.wants_theme(), "{manifest}");
+            let html = String::from_utf8(
+                serve(
+                    &plain,
+                    Request::get("xdc://localhost/index.html")
+                        .body(Vec::new())
+                        .unwrap(),
+                )
+                .into_body(),
+            )
+            .unwrap();
+            assert!(!html.contains("data-yappers-theme"));
+        }
     }
 
     #[test]

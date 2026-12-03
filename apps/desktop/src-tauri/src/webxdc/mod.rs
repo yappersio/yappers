@@ -12,7 +12,9 @@ mod bridge;
 pub(crate) mod bridge_durability;
 mod hints;
 mod realtime;
+pub(crate) mod reminders;
 mod runner;
+pub(crate) mod theme;
 
 /// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
 #[cfg(target_os = "android")]
@@ -376,7 +378,7 @@ fn card_summary(summary: &str) -> Option<String> {
     let line: String = summary
         .chars()
         .map(|character| {
-            if character.is_control() || is_bidi_format(character) {
+            if !shown_in_a_name(character) {
                 ' '
             } else {
                 character
@@ -399,18 +401,7 @@ pub(super) fn plain_manifest_name(name: &str) -> String {
         .to_owned()
 }
 
-/// Whether `character` may appear in a manifest name the host shows.
-pub(super) fn shown_in_a_name(character: char) -> bool {
-    !character.is_control() && !is_bidi_format(character)
-}
-
-/// The Unicode bidirectional marks, embeddings, overrides and isolates.
-fn is_bidi_format(character: char) -> bool {
-    matches!(
-        character,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
+use crate::yapp_notify::shown_in_a_name;
 
 /// Every mini app instance of the current account, optionally one
 /// conversation's.
@@ -1050,7 +1041,13 @@ pub(crate) async fn webxdc_remove_instance(
         .map_err(|error| {
             tracing::warn!(?error, "mini app instance could not be removed");
             CommandError::from_code("webxdc_storage_unavailable")
-        })
+        })?;
+    // Its reminders go with it (`notify.rs`).
+    state.yapp_notify().change(|document| {
+        let removed = document.forget_instance(&instance);
+        ((), removed > 0)
+    });
+    Ok(())
 }
 
 fn validate_rect(x: f64, y: f64, width: f64, height: f64) -> Result<(), CommandError> {

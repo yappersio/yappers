@@ -213,3 +213,32 @@ export async function addDroppedAttachmentsByGrant(
         });
   return request.then(parseSpaceAttachmentSelection);
 }
+
+/**
+ * Forwarding: adds the plaintext of `source`, a file of a message this device holds, to the tray
+ * of `target` (a staged copy beside pasted ones), or starts one, so a forward sends the file as
+ * the target's own new attachment. A file this device has not downloaded is refused as its Save
+ * is (`scoped_attachment_not_downloaded`, `dm_attachment_not_downloaded`).
+ */
+export async function stageForwardedAttachment(
+  source: import("./attachmentThumbnailsBridge").StoredAttachmentThumbnailTarget,
+  target: FilesTarget,
+  base: AttachmentBase | null,
+): Promise<SpaceAttachmentSelection> {
+  assertTarget(target);
+  assertBase(base);
+  if (source.kind === "spaceChannel") {
+    assertScopedId(source.spaceId, "spaceId");
+    assertScopedId(source.channelId, "channelId");
+    assertScopedId(source.createOperationId, "createOperationId");
+    assertScopedId(source.originOperationId, "originOperationId");
+  } else {
+    assertScopedId(source.peerAccountId, "peerAccountId");
+    assertScopedId(source.contentId, "contentId");
+  }
+  return invoke<unknown>("stage_forwarded_attachment", {
+    source: { ...source },
+    target: { ...target },
+    base: baseArgument(base),
+  }).then(parseSpaceAttachmentSelection);
+}

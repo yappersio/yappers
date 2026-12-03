@@ -68,6 +68,7 @@ import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
+import { OnboardingPendingBar } from "./onboarding/OnboardingPendingBar";
 
 import {
   discardScopedAttachmentSelection,
@@ -779,9 +780,10 @@ export function ScopedComposer({
       }
       return;
     }
-    if (!(await wordFilter.passes(trimmed, submitted))) return;
-    // #220: the channel and member spans the pickers wrote, in the trimmed text's units.
+    // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
+    // filter's check counts the people and roles they name (external findings 5, B10).
     const references = referencesForSend(submitted, trimmed, mention.references(submitted));
+    if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
@@ -923,6 +925,10 @@ export function ScopedComposer({
   const tooLarge: ComposerFeedback | null = utf8ByteLength(value) > SCOPED_MESSAGE_MAX_BYTES
     ? { tone: "danger", text: messages.messages.draftTooLarge }
     : null;
+
+  if (paced !== null && paced.pace === "onboardingPending") {
+    return <OnboardingPendingBar spaceId={spaceId} channelId={channelId} />;
+  }
 
   if (readOnly) {
     return (

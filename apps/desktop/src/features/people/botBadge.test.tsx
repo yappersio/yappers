@@ -27,13 +27,14 @@ import {
   type AuthorFacts,
 } from "../scopedSpaces/scopedAuthorFacts";
 
-import { botsOfLists, isBotAccount } from "./automatedAccounts";
+import { aiBotsOfLists, botsOfLists, isAiBotAccount, isBotAccount } from "./automatedAccounts";
 import { BotBadge } from "./BotBadge";
 
 const BOT = "b".repeat(64);
 const PERSON = "c".repeat(64);
 const READER = "a".repeat(64);
 const BADGE = 'data-scope="bot-badge"';
+const AI = 'data-scope="ai-badge"';
 
 function en(node: ReactNode, locale: "en" | "tr" = "en"): string {
   return renderToStaticMarkup(
@@ -45,7 +46,7 @@ function en(node: ReactNode, locale: "en" | "tr" = "en"): string {
   );
 }
 
-function member(accountId: string, displayName: string, automated: boolean): ScopedSpaceMember {
+function member(accountId: string, displayName: string, automated: boolean, aiOperated = false): ScopedSpaceMember {
   return {
     accountId,
     isOwner: false,
@@ -58,6 +59,7 @@ function member(accountId: string, displayName: string, automated: boolean): Sco
     photoHash: null,
     profileRevision: 1,
     automated,
+    aiOperated,
   };
 }
 
@@ -93,6 +95,39 @@ describe("the BOT badge", () => {
   it("speaks Turkish", () => {
     expect(en(<BotBadge />, "tr")).toContain(">BOT<");
   });
+
+  it("adds the AI badge after BOT only for an AI-operated bot", () => {
+    expect(en(<BotBadge />)).not.toContain(AI);
+    const html = en(<BotBadge ai />);
+    expect(html).toContain(AI);
+    expect(html.indexOf(BADGE)).toBeLessThan(html.indexOf(AI));
+    expect(html).toContain(">AI<");
+    expect(textContent(parseMarkup(html))).toContain("Operated by an AI");
+  });
+
+  it("says AI in all six languages", () => {
+    const shown: Record<string, string> = { en: "AI", tr: "YZ", de: "KI", es: "IA", fr: "IA", "pt-BR": "IA" };
+    for (const [locale, word] of Object.entries(shown)) {
+      const html = renderToStaticMarkup(
+        <I18nProvider initialPreference={locale as "en"} systemLanguages={[locale]}>
+          <BotBadge ai />
+        </I18nProvider>,
+      );
+      expect(html, locale).toContain(`>${word}<`);
+    }
+  });
+});
+
+describe("who is an AI-operated bot", () => {
+  it("is whom a member list or the contact's card marks, and only a bot", () => {
+    const lists = [[member(BOT, "Helper", true, true), member(PERSON, "Ada", false, true)]];
+    const operated = aiBotsOfLists(lists);
+    expect([...operated]).toEqual([BOT]);
+    expect(isAiBotAccount(BOT, null, operated)).toBe(true);
+    const card = contact(true);
+    expect(isAiBotAccount(BOT, card, new Set())).toBe(false);
+    expect(isAiBotAccount(BOT, { ...card, profile: { ...card.profile!, aiOperated: true } }, new Set())).toBe(true);
+  });
 });
 
 describe("who is a bot", () => {
@@ -126,6 +161,28 @@ describe("a message header", () => {
     expect(phone).toContain(BADGE);
   });
 
+  it("draws the AI badge after an AI-operated bot's BOT badge", () => {
+    const html = en(
+      <HubMessageGroup author={{ name: "Helper", seed: BOT, badge: <BotBadge ai /> }} time={time}>
+        <span />
+      </HubMessageGroup>,
+    );
+    expect(html.indexOf(">Helper<")).toBeLessThan(html.indexOf(BADGE));
+    expect(html.indexOf(BADGE)).toBeLessThan(html.indexOf(AI));
+  });
+
+  it("republishes an author whose AI flag changed", () => {
+    const owner = {};
+    const facts = (ai: boolean): AuthorFacts => ({
+      name: "Helper", roleLabel: null, roleIsUserText: false, color: undefined, badge: null,
+      copiedName: null, sameNameMember: false, bot: true, ai,
+    });
+    publishAuthorFacts("t".repeat(64), owner, [[BOT, facts(false)]]);
+    publishAuthorFacts("t".repeat(64), owner, [[BOT, facts(true)]]);
+    expect(authorFactsFor("t".repeat(64), BOT)?.ai).toBe(true);
+    releaseAuthorFacts(owner);
+  });
+
   it("republishes an author whose bot flag changed", () => {
     const owner = {};
     const facts = (bot: boolean): AuthorFacts => ({
@@ -157,6 +214,21 @@ describe("the mention picker", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain(BADGE);
     expect(rows[1]).not.toContain(BADGE);
+    expect(rows[0]).not.toContain(AI);
+  });
+
+  it("marks an AI-operated bot's row with AI too", () => {
+    const naming = {
+      localAccountId: READER, localName: null, youLabel: "You", contacts: [],
+      memberNames: new Map([[BOT, "Helper"]]),
+    };
+    const items = mentionCandidates([member(BOT, "Helper", true, true)], naming, null);
+    expect(items[0]?.ai).toBe(true);
+    const html = en(
+      <MentionSuggestionList anchor={null} open items={items} query="" activeIndex={0} listId="m"
+        onHover={() => undefined} onPick={() => undefined} onDismiss={() => undefined} portal={false} />,
+    );
+    expect(html).toContain(AI);
   });
 });
 
@@ -169,6 +241,12 @@ describe("a profile card", () => {
     const heading = (html: string) => html.slice(html.indexOf("<h3"), html.indexOf("</h3>"));
     expect(heading(card(true))).toContain(BADGE);
     expect(card(false)).not.toContain(BADGE);
+    expect(card(true)).not.toContain(AI);
+    const operated = en(
+      <ProfileSummary scope="person-card" accountId={BOT} name="Helper" status={null} about={null}
+        aboutLabel="About" banner={null} bot ai />,
+    );
+    expect(heading(operated)).toContain(AI);
   });
 
   it("does so on a phone too", () => {
@@ -177,6 +255,11 @@ describe("a profile card", () => {
         presence={null} bot />,
     );
     expect(html.slice(html.indexOf("<h3"), html.indexOf("</h3>"))).toContain(BADGE);
+    const operated = en(
+      <MobilePublicProfile accountId={BOT} name="Helper" status={null} about={null} banner={null}
+        presence={null} bot ai />,
+    );
+    expect(operated.slice(operated.indexOf("<h3"), operated.indexOf("</h3>"))).toContain(AI);
   });
 });
 
@@ -191,5 +274,15 @@ describe("the DM header", () => {
     expect(html).toContain(BADGE);
     expect(html.indexOf(">Helper<")).toBeLessThan(html.indexOf(BADGE));
     expect(header(false)).not.toContain(BADGE);
+    expect(header(true)).not.toContain(AI);
+  });
+
+  it("marks an AI-operated bot friend with AI after BOT", () => {
+    const card = contact(true);
+    const html = en(
+      <ConversationHeader accountId={READER} contact={{ ...card, profile: { ...card.profile!, aiOperated: true } }}
+        sharedOpen={false} onShowProfile={() => undefined} onToggleShared={() => undefined} headingRef={null} />,
+    );
+    expect(html.indexOf(BADGE)).toBeLessThan(html.indexOf(AI));
   });
 });

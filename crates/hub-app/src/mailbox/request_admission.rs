@@ -165,7 +165,7 @@ async fn admit_verified_request_once(
             let mut result = prepare(&view, &receipt);
             if matches!(
                 result,
-                Err(MailboxError::Capacity(MailboxPool::Control))
+                Err(MailboxError::Capacity(MailboxPool::RequestWindow))
             ) {
                 // A stranger fleet filled the unanswered window. Locally drop the newest
                 // request of the source holding the most pending requests (never a source's

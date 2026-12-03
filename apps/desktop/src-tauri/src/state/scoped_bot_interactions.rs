@@ -326,7 +326,7 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
-        let now = super::now_ms()?;
+        let now = super::now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -361,7 +361,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id: RoomChannelId = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
-        let now = super::now_ms()?;
+        let now = super::now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

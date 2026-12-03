@@ -236,7 +236,7 @@ pub(super) fn find_scope_operation(
 /// Resolves `channel_id`'s current placement to the exact `(bucket,
 /// order_key)` pair both the read side
 /// ([`super::ScopedRoomUseCases::channels`]) and the authoring side
-/// ([`resolve_move_order_key`]'s own neighbour resolution) must agree on
+/// ([`resolve_move_placements`]'s own neighbour resolution) must agree on
 /// (ADR 0055 plan slice S20) -- centralised here so the two can never
 /// disagree about which bucket a channel is currently showing in. `bucket`
 /// is `None` (uncategorised) for a channel with no admitted
@@ -266,70 +266,190 @@ pub(super) fn resolved_channel_bucket(
     }
 }
 
+/// Keys that land a new item at the end of `siblings` (one bucket's current
+/// `(key, id)` order): [`OrderKey::after`] of the last key, or
+/// [`OrderKey::first`] for an empty bucket, with no sibling touched; or,
+/// once that last key has no room left after it, the latest gap that does
+/// have room, respaced ([`respace_around`]) -- the new item's key plus the
+/// siblings whose keys change with it. `movable` says which siblings the
+/// author may re-place.
+///
+/// Never fails. `after` only fails on a key of nothing but `MAX_DIGIT`
+/// bytes at the full length, and no other key shares that key's value, so
+/// the gap just before the first sibling holding it always takes a single
+/// key. That is where a new item lands when siblings the author cannot
+/// re-place (channels it was revoked from, whose keys its view keeps
+/// frozen) close the bucket: just before them, on every replica alike.
+fn append_placements<I: Copy>(
+    siblings: &[(I, OrderKey)],
+    movable: impl Fn(I) -> bool,
+    room_id: RoomId,
+) -> Result<(OrderKey, Vec<(I, OrderKey)>), ScopedRoomError> {
+    let fast = siblings
+        .last()
+        .map_or_else(|| Ok(OrderKey::first()), |(_, last)| last.after());
+    if let Ok(key) = fast {
+        return Ok((key, Vec::new()));
+    }
+    (0..=siblings.len())
+        .rev()
+        .find_map(|gap| respace_around(siblings, gap, &movable))
+        .ok_or(ScopedRoomError::OrderKeyBoundReached { room_id })
+}
+
+/// Places one item at `insert_at` of `siblings` (one bucket's current
+/// `(key, id)` order, the item itself left out): a single fresh key between
+/// its two neighbours when one fits, otherwise the smallest run of siblings
+/// around that spot, widened step by step, that [`OrderKey::spread`] can
+/// respace together with the item. Returns the item's key and the siblings
+/// whose keys change; every sibling outside the run keeps its key and its
+/// place.
+///
+/// Only siblings `movable` accepts ever join the run -- for channels, the
+/// ones the author reads (`movable_channel`): a placement on a channel the
+/// author cannot read is refused, so such a sibling is a fixed bound the run
+/// never crosses. With every sibling movable the whole bucket between open
+/// ends always fits, so the order can never get stuck; `None` only when
+/// unmovable siblings hem the spot in so tightly that no respacing between
+/// them fits.
+///
+/// Respacing by an author who does not read some siblings can change where
+/// the channels it reads sit relative to those hidden ones, as other
+/// readers see the list. That is inherent to not seeing them: it reveals
+/// nothing to the author, and every replica folds the same placements to
+/// the same order.
+pub(super) fn respace_around<I: Copy>(
+    siblings: &[(I, OrderKey)],
+    insert_at: usize,
+    movable: impl Fn(I) -> bool,
+) -> Option<(OrderKey, Vec<(I, OrderKey)>)> {
+    let insert_at = insert_at.min(siblings.len());
+    let mut first = insert_at;
+    while first > 0 && movable(siblings[first - 1].0) {
+        first -= 1;
+    }
+    let mut last = insert_at;
+    while last < siblings.len() && movable(siblings[last].0) {
+        last += 1;
+    }
+    let (mut start, mut end) = (insert_at, insert_at);
+    loop {
+        let lo = start.checked_sub(1).map(|index| &siblings[index].1);
+        let hi = siblings.get(end).map(|(_, key)| key);
+        if start == end {
+            let single = match (lo, hi) {
+                (None, None) => Ok(OrderKey::first()),
+                (Some(lo), None) => lo.after(),
+                (None, Some(hi)) => hi.before(),
+                (Some(lo), Some(hi)) => OrderKey::between(lo, hi),
+            };
+            if let Ok(key) = single {
+                return Some((key, Vec::new()));
+            }
+        }
+        if let Ok(mut keys) = OrderKey::spread(lo, hi, end - start + 1) {
+            let own = keys.remove(insert_at - start);
+            let changed = siblings[start..end]
+                .iter()
+                .zip(keys)
+                .filter(|((_, old), new)| old != new)
+                .map(|((id, _), new)| (*id, new))
+                .collect();
+            return Some((own, changed));
+        }
+        if start == first && end == last {
+            return None;
+        }
+        let widen = (end - start).max(1);
+        start = start.saturating_sub(widen).max(first);
+        end = end.saturating_add(widen).min(last);
+    }
+}
+
+/// The active categories in their `(key, id)` order.
+fn category_siblings(state: &GovernanceState) -> Vec<(RoomCategoryId, OrderKey)> {
+    let mut siblings: Vec<_> = state
+        .categories()
+        .filter(|(_, category)| !category.archived)
+        .map(|(category_id, category)| (category_id, category.order_key.clone()))
+        .collect();
+    siblings.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    siblings
+}
+
+/// The live channels showing in `bucket` ([`resolved_channel_bucket`]),
+/// `without` left out, in their `(key, id)` order -- the order
+/// [`super::ScopedRoomUseCases::channels`] lists them in.
+fn channel_siblings(
+    state: &GovernanceState,
+    bucket: Option<RoomCategoryId>,
+    without: Option<RoomChannelId>,
+) -> Vec<(RoomChannelId, OrderKey)> {
+    let mut siblings: Vec<_> = state
+        .channels()
+        .filter(|(id, channel)| Some(*id) != without && channel.archived.is_none())
+        .map(|(id, _)| (id, resolved_channel_bucket(state, id)))
+        .filter(|(_, (resolved, _))| *resolved == bucket)
+        .map(|(id, (_, key))| (id, key))
+        .collect();
+    siblings.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    siblings
+}
+
 /// The order key a freshly created category should carry to land at the end
 /// of the Space's current, active category list (ADR 0055 plan slice S20;
 /// see [`super::ScopedRoomUseCases::create_category`]'s own doc for why
 /// "append at the end" needs no caller-supplied neighbours the way a
-/// channel move does). Archived categories are excluded from "current"
-/// here for the same reason [`super::ScopedRoomUseCases::categories`]
-/// excludes them from what it returns: archiving is terminal, so an
-/// archived category's own order key is dead weight that should never
-/// influence where a *new*, live category lands. An empty active list seeds
-/// with [`OrderKey::first`]; otherwise this is [`OrderKey::after`] of the
-/// active list's current maximum key alone -- the key value by itself, not
-/// the `(key, id)` pair [`super::ScopedRoomUseCases::channels`]'s own sort
-/// uses, is enough to guarantee the fresh key sorts strictly after every
-/// currently active category, including two that happen to already share
-/// that same maximum key from a past concurrent creation. Fails with
-/// [`ScopedRoomError::OrderKeyBoundReached`] in the vanishingly rare case
-/// where that maximum key already has no room left after it.
-pub(super) fn next_category_order_key(
+/// channel move does), plus the active categories whose keys must change
+/// with it ([`append_placements`]; empty unless the last key had no room
+/// left after it). Archived categories are excluded from "current" here for
+/// the same reason [`super::ScopedRoomUseCases::categories`] excludes them
+/// from what it returns: archiving is terminal, so an archived category's
+/// own order key is dead weight that should never influence where a *new*,
+/// live category lands. The last key in `(key, id)` order is the maximum
+/// key, so [`OrderKey::after`] of it sorts strictly after every active
+/// category, including two that already share that key from a past
+/// concurrent creation.
+pub(super) fn next_category_placements(
     state: &GovernanceState,
     room_id: RoomId,
-) -> Result<OrderKey, ScopedRoomError> {
-    let max_active_key = state
-        .categories()
-        .filter(|(_, category)| !category.archived)
-        .map(|(_, category)| category.order_key.clone())
-        .max();
-    let generated = match max_active_key {
-        Some(max_key) => max_key.after(),
-        None => Ok(OrderKey::first()),
-    };
-    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
+) -> Result<(OrderKey, Vec<(RoomCategoryId, OrderKey)>), ScopedRoomError> {
+    append_placements(&category_siblings(state), |_| true, room_id)
 }
 
 /// The order key a freshly created channel's own `CHANNEL_PLACEMENT_SET`
 /// carries (test round 1, backlog item D): the end of the uncategorised
-/// bucket a new channel lands in, [`next_category_order_key`]'s rule for
-/// channels -- [`OrderKey::after`] of the greatest key a live channel there
-/// resolves to ([`resolved_channel_bucket`], so one never placed counts at
-/// [`OrderKey::first`]), or [`OrderKey::first`] for an empty bucket. Without
-/// it every new channel resolved to [`OrderKey::first`]: new channels listed
-/// in the random order of their ids, and a move between two of them found
-/// no key strictly between theirs. Fails with
-/// [`ScopedRoomError::OrderKeyBoundReached`] in the vanishingly rare case
-/// where that greatest key has no room left after it.
-pub(super) fn next_channel_order_key(
+/// bucket a new channel lands in, by [`next_category_placements`]'s rule
+/// for channels -- a channel never placed counts at [`OrderKey::first`]
+/// ([`resolved_channel_bucket`]) -- plus the uncategorised channels whose
+/// keys must change with it, empty unless the last key had no room left.
+/// Without it every new channel resolved to [`OrderKey::first`]: new
+/// channels listed in the random order of their ids, and a move between two
+/// of them found no key strictly between theirs.
+pub(super) fn next_channel_placements(
     state: &GovernanceState,
     room_id: RoomId,
-) -> Result<OrderKey, ScopedRoomError> {
-    let max_key = state
-        .channels()
-        .filter(|(_, channel)| channel.archived.is_none())
-        .map(|(channel_id, _)| resolved_channel_bucket(state, channel_id))
-        .filter(|(category_id, _)| category_id.is_none())
-        .map(|(_, order_key)| order_key)
-        .max();
-    let generated = match max_key {
-        Some(max_key) => max_key.after(),
-        None => Ok(OrderKey::first()),
-    };
-    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
+    account_id: AccountId,
+) -> Result<(OrderKey, Vec<(RoomChannelId, OrderKey)>), ScopedRoomError> {
+    append_placements(
+        &channel_siblings(state, None, None),
+        movable_channel(state, account_id),
+        room_id,
+    )
+}
+
+/// Whether `account_id` may re-place a sibling channel while respacing: it
+/// must read the channel, or the placement is refused
+/// (`ScopedRejectReason::ChannelAccessDenied`) and with it the whole batch.
+fn movable_channel(
+    state: &GovernanceState,
+    account_id: AccountId,
+) -> impl Fn(RoomChannelId) -> bool + '_ {
+    move |channel_id| state.channel_access(account_id, channel_id).is_some()
 }
 
 /// Resolves one [`super::ScopedChannelNeighbors`] side to the exact
-/// [`OrderKey`] [`resolve_move_order_key`] should generate against, or the
+/// [`OrderKey`] [`resolve_move_placements`] should generate against, or the
 /// typed refusal [`super::ScopedRoomUseCases::move_channel`] surfaces when
 /// the named channel cannot anchor this move (ADR 0055 plan slice S20; see
 /// that method's own doc for the two distinct refusals this can produce).
@@ -359,133 +479,111 @@ fn resolve_channel_neighbor(
     Ok(Some(order_key))
 }
 
-/// Generates the fresh order key [`super::ScopedRoomUseCases::move_channel`]
-/// writes into its `CHANNEL_PLACEMENT_SET`, from the caller's own neighbour
-/// references rather than a caller-computed key (ADR 0055 plan slice S20;
-/// see [`super::ScopedChannelNeighbors`]'s own doc for the four shapes this
-/// resolves and which `OrderKey` generator each maps to). Both neighbour
-/// sides are resolved against `target_category_id` -- the bucket this move
-/// itself is placing `channel_id` into -- via
-/// [`resolve_channel_neighbor`], which is also where an unknown or
-/// wrong-bucket neighbour is refused.
-///
-/// Maps every failure from the generator itself --
-/// `hub_core::fractional_index::OrderKeyError::BoundReached` (no room left
-/// at this position) and `hub_core::fractional_index::OrderKeyError::NotOrdered`
-/// (`between` only: the resolved `after`/`before` keys are no longer in
-/// that relative order, almost always because a concurrent move already
-/// changed one of them since the caller last read the channel list) -- to
-/// the single [`ScopedRoomError::OrderKeyBoundReached`] refusal: both name
-/// the same caller-visible remedy ("this exact position cannot be computed;
-/// re-read the current order and choose different neighbours"), so this
-/// module does not invent a second name for a distinction the caller would
-/// act on identically either way.
-pub(super) fn resolve_move_order_key(
-    state: &GovernanceState,
-    room_id: RoomId,
-    target_category_id: Option<RoomCategoryId>,
-    neighbors: ScopedChannelNeighbors,
-) -> Result<OrderKey, ScopedRoomError> {
-    let after = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.after)?;
-    let before = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.before)?;
-    let generated = match (after, before) {
-        (None, None) => Ok(OrderKey::first()),
-        (Some(after), None) => after.after(),
-        (None, Some(before)) => before.before(),
-        (Some(after), Some(before)) => OrderKey::between(&after, &before),
-    };
-    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
-}
-
-/// Repairs a crowded group with ordinary placement operations. Equal keys
-/// from older stores or concurrent moves still have the projection's `(key, id)`
-/// order; a valid gap in that order must remain draggable.
+/// Every placement [`super::ScopedRoomUseCases::move_channel`] writes, from
+/// the caller's own neighbour references rather than a caller-computed key
+/// (ADR 0055 plan slice S20; see [`super::ScopedChannelNeighbors`]'s own doc
+/// for the four shapes and which `OrderKey` generator each maps to). Both
+/// neighbour sides are resolved against `target_category_id` -- the bucket
+/// this move places `channel_id` into -- via [`resolve_channel_neighbor`],
+/// which is also where an unknown or wrong-bucket neighbour is refused; the
+/// placements themselves come from [`plan_move`]. A neighbour naming the
+/// moved channel itself, or a stale pair [`plan_move`] cannot honour, is
+/// refused as [`ScopedRoomError::OrderKeyBoundReached`] so the caller
+/// re-reads the list; so is a spot that only channels `account_id` cannot
+/// read hem in ([`respace_around`]).
 pub(super) fn resolve_move_placements(
     state: &GovernanceState,
     room_id: RoomId,
+    account_id: AccountId,
     channel_id: RoomChannelId,
     target_category_id: Option<RoomCategoryId>,
     neighbors: ScopedChannelNeighbors,
 ) -> Result<Vec<(RoomChannelId, OrderKey)>, ScopedRoomError> {
+    let refused = ScopedRoomError::OrderKeyBoundReached { room_id };
     if neighbors.after == Some(channel_id) || neighbors.before == Some(channel_id) {
-        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+        return Err(refused);
     }
-    match resolve_move_order_key(state, room_id, target_category_id, neighbors) {
-        Ok(key) => return Ok(vec![(channel_id, key)]),
-        Err(ScopedRoomError::OrderKeyBoundReached { .. }) => {}
-        Err(error) => return Err(error),
-    }
-    let mut siblings: Vec<_> = state
-        .channels()
-        .filter(|(id, channel)| *id != channel_id && channel.archived.is_none())
-        .map(|(id, _)| (id, resolved_channel_bucket(state, id)))
-        .filter(|(_, (bucket, _))| *bucket == target_category_id)
-        .map(|(id, (_, key))| (id, key))
-        .collect();
-    siblings.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    let after = neighbors
-        .after
-        .and_then(|id| siblings.iter().position(|(candidate, _)| *candidate == id));
-    let before = neighbors
-        .before
-        .and_then(|id| siblings.iter().position(|(candidate, _)| *candidate == id));
-    if after
-        .zip(before)
-        .is_some_and(|(after, before)| after + 1 != before)
-        || (neighbors.after.is_some() && after.is_none())
-        || (neighbors.before.is_some() && before.is_none())
-    {
-        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
-    }
-    let (Some(after), Some(before)) = (after, before) else {
-        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    let after = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.after)?;
+    let before = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.before)?;
+    let siblings = channel_siblings(state, target_category_id, Some(channel_id));
+    let (own, changed) = plan_move(
+        &siblings,
+        neighbors.after.zip(after),
+        neighbors.before.zip(before),
+        movable_channel(state, account_id),
+    )
+    .ok_or(refused)?;
+    let mut placements = vec![(channel_id, own)];
+    placements.extend(changed);
+    Ok(placements)
+}
+
+/// Where one moved item lands among `siblings` (its bucket's current
+/// `(key, id)` order, the item itself left out), given the neighbours it
+/// should sit after and before, each with its current key: the item's key
+/// and the siblings whose keys change with it.
+///
+/// Whenever a single fresh key fits, that is the whole move:
+/// [`OrderKey::between`] the two neighbours, [`OrderKey::after`] the one it
+/// follows, [`OrderKey::before`] the one it precedes, or
+/// [`OrderKey::first`] with neither. Otherwise -- the spot has run out of
+/// room, or the neighbours share one key from concurrent moves or an older
+/// store -- the item goes in by the neighbours' positions and the run
+/// around it is respaced ([`respace_around`]), which always fits, so no
+/// number of moves can leave a bucket where a valid move finds no keys.
+/// That fallback needs the neighbours still adjacent as the author sees
+/// them -- only siblings `movable` refuses (channels it does not read, which
+/// its list hides) may sit between them -- or the one named neighbour still
+/// present; the item then takes the first gap there with room, nearest the
+/// named neighbour. `None` for a stale pair, never a placement somewhere the
+/// caller did not ask for, and `None` when siblings `movable` refuses hem
+/// every such gap in too tightly.
+pub(super) fn plan_move<I: Copy + PartialEq>(
+    siblings: &[(I, OrderKey)],
+    after: Option<(I, OrderKey)>,
+    before: Option<(I, OrderKey)>,
+    movable: impl Fn(I) -> bool,
+) -> Option<(OrderKey, Vec<(I, OrderKey)>)> {
+    let fast = match (&after, &before) {
+        (None, None) => Ok(OrderKey::first()),
+        (Some((_, after)), None) => after.after(),
+        (None, Some((_, before))) => before.before(),
+        (Some((_, after)), Some((_, before))) => OrderKey::between(after, before),
     };
-    let tied_key = &siblings[after].1;
-    if *tied_key != siblings[before].1 {
-        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    if let Ok(key) = fast {
+        return Some((key, Vec::new()));
     }
-    let start = siblings
-        .iter()
-        .position(|(_, key)| key == tied_key)
-        .unwrap();
-    let end = siblings
-        .iter()
-        .rposition(|(_, key)| key == tied_key)
-        .unwrap()
-        + 1;
-    let lower = start.checked_sub(1).map(|index| &siblings[index].1);
-    let upper = siblings.get(end).map(|(_, key)| key);
-    let above = upper.map_or_else(
-        || tied_key.after(),
-        |upper| OrderKey::between(tied_key, upper),
-    );
-    let below = lower.map_or_else(
-        || tied_key.before(),
-        |lower| OrderKey::between(lower, tied_key),
-    );
-    let mut group: Vec<_> = siblings[start..end].iter().map(|(id, _)| *id).collect();
-    group.insert(after - start + 1, channel_id);
-    for prefix in [above, below].into_iter().flatten() {
-        let placements: Option<Vec<_>> = group
-            .iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let mut bytes = prefix.as_bytes().to_vec();
-                bytes.extend_from_slice(format!("!{:016x}", index + 1).as_bytes());
-                let key = OrderKey::from_bytes(bytes).ok()?;
-                if lower.is_some_and(|lower| key <= *lower)
-                    || upper.is_some_and(|upper| key >= *upper)
-                {
-                    return None;
-                }
-                Some((*id, key))
-            })
-            .collect();
-        if let Some(placements) = placements {
-            return Ok(placements);
+    let position = |neighbor: &Option<(I, OrderKey)>| {
+        neighbor
+            .as_ref()
+            .map(|(id, _)| siblings.iter().position(|(candidate, _)| candidate == id))
+    };
+    let hidden = |(id, _): &(I, OrderKey)| !movable(*id);
+    let gaps: Vec<usize> = match (position(&after), position(&before)) {
+        (Some(Some(after)), Some(Some(before)))
+            if after < before && siblings[after + 1..before].iter().all(hidden) =>
+        {
+            (after + 1..=before).collect()
         }
-    }
-    Err(ScopedRoomError::OrderKeyBoundReached { room_id })
+        (Some(Some(after)), None) => {
+            let hidden_run = siblings[after + 1..]
+                .iter()
+                .take_while(|s| hidden(s))
+                .count();
+            (after + 1..=after + 1 + hidden_run).collect()
+        }
+        (None, Some(Some(before))) => {
+            let hidden_run = siblings[..before]
+                .iter()
+                .rev()
+                .take_while(|s| hidden(s))
+                .count();
+            (before - hidden_run..=before).rev().collect()
+        }
+        _ => return None,
+    };
+    gaps.into_iter()
+        .find_map(|gap| respace_around(siblings, gap, &movable))
 }
 
 /// This device's next `author_seq`/`previous_operation_id` pair for `scope`:
@@ -606,67 +704,126 @@ pub(super) fn causal_parents_excluding(
     Ok(bounded_parents(heads, previous))
 }
 
-/// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
-/// when later, the newest of its causal parents -- held in `batch` or the store -- less the
-/// future-dated slack, so a clock stepping back never dates an own operation more than that
-/// slack before what it names, which every peer would refuse
-/// (`ClockBeforeParent`). The author's own previous operation is lifted to
-/// separately ([`previous_stamp`]), so the stamp never goes back along its
-/// own chain.
-pub(super) fn chain_stamp(
-    store: &Store,
-    scope: RoomScopeIdBody,
-    parents: &RoomOperationCausalParents,
-    batch: &[SignedRoomScopedOperation],
-    now_ms: u64,
-) -> Result<u64, ScopedRoomError> {
-    let scope_id = derive_room_scope_id(&scope)?;
-    let mut stamp = now_ms;
-    for named in parents.as_slice() {
-        let created = match batch
-            .iter()
-            .find(|operation| operation.unsigned.operation_id == *named)
-        {
-            Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
-            None => store
-                .room_scoped_durable_operation(scope_id, *named)?
-                .map(|operation| operation.unsigned.id_body.created_at_ms),
-        };
-        // Only as far as R4 needs: no more than the future-dated slack before a parent, so a
-        // peer whose clock runs a little ahead never moves this one's records past real time.
-        stamp = stamp.max(
-            created
-                .unwrap_or(0)
-                .saturating_sub(hub_room::FUTURE_DATED_MS),
-        );
-    }
-    Ok(stamp)
+/// Where an own governance record of this device in `scope` goes, and the
+/// earliest time it may be signed at ([`governance_step`]).
+pub(super) struct GovernanceStep {
+    pub(super) author_seq: u64,
+    pub(super) previous: Option<RoomOperationId>,
+    pub(super) causal_parents: RoomOperationCausalParents,
+    /// ADR 0062 H4, N4 and ADR 0066 section 7: the signed time of the
+    /// author's own previous operation, and of each named parent less the
+    /// future-dated slack. A record signed at or after it is never dated
+    /// before its own chain, which every member refuses for a loss, nor more
+    /// than the slack before what it names (`ClockBeforeParent`), whatever
+    /// this clock says.
+    pub(super) floor_ms: u64,
 }
 
-/// ADR 0066 section 7: `stamp` lifted to the signed time of the author's own
-/// previous operation in `scope`, so a governance record -- a loss above
-/// all, which every member refuses when dated before it -- never goes back
-/// along its own chain, whatever this clock says.
-pub(super) fn previous_stamp(
+/// The newest record of one chain at or below a time: `(time, id, seq)`.
+type NewestWithin<'a> =
+    dyn Fn(&hub_core::ids::ChainRef, u64) -> Option<(u64, RoomOperationId, u64)> + 'a;
+
+/// CLK-1 / SP-5: `step` ([`next_step_after`]) kept within `bound_ms`, this
+/// device's clock plus the future-dated slack while our servers agree it is
+/// right (`governance::own_chain_bound_ms`; `None` keeps the step as it is,
+/// since a clock far behind cannot be told from records signed far ahead
+/// without them). A record of this device's chain signed while its clock was
+/// far ahead is held `FutureDated` by every member, and by this device too
+/// once its clock is set right, so a record resting on it would wait with it
+/// until real time reaches that date. When the step's previous record is
+/// dated past the bound, the step goes on from the chain's newest record
+/// within it instead (`newest_within`, the evaluator's own index of the chain,
+/// so after the first such step every later one continues that branch
+/// linearly, whatever names it meanwhile), or starts the chain afresh when
+/// every record of it is dated past the bound and it is held from its first;
+/// a chain it cannot read back that far is refused politely. It names no
+/// parent dated past the bound. The first record so signed is one
+/// same-sequence fork of the far-dated one, which governance judges like any
+/// fork; members that never held the far-dated record see a linear chain.
+/// Its floor is within the bound as well, so a corrected clock signs records
+/// every member admits now. One read per named parent, as the floor needs.
+pub(super) fn governance_step(
     store: &Store,
     scope: RoomScopeIdBody,
-    previous: Option<RoomOperationId>,
     batch: &[SignedRoomScopedOperation],
-    stamp: u64,
-) -> Result<u64, ScopedRoomError> {
-    let Some(previous) = previous else {
-        return Ok(stamp);
-    };
-    let created = match batch
-        .iter()
-        .find(|operation| operation.unsigned.operation_id == previous)
+    step: (u64, Option<RoomOperationId>, RoomOperationCausalParents),
+    bound_ms: Option<u64>,
+    newest_within: &NewestWithin<'_>,
+) -> Result<GovernanceStep, ScopedRoomError> {
+    let bound_ms = bound_ms.unwrap_or(u64::MAX);
+    let scope_id = derive_room_scope_id(&scope)?;
+    let signed =
+        |id: RoomOperationId| -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+            match batch
+                .iter()
+                .find(|operation| operation.unsigned.operation_id == id)
+            {
+                Some(operation) => Ok(Some(operation.clone())),
+                None => Ok(store.room_scoped_durable_operation(scope_id, id)?),
+            }
+        };
+    let (mut author_seq, mut previous, parents) = step;
+    let mut previous_at = 0;
+    if let Some(id) = previous
+        && let Some(operation) = signed(id)?
     {
-        Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
-        None => store
-            .room_scoped_durable_operation(derive_room_scope_id(&scope)?, previous)?
-            .map(|operation| operation.unsigned.id_body.created_at_ms),
-    };
-    Ok(stamp.max(created.unwrap_or(0)))
+        let body = &operation.unsigned.id_body;
+        if body.created_at_ms <= bound_ms {
+            previous_at = body.created_at_ms;
+        } else {
+            let chain = hub_room::governance_chain_ref(body).ok_or(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidPayload,
+            ))?;
+            match newest_within(&chain, bound_ms) {
+                Some((seq, resumed, signed_at)) => {
+                    author_seq = seq
+                        .checked_add(1)
+                        .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+                    previous = Some(resumed);
+                    previous_at = signed_at;
+                }
+                None => {
+                    // Every record of the chain held is dated past the bound: start afresh
+                    // only when the chain is held back to its first record.
+                    let mut at = body.previous_operation_id;
+                    while let Some(earlier) = at {
+                        let Some(operation) = signed(earlier)? else {
+                            return Err(ScopedRoomError::Pending { missing: 1 });
+                        };
+                        at = operation.unsigned.id_body.previous_operation_id;
+                    }
+                    (author_seq, previous) = (1, None);
+                }
+            }
+        }
+    }
+    let mut floor_ms = previous_at;
+    let mut kept = Vec::with_capacity(parents.as_slice().len());
+    for named in parents.as_slice().iter().copied() {
+        if Some(named) == previous {
+            continue;
+        }
+        match signed(named)? {
+            Some(operation) if operation.unsigned.id_body.created_at_ms > bound_ms => {}
+            Some(operation) => {
+                floor_ms = floor_ms.max(
+                    operation
+                        .unsigned
+                        .id_body
+                        .created_at_ms
+                        .saturating_sub(hub_room::FUTURE_DATED_MS),
+                );
+                kept.push(named);
+            }
+            None => kept.push(named),
+        }
+    }
+    Ok(GovernanceStep {
+        author_seq,
+        previous,
+        causal_parents: BoundedVec::new(kept)?,
+        floor_ms,
+    })
 }
 
 /// ADR 0062 N2: a device its account removed at `removed_at_ms`, whose past a fix bounds.
@@ -1230,6 +1387,7 @@ mod tests {
     use hub_core::{
         channel_epoch_key_grant::CompactKeyGrantDevice,
         ids::ManifestId,
+        limits::ROOM_SCOPED_ORDER_KEY_BYTES,
         wire::{ContentKeyCiphertext, HpkeEncapsulation},
     };
 
@@ -1331,5 +1489,411 @@ mod tests {
             vec![(1, 4, vec![1, 3]), (1, 6, vec![2]), (2, 4, vec![1])]
         );
         assert!(group_sealed_keys(Vec::new()).unwrap().is_empty());
+    }
+
+    /// Small deterministic generator, so the randomised move tests replay.
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
+        }
+    }
+
+    fn order_key(bytes: &[u8]) -> OrderKey {
+        OrderKey::from_bytes(bytes.to_vec()).unwrap()
+    }
+
+    /// A bucket of `u32` ids, sorted the way the read side sorts channels.
+    fn sorted(bucket: &mut [(u32, OrderKey)]) {
+        bucket.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    }
+
+    /// One random move, applied exactly as `move_channel` applies its
+    /// placements: the moved item may go to the top, the bottom, or between
+    /// any two adjacent items, and the bucket must then list it right there
+    /// with everyone else in their old relative order.
+    fn random_move(random: &mut Xorshift, bucket: &mut Vec<(u32, OrderKey)>) {
+        let moved = bucket[random.below(bucket.len())].0;
+        let siblings: Vec<_> = bucket
+            .iter()
+            .filter(|(id, _)| *id != moved)
+            .cloned()
+            .collect();
+        let target = random.below(siblings.len() + 1);
+        let after = target.checked_sub(1).map(|index| siblings[index].clone());
+        let before = siblings.get(target).cloned();
+        let (own, changed) = plan_move(&siblings, after, before, |_| true)
+            .unwrap_or_else(|| panic!("no placement for {moved} at {target} in {bucket:?}"));
+        let mut expected: Vec<u32> = siblings.iter().map(|(id, _)| *id).collect();
+        expected.insert(target, moved);
+
+        bucket.retain(|(id, _)| *id != moved);
+        bucket.push((moved, own));
+        for (id, key) in changed {
+            bucket
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1 = key;
+        }
+        sorted(bucket);
+        let listed: Vec<u32> = bucket.iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed, expected);
+    }
+
+    /// External findings round 4, #1: thousands of random moves -- to the
+    /// top, to the bottom, between any two -- never run out of keys, and
+    /// keys stay strictly ordered, so the order is never stuck.
+    #[test]
+    fn random_moves_never_get_stuck_and_keep_keys_strict() {
+        let mut random = Xorshift(0x2545_F491_4F6C_DD1D);
+        for size in [2, 3, 7, 40] {
+            let mut bucket = Vec::new();
+            for id in 0..size {
+                let (key, changed) =
+                    append_placements(&bucket, |_| true, RoomId::from_bytes([1; 32])).unwrap();
+                assert!(changed.is_empty());
+                bucket.push((id, key));
+            }
+            for _ in 0..5_000 {
+                random_move(&mut random, &mut bucket);
+                assert!(bucket.windows(2).all(|pair| pair[0].1 < pair[1].1));
+                assert!(
+                    bucket
+                        .iter()
+                        .all(|(_, key)| key.as_bytes().len() <= ROOM_SCOPED_ORDER_KEY_BYTES)
+                );
+            }
+        }
+    }
+
+    /// The same, hammering one spot: always to the top, always to the
+    /// bottom, always between the first two.
+    #[test]
+    fn crowding_one_spot_respaces_instead_of_failing() {
+        type Pick = fn(usize) -> (usize, usize);
+        let picks: [Pick; 3] = [|len| (len - 1, 0), |_| (0, usize::MAX), |len| (len - 1, 1)];
+        for pick in picks {
+            let mut bucket: Vec<(u32, OrderKey)> = (0..4_u8)
+                .map(|id| (u32::from(id), order_key(&[0x40 + id])))
+                .collect();
+            let mut respaced = 0;
+            for _ in 0..10_000 {
+                let (from, target) = pick(bucket.len());
+                let moved = bucket[from].0;
+                let siblings: Vec<_> = bucket
+                    .iter()
+                    .filter(|(id, _)| *id != moved)
+                    .cloned()
+                    .collect();
+                let target = target.min(siblings.len());
+                let after = target.checked_sub(1).map(|index| siblings[index].clone());
+                let before = siblings.get(target).cloned();
+                let (own, changed) = plan_move(&siblings, after, before, |_| true).unwrap();
+                respaced += usize::from(!changed.is_empty());
+                bucket.retain(|(id, _)| *id != moved);
+                bucket.push((moved, own));
+                for (id, key) in changed {
+                    bucket
+                        .iter_mut()
+                        .find(|(candidate, _)| *candidate == id)
+                        .unwrap()
+                        .1 = key;
+                }
+                sorted(&mut bucket);
+                assert!(bucket.windows(2).all(|pair| pair[0].1 < pair[1].1));
+            }
+            // Respacing is the rare backstop, not the normal path.
+            assert!(respaced < 200, "{respaced}");
+        }
+    }
+
+    /// Keys a peer may legally hold -- the smallest key, keys equal to
+    /// their trailing-`MIN_DIGIT` spelling, full-length keys, ties -- never
+    /// make a local move fail: the run around them is respaced.
+    #[test]
+    fn moves_around_hostile_but_valid_keys_still_succeed() {
+        let full_low = vec![b'!'; ROOM_SCOPED_ORDER_KEY_BYTES];
+        let full_high = vec![b'~'; ROOM_SCOPED_ORDER_KEY_BYTES];
+        let mut bucket: Vec<(u32, OrderKey)> = vec![
+            (0, order_key(b"!")),
+            (1, order_key(b"!!")),
+            (2, order_key(&full_low)),
+            (3, order_key(b"O")),
+            (4, order_key(b"O!")),
+            (5, order_key(b"O!")),
+            (6, order_key(b"O!!")),
+            (7, order_key(&full_high)),
+        ];
+        sorted(&mut bucket);
+        // Every spot has room for every item, before the smallest key too.
+        for moved in 0..8 {
+            let siblings: Vec<_> = bucket
+                .iter()
+                .filter(|(id, _)| *id != moved)
+                .cloned()
+                .collect();
+            for target in 0..=siblings.len() {
+                let after = target.checked_sub(1).map(|index| siblings[index].clone());
+                let before = siblings.get(target).cloned();
+                assert!(
+                    plan_move(&siblings, after, before, |_| true).is_some(),
+                    "{moved} at {target}"
+                );
+            }
+        }
+        let mut random = Xorshift(0x1234_5678_9ABC_DEF1);
+        for _ in 0..5_000 {
+            random_move(&mut random, &mut bucket);
+        }
+    }
+
+    /// A stale pair -- neighbours that share a key but are not adjacent in
+    /// `(key, id)` order -- is refused rather than placed elsewhere.
+    #[test]
+    fn a_stale_neighbour_pair_is_refused() {
+        let key = order_key(b"O");
+        let siblings = vec![(1_u32, key.clone()), (2, key.clone())];
+        assert!(
+            plan_move(
+                &siblings,
+                Some((2, key.clone())),
+                Some((1, key.clone())),
+                |_| true
+            )
+            .is_none()
+        );
+        let (own, changed) = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((2, key.clone())),
+            |_| true,
+        )
+        .unwrap();
+        let mut bucket = siblings.clone();
+        bucket.push((3, own));
+        for (id, new) in changed {
+            bucket
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1 = new;
+        }
+        sorted(&mut bucket);
+        assert_eq!(
+            bucket.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![1, 3, 2]
+        );
+    }
+
+    /// Appending never runs out either: once the last key is full, the tail
+    /// is respaced with the new item at the end.
+    #[test]
+    fn appending_after_a_full_last_key_respaces_the_tail() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let mut bucket: Vec<(u32, OrderKey)> = vec![
+            (0, order_key(b"O")),
+            (1, order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES])),
+        ];
+        for id in 2..3_000 {
+            let (key, changed) = append_placements(&bucket, |_| true, room_id).unwrap();
+            for (sibling, new) in changed {
+                bucket
+                    .iter_mut()
+                    .find(|(candidate, _)| *candidate == sibling)
+                    .unwrap()
+                    .1 = new;
+            }
+            bucket.push((id, key));
+            let before = bucket.clone();
+            sorted(&mut bucket);
+            assert_eq!(bucket, before, "appended item must land last");
+            assert!(bucket.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        }
+    }
+
+    /// Review follow-up: a sibling the author cannot read is never
+    /// re-placed (its placement would be refused, and the whole move with
+    /// it); it bounds the respaced run instead.
+    #[test]
+    fn respacing_never_re_places_an_unmovable_sibling() {
+        let unmovable = |id: u32| id % 2 == 1;
+        let room_id = RoomId::from_bytes([1; 32]);
+        let mut random = Xorshift(0x0BAD_5EED_1234_5678);
+        let mut bucket = Vec::new();
+        for id in 0..12 {
+            let (key, _) = append_placements(&bucket, |_| true, room_id).unwrap();
+            bucket.push((id, key));
+        }
+        for _ in 0..5_000 {
+            let movable: Vec<u32> = bucket
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| !unmovable(*id))
+                .collect();
+            let moved = movable[random.below(movable.len())];
+            let siblings: Vec<_> = bucket
+                .iter()
+                .filter(|(id, _)| *id != moved)
+                .cloned()
+                .collect();
+            let target = random.below(siblings.len() + 1);
+            let after = target.checked_sub(1).map(|index| siblings[index].clone());
+            let before = siblings.get(target).cloned();
+            let (own, changed) = plan_move(&siblings, after, before, |id| !unmovable(id)).unwrap();
+            assert!(changed.iter().all(|(id, _)| !unmovable(*id)), "{changed:?}");
+            let mut expected: Vec<u32> = siblings.iter().map(|(id, _)| *id).collect();
+            expected.insert(target, moved);
+            bucket.retain(|(id, _)| *id != moved);
+            bucket.push((moved, own));
+            for (id, key) in changed {
+                bucket
+                    .iter_mut()
+                    .find(|(candidate, _)| *candidate == id)
+                    .unwrap()
+                    .1 = key;
+            }
+            sorted(&mut bucket);
+            assert_eq!(
+                bucket.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        // Two unmovable siblings sharing a key leave no room between them:
+        // refused, never re-placed.
+        let key = order_key(b"O");
+        let siblings = vec![(1_u32, key.clone()), (3, key.clone())];
+        let hemmed = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((3, key.clone())),
+            |id| !unmovable(id),
+        );
+        assert!(hemmed.is_none());
+        assert!(respace_around(&siblings, 1, |id| !unmovable(id)).is_none());
+        // The same pair, movable, is respaced.
+        assert!(respace_around(&siblings, 1, |_| true).is_some());
+    }
+
+    /// Applies one plan's placements to `bucket` and re-sorts it.
+    fn apply(
+        bucket: &mut Vec<(u32, OrderKey)>,
+        item: u32,
+        own: OrderKey,
+        changed: Vec<(u32, OrderKey)>,
+    ) {
+        bucket.retain(|(id, _)| *id != item);
+        bucket.push((item, own));
+        for (id, key) in changed {
+            bucket
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1 = key;
+        }
+        sorted(bucket);
+    }
+
+    /// Review follow-up (major): a channel the author was revoked from keeps
+    /// its key frozen in the author's view. Frozen last at the largest key,
+    /// it used to refuse every create by that author for good; the new
+    /// channel now lands just before it, every time, the same way on every
+    /// replica.
+    #[test]
+    fn appending_past_a_frozen_largest_key_lands_just_before_it() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let frozen = order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES]);
+        let movable = |id: u32| id != 99;
+        for start in [vec![(0, order_key(b"O")), (1, order_key(b"P"))], Vec::new()] {
+            let mut bucket = start;
+            bucket.push((99, frozen.clone()));
+            sorted(&mut bucket);
+            for item in 100..600 {
+                let plan = append_placements(&bucket, movable, room_id).unwrap();
+                assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+                let (own, changed) = plan;
+                assert!(changed.iter().all(|(id, _)| movable(*id)), "{changed:?}");
+                apply(&mut bucket, item, own, changed);
+                let listed: Vec<u32> = bucket.iter().map(|(id, _)| *id).collect();
+                assert_eq!(listed[listed.len() - 2..], [item, 99]);
+                assert_eq!(bucket.last().unwrap().1, frozen);
+            }
+        }
+    }
+
+    /// Review follow-up: neighbours that are adjacent in what the author
+    /// sees -- a channel it does not read sits between them in its state --
+    /// still take a move when no single key fits, and the hidden channel is
+    /// never re-placed.
+    #[test]
+    fn a_move_between_visible_neighbours_crosses_a_hidden_sibling() {
+        let key = order_key(b"O");
+        let hidden = |id: u32| id == 2;
+        let siblings = vec![(1_u32, key.clone()), (2, key.clone()), (3, key.clone())];
+        let (own, changed) = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((3, key.clone())),
+            |id| !hidden(id),
+        )
+        .expect("adjacent in the author's view");
+        assert!(changed.iter().all(|(id, _)| !hidden(*id)), "{changed:?}");
+        let mut bucket = siblings.clone();
+        apply(&mut bucket, 4, own, changed);
+        let visible: Vec<u32> = bucket
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !hidden(*id))
+            .collect();
+        assert_eq!(visible, vec![1, 4, 3]);
+        // A visible channel between the two is a stale pair, as before.
+        assert!(
+            plan_move(
+                &siblings,
+                Some((1, key.clone())),
+                Some((3, key.clone())),
+                |_| true
+            )
+            .is_none()
+        );
+    }
+
+    /// Review follow-up: a bucket of nothing but hidden channels, all frozen
+    /// on the same largest key, still takes a create: the first one lands
+    /// first, on `before` of that key, and later ones keep landing just
+    /// before the hidden run, the same way every time.
+    #[test]
+    fn appending_to_an_all_hidden_bucket_at_the_largest_key_lands_first() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let frozen = order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES]);
+        let movable = |id: u32| id < 90;
+        let mut bucket: Vec<(u32, OrderKey)> = (97..100).map(|id| (id, frozen.clone())).collect();
+        let plan = append_placements(&bucket, movable, room_id).unwrap();
+        assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+        assert_eq!(plan, (frozen.before().unwrap(), Vec::new()));
+        let (own, changed) = plan;
+        apply(&mut bucket, 0, own, changed);
+        assert_eq!(
+            bucket.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![0, 97, 98, 99]
+        );
+        for item in 1..50 {
+            let plan = append_placements(&bucket, movable, room_id).unwrap();
+            assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+            let (own, changed) = plan;
+            assert!(changed.iter().all(|(id, _)| movable(*id)), "{changed:?}");
+            apply(&mut bucket, item, own, changed);
+            let listed: Vec<u32> = bucket.iter().map(|(id, _)| *id).collect();
+            assert_eq!(listed[listed.len() - 4..], [item, 97, 98, 99]);
+            assert!(
+                bucket[bucket.len() - 3..]
+                    .iter()
+                    .all(|(_, key)| *key == frozen)
+            );
+        }
     }
 }

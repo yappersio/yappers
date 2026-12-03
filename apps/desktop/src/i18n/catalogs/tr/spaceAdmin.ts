@@ -58,7 +58,9 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       role_unassigned: "Rol kaldırma",
       admin_appointed: "Yönetici atama",
       admin_removed: "Yöneticilikten çıkarma",
-      ownership_transferred: "Sahiplik devri",
+      ownership_offered: "Sahiplik teklifi",
+      ownership_accepted: "Sahiplik kabul edildi",
+      ownership_offer_closed: "Sahiplik teklifi kapatıldı",
       word_filter_changed: "Kelime filtresi değişikliği",
       member_purged: "Üye mesajlarını silme",
       content_pruned: "Eski mesajları silme",
@@ -72,7 +74,10 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       member_timed_out: "Üye zaman aşımı",
       member_timeout_lifted: "Üyenin zaman aşımı kaldırıldı",
       space_locked_down: "Kilit modu değişikliği",
-      join_guard_set: "Katılım sınırı değişikliği"
+      join_guard_set: "Katılım sınırı değişikliği",
+      onboarding_set: "Karşılama adımları değişikliği",
+      onboarding_disabled: "Karşılama adımları kapatıldı",
+      unknown: "Değişiklik"
     },
     timedOutUntil: (until: string) => `Bitiş: ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
@@ -156,6 +161,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     safety: "Güvenlik",
     members: "Üyeler",
     sounds: "Sesler",
+    onboarding: "Karşılama",
   },
   ownerLabel: "Sahip",
   membersLoading: "Üyeler yükleniyor…",

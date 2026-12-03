@@ -10,6 +10,7 @@ export const FIRST_SPACE_TEMPLATE_IDS = [
   "creators",
   "school",
   "local",
+  "fantasy-rpg",
 ] as const;
 export type FirstSpaceTemplateId = (typeof FIRST_SPACE_TEMPLATE_IDS)[number];
 

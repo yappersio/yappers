@@ -79,6 +79,8 @@ export const spaceTemplatesMessages: MessageCatalog["spaceTemplates"] = {
   categoriesHeading: "Kategoriler",
   rolesHeading: "Roller",
   automodHeading: "AutoMod",
+  onboardingHeading: "Karşılama",
+  onboardingOff: "Karşılama yok",
   stickerPacksHeading: "Çıkartma paketleri",
   suggestedBotsHeading: "Önerilen botlar",
   addLater: "Sonra ekle",

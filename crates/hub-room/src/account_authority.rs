@@ -8,8 +8,8 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
 };
 use hub_viewbase::{
-    CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, same_governance_operation,
-    validate_complete_governance,
+    CompleteGovernance, MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS, ManifestCatalog,
+    same_governance_operation, validate_complete_governance,
 };
 
 /// Validated room-scoped account authority assembled from one complete transfer.
@@ -39,7 +39,7 @@ impl AcceptedRoomAccountAuthority {
         if is_zero(room_id.as_bytes()) || is_zero(account_id.as_bytes()) {
             return Err(RoomAccountAuthorityError::InvalidScope);
         }
-        let max_historical_manifests = MAX_TRUSTED_MANIFESTS - 1;
+        let max_historical_manifests = MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS;
         if historical_manifests.len() > max_historical_manifests {
             return Err(RoomAccountAuthorityError::HistoricalManifestLimitExceeded {
                 actual: historical_manifests.len(),
@@ -188,7 +188,7 @@ impl AcceptedRoomAccountAuthority {
                 historical.push(manifest);
             }
         }
-        historical.truncate(MAX_TRUSTED_MANIFESTS - 1);
+        historical.truncate(MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS);
         let extended = Self::new(
             self.room_id,
             self.account_id,

@@ -327,7 +327,7 @@ impl DesktopState {
                 keywords: &sticker.keywords,
             })
             .collect();
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, _binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -821,9 +821,14 @@ impl DesktopState {
                 create_operation_id,
             )
         };
-        let Ok((_, attachment)) = attachment else {
+        let Ok((marker, attachment)) = attachment else {
             return Ok(());
         };
+        // The shared sticker store answers before any fetch: the same pack,
+        // personal sticker or earlier received copy is not downloaded twice.
+        if hub_app::local_sticker_bytes(&self.app, &marker.sticker_id).is_some() {
+            return Ok(());
+        }
         if !matches!(
             attachment.state,
             hub_app::ScopedAttachmentState::NotDownloaded
@@ -895,6 +900,21 @@ impl DesktopState {
         reply_to: Option<String>,
         thread: Option<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        self.scoped_send_sticker_labelled(space_id, channel_id, sticker, reply_to, thread, false)
+            .await
+    }
+
+    /// [`Self::scoped_send_sticker`]; a personal sticker `forwarded` from another chat goes
+    /// labelled forwarded (display only), with no reply and no thread.
+    pub async fn scoped_send_sticker_labelled(
+        &self,
+        space_id: String,
+        channel_id: String,
+        sticker: StickerSendInput,
+        reply_to: Option<String>,
+        thread: Option<String>,
+        forwarded: bool,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let thread = thread
@@ -915,7 +935,7 @@ impl DesktopState {
             }
             personal => personal,
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let blobs = self
             .content_blobs
             .lock()
@@ -941,19 +961,33 @@ impl DesktopState {
                             blake3::hash(&bytes).as_bytes(),
                         );
                         let marker = personal_marker(&bytes, &title, pack)?;
-                        scoped
-                            .send_sticker(
-                                device.signing_device(),
-                                &blobs,
-                                room_id,
-                                channel_id,
-                                bytes,
-                                marker,
-                                reply_to,
-                                thread,
-                                now,
-                            )
-                            .await
+                        if forwarded {
+                            scoped
+                                .send_forwarded_sticker(
+                                    device.signing_device(),
+                                    &blobs,
+                                    room_id,
+                                    channel_id,
+                                    bytes,
+                                    marker,
+                                    now,
+                                )
+                                .await
+                        } else {
+                            scoped
+                                .send_sticker(
+                                    device.signing_device(),
+                                    &blobs,
+                                    room_id,
+                                    channel_id,
+                                    bytes,
+                                    marker,
+                                    reply_to,
+                                    thread,
+                                    now,
+                                )
+                                .await
+                        }
                     }
                     Err(error) => {
                         device.lock();
@@ -1002,7 +1036,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let bytes = self.expressions_sticker_bytes(&sticker_id)?;
         let marker = personal_marker(&bytes, &title, None)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let blobs = self
             .content_blobs
             .lock()
@@ -1036,7 +1070,7 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let pack_item = parse_scoped_operation_id(&pack_item)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1081,7 +1115,7 @@ impl DesktopState {
             "pg-13" => GiphyRating::PG_13,
             _ => return Err(scoped_invalid_input()),
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

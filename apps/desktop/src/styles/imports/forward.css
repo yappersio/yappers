@@ -1,0 +1,5 @@
+/*
+ * Forward import manifest (design-system 2.5): the forward picker and the "Forwarded" label a
+ * forwarded message wears.
+ */
+@import url("../features/forward.css") layer(hub.features);

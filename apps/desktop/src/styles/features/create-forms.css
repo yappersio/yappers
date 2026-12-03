@@ -9,6 +9,13 @@
   min-inline-size: 0;
 }
 
+/* A create form keeps its control column at its own minimum: if a dialog's
+   measured column is squeezed, the fields do not turn into one-character
+   columns (the channel-type legend and the choice cards stay readable). */
+.hub-scope-dialog.hub-part-content[data-create-channel] .hub-scope-dialog.hub-part-form {
+  min-inline-size: 11rem;
+}
+
 .hub-scope-create-form.hub-part-fields-inner {
   display: grid;
   gap: var(--hub-space-3);
@@ -32,9 +39,14 @@
   gap: var(--hub-space-2);
 }
 
-/* Two type columns at every desktop width: the same layout before, during and after the app
-   dialog's width change, so a card never jumps between two and three columns. */
-@media (min-width: 601px) {
+/* The channel's kinds use two columns once their own column has room for two,
+   whatever the dialog's width is; a squeezed column keeps one card a row
+   instead of turning each card into a half-width letter stack. */
+.hub-scope-create-channel.hub-part-kinds {
+  container-type: inline-size;
+}
+
+@container (min-width: 22rem) {
   .hub-scope-create-channel.hub-part-kinds .hub-scope-choice-cards.hub-part-items {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -17,6 +17,7 @@ import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import { chatLayoutKey, setAppRoomHasChat } from "./webxdcLayout";
+import { PendingReminderOpen } from "./PendingReminderOpen";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import {
   appRoomInstance,
@@ -166,11 +167,16 @@ export function WebxdcAppRoom({
           {running ? (
             <HubButton variant="secondary" onClick={() => void closeWebxdcRunner()}>{text.cardClose}</HubButton>
           ) : (
-            <HubButton variant="primary" disabled={available !== true}
-              onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName: pinnedBy, bundle })}
-            >
-              {text.roomStart}
-            </HubButton>
+            <>
+              <HubButton variant="primary" disabled={available !== true}
+                onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName: pinnedBy, bundle })}
+              >
+                {text.roomStart}
+              </HubButton>
+              <PendingReminderOpen instance={instance.instance} ready={available === true}
+                open={() => requestWebxdcOpen({ instance, chat, selfName, senderName: pinnedBy, bundle })}
+              />
+            </>
           )}
           <p {...scope("warning")} data-type="caption">{text.paneWarning}</p>
         </div>

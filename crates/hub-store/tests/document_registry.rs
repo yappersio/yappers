@@ -191,13 +191,12 @@ fn heads_and_document_size_are_bounded() {
     ));
 }
 
-/// Owner 2026-11-22: the store-wide total binds before one account's count, so creating a
-/// document reads one table length, never every document of its account. The account fills
-/// past one sync offer page through the API; filler rows of another account bring the table to
-/// its total.
+/// The store's account documents (never its relationship documents, never-brick A3) have a
+/// total of their own. The account fills past one sync offer page through the API; filler rows
+/// of another account bring the account documents to their total.
 #[test]
-fn total_quota_binds_before_one_accounts_count() {
-    const _: () = assert!(hub_store::MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);
+fn account_document_total_refuses_a_new_account_document() {
+    const _: () = assert!(hub_store::MAX_ACCOUNT_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let own = MAX_DOCUMENT_PAGE_RECORDS + 1;
@@ -213,7 +212,7 @@ fn total_quota_binds_before_one_accounts_count() {
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
         .unwrap();
-    for index in own..hub_store::MAX_DOCUMENTS_TOTAL {
+    for index in own..hub_store::MAX_ACCOUNT_DOCUMENTS_TOTAL {
         let mut key = [0xee_u8; 64];
         key[32..40].copy_from_slice(&(index as u64).to_be_bytes());
         table.insert(key.as_slice(), &[0_u8][..]).unwrap();
