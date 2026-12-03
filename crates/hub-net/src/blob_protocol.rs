@@ -669,31 +669,39 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
             }
         });
         let mut streams = tokio::task::JoinSet::new();
+        // NET-3: a connection idles out this long after its last admitted
+        // transfer (or its start): streams that never pass the pre-auth check
+        // do not keep it, so a stranger opening one now and then cannot hold
+        // a connection slot for ever.
+        let serving = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut idle_at = tokio::time::Instant::now() + BLOB_CONNECTION_IDLE_TIMEOUT;
         loop {
             if streams.len() >= MAX_BLOB_STREAMS_PER_CONNECTION {
-                streams.join_next().await;
+                if let Some(Ok(true)) = streams.join_next().await {
+                    idle_at = tokio::time::Instant::now() + BLOB_CONNECTION_IDLE_TIMEOUT;
+                }
                 continue;
             }
-            let pair = if streams.is_empty() {
-                match tokio::time::timeout(BLOB_CONNECTION_IDLE_TIMEOUT, connection.accept_bi())
-                    .await
-                {
-                    Ok(Ok(pair)) => pair,
-                    Ok(Err(_)) => break,
-                    Err(_) => {
-                        connection.close(1_u8.into(), b"blob connection idle");
-                        break;
+            let pair = tokio::select! {
+                result = connection.accept_bi() => {
+                    match result {
+                        Ok(pair) => pair,
+                        Err(_) => break,
                     }
                 }
-            } else {
-                tokio::select! {
-                    result = connection.accept_bi() => {
-                        match result {
-                            Ok(pair) => pair,
-                            Err(_) => break,
-                        }
+                Some(joined) = streams.join_next() => {
+                    if matches!(joined, Ok(true)) {
+                        idle_at = tokio::time::Instant::now() + BLOB_CONNECTION_IDLE_TIMEOUT;
                     }
-                    _ = streams.join_next() => continue,
+                    continue;
+                }
+                () = tokio::time::sleep_until(idle_at) => {
+                    if serving.load(Ordering::Acquire) > 0 {
+                        idle_at = tokio::time::Instant::now() + BLOB_CONNECTION_IDLE_TIMEOUT;
+                        continue;
+                    }
+                    connection.close(1_u8.into(), b"blob connection idle");
+                    break;
                 }
             };
             let (mut writer, mut reader) = pair;
@@ -719,7 +727,7 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                 inner: writer,
                 admission: Arc::clone(&admission_state),
                 pending: std::sync::Mutex::new(None),
-                admitted: admitted_flag,
+                admitted: Arc::clone(&admitted_flag),
                 ready: false,
                 limits: self.limits,
                 flow: None,
@@ -736,19 +744,26 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
             let pair = StreamPair::new(connection_id, reader, writer, self.events.clone());
             let store = self.store.clone();
             let deadline = tokio::time::Instant::now() + BLOB_PREAUTH_TIMEOUT;
+            let serving = Arc::clone(&serving);
+            // Resolves to whether the stream was admitted (NET-3).
             streams.spawn(async move {
                 let handler = handle_stream(pair, store);
                 tokio::pin!(handler);
                 tokio::select! {
-                    _ = &mut handler => {},
+                    _ = &mut handler => admitted_flag.load(Ordering::Acquire),
                     result = tokio::time::timeout_at(deadline, admission) => {
                         if matches!(result, Ok(Ok(()))) {
                             drop(preauth);
                             drop(source);
                             drop(address);
+                            serving.fetch_add(1, Ordering::AcqRel);
                             // No time limit: the writer's stall and rate limits end
                             // a stream whose peer stops taking it.
                             let _ = handler.await;
+                            serving.fetch_sub(1, Ordering::AcqRel);
+                            true
+                        } else {
+                            false
                         }
                     }
                 }

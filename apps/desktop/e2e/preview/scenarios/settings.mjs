@@ -96,6 +96,8 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-language", world: "default", route: "/settings/language" },
   { id: "settings-voice", world: "default", route: "/settings/voice" },
   { id: "settings-mailbox", world: "default", route: "/settings/mailbox" },
+  { id: "settings-mailbox-signup", world: "mailbox-signup", route: "/settings/mailbox" },
+  { id: "settings-mailbox-signup-busy", world: "mailbox-signup-busy", route: "/settings/mailbox" },
   // A community mailbox chosen: the change flow opens with its service filled in and checked.
   {
     id: "settings-mailbox-community",

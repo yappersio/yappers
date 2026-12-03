@@ -49,6 +49,11 @@ pub const MAX_PENDING_OWNERS: usize = 8;
 /// How long a pairing waits for the operator's approval before it expires.
 pub const PENDING_OWNER_FOR_MS: u64 = 10 * 60 * 1000;
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+/// SRV-13: friend requests accepted in open pairing windows the settings keep at once. Past
+/// it the oldest accept that is no owner or pending owner is dropped (its friendship goes), so
+/// a flood of strangers' requests never grows `bot.json` past what [`Settings::load`] reads.
+/// Each accept lives one code lifetime at most anyway; a real owner proves within seconds.
+pub const MAX_PAIRING_ACCEPTS: usize = 1_024;
 
 /// An owner of the bot: the account its grant names, and when it was granted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,9 +182,13 @@ impl Settings {
         }
     }
 
+    /// Refuses settings `load` would refuse (SRV-13): the file on disk always opens again.
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(format!("{SETTINGS_FILE} would be too large"));
+        }
         private_write(&root.join(SETTINGS_FILE), &bytes)
     }
 }
@@ -898,16 +907,34 @@ impl Bot {
         self.add_owner(Owner::new(account, granted_at_ms))
     }
 
-    /// Records friend requests accepted while a pairing code was open.
-    pub fn note_pairing_accept(&self, account: &str, at_ms: u64) -> Result<(), ControlError> {
+    /// Records friend requests accepted while a pairing code was open. At
+    /// [`MAX_PAIRING_ACCEPTS`] the oldest accept that is no owner or pending owner is dropped
+    /// and returned: the caller removes its friendship (SRV-13).
+    pub fn note_pairing_accept(
+        &self,
+        account: &str,
+        at_ms: u64,
+    ) -> Result<Option<String>, ControlError> {
+        let mut dropped = None;
         self.update(|s| {
-            if !s.pairing_accepts.iter().any(|a| a.account == account) {
-                s.pairing_accepts.push(PairingAccept {
-                    account: account.to_owned(),
-                    at_ms,
-                });
+            if s.pairing_accepts.iter().any(|a| a.account == account) {
+                return;
             }
-        })
+            if s.pairing_accepts.len() >= MAX_PAIRING_ACCEPTS {
+                let kept = |candidate: &str| {
+                    s.owners.iter().any(|o| o.account == candidate)
+                        || s.pending_owners.iter().any(|p| p.account == candidate)
+                };
+                if let Some(index) = s.pairing_accepts.iter().position(|a| !kept(&a.account)) {
+                    dropped = Some(s.pairing_accepts.remove(index).account);
+                }
+            }
+            s.pairing_accepts.push(PairingAccept {
+                account: account.to_owned(),
+                at_ms,
+            });
+        })?;
+        Ok(dropped)
     }
 
     /// Takes the pairing accepts older than `older_than_ms` ago (the caller removes the ones
@@ -2122,6 +2149,28 @@ mod tests {
             .unwrap();
         assert_eq!(status["name"], "echo");
         assert!(status["storage"]["kvBytes"].is_u64());
+        bot.shutdown().await;
+    }
+
+    /// SRV-13: strangers' friend requests accepted while a pairing code is open never grow
+    /// `bot.json` past what `Settings::load` reads back: the bot always opens again.
+    #[tokio::test]
+    async fn a_request_flood_in_a_pairing_window_never_bricks_the_bot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bot, _account) = open_bot(dir.path()).await;
+        let mut dropped = Vec::new();
+        for n in 0..10_000u64 {
+            let account = format!("{n:064x}");
+            dropped.extend(bot.note_pairing_accept(&account, 1_000 + n).unwrap());
+        }
+        let settings = Settings::load(bot.root()).expect("bot.json still loads");
+        assert_eq!(settings.pairing_accepts.len(), MAX_PAIRING_ACCEPTS);
+        assert_eq!(dropped.len(), 10_000 - MAX_PAIRING_ACCEPTS);
+        assert_eq!(
+            dropped[0],
+            format!("{:064x}", 0),
+            "the oldest accept goes first"
+        );
         bot.shutdown().await;
     }
 

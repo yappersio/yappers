@@ -17,6 +17,7 @@ mod account_host;
 pub mod account_slots;
 #[cfg(feature = "gui")]
 mod account_slots_commands;
+#[cfg(feature = "gui")]
 mod activity_commands;
 #[cfg(target_os = "android")]
 mod android_app_icon;
@@ -176,6 +177,7 @@ mod scoped_commands;
 mod scoped_expressions_commands;
 #[cfg(feature = "gui")]
 mod scoped_moderation_commands;
+#[cfg(feature = "gui")]
 mod scoped_onboarding_commands;
 #[cfg(feature = "gui")]
 mod scoped_role_commands;

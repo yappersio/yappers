@@ -236,11 +236,14 @@ impl HostedService {
         let endpoint = tokio::time::timeout(START_TIMEOUT, endpoint_config.bind())
             .await
             .map_err(|_| ServeError::Timeout)??;
+        // MB-7: endpoints that authenticated here use the established connection lane.
+        let known = hub_net::KnownPeerEndpoints::default();
         let router = HubRouterBuilder::new(endpoint)
             .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
+            .with_known_peers(known.clone())
             .accept_handler_with_limits(
                 hub_net::HubProtocol::Mailbox,
-                MailboxHandler::new(Arc::clone(&service)),
+                MailboxHandler::new(Arc::clone(&service)).with_known_peers(known),
                 ProtocolLimits::mailbox_service(),
             )?
             .spawn()?;

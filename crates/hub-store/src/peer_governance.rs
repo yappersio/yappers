@@ -67,14 +67,15 @@ const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 128 * 1024 * 1024;
 const MAX_ROOM_RECORDS_PER_PEER: u64 = 1_024;
 const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
 /// One account's whole budget. Relationship peers are live state (at most
-/// `MAX_RELATIONSHIP_PEERS` of them, each at most one complete governance at the reachability
-/// ceiling), so they share no budget a long-lived friend list could fill; the room budget beside
-/// them is a cache. This bound only keeps the usage arithmetic total.
-const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_PEERS as u64 + 2)
+/// `MAX_RELATIONSHIP_ROWS` of them, pending inbound window included, each at most one complete
+/// governance at the reachability ceiling), so they share no budget a long-lived friend list
+/// could fill; the room budget beside them is a cache. This bound only keeps the usage
+/// arithmetic total.
+const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_PEER_GOVERNANCE_RECORDS as u64
     + MAX_ROOM_RECORDS_PER_ACCOUNT
     + MAX_ROOM_RECORDS_PER_PEER;
-const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_PEERS as u64 + 2)
+const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_BYTES_PER_PEER
     + MAX_ROOM_BYTES_PER_ACCOUNT
     + MAX_ROOM_BYTES_PER_PEER;

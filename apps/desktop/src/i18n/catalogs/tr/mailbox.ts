@@ -17,6 +17,11 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
     degraded: "Teslimat daha uzun sürebilir",
     unavailable: "Şu anda kullanılamıyor",
   },
+  signup: {
+    label: "Posta kutun ayarlanıyor",
+    progress: "Posta kutun ayarlanıyor… İlk bağlantı, cihazın küçük bir güvenlik kontrolü yaptığı için biraz daha uzun sürebilir.",
+    busy: "Posta kutusu yoğun, bu bir dakika sürebilir.",
+  },
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:

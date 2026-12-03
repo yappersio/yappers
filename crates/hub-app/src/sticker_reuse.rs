@@ -150,16 +150,17 @@ struct ScopedConversation {
     by_id: BTreeMap<[u8; 32], ReusableScopedSticker>,
 }
 
+/// One Space channel's reusable stickers under one key epoch.
+type ScopedConversations = BTreeMap<(RoomId, RoomChannelId, [u8; 32]), ScopedConversation>;
+
 /// This account's reusable Space sticker attachments by channel and key epoch.
 #[derive(Default)]
 pub(crate) struct ScopedStickerReuseIndex {
-    conversations: Mutex<BTreeMap<(RoomId, RoomChannelId, [u8; 32]), ScopedConversation>>,
+    conversations: Mutex<ScopedConversations>,
 }
 
 impl ScopedStickerReuseIndex {
-    fn conversations(
-        &self,
-    ) -> MutexGuard<'_, BTreeMap<(RoomId, RoomChannelId, [u8; 32]), ScopedConversation>> {
+    fn conversations(&self) -> MutexGuard<'_, ScopedConversations> {
         self.conversations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

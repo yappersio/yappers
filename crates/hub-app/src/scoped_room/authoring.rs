@@ -719,6 +719,10 @@ pub(super) struct GovernanceStep {
     pub(super) floor_ms: u64,
 }
 
+/// The newest record of one chain at or below a time: `(time, id, seq)`.
+type NewestWithin<'a> =
+    dyn Fn(&hub_core::ids::ChainRef, u64) -> Option<(u64, RoomOperationId, u64)> + 'a;
+
 /// CLK-1 / SP-5: `step` ([`next_step_after`]) kept within `bound_ms`, this
 /// device's clock plus the future-dated slack while our servers agree it is
 /// right (`governance::own_chain_bound_ms`; `None` keeps the step as it is,
@@ -744,7 +748,7 @@ pub(super) fn governance_step(
     batch: &[SignedRoomScopedOperation],
     step: (u64, Option<RoomOperationId>, RoomOperationCausalParents),
     bound_ms: Option<u64>,
-    newest_within: &dyn Fn(&hub_core::ids::ChainRef, u64) -> Option<(u64, RoomOperationId, u64)>,
+    newest_within: &NewestWithin<'_>,
 ) -> Result<GovernanceStep, ScopedRoomError> {
     let bound_ms = bound_ms.unwrap_or(u64::MAX);
     let scope_id = derive_room_scope_id(&scope)?;

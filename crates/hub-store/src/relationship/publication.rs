@@ -2829,7 +2829,7 @@ mod saved_bytes_tests {
         assert_eq!(account.saved_document_bytes, old_wall + document as u64);
         assert_eq!(
             MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
-            81_920 * document as u64
+            86_016 * document as u64
         );
         account.saved_document_bytes = MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT;
         assert!(matches!(
