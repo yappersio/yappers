@@ -33,6 +33,7 @@ export const productSettingsSections = [
   "notifications",
   "mailbox",
   "contribution",
+  "storage",
   "network",
   "devices",
   "diagnostics",

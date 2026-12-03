@@ -619,16 +619,15 @@ impl DesktopState {
         // view closes after that, its in-memory map must not bring the orphan row back.
         let instance_id =
             decode_instance_hex(instance).ok_or(WebxdcHostError::InstanceUnavailable)?;
-        if self
+        let Some(record) = self
             .app
             .webxdc()
             .instance(account, &instance_id)
             .map_err(|_| WebxdcHostError::StateUnavailable)?
-            .is_none()
-        {
+        else {
             return Ok(());
-        }
-        if storage_bytes(local) > WEBXDC_STORAGE_QUOTA_BYTES {
+        };
+        if (storage_bytes(local) as u64) > self.yapp_storage_quota(&record.bundle_hash) {
             return Err(WebxdcHostError::Storage);
         }
         let plaintext = serde_json::to_vec(&StoredStorage {

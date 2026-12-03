@@ -188,6 +188,9 @@ pub(crate) struct ManifestMetadata {
     /// Only an `https` URL with no credentials, whole (a cut URL would be another address).
     pub(crate) homepage: Option<String>,
     pub(crate) categories: Vec<String>,
+    /// `[yappers] storage_quota` in compressed bytes. The host applies
+    /// `min(declared, host maximum)`; a raise asks the person on open.
+    pub(crate) storage_quota_bytes: Option<u64>,
     /// The bundle entry of the icon: the declared path when it exists, else
     /// the root `icon.png` or `icon.jpg`. It feeds the icon hash; the trust card
     /// does not receive it.
@@ -273,6 +276,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
             .and_then(toml::Value::as_str)
             .and_then(https_homepage),
         categories: manifest_categories(table.get("categories")),
+        storage_quota_bytes: manifest_storage_quota(table.get("storage_quota")),
         icon: None,
         l10n: BTreeMap::new(),
         permissions: manifest_permissions(table.get("permissions")),
@@ -328,6 +332,16 @@ fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
         }
     }
     categories
+}
+
+/// `[yappers] storage_quota` in compressed bytes. Only a positive integer up
+/// to the per-instance update bound is a declaration; anything else is none,
+/// never a reason to refuse the Yapp.
+fn manifest_storage_quota(value: Option<&toml::Value>) -> Option<u64> {
+    value
+        .and_then(toml::Value::as_integer)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .filter(|bytes| (1..=hub_core::webxdc::WEBXDC_UPDATE_BYTES_PER_INSTANCE).contains(bytes))
 }
 
 /// `[yappers] permissions = ["notifications", ...]`: the known ids, each once. Anything else (an
@@ -1549,6 +1563,7 @@ author = "Yappers"
 homepage = "https://yappers.io/yapps/checklist"
 categories = ["games", "tools", "unknown"]
 icon = "assets/icon.svg"
+storage_quota = 1048576
 
 [yappers.l10n.tr]
 name = "Satranç"
@@ -1573,6 +1588,7 @@ name = "Schach"
             Some("https://yappers.io/yapps/checklist")
         );
         assert_eq!(metadata.categories, ["games", "tools"]);
+        assert_eq!(metadata.storage_quota_bytes, Some(1_048_576));
         assert_eq!(metadata.icon.as_deref(), Some("assets/icon.svg"));
         assert_eq!(
             metadata.l10n["tr"],
