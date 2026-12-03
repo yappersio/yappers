@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { StickerTab } from "./StickerTab";
 
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
 const css = readFileSync(new URL("./expressions.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 function render(): string {
