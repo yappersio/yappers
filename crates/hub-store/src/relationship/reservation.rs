@@ -247,12 +247,8 @@ pub(crate) fn reserve_sibling_catalog_in_write(
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
-    if admission.is_none()
-        && (account_usage.peer_reservation_count as usize).saturating_add(additions.len())
-            > hub_core::limits::MAX_RELATIONSHIP_PEERS
-    {
-        return Err(RelationshipStoreError::SnapshotSizeQuota);
-    }
+    // A batch is never refused whole: what fits is reserved, and the rest waits for the next
+    // catalog while this device's window drops strangers (never brick).
     let mut inserted_peers = Vec::new();
     {
         let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;

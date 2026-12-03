@@ -265,8 +265,15 @@ impl OwnerService {
                     .call(AccountCall::FriendAccept { request_id })
                     .await
                     .is_ok()
+                    && let Ok(Some(dropped)) = self.bot.note_pairing_accept(&account, now)
+                    && !self.bot.is_owner(&dropped)
+                    && !self.bot.is_pending_owner(&dropped)
                 {
-                    let _ = self.bot.note_pairing_accept(&account, now);
+                    // SRV-13: the oldest accept gave its place; its friendship goes.
+                    let _ = self
+                        .account
+                        .call(AccountCall::FriendRemove { account: dropped })
+                        .await;
                 }
             }
             if friend["state"] == "accepted" {

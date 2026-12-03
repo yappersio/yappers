@@ -26,12 +26,18 @@ export interface MailboxCatalogSource {
   serviceKey: number[];
   catalogEntry: number[];
 }
+/** The proof of work a mailbox signup is solving, while it runs. */
+export interface MailboxSignupProgress {
+  bits: number;
+  startedAt: number;
+}
 export interface MailboxSettings {
   accountId: string | null;
   canChange: boolean;
   pendingDevices: number;
   status: "missing_catalog" | "setup_pending" | "configured" | "unavailable";
   deliveryHealth: "unknown" | "healthy" | "degraded" | "unavailable";
+  signup: MailboxSignupProgress | null;
   choice: MailboxChoice;
   customSources: MailboxCatalogSource[] | null;
   operatorAvailable: boolean;
@@ -86,13 +92,16 @@ function storeIds(value: unknown, field: string): string[] {
 export function parseMailboxSettings(value: unknown): MailboxSettings {
   const settings = record(value, "Mailbox settings");
   exactKeys(settings, [
-    "status", "deliveryHealth", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores", "accountId", "canChange", "pendingDevices",
+    "status", "deliveryHealth", "signup", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores", "accountId", "canChange", "pendingDevices",
   ], "Mailbox settings");
   assertClosedValue(settings.choice, MAILBOX_CHOICES, "Mailbox choice");
   assertClosedValue(settings.status, ["missing_catalog", "setup_pending", "configured", "unavailable"] as const, "Mailbox configuration status");
   assertClosedValue(settings.deliveryHealth, ["unknown", "healthy", "degraded", "unavailable"] as const, "Mailbox delivery health");
   assertBoolean(settings.operatorAvailable, "Operator configuration availability");
   assertSafeCount(settings.pendingDevices, "Pending mailbox devices");
+  const signup = settings.signup === null
+    ? null
+    : parseMailboxSignup(settings.signup);
   const customSources = settings.customSources === null
     ? null
     : parseMailboxSources(settings.customSources, "Custom sources");
@@ -105,6 +114,7 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
     pendingDevices: settings.pendingDevices,
     status: settings.status,
     deliveryHealth: settings.deliveryHealth,
+    signup,
     choice: settings.choice,
     customSources,
     operatorAvailable: settings.operatorAvailable,
@@ -113,6 +123,14 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
   };
 }
 
+function parseMailboxSignup(value: unknown): MailboxSignupProgress {
+  const signup = record(value, "Mailbox signup");
+  exactKeys(signup, ["bits", "startedAt"], "Mailbox signup");
+  assertSafeCount(signup.bits, "Mailbox signup bits");
+  assertSafeCount(signup.startedAt, "Mailbox signup start");
+  if (signup.bits > 63) throw new BridgeValidationError("Mailbox signup bits are invalid");
+  return { bits: signup.bits, startedAt: signup.startedAt };
+}
 function accountId(value: unknown): string {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) throw new BridgeValidationError("Mailbox account ID is invalid");
   return value;

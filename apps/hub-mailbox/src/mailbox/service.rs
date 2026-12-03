@@ -147,9 +147,7 @@ impl Service {
     }
     /// Run-owned-store copy identities for the swarm probes.
     #[cfg(feature = "swarm-hooks")]
-    pub fn swarm_copies(
-        &self,
-    ) -> hub_mailbox_store::Result<Vec<hub_mailbox_store::SwarmCopy>> {
+    pub fn swarm_copies(&self) -> hub_mailbox_store::Result<Vec<hub_mailbox_store::SwarmCopy>> {
         self.shared.store()?.swarm_copies()
     }
 
@@ -191,6 +189,11 @@ impl MailboxService for Service {
             .lock()
             .ok()
             .and_then(|actor| actor.as_ref().map(|actor| *actor.allocation().as_bytes()))
+    }
+    fn is_established(&self, account: [u8; 32]) -> bool {
+        self.shared
+            .established(hub_core::mailbox::ids::AllocationId::from_bytes(account))
+            .unwrap_or(false)
     }
     async fn handle(
         &self,

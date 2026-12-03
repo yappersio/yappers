@@ -1,7 +1,7 @@
 //! SRV-01..04 under the owner's model: nothing reserved, prioritised only
 //! when a budget nears full; established allocations keep receiving while
 //! new, unestablished ones are refused first.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
     ClockSample, MaintenanceCursor, counters,
@@ -227,10 +227,10 @@ fn a_full_maintenance_pass_publishes_the_established_census() {
     for _ in 0..16 {
         f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
     }
-    assert_eq!(f.store.read(|tx| census(tx)).unwrap(), 0);
+    assert_eq!(f.store.read(census).unwrap(), 0);
     f.establish();
     for _ in 0..16 {
         f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
     }
-    assert_eq!(f.store.read(|tx| census(tx)).unwrap(), 1);
+    assert_eq!(f.store.read(census).unwrap(), 1);
 }

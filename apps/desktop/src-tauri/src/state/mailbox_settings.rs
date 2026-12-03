@@ -56,6 +56,13 @@ impl DesktopState {
         } else {
             MailboxConfigurationStatus::Unavailable
         };
+        let signup = self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .and_then(|identity| self.app.mailbox_signup_progress(identity.account_id()));
         Ok(MailboxSettingsResponse {
             pending_devices: self
                 .app
@@ -102,6 +109,7 @@ impl DesktopState {
                 MailboxConfigurationStatus::SetupPending => hub_app::DeliveryHealth::Unknown,
                 _ => hub_app::DeliveryHealth::Unavailable,
             },
+            signup,
             status,
             choice: choice.code(),
             custom_sources: match choice {
@@ -368,6 +376,7 @@ pub struct MailboxSettingsResponse {
     can_change: bool,
     status: MailboxConfigurationStatus,
     delivery_health: hub_app::DeliveryHealth,
+    signup: Option<hub_app::mailbox::progress::MailboxSignupProgress>,
     choice: &'static str,
     custom_sources: Option<CatalogSources>,
     operator_available: bool,

@@ -208,6 +208,7 @@ async fn check_provider(
         let deadline = opportunity.deadline();
         let client = MailboxClient::new();
         let admitted = signup_checked(
+            app,
             root,
             endpoint,
             configured,
@@ -538,6 +539,7 @@ async fn check_provider(
 }
 
 async fn signup_checked(
+    app: &HubApp,
     root: &RootVaultSession,
     endpoint: &IrohEndpoint,
     configured: &hub_net::mailbox_catalog::ConfiguredMailbox,
@@ -590,6 +592,7 @@ async fn signup_checked(
             )?;
             report.passed = 3;
             super::initial_setup::signup_on_session(
+                app,
                 root,
                 configured,
                 &session,

@@ -160,7 +160,7 @@ pub(super) fn build_routes_selected(
     {
         if !ordinary_peers.contains(&peer_account)
             && (delivery.len() >= crate::delivery_retry_runtime::MAX_DELIVERY_RETRY_ROUTES
-                || contact_refresh.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS)
+                || contact_refresh.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS)
         {
             skipped_removal_peers += 1;
             continue;

@@ -41,6 +41,7 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
     let mut opportunity = coordinator.begin().unwrap();
     let mut turn = SignupTurn::new(opportunity.deadline());
     let initial = signup_on_session(
+        &account.app,
         &root,
         configured,
         &session,
@@ -212,6 +213,7 @@ async fn a_signup_solves_the_work_a_store_asks_once_its_day_runs_low() {
     let mut opportunity = coordinator.begin().unwrap();
     let mut turn = SignupTurn::new(opportunity.deadline());
     signup_on_session(
+        &account.app,
         &root,
         configured,
         &session,

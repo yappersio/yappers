@@ -59,9 +59,10 @@ static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
 /// Signed relationship events authored by this process. Probes use it as a
 /// work counter independent of wall time.
 static RELATIONSHIP_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Delivery id -> `(store id, copy id)` pairs.
+type DeliveryCopies = BTreeMap<[u8; 16], Vec<([u8; 16], [u8; 32])>>;
 /// Delivery id -> `(store id, copy id)` pairs prepared by this process.
-static DELIVERY_COPIES: Mutex<BTreeMap<[u8; 16], Vec<([u8; 16], [u8; 32])>>> =
-    Mutex::new(BTreeMap::new());
+static DELIVERY_COPIES: Mutex<DeliveryCopies> = Mutex::new(BTreeMap::new());
 /// A mirror role the next harness-created join link names (see
 /// `scoped_room::join_link`'s creator); none until a bot sets one.
 static JOIN_LINK_MIRROR_ROLE: Mutex<Option<hub_core::ids::RoomOperationId>> = Mutex::new(None);
