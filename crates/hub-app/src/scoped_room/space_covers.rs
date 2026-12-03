@@ -757,11 +757,28 @@ fn release_replaced_images_at(
             old.ciphertext_bytes,
             now_ms,
         ));
-        // The replacing record's signed time; a clear names no image, so its
-        // landing stands for it.
+        // Only this device's own upload waits: a member holds a fetched copy,
+        // released above, and no upload of the image.
+        let upload = PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+        };
+        let own_upload = store
+            .physical_blobs()
+            .has_exact_owner(
+                PhysicalBlobKey::from_bytes(*old.ciphertext_blob_hash.as_bytes()),
+                old.ciphertext_bytes,
+                &upload,
+            )
+            .unwrap_or(false);
+        if !own_upload {
+            continue;
+        }
+        // The replacing record's signed time, never before it landed here, so
+        // a backdated replacement cannot settle early; a clear names no image,
+        // so its landing stands for it.
         let replaced_at = replacing
             .and_then(|(operation_id, _)| after.created_at(operation_id))
-            .unwrap_or(now_ms);
+            .map_or(now_ms, |created_at| created_at.max(now_ms));
         let release = SpaceImageRelease {
             content_id,
             ciphertext_blob_hash: old.ciphertext_blob_hash,
