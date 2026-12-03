@@ -426,6 +426,9 @@ pub use deadhand::{
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use deadhand::{WIPE_GRACE_MS, set_deadhand_test_monotonic_ms};
+// The test hooks move the deadhand's clock: never in an optimised (shipping) build.
+#[cfg(all(feature = "test-hooks", not(debug_assertions)))]
+compile_error!("hub-app's test-hooks feature is for debug test builds only");
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
