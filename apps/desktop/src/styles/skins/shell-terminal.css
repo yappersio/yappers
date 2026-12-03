@@ -45,9 +45,18 @@
     inline-size: var(--hub-space-20); flex: none; }
   .hub-scope-switcher.hub-part-item[data-switcher-item] .hub-part-label {
     max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The open Space is marked by a short bar under its name, the dock's tab underline, and its
+     name in full ink (owner 2026-12-04: the always-on box read as a heavy button). The box
+     outline is the keyboard focus's alone. */
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
-    padding-inline: var(--hub-space-1); background: none;
-    box-shadow: inset 0 0 0 var(--hub-line-width) currentColor; }
+    padding-inline: var(--hub-space-1); background: none; box-shadow: none;
+    color: var(--hub-text-on-chrome); }
+  .hub-scope-switcher.hub-part-item[data-switcher-item][aria-current="page"]::after {
+    content: ""; position: absolute; pointer-events: none;
+    inset-inline: var(--hub-space-4); inset-block-end: 0;
+    block-size: calc(2 * var(--hub-line-width)); background: currentColor; }
+  .hub-scope-switcher.hub-part-item:focus-visible {
+    outline: none; box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-focus-ring); }
   .hub-scope-switcher.hub-part-thumb {
     inline-size: var(--hub-space-8); block-size: var(--hub-space-8);
     color: var(--hub-text-on-chrome); background: none;
@@ -71,7 +80,8 @@
     justify-content: center; padding: 0; }
   .hub-scope-switcher .hub-part-item:hover {
     background-image: var(--terminal-checker);
-    background-size: var(--hub-space-1) var(--hub-space-1); }
+    background-size: var(--hub-space-1) var(--hub-space-1);
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle); }
 
   /* The caption buttons invert on hover, the close one too (the mockup's .window-controls). */
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close):is(
