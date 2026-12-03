@@ -104,6 +104,9 @@ pub(super) enum Watch {
     /// sets `locked` or `hidden`: what a creator's update of it reads, so an
     /// ordinary update never reads, nor wakes, the thread's other updates.
     ThreadFlags(RoomOperationId),
+    /// Every `ADMIN_APPOINTED` of the Space: whom a prune spares as an Admin (hostile audit
+    /// GV-1), so an appointment arriving later wakes the prunes that read it.
+    AdminAppointments,
 }
 
 impl Watch {
@@ -3246,7 +3249,8 @@ impl Graph {
     /// their families, [`Watch::ChainTitles`] for a title record,
     /// [`Watch::ForeignDenial`] for a denial of another account,
     /// [`Watch::TimeoutsOf`] for a timeout, [`Watch::ThreadFlags`] for a
-    /// thread update setting `locked` or `hidden`, and for a
+    /// thread update setting `locked` or `hidden`, [`Watch::AdminAppointments`]
+    /// for an Admin appointment, and for a
     /// critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
@@ -3316,6 +3320,9 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::MemberTimedOut(timeout) => {
                 touched.push(Watch::TimeoutsOf(timeout.subject_account_id));
+            }
+            DecodedRoomScopedControlAction::AdminAppointed(_) => {
+                touched.push(Watch::AdminAppointments);
             }
             DecodedRoomScopedControlAction::ThreadUpdated(update) if update.moderates() => {
                 touched.push(Watch::ThreadFlags(update.thread_id));

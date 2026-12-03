@@ -607,6 +607,53 @@ fn prune_hides_content_before_the_cutoff_and_keeps_pins() {
     );
 }
 
+/// Hostile review of GV-1: an Admin's prune preview counts only what its prune deletes -- its
+/// own and plain members' messages, never the owner's, which the prune spares; the owner's
+/// own preview counts them all.
+#[test]
+fn an_admins_prune_preview_leaves_out_the_owners_messages() {
+    let owner = TestAccount::create("gv1-preview-owner");
+    let admin = TestAccount::create("gv1-preview-admin");
+    let (room_id, channel_id) = room_with_members(&owner, &[&admin], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, admin.account_id(), 2_000)
+        .expect("appoint the Admin");
+    owner.send(room_id, channel_id, "owner one", 10_000);
+    owner.send(room_id, channel_id, "owner two", 11_000);
+    sync_governance(&owner, &admin, room_id, channel_id);
+    import_scope(
+        &owner,
+        &admin,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    admin.send(room_id, channel_id, "admin one", 12_000);
+    assert_eq!(
+        admin.texts(room_id, channel_id),
+        texts(&["owner one", "owner two", "admin one"])
+    );
+    let preview = admin
+        .app
+        .scoped_rooms()
+        .prune_preview(room_id, None, 20_000, false)
+        .expect("count the Admin's prune");
+    assert_eq!(
+        (preview.messages, preview.oldest_at_ms),
+        (1, Some(12_000)),
+        "the owner's messages are spared"
+    );
+    let admin_lane = lane_of(&admin, room_id, channel_id, admin.account_id());
+    import_scope(&admin, &owner, room_id, admin_lane);
+    let preview = owner
+        .app
+        .scoped_rooms()
+        .prune_preview(room_id, None, 20_000, false)
+        .expect("count the owner's prune");
+    assert_eq!(preview.messages, 3, "the owner's prune spares nobody");
+}
+
 /// Bloat swarm s7: a paced send with files is refused before any file is encrypted or
 /// imported. Each retry used to stage a new copy of every file that only collection reclaimed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1118,6 +1165,114 @@ fn background_deletion_runs_in_pages_behind_a_durable_cursor() {
     assert!(
         rows.iter()
             .any(|(key, value)| key.len() > cursor_key.len() && value.is_empty())
+    );
+}
+
+/// Hostile audit GV-1: a prune hides its content at once, but no honest device
+/// deletes it before the grace from its first sight; the owner's void within
+/// the grace shows it again from what the device still holds, and nothing of
+/// it is deleted afterwards.
+#[test]
+fn a_voided_prune_within_the_grace_restores_its_content_without_a_refetch() {
+    let owner = TestAccount::create("gv1-grace-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    for index in 0..3 {
+        owner.send(
+            room_id,
+            channel_id,
+            &format!("old {index}"),
+            10_000 + index * 1_000,
+        );
+    }
+    let sent = messages_of(
+        &owner,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(purge::DELETION_GRACE_MS));
+    let rooms = owner.app.scoped_rooms();
+    let prunes = rooms
+        .prune_content(owner.device(), room_id, None, 20_000, false, 30_000)
+        .expect("prune the channel");
+    assert!(
+        owner.texts(room_id, channel_id).is_empty(),
+        "hidden at once"
+    );
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    super::maintenance::pass(&owner.app, owner.device());
+    assert_eq!(
+        held_objects(&owner, &sent),
+        3,
+        "nothing deleted within the grace"
+    );
+    rooms
+        .void_loss(owner.device(), room_id, prunes[0], 31_000)
+        .expect("the owner voids the prune");
+    assert_eq!(
+        owner.texts(room_id, channel_id),
+        texts(&["old 0", "old 1", "old 2"]),
+        "the void shows the content again"
+    );
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    assert_eq!(
+        held_objects(&owner, &sent),
+        3,
+        "a voided prune deletes nothing"
+    );
+}
+
+/// Hostile review of GV-1: once every deletion job is done, a pass reads no job's cursor (the
+/// done fingerprint answers first), and the grace rows went with the last job. The grace
+/// cleanup used to read every job's cursor before that check, on every admission.
+#[test]
+fn a_finished_deletion_reads_no_job_and_keeps_no_grace_row() {
+    let owner = TestAccount::create("gv1-finished-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    for index in 0..3 {
+        owner.send(
+            room_id,
+            channel_id,
+            &format!("old {index}"),
+            10_000 + index * 1_000,
+        );
+    }
+    let sent = messages_of(
+        &owner,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(purge::DELETION_GRACE_MS));
+    owner
+        .app
+        .scoped_rooms()
+        .prune_content(owner.device(), room_id, None, 20_000, false, 30_000)
+        .expect("prune the channel");
+    let mut grace_prefix = room_id.as_bytes().to_vec();
+    grace_prefix.push(0x7c);
+    let graces = || {
+        owner
+            .app
+            .store()
+            .room_scoped_index_range(
+                RoomScopedIndexTable::IndexMeta,
+                &grace_prefix,
+                &[grace_prefix.clone(), vec![u8::MAX; 64]].concat(),
+                usize::MAX,
+            )
+            .expect("read the grace rows")
+            .len()
+    };
+    assert_eq!(graces(), 1, "the job waits out its grace");
+    assert_eq!(held_objects(&owner, &sent), 3);
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    assert_eq!(held_objects(&owner, &sent), 0);
+    assert_eq!(graces(), 0, "the last job's grace row went with it");
+    purge::JOB_CURSOR_READS.with(|reads| reads.set(0));
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    assert_eq!(
+        purge::JOB_CURSOR_READS.with(std::cell::Cell::get),
+        0,
+        "a finished deletion reads no job cursor"
     );
 }
 

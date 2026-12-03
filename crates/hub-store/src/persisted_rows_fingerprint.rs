@@ -248,6 +248,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_instance_messages",
     "webxdc_updates",
     "webxdc_update_usage",
+    "webxdc_author_purges",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_dm_pace",
@@ -410,8 +411,10 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_routes",
     "storage_unshare",
     "store_audit_state",
-    // Mini apps: an update waiting for its instance message, the recent-author causal index, and
-    // which app rooms this device pulls the lanes of.
+    // Mini apps: an update waiting for its instance message, the recent-author causal index,
+    // which app rooms this device pulls the lanes of, and the Space purge markers, brought to
+    // the Space's governance again whenever they differ.
+    "webxdc_author_purges",
     "webxdc_dm_pace",
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
@@ -843,7 +846,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            259 + crate::mailbox::schema::TABLES.len()
+            260 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

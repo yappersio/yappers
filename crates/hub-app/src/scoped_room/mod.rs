@@ -841,7 +841,8 @@ pub enum ScopedRoomError {
     /// message that does not name exactly one bundle.
     #[error("mini app update or app message is invalid")]
     InvalidAppUpdate,
-    /// The channel Yapp holds its whole byte quota: nothing is signed or sent.
+    /// This device holds its whole share of the channel Yapp (hostile audit YI-2,
+    /// `WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`): nothing is signed or sent.
     #[error("the Yapp's stored updates are full")]
     AppStorageFull,
     /// Webxdc S5: the mini app bundle is not downloaded on this device yet.

@@ -2,18 +2,27 @@
 //! HUNT-apps-1 to 5 and 9, each a test that failed before its fix.
 
 use hub_core::{
-    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
     webxdc::{
-        WEBXDC_MAX_UPDATE_BYTES, WEBXDC_UPDATE_BYTES_PER_INSTANCE, WebxdcInstanceId, WebxdcSalt,
-        dm_instance_id,
+        DirectMessageAppUpdate, WEBXDC_MAX_UPDATE_BYTES, WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE,
+        WebxdcInstanceId, WebxdcSalt, channel_instance_id, dm_instance_id,
     },
 };
-use hub_store::{Store, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome};
+use hub_store::{
+    Store, WebxdcBundleRef, WebxdcInstance, WebxdcLaneUpdate, WebxdcPlace, WebxdcUpdateOutcome,
+};
 use redb::{ReadableTable, TableDefinition};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
 const PEER: AccountId = AccountId::from_bytes([8; 32]);
 const PEER_DEVICE: DeviceId = DeviceId::from_bytes([9; 32]);
+/// A device of `ACCOUNT` that writes past its share.
+const FLOODER_DEVICE: DeviceId = DeviceId::from_bytes([0x0a; 32]);
+/// Another device of `ACCOUNT`.
+const OWN_DEVICE: DeviceId = DeviceId::from_bytes([0x0b; 32]);
 const SALT: WebxdcSalt = [0x16; 32];
 const OTHER_SALT: WebxdcSalt = [0x17; 32];
 /// The instance's signed creation, which a friend's pace counts from.
@@ -353,6 +362,14 @@ fn an_app_name_and_summary_never_keep_a_bidi_override() {
     assert_eq!(updates[0].summary, "won by PEER");
 }
 
+/// A JSON payload exactly `filler` bytes long (at least the 22 bytes its frame takes).
+fn padded(sequence: u64, filler: usize) -> Vec<u8> {
+    let mut payload = format!(r#"{{"move":{sequence},"pad":""#).into_bytes();
+    payload.resize(filler.saturating_sub(2), b'x');
+    payload.extend_from_slice(b"\"}");
+    payload
+}
+
 /// One friend update whose JSON payload is `filler` bytes long.
 fn big_update(
     store: &Store,
@@ -361,9 +378,7 @@ fn big_update(
     filler: usize,
 ) -> WebxdcUpdateOutcome {
     let signed = CREATED_AT_MS + sequence * 1_000;
-    let mut payload = format!(r#"{{"move":{sequence},"pad":""#).into_bytes();
-    payload.resize(filler.saturating_sub(2), b'x');
-    payload.extend_from_slice(b"\"}");
+    let payload = padded(sequence, filler);
     store
         .webxdc_state()
         .append_update(
@@ -436,40 +451,362 @@ fn two_devices_receiving_the_same_updates_in_any_order_keep_the_same_rows() {
     assert_eq!(kept, stored(&second, &instance));
 }
 
-/// F2: past the instance's byte quota new updates are refused, and nothing stored is deleted.
+/// One update of this account's own device `device`, as a sibling's copy or this device's own
+/// write lands: never paced, its JSON payload `filler` bytes long.
+fn own_update(
+    store: &Store,
+    instance: WebxdcInstanceId,
+    device: DeviceId,
+    sequence: u64,
+    filler: usize,
+) -> WebxdcUpdateOutcome {
+    store
+        .webxdc_state()
+        .append_update(
+            key(),
+            ACCOUNT,
+            &instance,
+            ACCOUNT,
+            device,
+            sequence,
+            padded(sequence, filler),
+            String::new(),
+            Vec::new(),
+            CREATED_AT_MS + sequence,
+            None,
+        )
+        .unwrap()
+}
+
+/// What an update with an empty summary and causal set counts against its author's share.
+fn charge(payload_bytes: usize) -> u64 {
+    payload_bytes as u64 + 64
+}
+
+/// YI-2: one author device past its share is refused, nothing it stored is deleted, and the
+/// host says this device is full; every other author, the friend and this account's other
+/// devices, is still admitted. The old instance-wide quota refused them all.
 #[test]
-fn the_quota_stop_refuses_new_updates_without_deleting_any() {
+fn a_device_past_its_share_never_fills_the_app_for_anyone_else() {
     let (store, _temp) = open_with(&[SALT]);
     let instance = instance(&SALT);
     let filler = WEBXDC_MAX_UPDATE_BYTES;
+    let state = store.webxdc_state();
+    assert!(
+        !state
+            .update_quota_reached(ACCOUNT, &instance, FLOODER_DEVICE, filler)
+            .unwrap()
+    );
     let mut sequence = 0_u64;
     let first_full = loop {
         sequence += 1;
-        assert!(sequence < 10_000, "the quota must stop the log");
-        match big_update(&store, instance, sequence, filler) {
+        assert!(sequence < 10_000, "the share must stop the device");
+        match own_update(&store, instance, FLOODER_DEVICE, sequence, filler) {
             WebxdcUpdateOutcome::Inserted { .. } => {}
             WebxdcUpdateOutcome::Full => break sequence,
             other => panic!("unexpected outcome {other:?}"),
         }
     };
+    assert_eq!(
+        first_full - 1,
+        WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE / charge(filler),
+        "the share is counted on the signed body"
+    );
     let before = stored(&store, &instance);
     assert_eq!(before.len() as u64, first_full - 1);
     assert_eq!(before[0].0, 1, "the first update is still there");
     assert!(
-        store
-            .webxdc_state()
-            .update_quota_reached(ACCOUNT, &instance, WEBXDC_MAX_UPDATE_BYTES)
-            .unwrap()
+        state
+            .update_quota_reached(ACCOUNT, &instance, FLOODER_DEVICE, filler)
+            .unwrap(),
+        "this device is full"
+    );
+    assert!(
+        !state
+            .update_quota_reached(ACCOUNT, &instance, OWN_DEVICE, filler)
+            .unwrap(),
+        "another device of this account is not"
     );
     for later in first_full + 1..first_full + 20 {
         assert_eq!(
-            big_update(&store, instance, later, filler),
-            WebxdcUpdateOutcome::Full
+            own_update(&store, instance, FLOODER_DEVICE, later, 100),
+            WebxdcUpdateOutcome::Full,
+            "past its edge even a small update of the full device stays out"
         );
     }
     assert_eq!(stored(&store, &instance), before);
-    let sealed: u64 = before.iter().map(|(_, payload)| payload.len() as u64).sum();
-    assert!(sealed <= WEBXDC_UPDATE_BYTES_PER_INSTANCE);
+    for sequence in 1..=3 {
+        assert!(
+            matches!(
+                big_update(&store, instance, sequence, filler),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ),
+            "the friend is still admitted"
+        );
+        assert!(
+            matches!(
+                own_update(&store, instance, OWN_DEVICE, sequence, filler),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ),
+            "this account's other device is still admitted"
+        );
+    }
+}
+
+/// The (author account, author device, author sequence) of every stored update, sorted.
+fn held(store: &Store, instance: &WebxdcInstanceId) -> Vec<(AccountId, DeviceId, u64)> {
+    let mut rows = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = store
+            .webxdc_state()
+            .updates(key(), ACCOUNT, instance, after, 1_000)
+            .unwrap();
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.local_serial;
+        for update in page {
+            rows.push((
+                update.author_account,
+                update.author_device,
+                update.author_serial,
+            ));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+/// A group channel's app instance this account holds; its updates are lane objects, which
+/// may arrive in any order.
+fn channel_record() -> WebxdcInstance {
+    let room_id = RoomId::from_bytes([0x21; 32]);
+    let channel_id = RoomChannelId::from_bytes([0x22; 32]);
+    let mut channel = record(SALT, 0x30);
+    channel.instance = channel_instance_id(room_id, channel_id, PEER, &SALT);
+    channel.place = WebxdcPlace::Channel {
+        room_id,
+        channel_id,
+        create_operation_id: RoomOperationId::from_bytes([0x23; 32]),
+        bundle_origin: RoomOperationId::from_bytes([0x24; 32]),
+    };
+    channel
+}
+
+fn lane_update(
+    instance: WebxdcInstanceId,
+    author_account: AccountId,
+    author_device: DeviceId,
+    sequence: u64,
+    filler: usize,
+) -> WebxdcLaneUpdate {
+    let payload = padded(sequence, filler);
+    let body =
+        DirectMessageAppUpdate::encode(instance, sequence, &payload, "", Vec::new()).unwrap();
+    WebxdcLaneUpdate {
+        author_account,
+        author_device,
+        update: hub_core::codec::decode_canonical_body(&body).unwrap(),
+        signed_at_ms: CREATED_AT_MS + sequence,
+    }
+}
+
+/// YI-2: two devices receive the same lane updates of a flooding author device (more than its
+/// share, mostly the largest, every seventh small) and a few of an honest member, in two
+/// different orders: ascending, and shuffled across both authors. Both keep the same rows: the
+/// flooder's longest fitting prefix in sequence order, and every honest update. The old
+/// instance-wide quota kept whatever arrived first and refused the honest member once full.
+#[test]
+fn two_devices_keep_the_same_share_whatever_order_the_updates_arrive_in() {
+    const FLOODER: AccountId = AccountId::from_bytes([0x41; 32]);
+    const HONEST: AccountId = AccountId::from_bytes([0x42; 32]);
+    const HONEST_DEVICE: DeviceId = DeviceId::from_bytes([0x43; 32]);
+    let record = channel_record();
+    let instance = record.instance;
+    let size = |sequence: u64| {
+        if sequence.is_multiple_of(7) {
+            100
+        } else {
+            WEBXDC_MAX_UPDATE_BYTES
+        }
+    };
+    let flooded = 2_500_u64;
+    let mut updates: Vec<WebxdcLaneUpdate> = (1..=flooded)
+        .map(|sequence| lane_update(instance, FLOODER, FLOODER_DEVICE, sequence, size(sequence)))
+        .collect();
+    updates
+        .extend((1..=5).map(|sequence| lane_update(instance, HONEST, HONEST_DEVICE, sequence, 50)));
+    let shuffled: Vec<WebxdcLaneUpdate> = (0..updates.len())
+        .map(|index| updates[index * 7_919 % updates.len()].clone())
+        .collect();
+    let mut kept = Vec::new();
+    for order in [updates, shuffled] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert!(
+            store
+                .webxdc_state()
+                .insert_instance(key(), &record)
+                .unwrap()
+        );
+        for batch in order.chunks(500) {
+            store
+                .webxdc_state()
+                .apply_lane_updates(key(), ACCOUNT, &instance, batch)
+                .unwrap();
+        }
+        kept.push(held(&store, &instance));
+    }
+    assert_eq!(kept[0], kept[1], "both devices keep the same rows");
+    let flooder: Vec<u64> = kept[0]
+        .iter()
+        .filter(|row| row.0 == FLOODER)
+        .map(|row| row.2)
+        .collect();
+    let prefix = flooder.len() as u64;
+    assert!(prefix < flooded, "the flooder is stopped at its share");
+    assert_eq!(
+        flooder,
+        (1..=prefix).collect::<Vec<_>>(),
+        "a prefix in sequence order"
+    );
+    let charged: u64 = (1..=prefix).map(|sequence| charge(size(sequence))).sum();
+    assert!(charged <= WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE);
+    assert!(
+        charged + charge(size(prefix + 1)) > WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE,
+        "the longest prefix that fits"
+    );
+    assert_eq!(
+        kept[0].iter().filter(|row| row.0 == HONEST).count(),
+        5,
+        "the honest member is admitted"
+    );
+}
+
+/// The operation id of a purge the tests here apply.
+const PURGE: RoomOperationId = RoomOperationId::from_bytes([0x51; 32]);
+
+/// YI-2 moderation: purging one author removes its rows signed within the purge window (all
+/// its devices) and leaves the rest; the window is kept as the purge's marker, so an update of
+/// that author signed within it is refused, one signed after it admitted; lifting the marker
+/// judges the author's updates again.
+#[test]
+fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
+    let (store, _temp) = open_with(&[SALT]);
+    let instance = instance(&SALT);
+    let arrived = CREATED_AT_MS + 10_000;
+    for sequence in 1..=3 {
+        let signed = CREATED_AT_MS + sequence * 1_000;
+        friend_update(&store, instance, sequence, signed, arrived);
+    }
+    for sequence in 1..=2 {
+        own_update(&store, instance, OWN_DEVICE, sequence, 100);
+    }
+    let state = store.webxdc_state();
+    let (since, cutoff) = (CREATED_AT_MS, CREATED_AT_MS + 2_000);
+    assert_eq!(
+        state
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        held(&store, &instance),
+        vec![
+            (ACCOUNT, OWN_DEVICE, 1),
+            (ACCOUNT, OWN_DEVICE, 2),
+            (PEER, PEER_DEVICE, 3)
+        ]
+    );
+    assert_eq!(
+        state.author_purges(ACCOUNT, &instance).unwrap(),
+        vec![(PEER, PURGE, since, cutoff)]
+    );
+    assert_eq!(
+        state
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
+            .unwrap(),
+        0
+    );
+    // Backdated into the window: refused, whatever the share says.
+    assert_eq!(
+        friend_update(&store, instance, 4, CREATED_AT_MS + 1_500, arrived),
+        WebxdcUpdateOutcome::Purged
+    );
+    assert!(matches!(
+        friend_update(&store, instance, 5, CREATED_AT_MS + 5_000, arrived),
+        WebxdcUpdateOutcome::Inserted { .. }
+    ));
+    assert!(
+        state
+            .lift_author_purge(ACCOUNT, &instance, PEER, PURGE)
+            .unwrap()
+    );
+    assert!(state.author_purges(ACCOUNT, &instance).unwrap().is_empty());
+    assert_eq!(held(&store, &instance).len(), 4);
+}
+
+/// Hostile review of YI-2: two devices hold the same purge of a flooding author, one before
+/// its updates and one after it filled the author's share. The second forgets the share's edge
+/// with the purge, so once the author's updates are delivered again (the app queues the log
+/// after a new purge) both keep the same rows: what the purge spared, then the longest prefix
+/// that fits the share the purge freed. With the edge kept, the second refused every update
+/// past the old edge forever.
+#[test]
+fn a_purge_before_or_after_the_updates_keeps_the_same_rows() {
+    const FLOODER: AccountId = AccountId::from_bytes([0x44; 32]);
+    let record = channel_record();
+    let instance = record.instance;
+    let updates: Vec<WebxdcLaneUpdate> = (1..=2_200)
+        .map(|sequence| {
+            lane_update(
+                instance,
+                FLOODER,
+                FLOODER_DEVICE,
+                sequence,
+                WEBXDC_MAX_UPDATE_BYTES,
+            )
+        })
+        .collect();
+    // The flooder's first hundred updates.
+    let (since, cutoff) = (CREATED_AT_MS + 1, CREATED_AT_MS + 100);
+    let deliver = |store: &Store| {
+        for batch in updates.chunks(500) {
+            store
+                .webxdc_state()
+                .apply_lane_updates(key(), ACCOUNT, &instance, batch)
+                .unwrap();
+        }
+    };
+    let mut kept = Vec::new();
+    for purge_first in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        assert!(state.insert_instance(key(), &record).unwrap());
+        if purge_first {
+            state
+                .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                .unwrap();
+            deliver(&store);
+        } else {
+            deliver(&store);
+            assert!(
+                state
+                    .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                    .unwrap()
+                    > 0
+            );
+            deliver(&store);
+        }
+        kept.push(held(&store, &instance));
+    }
+    assert_eq!(kept[0], kept[1], "both devices keep the same rows");
+    let sequences: Vec<u64> = kept[0].iter().map(|row| row.2).collect();
+    let last = *sequences.last().unwrap();
+    assert_eq!(sequences, (101..=last).collect::<Vec<_>>());
+    assert!(last < 2_200, "the share still stops the flooder");
 }
 
 /// F2: an old update delivered again (a retry, a mailbox copy, a history share) is a duplicate,

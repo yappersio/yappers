@@ -1295,9 +1295,11 @@ impl MessageArchiveRepository<'_> {
             }
             // The instance was read above, so a local author can never be pending, and its
             // own updates are paced above, not by the friend rule.
+            // A purge marker is set only in a Space instance, never in a DM.
             crate::WebxdcUpdateOutcome::Pending
             | crate::WebxdcUpdateOutcome::TooFast
-            | crate::WebxdcUpdateOutcome::WrittenWhileBlocked => {
+            | crate::WebxdcUpdateOutcome::WrittenWhileBlocked
+            | crate::WebxdcUpdateOutcome::Purged => {
                 return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
             }
         };

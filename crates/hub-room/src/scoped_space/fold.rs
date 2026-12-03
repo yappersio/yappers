@@ -2073,8 +2073,10 @@ impl ScopedSpaceState {
     fn voided(&self, operation: &SignedRoomScopedOperation) -> bool {
         let id = operation.unsigned.operation_id;
         (self.voids.contains(&id) || self.enforced.voided.contains(&id))
-            && decode_room_scoped_control_action(operation)
-                .is_ok_and(|action| crate::governance::subject::is_loss(&action))
+            && decode_room_scoped_control_action(operation).is_ok_and(|action| {
+                crate::governance::subject::is_loss(&action)
+                    || crate::governance::subject::is_content_removal(&action)
+            })
     }
 
     /// Test-only: the revocations the fold's last enforcement pass enforced
@@ -3424,8 +3426,11 @@ fn authorize_governance(
                     missing: vec![(operation.unsigned.id_body.scope, void.loss_operation_id)],
                 };
             };
+            // Hostile audit GV-1: a void lives in its loss's own scope.
             if !decode_room_scoped_control_action(target)
                 .is_ok_and(|action| crate::governance::subject::is_voidable(&action))
+                || target.unsigned.id_body.scope.channel_id
+                    != operation.unsigned.id_body.scope.channel_id
             {
                 return ScopedAuthorization::Reject(ScopedRejectReason::LossNotVoidable);
             }
@@ -7694,10 +7699,13 @@ fn authorize_role_updated(
     action: &RoomRoleUpdatedAction,
 ) -> ScopedAuthorization {
     let place = ScopedSpacePlace::of(state, operation);
-    if let Err(verdict) = role_standing(state, operation, action.role_id, &place) {
-        return verdict;
-    }
-    require_grant(state, operation, action.permissions)
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    // Hostile audit GV-2: the bits an update drops need holding too.
+    let held = RoleView::new(state, operation).role_mask(&role);
+    require_grant(state, operation, action.permissions.union(held))
 }
 
 /// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): the role
@@ -7710,15 +7718,13 @@ fn authorize_role_deleted(
     action: &RoomRoleDeletedAction,
 ) -> ScopedAuthorization {
     let place = ScopedSpacePlace::of(state, operation);
-    if let Err(verdict) = role_standing(state, operation, action.role_id, &place) {
-        return verdict;
-    }
-    require_permission(
-        state,
-        operation,
-        RoomPermissions::MANAGE_ROLES,
-        ScopedRejectReason::RolePermissionDenied,
-    )
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    // Hostile audit GV-2: a deletion needs every bit the role carries.
+    let mask = RoleView::new(state, operation).role_mask(&role);
+    require_grant(state, operation, mask)
 }
 
 /// Assigns a role to one membership incarnation of its subject (ADR 0055
@@ -7794,12 +7800,14 @@ fn authorize_role_unassigned(
         // one, and unassigning it changes nothing.
         return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
     };
-    let verdict = require_permission(
-        state,
-        operation,
-        RoomPermissions::MANAGE_ROLES,
-        ScopedRejectReason::RolePermissionDenied,
-    );
+    // Hostile audit GV-2: an unassignment needs every bit the role carries.
+    let mask = grant
+        .role_id
+        .and_then(|role_id| state.known_role(role_id))
+        .map_or(RoomPermissions::NONE, |role| {
+            RoleView::new(state, operation).role_mask(&role)
+        });
+    let verdict = require_grant(state, operation, mask);
     let by_owner = state.owned_link(operation).is_ok();
     if verdict == ScopedAuthorization::Admit
         && !by_owner

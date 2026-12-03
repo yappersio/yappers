@@ -46,6 +46,7 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
         .build_as_child(&window)
         .map_err(|error| format!("the mini app view could not be built: {error}"))?;
     watch_renderer(&view, renderer_host);
+    refuse_dialogs_and_permissions(&view)?;
     let native_visible = native_visible(&view).unwrap_or(false);
     let in_private = in_private_mode(&view);
     Ok(OpenView {
@@ -74,6 +75,50 @@ fn watch_renderer(view: &WebView, host: Arc<Mutex<super::HostState>>) {
     if let Err(error) = unsafe { view.webview().add_ProcessFailed(&handler, &mut token) } {
         tracing::warn!(%error, "the Yapp view's process failure event could not be watched");
     }
+}
+
+/// Hostile audit YI-3, as Android does: a Yapp opens no engine dialog (`alert`, `confirm`,
+/// `prompt`, `beforeunload`) and no permission prompt over the host. With the default dialogs
+/// off, WebView2 raises `ScriptDialogOpening`; the handler never accepts, so each dialog
+/// answers as dismissed. Every permission request (notifications included) is denied. The
+/// view is not shown without both.
+fn refuse_dialogs_and_permissions(view: &WebView) -> Result<(), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_STATE_DENY, ICoreWebView2PermissionRequestedEventArgs,
+    };
+    use webview2_com::{PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler};
+    use wry::WebViewExtWindows;
+    let webview = view.webview();
+    let refused = |error: windows_core::Error| {
+        format!("the mini app view's dialogs and permission prompts could not be refused: {error}")
+    };
+    unsafe {
+        webview
+            .Settings()
+            .and_then(|settings| settings.SetAreDefaultScriptDialogsEnabled(false))
+            .map_err(refused)?;
+        let mut token = 0_i64;
+        webview
+            .add_ScriptDialogOpening(
+                &ScriptDialogOpeningEventHandler::create(Box::new(|_sender, _args| Ok(()))),
+                &mut token,
+            )
+            .map_err(refused)?;
+        webview
+            .add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(
+                    |_sender, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
+                        if let Some(args) = args {
+                            args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            )
+            .map_err(refused)?;
+    }
+    Ok(())
 }
 
 pub(super) fn native_visible(view: &WebView) -> Option<bool> {

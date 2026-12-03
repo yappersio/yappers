@@ -14,7 +14,9 @@
 //!   before the purge -- where its lane's anchor at its position does not
 //!   hold the purge.
 //! - **Prune** (`CONTENT_PRUNED`): every create of the channel signed before
-//!   its `before_ms`, but the pinned creates it keeps.
+//!   its `before_ms`, but the pinned creates it keeps and the creates of the
+//!   authors it spares: the role order a purge follows (hostile audit GV-1) --
+//!   a prune by anyone but the owner spares the owner and every Admin.
 //! - **Slow mode** (`CHANNEL_SLOW_MODE_SET`, decisions D4 and D5): a create
 //!   whose author's previous create in the channel lies within the interval
 //!   selected at its signed causal position; holders of
@@ -141,15 +143,26 @@ pub struct ModerationPrune {
     pub before_ms: u64,
     /// The pinned creates it keeps, ascending.
     pub kept: Vec<RoomOperationId>,
+    /// Hostile audit GV-1: the authors whose creates it leaves, ascending -- for a prune by
+    /// anyone but the owner, the owner it faces and every Admin to it, as a purge's role order
+    /// reads them; none for the owner's own prune.
+    pub spared: Vec<AccountId>,
 }
 
 impl ModerationPrune {
-    /// Whether it covers the create `create_operation_id`, signed at
+    /// Whether it covers the create `create_operation_id` by `author`, signed at
     /// `created_at_ms`, of its channel: one signed before both its cutoff and the prune itself,
-    /// so a prune never hides content created after it.
+    /// so a prune never hides content created after it, neither kept nor by a spared author.
     #[must_use]
-    pub fn covers(&self, create_operation_id: RoomOperationId, created_at_ms: u64) -> bool {
-        created_at_ms < self.cutoff_ms() && self.kept.binary_search(&create_operation_id).is_err()
+    pub fn covers(
+        &self,
+        create_operation_id: RoomOperationId,
+        author: AccountId,
+        created_at_ms: u64,
+    ) -> bool {
+        created_at_ms < self.cutoff_ms()
+            && self.kept.binary_search(&create_operation_id).is_err()
+            && self.spared.binary_search(&author).is_err()
     }
 
     /// The time content must be signed before to be covered: the cutoff, but never later
@@ -589,17 +602,18 @@ impl SpaceModeration {
     }
 
     /// The first prune of `channel_id` covering its create
-    /// `create_operation_id` signed at `created_at_ms`.
+    /// `create_operation_id` by `author` signed at `created_at_ms`.
     #[must_use]
     pub fn prune_covering(
         &self,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
+        author: AccountId,
         created_at_ms: u64,
     ) -> Option<RoomOperationId> {
         self.prunes_of(channel_id)
             .iter()
-            .find(|prune| prune.covers(create_operation_id, created_at_ms))
+            .find(|prune| prune.covers(create_operation_id, author, created_at_ms))
             .map(|prune| prune.operation_id)
     }
 

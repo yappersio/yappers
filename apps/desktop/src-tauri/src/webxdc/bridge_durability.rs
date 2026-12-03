@@ -100,35 +100,16 @@ pub(crate) fn piece(instance: &str, seq: u32, last: bool, data: &str, missing: b
     }
 }
 
-/// The script the host evaluates in the page: call the app's `exportState`, serialize it as
-/// JSON and post it back in pieces. Any failure posts one `missing` piece.
+/// The script the host evaluates in the page: `webxdc.js`'s `__webxdcExportState` calls the
+/// app's `webxdc.yappers.exportState`, serializes it as JSON and posts it back in pieces. A page
+/// without the hook (no host API) posts one `missing` piece.
 pub(crate) fn export_script() -> String {
     format!(
         r#"(function () {{
-  function post(message) {{
-    if (window.ipc && typeof window.ipc.postMessage === "function") {{
-      window.ipc.postMessage(JSON.stringify(message));
-    }}
-  }}
-  try {{
-    var yappers = window.webxdc && window.webxdc.yappers;
-    var exportState = yappers && yappers.exportState;
-    var text = typeof exportState === "function" ? JSON.stringify(exportState()) : undefined;
-    if (typeof text !== "string") {{
-      post({{ type: "export-state", seq: 0, last: true, data: "", missing: true }});
-      return;
-    }}
-    var count = Math.max(1, Math.ceil(text.length / {piece}));
-    for (var index = 0; index < count; index++) {{
-      post({{
-        type: "export-state",
-        seq: index,
-        last: index === count - 1,
-        data: text.slice(index * {piece}, (index + 1) * {piece}),
-      }});
-    }}
-  }} catch (error) {{
-    post({{ type: "export-state", seq: 0, last: true, data: "", missing: true }});
+  if (typeof window.__webxdcExportState === "function") {{
+    window.__webxdcExportState({piece});
+  }} else if (window.ipc && typeof window.ipc.postMessage === "function") {{
+    window.ipc.postMessage(JSON.stringify({{ type: "export-state", seq: 0, last: true, data: "", missing: true }}));
   }}
 }})();"#,
         piece = EXPORT_PIECE_CHARS
@@ -242,7 +223,7 @@ mod tests {
     fn the_export_script_posts_export_state_pieces() {
         let script = export_script();
         assert!(script.contains("\"export-state\""));
-        assert!(script.contains("exportState"));
+        assert!(script.contains("__webxdcExportState"));
         assert!(script.contains(&EXPORT_PIECE_CHARS.to_string()));
     }
 }

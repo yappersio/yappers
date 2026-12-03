@@ -913,9 +913,11 @@
       list: listNotifications
     });
   }
-  // The host's quota: once the stored updates are full, no new update (the app's own or a
-  // peer's) is saved on this device until checkpoints exist. Nothing stored is deleted.
+  // The host's share: once this device's own updates fill its share of the instance, no new
+  // update of this device is saved until checkpoints exist. Other members still write on their
+  // own shares; nothing stored is deleted.
   var storageFull = false;
+  var exportState = null;
   api.yappers = Object.freeze({
     api: initial.api,
     context: initial.context,
@@ -924,12 +926,45 @@
     get storageFull() {
       return storageFull;
     },
+    // Yapps compaction (`bridge_durability.rs`): the app assigns a function that returns its
+    // whole shared state as JSON data. The extension stays frozen; this accessor is the one
+    // thing an app may set on it. Only the host asks for the export (`__webxdcExportState`).
+    get exportState() {
+      return exportState;
+    },
+    set exportState(value) {
+      exportState = typeof value === "function" ? value : null;
+    },
     /** `{ look, scheme }` of the Yappers theme, or null for a Yapp that did not ask for it. */
     get theme() {
       return theme;
     },
     onThemeChange: onThemeChange
   });
+
+  // The host's Compact press: post the app's export as `export-state` pieces of at most
+  // `pieceChars` characters, or one `missing` piece when there is none or it throws.
+  function postExportState(pieceChars) {
+    var text;
+    try {
+      text = exportState ? JSON.stringify(exportState()) : undefined;
+    } catch (_) {
+      text = undefined;
+    }
+    if (typeof text !== "string") {
+      post({ type: "export-state", seq: 0, last: true, data: "", missing: true });
+      return;
+    }
+    var count = Math.max(1, Math.ceil(text.length / pieceChars));
+    for (var index = 0; index < count; index++) {
+      post({
+        type: "export-state",
+        seq: index,
+        last: index === count - 1,
+        data: text.slice(index * pieceChars, (index + 1) * pieceChars)
+      });
+    }
+  }
 
   try {
     Object.defineProperty(window, "__webxdcStorageFull", {
@@ -1013,7 +1048,8 @@
     __webxdcImportFilesResult: settleImportFiles,
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,
-    __webxdcImportEnd: endImport
+    __webxdcImportEnd: endImport,
+    __webxdcExportState: postExportState
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that did not ask for the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.

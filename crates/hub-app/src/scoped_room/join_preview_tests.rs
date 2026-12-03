@@ -149,7 +149,8 @@ fn serve(owner: &TestAccount, network: &MemoryNetwork) {
 }
 
 /// Previews `input` as `account` over `dialer`, `registry` and `cache`, as
-/// a card does with nobody asking.
+/// a card does once its reader pressed "Load preview" (hostile audit PR-1:
+/// a card nobody pressed dials nothing).
 async fn preview_over(
     account: &TestAccount,
     dialer: &dyn ScopedDialer,
@@ -163,7 +164,7 @@ async fn preview_over(
         registry,
         cache,
         input,
-        ScopedPreviewDial::Unasked,
+        ScopedPreviewDial::UserAsked,
     )
     .await
 }
@@ -526,14 +527,15 @@ async fn a_device_without_join_previews_needs_to_update() {
     assert_eq!(hinted.as_deref(), Some("Book club"));
 }
 
-/// M-06: a card previewing with nobody asking dials only a link whose direct
-/// addresses are all public and whose relays are the build's own; a private,
-/// loopback, link-local or unique-local address, or a stranger's relay, waits
-/// for a click and dials nothing. A preview the user asked for dials the
-/// link's public addresses and relays, never the others, and nothing when no
-/// public address is left.
+/// M-06 and hostile audit PR-1: a card previewing with nobody asking dials
+/// nothing -- not even a link whose direct addresses are all public and whose
+/// relays are the build's own, since that dial would tell the link's author
+/// this device's address and when it read the message. It waits for a click
+/// and still shows the link's signed name. A preview the user asked for dials
+/// the link's public addresses and relays, never the others, and nothing when
+/// no public address is left.
 #[tokio::test(start_paused = true)]
-async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() {
+async fn a_preview_nobody_asked_for_dials_nothing() {
     /// Records each address dialed, then dials `inner`.
     struct Recording {
         inner: Arc<dyn ScopedDialer>,
@@ -578,21 +580,13 @@ async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() 
     let bundled = hub_net::BUNDLED_RELAY_URLS[0];
     let stranger = "https://relay.stranger.example";
 
-    // Public addresses and the build's relay: the card previews on its own.
-    let public = join_link_at(
-        &owner,
-        room_id,
-        hint_at(&["1.1.1.1:4433", "[2606:4700::1111]:4433"], &[bundled]),
-    );
-    let cache = ScopedJoinPreviewCache::default();
-    let open = preview_over(&invitee, &dialer, None, &cache, &public).await;
-    assert!(
-        matches!(open.status, ScopedJoinPreviewStatus::Open(_)),
-        "{open:?}"
-    );
-    assert_eq!(dialed().len(), 1);
-
     for (direct, relays) in [
+        // Public addresses and the build's relay: still nothing until a click.
+        (
+            &["1.1.1.1:4433", "[2606:4700::1111]:4433"][..],
+            &[bundled][..],
+        ),
+        (&["1.1.1.1:4433"][..], &[][..]),
         (&["127.0.0.1:4433"][..], &[][..]),
         (&["1.1.1.1:4433", "192.168.1.20:4433"][..], &[][..]),
         (&["10.0.0.7:4433"][..], &[bundled][..]),
@@ -604,7 +598,15 @@ async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() 
     ] {
         let text = join_link_at(&owner, room_id, hint_at(direct, relays));
         let cache = ScopedJoinPreviewCache::default();
-        let unasked = preview_over(&invitee, &dialer, None, &cache, &text).await;
+        let unasked = preview_dialing(
+            &invitee,
+            &dialer,
+            None,
+            &cache,
+            &text,
+            ScopedPreviewDial::Unasked,
+        )
+        .await;
         assert_eq!(
             unasked.status,
             ScopedJoinPreviewStatus::NeedsClick,
@@ -783,6 +785,150 @@ async fn previews_are_limited_per_asking_endpoint() {
     assert!(limiter.allow(other, Instant::now()));
     tokio::time::advance(PREVIEW_PEER_WINDOW + Duration::from_millis(1)).await;
     assert!(limiter.allow(asker, Instant::now()));
+}
+
+/// Hostile audit PR-2: a stranger cannot hold every answering slot by
+/// connecting and staying silent. The request is read under
+/// [`PREVIEW_READ_TIMEOUT`] before a slot is taken, so four links that never
+/// send leave the answering device free to answer a fifth that asks.
+#[tokio::test(start_paused = true)]
+async fn silent_links_hold_no_preview_slot() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("pr2-silent-owner");
+    let target = AccountId::from_bytes([0x24; 32]);
+    let room_id = book_club(&owner, now);
+    let (_, invite_id) = invite_link(&owner, room_id, target, now + 10);
+
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let remote = IrohEndpointAddr::new(answering_secret().public());
+    let silent = network.dialer(endpoint_id_of(0x62));
+    let mut held = Vec::new();
+    for _ in 0..PREVIEW_CONCURRENCY {
+        held.push(
+            silent
+                .dial(remote.clone(), ROOM_JOIN_PREVIEW_ALPN)
+                .await
+                .expect("a silent link"),
+        );
+    }
+
+    let request = RoomJoinPreviewRequest {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        room_id,
+        invite_operation_id: Some(invite_id),
+    };
+    let asker = network.dialer(endpoint_id_of(0x63));
+    let link = asker
+        .dial(remote, ROOM_JOIN_PREVIEW_ALPN)
+        .await
+        .expect("the fifth link");
+    let answered = tokio::time::timeout(PREVIEW_SERVE_DEADLINE, async {
+        let (mut send, mut recv) = link.open_bi().await.expect("open a stream");
+        write_body(&mut send, &request)
+            .await
+            .expect("write the request");
+        read_body::<RoomJoinPreviewResponse>(&mut recv)
+            .await
+            .expect("read the answer")
+    })
+    .await
+    .expect("the fifth preview is answered while four links stay silent");
+    assert_eq!(answered.status, RoomJoinPreviewStatus::OPEN);
+    link.close(PREVIEW_CLOSE_DONE, b"");
+    drop(held);
+}
+
+/// A direct source in the /24 `10.n.0.0`.
+fn numbered_source(n: usize) -> SourceAddress {
+    let n = u8::try_from(n).expect("a small source number");
+    SourceAddress::of(Some([10, n, 0, 1].into()))
+}
+
+/// Hostile review of PR-2 and external findings 5, A4: the answering device
+/// waits on at most [`PREVIEW_READS`] connections for their request and on at
+/// most [`PREVIEW_READS_PER_SOURCE`] from one source, never refusing a new one:
+/// an endpoint's new connection ends its own silent one, a source past its
+/// share ends its own oldest, and with every place taken the busiest source
+/// gives one up, so one source's flood never takes another source's place.
+#[test]
+fn a_source_flooding_unread_connections_leaves_room_for_others() {
+    /// Starts a read the way `PreviewAdmission::start_read` does; returns
+    /// the one it ended.
+    fn start(
+        waiting: &mut Vec<(IrohEndpointId, SourceAddress)>,
+        peer: IrohEndpointId,
+        source: SourceAddress,
+    ) -> Option<(IrohEndpointId, SourceAddress)> {
+        let ended = read_to_end(waiting, peer, source).map(|index| waiting.remove(index));
+        waiting.push((peer, source));
+        ended
+    }
+    let flooder = SourceAddress::of(Some([203, 0, 113, 7].into()));
+    let mut waiting = Vec::new();
+    for n in 0..PREVIEW_READS_PER_SOURCE {
+        assert_eq!(start(&mut waiting, endpoint_id_of(n as u8), flooder), None);
+    }
+    let first = waiting[0];
+    assert_eq!(
+        start(&mut waiting, endpoint_id_of(0x40), flooder),
+        Some(first),
+        "past its share a source ends its own oldest"
+    );
+    for n in 0..PREVIEW_READS - PREVIEW_READS_PER_SOURCE {
+        let ended = start(
+            &mut waiting,
+            endpoint_id_of(0x80 + n as u8),
+            numbered_source(n),
+        );
+        assert_eq!(ended, None, "another source still gets a place");
+    }
+    let ended = start(
+        &mut waiting,
+        endpoint_id_of(0xf0),
+        numbered_source(PREVIEW_READS),
+    )
+    .expect("every place is taken");
+    assert_eq!(ended.1, flooder, "the busiest source gives one up");
+    assert_eq!(waiting.len(), PREVIEW_READS);
+    let own = endpoint_id_of(0x85);
+    let before = waiting.len();
+    assert_eq!(
+        start(&mut waiting, own, numbered_source(5)),
+        Some((own, numbered_source(5))),
+        "an endpoint's new connection ends its own silent one"
+    );
+    assert_eq!(waiting.len(), before);
+}
+
+/// Hostile review of PR-2: a request answered `BUSY` for want of a slot
+/// spends none of its asker's window, so a busy moment never locks an honest
+/// asker out for the rest of the window.
+#[tokio::test(start_paused = true)]
+async fn a_busy_answer_spends_none_of_the_askers_window() {
+    let admission = Arc::new(PreviewAdmission::default());
+    let now = Instant::now();
+    let slots: Vec<PreviewSlot> = (0..PREVIEW_CONCURRENCY)
+        .map(|n| {
+            admission
+                .try_admit(endpoint_id_of(0x70 + n as u8), numbered_source(n), now)
+                .expect("a free slot")
+        })
+        .collect();
+    let asker = endpoint_id_of(0x66);
+    let source = numbered_source(PREVIEW_CONCURRENCY);
+    for _ in 0..PREVIEWS_PER_PEER {
+        assert!(
+            admission.try_admit(asker, source, now).is_none(),
+            "every slot is taken"
+        );
+    }
+    drop(slots);
+    assert!(
+        admission.try_admit(asker, source, now).is_some(),
+        "the busy answers spent none of the asker's window"
+    );
 }
 
 /// External findings 5, A4: strangers who open preview connections and never ask hold no
