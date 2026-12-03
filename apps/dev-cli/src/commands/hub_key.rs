@@ -160,7 +160,8 @@ pub(super) fn configure_mailbox(
     let Some(path) = path else {
         return Ok(());
     };
-    let sources = catalog::read(&path)?.ok_or(HubKeyCommandError::MailboxConfigMissing)?;
+    let sources =
+        catalog::read_published(&path)?.ok_or(HubKeyCommandError::MailboxConfigMissing)?;
     let loaded = catalog::compile(sources.as_slice())?;
     app.configure_mailbox_catalog(loaded.catalog)?;
     Ok(())

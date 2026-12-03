@@ -50,14 +50,7 @@ pub(super) fn run_check(
         Ok((view, _)) => view,
         Err(error) => {
             tracing::warn!(%error, "friend re-sync: the account view is unreadable; checked again once it settles");
-            let mut awaiting = app
-                .friend_resync
-                .awaiting_view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if awaiting.len() < MAX_AWAITING {
-                awaiting.insert((local, only));
-            }
+            super::park_view(&app.friend_resync, local, only);
             return;
         }
     };
@@ -247,15 +240,7 @@ fn answer_peer(
         });
     if !current {
         tracing::debug!("friend re-sync: the request's device waits for the friend's manifest");
-        let mut awaiting = app
-            .friend_resync
-            .awaiting_manifest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if awaiting.len() < MAX_AWAITING {
-            awaiting.insert((local, peer));
-        }
-        drop(awaiting);
+        super::park_manifest(&app.friend_resync, local, peer);
         app.notify_network_route_peer_changed(local, peer);
         return Ok(());
     }
@@ -324,13 +309,7 @@ fn requeue_at(app: &Arc<HubApp>, local: AccountId, peer: AccountId, at: Instant)
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    if !app
-        .friend_resync
-        .requeue_armed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((local, peer))
-    {
+    if !arm_requeue(&app.friend_resync, local, peer, at, Instant::now()) {
         return;
     }
     let app = Arc::downgrade(app);
@@ -345,6 +324,30 @@ fn requeue_at(app: &Arc<HubApp>, local: AccountId, peer: AccountId, at: Instant)
             app.schedule_friend_resync(local, peer);
         }
     });
+}
+
+/// Arms `peer`'s end-of-window check at `at` unless one is armed; answers whether it armed. One
+/// armed check whose time passed [`LOST_REQUEUE_AFTER`] ago without firing (its task was
+/// dropped) no longer counts.
+pub(super) fn arm_requeue(
+    state: &FriendResyncState,
+    local: AccountId,
+    peer: AccountId,
+    at: Instant,
+    now: Instant,
+) -> bool {
+    let mut armed = state
+        .requeue_armed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if armed
+        .get(&(local, peer))
+        .is_some_and(|fires| now < *fires + LOST_REQUEUE_AFTER)
+    {
+        return false;
+    }
+    armed.insert((local, peer), at);
+    true
 }
 
 fn refresh_requester(

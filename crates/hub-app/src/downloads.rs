@@ -33,6 +33,7 @@ pub async fn remove_download(
     blobs: &FilesystemBlobStore,
     target: DownloadTarget,
     intent: &AttachmentFetchIntent,
+    allow_last_copy: bool,
     current: impl Fn() -> bool + Sync,
 ) -> Result<(), &'static str> {
     let _operation = app.acquire_physical_blob_operation().await;
@@ -53,14 +54,14 @@ pub async fn remove_download(
                     return Err(CHANGED);
                 }
                 let local = identity.account_id();
-                let (content_id, hash, bytes, owner) = match target {
+                let (content_id, hash, bytes, owner, direction) = match target {
                     DownloadTarget::Dm(peer, delivery, content) => {
                         let resolved = crate::dm_attachments::resolve_attachment(
                             app, device, local, peer, delivery, content,
                         )
                         .map_err(unavailable)?;
-                        if resolved.direction != LocalMessageDirection::Incoming {
-                            return Err("download_sent_by_you");
+                        if !allow_last_copy {
+                            return Err("download_last_copy");
                         }
                         crate::preflight_direct_message_attachment_fetch(
                             app, device, local, peer, delivery, content, intent,
@@ -72,6 +73,7 @@ pub async fn remove_download(
                             file.ciphertext_blob_hash,
                             file.ciphertext_bytes,
                             PhysicalBlobOwnerKind::Content(content),
+                            Some(resolved.direction),
                         )
                     }
                     DownloadTarget::Space(room, channel, message, origin) => {
@@ -79,7 +81,8 @@ pub async fn remove_download(
                             app, device, room, channel, message, origin, intent,
                         )
                         .map_err(unavailable)?;
-                        if file.origin_account_id.ok_or(CHANGED)? == local {
+                        let own = file.origin_account_id.ok_or(CHANGED)? == local;
+                        if own && !allow_last_copy {
                             return Err("download_sent_by_you");
                         }
                         if app.scoped_rooms().is_mirrored(room) {
@@ -89,7 +92,12 @@ pub async fn remove_download(
                             file.content_id,
                             file.ciphertext_blob_hash,
                             file.ciphertext_bytes,
-                            PhysicalBlobOwnerKind::ScopedAttachmentCopy(file.content_id),
+                            if own {
+                                PhysicalBlobOwnerKind::ScopedAttachment(file.content_id)
+                            } else {
+                                PhysicalBlobOwnerKind::ScopedAttachmentCopy(file.content_id)
+                            },
+                            None,
                         )
                     }
                 };
@@ -115,16 +123,22 @@ pub async fn remove_download(
                             return Err(HELD);
                         }
                         if let Some(record) = pins.get(content_id).map_err(unavailable)? {
-                            let incoming = crate::dm_attachments::pin_owner(
-                                LocalMessageDirection::Incoming,
-                                content_id,
-                            );
+                            let direction = direction.ok_or(CHANGED)?;
+                            let owner_id = crate::dm_attachments::pin_owner(direction, content_id);
+                            let reason = match direction {
+                                LocalMessageDirection::Incoming => ContentPinReason::ReceivedCopy,
+                                LocalMessageDirection::Outgoing => {
+                                    ContentPinReason::OutgoingTransfer
+                                }
+                            };
                             if record.hash != hash || record.ciphertext_bytes != bytes {
                                 return Err(CHANGED);
                             }
-                            if record.references.iter().any(|r| {
-                                r.owner_id != incoming || r.reason != ContentPinReason::ReceivedCopy
-                            }) {
+                            if record
+                                .references
+                                .iter()
+                                .any(|r| r.owner_id != owner_id || r.reason != reason)
+                            {
                                 return Err(HELD);
                             }
                             for reference in &record.references {

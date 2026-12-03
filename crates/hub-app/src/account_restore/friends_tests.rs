@@ -1783,12 +1783,16 @@ async fn an_undelivered_hint_is_looked_up_again_a_few_times_past_the_wait() {
     })
     .await
     .expect("the undelivered lookup was tried again");
-    // Past the retries the lookup counted as empty: another failed delivery waits.
+    // The start's lookup of the held grant and the failed delivery's run side by side, and with
+    // no retry delay one more lookup may still be in flight when the retries end: at most one.
     tokio::time::sleep(Duration::from_secs(15)).await;
+    let tried = registry.lookups.load(AtomicOrdering::SeqCst);
+    assert!(tried <= all + 1, "{tried} lookups for {all} allowed");
+    // Past the retries the lookup counted as empty: another failed delivery waits.
     bob.app
         .signal_friend_recovery_probe(bob.account_id, alice.account_id);
     settle().await;
-    assert_eq!(registry.lookups.load(AtomicOrdering::SeqCst), all);
+    assert_eq!(registry.lookups.load(AtomicOrdering::SeqCst), tried);
     discovery.shutdown().await;
     endpoint.close().await;
 }

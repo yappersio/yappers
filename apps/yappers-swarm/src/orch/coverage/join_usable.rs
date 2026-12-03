@@ -101,29 +101,63 @@ pub(super) async fn run(exec: &Arc<Exec>) -> Result<(), String> {
         wait_member(exec, &owner_device, &space, chatter_id).await?;
     }
 
-    // The backlog: a 30-day window's worth at the probe's own pace, so the
-    // pass has pages to serve while the live chats run.
-    let mut oldest_nonce = None;
-    for (index, chatter) in chatters.iter().enumerate() {
-        let device = chatter.devices[0].clone();
-        for message in 0..SEED_PER_CHATTER {
-            let nonce = crate::nonce::item_nonce(
-                exec.config.seed,
-                &format!("join-usable-seed-{index}-{message}"),
-            );
-            if oldest_nonce.is_none() {
-                oldest_nonce = Some(nonce.clone());
-            }
-            call(
-                exec,
-                &device,
-                "send_space",
-                json!({"spaceId":space, "channelId":channel, "text":crate::nonce::item_marker(&nonce)}),
-            )
-            .await?;
-        }
+    // The backlog: a 30-day window's worth, so the pass has pages to serve
+    // while the live chats run. The chatters are ordinary members, held to
+    // the per-author rate limit every device enforces (an honest client is
+    // refused `scoped_send_paced` past it), so each writes at that pace and
+    // the five write side by side. First each chatter writes its first
+    // message, in order, once its own device can write in the channel (the
+    // owner lists a member before that member's device holds the channel's
+    // keys); chatter 0's first is the oldest the pass must reach.
+    let seed_nonce = |index: usize, message: usize| {
+        crate::nonce::item_nonce(
+            exec.config.seed,
+            &format!("join-usable-seed-{index}-{message}"),
+        )
+    };
+    let oldest_nonce = seed_nonce(0, 0);
+    let mut paces = Vec::new();
+    for chatter in chatters {
+        let mut pace = super::SendPace::new();
+        first_write(
+            exec,
+            &mut pace,
+            &chatter.devices[0],
+            json!({"spaceId":space, "channelId":channel,
+                "text":crate::nonce::item_marker(&seed_nonce(paces.len(), 0))}),
+        )
+        .await?;
+        paces.push(pace);
     }
-    let oldest_nonce = oldest_nonce.ok_or("join-usable: no seeded message")?;
+    let mut seeds = tokio::task::JoinSet::new();
+    for (index, (chatter, mut pace)) in chatters.iter().zip(paces).enumerate() {
+        let exec = Arc::clone(exec);
+        let device = chatter.devices[0].clone();
+        let space = space.clone();
+        let channel = channel.clone();
+        let nonces: Vec<String> = (1..SEED_PER_CHATTER)
+            .map(|message| seed_nonce(index, message))
+            .collect();
+        seeds.spawn(async move {
+            for nonce in nonces {
+                pace.send(
+                    &exec,
+                    &device,
+                    json!({"spaceId":space, "channelId":channel, "text":crate::nonce::item_marker(&nonce)}),
+                )
+                .await?;
+            }
+            Ok::<(usize, super::SendPace), String>((index, pace))
+        });
+    }
+    // Each chatter's live chat keeps its own pace from where its backlog left it. A failed
+    // chatter ends the others' seeding with it (the set aborts them when dropped).
+    let mut seeded = Vec::new();
+    while let Some(done) = seeds.join_next().await {
+        seeded.push(done.map_err(|error| format!("join-usable: a seeding task failed: {error}"))??);
+    }
+    seeded.sort_by_key(|(index, _)| *index);
+    let paces: Vec<super::SendPace> = seeded.into_iter().map(|(_, pace)| pace).collect();
 
     let link = call(
         exec,
@@ -144,9 +178,10 @@ pub(super) async fn run(exec: &Arc<Exec>) -> Result<(), String> {
     let live = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
     let found = Arc::new(Mutex::new(BTreeMap::<String, u64>::new()));
     let mut chats = Vec::new();
-    for (index, chatter) in chatters.iter().enumerate() {
+    for (index, (chatter, pace)) in chatters.iter().zip(paces).enumerate() {
         chats.push(tokio::spawn(chat(
             Arc::clone(exec),
+            pace,
             chatter.devices[0].clone(),
             space.clone(),
             channel.clone(),
@@ -268,9 +303,13 @@ pub(super) async fn run(exec: &Arc<Exec>) -> Result<(), String> {
             "join-usable: first message {first_after} ms after governance closed"
         ));
     }
+    // Each page's lowest seed time never rises. Several chatters write in the same
+    // millisecond, so two pages may end on one time: the walk's cursor is a position in the
+    // chain (`history_backfill`), not a time, and a page that leaves it in place is refused
+    // there; the pass finishing and the oldest message held (below) prove the walk advanced.
     let mut previous = None;
     for seed in &seeds {
-        if previous.is_some_and(|previous| *seed >= previous) {
+        if previous.is_some_and(|previous| *seed > previous) {
             return Err(format!("join-usable: page seeds out of order: {seeds:?}"));
         }
         previous = Some(*seed);
@@ -297,6 +336,32 @@ pub(super) async fn run(exec: &Arc<Exec>) -> Result<(), String> {
     Ok(())
 }
 
+/// A chatter's first message: sent once its own device can write in the channel. Until its
+/// membership and the channel's keys reached it, the send is refused before signing
+/// (`scoped_not_member`, `scoped_no_channel_access`) and nothing is written.
+async fn first_write(
+    exec: &Exec,
+    pace: &mut super::SendPace,
+    device: &str,
+    args: Value,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        match pace.send(exec, device, args.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(code)
+                if matches!(
+                    code.as_str(),
+                    "scoped_not_member" | "scoped_no_channel_access"
+                ) && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(code) => return Err(format!("join-usable: {device} could not write: {code}")),
+        }
+    }
+}
+
 /// Starts a bot and waits until the Space lists it as a member.
 async fn wait_member(
     exec: &Exec,
@@ -319,9 +384,11 @@ async fn wait_member(
     .map(|_| ())
 }
 
-/// One chatter's live messages, until `stop`.
+/// One chatter's live messages, until `stop`, inside its rate limit (`pace`).
+#[allow(clippy::too_many_arguments)]
 async fn chat(
     exec: Arc<Exec>,
+    mut pace: super::SendPace,
     device: String,
     space: Value,
     channel: Value,
@@ -335,13 +402,13 @@ async fn chat(
             exec.config.seed,
             &format!("join-usable-live-{index}-{sent}"),
         );
-        let result = call(
-            &exec,
-            &device,
-            "send_space",
-            json!({"spaceId":space, "channelId":channel, "text":crate::nonce::item_marker(&nonce)}),
-        )
-        .await;
+        let result = pace
+            .send(
+                &exec,
+                &device,
+                json!({"spaceId":space, "channelId":channel, "text":crate::nonce::item_marker(&nonce)}),
+            )
+            .await;
         if result.is_ok() {
             live.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -373,6 +373,10 @@ impl HubApp {
             return Err(LocalDeviceRouteEnvelopeError::EndpointIdentityMismatch);
         }
         let (direct_addresses, relay_urls) = shared_route_addresses(endpoint)?;
+        // CLK-A5: a route signed while the clock ran ahead is never handed out again once the
+        // clock is right -- admission refuses it as issued too far in the future, here and at
+        // every peer -- and neither is a selection kept past one lifetime from now: the next
+        // generation is signed at the real time instead.
         if let Some(current) = current.as_ref()
             && !current.expired()
             && current.conflict_digests().is_empty()
@@ -381,8 +385,11 @@ impl HubApp {
                 .is_some_and(|expires_at_ms| {
                     observed_now_ms < expires_at_ms
                         && minimum_selection_expires_at_ms <= expires_at_ms
+                        && expires_at_ms <= observed_now_ms.saturating_add(DEVICE_ROUTE_LIFETIME_MS)
                 })
             && let Some(route) = current.selected_envelope()
+            && route.unsigned.issued_at_ms
+                <= observed_now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
             && route.unsigned.direct_addresses == direct_addresses
             && route.unsigned.relay_urls == relay_urls
         {

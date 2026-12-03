@@ -530,22 +530,17 @@ fn finish_pending_fresh_start_with_profile(
         Ok(_) => {
             // Only a root-scope fresh start takes the one WebView profile every account
             // shares. A slot's fresh start leaves the profile alone: the other accounts keep
-            // their page storage.
-            if let Some(profile) = webview_profile.filter(|_| !is_slot_directory(data_dir)) {
-                let _ = hub_app::stage_webview_profile(data_dir, profile).map_err(|source| {
-                    io::Error::new(
-                        source.kind(),
-                        format!("move the WebView profile into the data folder: {source}"),
-                    )
-                })?;
-            }
+            // their page storage. A profile that cannot move now is left for the next start
+            // (a marker names the moved folder), as the interactive Start fresh does, so the
+            // marker never fails every start (never-brick D12).
+            let profile = webview_profile.filter(|_| !is_slot_directory(data_dir));
             // A slot keeps its id and may hold a new account next: its old page storage is
             // recorded before the move, so the boot clears it before the new account is read.
             let slot = slot_page_storage(data_dir);
             if let Some((root, slot)) = &slot {
                 crate::web_storage_purge::mark(root, slot)?;
             }
-            let moved = match move_data_aside(data_dir, unix_seconds()) {
+            let moved = match move_data_aside_with_profile(data_dir, unix_seconds(), profile) {
                 Ok(moved) => moved,
                 Err(error) => {
                     if let Some((root, slot)) = &slot {
@@ -824,7 +819,7 @@ fn move_aside_for_fresh_start_with_profile(
     }
 }
 
-/// [`move_data_aside`] with the WebView profile: it moves into the data folder when the
+/// [`move_path_aside`] of a data folder with the WebView profile: it moves into the data folder when the
 /// window does not hold it (Linux, macOS), or a marker names the moved folder for the
 /// next start to move it into (Windows holds its profile until the process ends).
 fn move_data_aside_with_profile(
@@ -848,16 +843,11 @@ fn move_data_aside_with_profile(
     }
 }
 
-/// Renames `data_dir` to a sibling named after it and `seconds` (`yappers` becomes
-/// `yappers.moved-20261006-141320`; a taken name tries `-2`, `-3` and on), and answers the new
-/// path. Nothing is deleted, and an existing sibling is never replaced. A deadhand wipe deletes
-/// these siblings with the data folder: keep the name `hub_app::is_moved_aside_name` accepts.
-fn move_data_aside(data_dir: &Path, seconds: u64) -> io::Result<PathBuf> {
-    move_path_aside(data_dir, seconds)
-}
-
-/// [`move_data_aside`] for any folder, such as the content store (D4): the same sibling name
-/// shape, prefix and stamp.
+/// Renames `path` (a data folder, or any folder such as the content store, D4) to a sibling
+/// named after it and `seconds` (`yappers` becomes `yappers.moved-20261006-141320`; a taken
+/// name tries `-2`, `-3` and on), and answers the new path. Nothing is deleted, and an existing
+/// sibling is never replaced. A deadhand wipe deletes these siblings with the data folder: keep
+/// the name `hub_app::is_moved_aside_name` accepts.
 pub(crate) fn move_path_aside(path: &Path, seconds: u64) -> io::Result<PathBuf> {
     let target = next_moved_aside_target(path, seconds)?;
     fs::rename(path, &target)?;
@@ -1101,7 +1091,7 @@ mod tests {
         let failure = DesktopStartupFailure::from_open_error(&error);
         assert_eq!(failure, DesktopStartupFailure::StoreIo);
         assert!(failure.allows_fresh_start());
-        let moved = move_data_aside(&data, MOVED_AT).unwrap();
+        let moved = move_path_aside(&data, MOVED_AT).unwrap();
         let state = DesktopState::open(Some(&data)).unwrap();
         assert_eq!(
             serde_json::to_value(state.snapshot().unwrap()).unwrap()["backend"]["storeOpen"],
@@ -1118,7 +1108,7 @@ mod tests {
         fs::create_dir_all(data_dir.join("vault")).unwrap();
         fs::write(data_dir.join("vault").join("identity"), b"fixture").unwrap();
 
-        let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
+        let moved = move_path_aside(&data_dir, MOVED_AT).unwrap();
 
         assert_eq!(moved, root.path().join("yappers.moved-20260921-141320"));
         assert!(!data_dir.exists());
@@ -1137,7 +1127,7 @@ mod tests {
         fs::create_dir(&taken).unwrap();
         fs::write(taken.join("kept"), b"earlier").unwrap();
 
-        let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
+        let moved = move_path_aside(&data_dir, MOVED_AT).unwrap();
 
         assert_eq!(moved, root.path().join("yappers.moved-20260921-141320-2"));
         assert_eq!(fs::read(taken.join("kept")).unwrap(), b"earlier");
@@ -1152,7 +1142,7 @@ mod tests {
         let data_dir = root.path().join("yappers");
         for _ in 0..3 {
             fs::create_dir(&data_dir).unwrap();
-            let moved = move_data_aside(&data_dir, MOVED_AT).unwrap();
+            let moved = move_path_aside(&data_dir, MOVED_AT).unwrap();
             assert!(hub_app::is_moved_aside_name(
                 data_dir.file_name().unwrap(),
                 moved.file_name().unwrap()
@@ -1198,6 +1188,42 @@ mod tests {
                 .is_file()
         );
         assert!(!profile.exists());
+    }
+
+    /// D12 (never-brick): a root Start fresh marker whose WebView profile cannot move must
+    /// still finish (as the interactive Start fresh does), leaving the profile for the next
+    /// start, instead of failing every start with the marker in place.
+    #[cfg(windows)]
+    #[test]
+    fn a_pending_fresh_start_finishes_when_the_profile_cannot_move_yet() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("yappers");
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(data_dir.join(FRESH_START_MARKER), []).unwrap();
+        // An open file inside the folder keeps Windows from renaming it.
+        let held = fs::File::create(profile.join("held")).unwrap();
+
+        finish_pending_fresh_start_with_profile(&data_dir, Some(&profile)).unwrap();
+        assert!(!data_dir.exists(), "the data folder moved aside");
+        assert!(profile.exists(), "the held profile stayed");
+        assert!(webview_pending_path(&data_dir).unwrap().is_file());
+
+        drop(held);
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+        assert!(!profile.exists(), "the next start moves the profile");
+        let moved = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(".moved-")
+            })
+            .unwrap();
+        assert_eq!(staged_profiles(&moved).len(), 1);
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1445,7 +1471,7 @@ mod tests {
     #[test]
     fn a_missing_data_folder_is_not_moved() {
         let root = tempfile::tempdir().unwrap();
-        let error = move_data_aside(&root.path().join("yappers"), MOVED_AT).unwrap_err();
+        let error = move_path_aside(&root.path().join("yappers"), MOVED_AT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }

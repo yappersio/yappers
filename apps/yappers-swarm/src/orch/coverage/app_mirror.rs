@@ -3,6 +3,10 @@
 //! third account mirrors the Space. Both writers then go offline. A fresh account joins with a
 //! 7-day history window and gets the app message, the room's pin and bundle message, and every
 //! update of both from the mirror alone.
+//!
+//! A targeted invite is redeemed by dialing the device that issued it (the ticket carries its
+//! endpoint hint; `session_runtime`'s "Invite redemption"), so the invite the joiner redeems
+//! with only the mirror up is the mirror's own: its role holds `invite` beside `mirror_space`.
 
 use super::{call, online, poll, spaces};
 use crate::orch::{exec::Exec, plan::PlanAccount};
@@ -96,7 +100,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         exec,
         &owner.devices[0],
         "define_role",
-        json!({"spaceId":space,"name":"Keepers","permissions":["mirror_space"]}),
+        json!({"spaceId":space,"name":"Keepers","permissions":["mirror_space","invite"]}),
     )
     .await?;
     call(
@@ -163,17 +167,17 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     channel_holds(exec, &mirror, &target, &channel_wanted).await?;
     room_holds(exec, &mirror, &room, &room_wanted).await?;
 
-    // The joiner's invite is made while the owner is up; then only the mirror stays.
-    let invite = call(
-        exec,
-        &owner.devices[0],
-        "invite_link",
-        json!({"spaceId":space,"targetAccountId":joiner_id}),
-    )
-    .await?;
+    // Only the mirror stays; it issues the joiner's invite and answers its redemption.
     online(exec, &owner, false).await?;
     online(exec, &writer, false).await?;
     let result = async {
+        let invite = call(
+            exec,
+            &mirror.devices[0],
+            "invite_link",
+            json!({"spaceId":space,"targetAccountId":joiner_id}),
+        )
+        .await?;
         call(
             exec,
             &joiner.devices[0],

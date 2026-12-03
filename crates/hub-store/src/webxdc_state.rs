@@ -1223,6 +1223,38 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(instances)
     }
 
+    /// The bytes one instance keeps on this device: its sealed update rows
+    /// and its sealed `localStorage` row. The bundle is an ordinary attachment
+    /// and is counted where that file is listed.
+    pub fn instance_bytes(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstance,
+    ) -> Result<u64, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let mut total = 0_u64;
+        {
+            let table = read.open_table(schema::WEBXDC_UPDATES)?;
+            let prefix = update_prefix(account, &instance.instance);
+            for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+                let (key, value) = entry?;
+                if !key.value().starts_with(&prefix) {
+                    break;
+                }
+                total = total.saturating_add(value.value().len() as u64);
+            }
+        }
+        {
+            let table = read.open_table(schema::WEBXDC_STORAGE)?;
+            if let Some(value) = table
+                .get(crate::webxdc_storage::row_key(account, &instance.instance_hex()).as_slice())?
+            {
+                total = total.saturating_add(value.value().len() as u64);
+            }
+        }
+        Ok(total)
+    }
+
     /// Updates after local `after_serial`, oldest first, at most `limit`.
     pub fn updates(
         &self,
@@ -2335,9 +2367,11 @@ pub(crate) fn append_update_in_write(
     // stays with the packet, and no later open or delivery pass can wedge on it.
     // HUNT-apps-1/2, review 5.2: a friend's DM update keeps its author device's pace -- the
     // sliding window of contract 4.5 on its signed time (never past this device's clock and
-    // the allowed skew) -- judged in sequence order, so every device keeps the same set in any
-    // arrival order. An update whose predecessor is not here yet waits for it; one judged
-    // before is never judged again. The author's host refuses a write past it before sending.
+    // the allowed skew, nor before the instance's creation) -- judged in sequence order, so
+    // devices whose clocks agree within the skew keep the same set in any arrival order; an
+    // update signed past a device's own clock is judged at that device's clamp, so devices
+    // whose clocks differ more may keep different sets of such updates. An update whose
+    // predecessor is not here yet waits for it; one judged before is never judged again. The author's host refuses a write past it before sending.
     let mut dm_pace = None;
     if let Some(signed_at_ms) = signed_at_ms
         && author_account != record.account
@@ -2370,8 +2404,11 @@ pub(crate) fn append_update_in_write(
                 author_account,
                 signed_at_ms,
             )?;
-            let signed_at_ms =
-                signed_at_ms.min(received_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
+            // CLK-A10: nor before the instance was created, a time every device reads from the
+            // same signed create, so a run signed as made in 1970 buys no pace.
+            let signed_at_ms = signed_at_ms
+                .max(record.created_at_ms)
+                .min(received_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
             let step = DmPaceStep {
                 key: pace_key,
                 next,
@@ -4276,6 +4313,50 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// CLK-A10: a friend that signs its DM updates as made in 1970, one second apart, buys no
+    /// pace: no update counts as signed before its instance was created, so past the burst the
+    /// rest of a fast run is paced.
+    #[test]
+    fn a_backdated_update_burst_is_paced() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let created_at_ms = 1_700_000_000_000;
+        store
+            .webxdc_state()
+            .insert_instance(
+                test_key(),
+                &WebxdcInstance {
+                    created_at_ms,
+                    ..record()
+                },
+            )
+            .unwrap();
+        let burst = hub_core::webxdc_records::APP_UPDATE_PACE.burst as u64;
+        let mut paced = 0;
+        for serial in 1..=burst + 20 {
+            let outcome = store
+                .webxdc_state()
+                .append_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    PEER,
+                    OTHER_DEVICE,
+                    serial,
+                    br#"{"n":1}"#.to_vec(),
+                    String::new(),
+                    Vec::new(),
+                    created_at_ms + 1_000,
+                    Some(1 + serial * 1_000),
+                )
+                .unwrap();
+            if matches!(outcome, WebxdcUpdateOutcome::TooFast) {
+                paced += 1;
+            }
+        }
+        assert_eq!(paced, 20, "past the burst every update of the run is paced");
     }
 
     /// The peer's update `serial` as its friend packet would bring it.

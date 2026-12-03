@@ -80,6 +80,11 @@ export interface AccountBinding {
   slot: string;
   /** The bound session; `"0"` when the slot failed to open. */
   sessionId: string;
+  /**
+   * The slot's page-storage namespace (never-brick D03): 0, or higher once a purge of the
+   * slot's old page storage could not finish and the slot moved to a fresh namespace.
+   */
+  storageEpoch: number;
 }
 
 const SESSION_ID_PATTERN = /^(?:0|[1-9][0-9]{0,19})$/;
@@ -191,16 +196,21 @@ export function parseAccountSlots(value: unknown): AccountSlotEntry[] {
 /** Parses `AccountBinding`; a root-scope failure answers no slot and session `"0"`. */
 export function parseAccountBinding(value: unknown): AccountBinding {
   const binding = record(value, "Account binding");
-  exactKeys(binding, ["slot", "sessionId"], "Account binding");
+  exactKeys(binding, ["slot", "sessionId", "storageEpoch"], "Account binding");
+  const storageEpoch = binding.storageEpoch;
+  if (typeof storageEpoch !== "number" || !Number.isInteger(storageEpoch) || storageEpoch < 0
+    || storageEpoch > 0xffff_ffff) {
+    throw new BridgeValidationError("Account binding storageEpoch is invalid");
+  }
   if (binding.slot === "") {
     if (binding.sessionId !== "0") throw new BridgeValidationError("Account binding slot is invalid");
-    return { slot: "", sessionId: "0" };
+    return { slot: "", sessionId: "0", storageEpoch: 0 };
   }
   assertSlot(binding.slot, "Account binding slot");
   if (typeof binding.sessionId !== "string" || !SESSION_ID_PATTERN.test(binding.sessionId)) {
     throw new BridgeValidationError("Account binding sessionId is invalid");
   }
-  return { slot: binding.slot, sessionId: binding.sessionId };
+  return { slot: binding.slot, sessionId: binding.sessionId, storageEpoch };
 }
 
 /** Parses the switcher avatar: raw image bytes (an `ArrayBuffer`), or none. */

@@ -21,6 +21,26 @@ export type WebxdcGateDecision =
   | { kind: "trust"; changed: boolean; official: boolean }
   | { kind: "open" };
 
+export const WEBXDC_STORAGE_HOST_MAX_BYTES = 5 * 1024 * 1024;
+
+export interface WebxdcQuotaAsk {
+  previousBytes: number;
+  nowBytes: number;
+}
+
+/** Whether a declared quota needs the person's answer on this open. */
+export function decideWebxdcQuota(
+  declaredBytes: number | null,
+  grantedBytes: number,
+  hostMaxBytes = WEBXDC_STORAGE_HOST_MAX_BYTES,
+): WebxdcQuotaAsk | null {
+  if (declaredBytes === null) return null;
+  const effective = Math.min(declaredBytes, hostMaxBytes);
+  return effective > grantedBytes
+    ? { previousBytes: grantedBytes, nowBytes: effective }
+    : null;
+}
+
 /** The first gate that still has to be answered, in the order the person meets them. */
 export function decideWebxdcGate(facts: WebxdcGateFacts): WebxdcGateDecision {
   if (!facts.introAccepted) return { kind: "intro" };

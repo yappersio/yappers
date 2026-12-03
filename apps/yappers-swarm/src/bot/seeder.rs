@@ -263,14 +263,14 @@ async fn scale(bot: &Bot, args: &Value) -> CmdResult {
 /// per seeder was still idle two seconds after the stop).
 const STOP_SETTLE: Duration = Duration::from_secs(11);
 
-/// This process's thread count and resident bytes, read as the light cost test reads them;
+/// This process's thread count, resident bytes and (on Windows) committed private bytes, read as the light cost test reads them;
 /// `null` fields where the platform does not tell.
 async fn process_cost() -> Value {
     tokio::task::spawn_blocking(|| {
         #[cfg(windows)]
         {
             let script = format!(
-                "$p = Get-Process -Id {}; Write-Output \"$($p.WorkingSet64) $($p.Threads.Count)\"",
+                "$p = Get-Process -Id {}; Write-Output \"$($p.WorkingSet64) $($p.Threads.Count) $($p.PrivateMemorySize64)\"",
                 std::process::id()
             );
             let output = std::process::Command::new("powershell")
@@ -283,7 +283,10 @@ async fn process_cost() -> Value {
             let mut parts = text.split_whitespace();
             let rss = parts.next().and_then(|value| value.parse::<u64>().ok());
             let threads = parts.next().and_then(|value| value.parse::<u64>().ok());
-            json!({ "rssBytes": rss, "threads": threads })
+            // The committed private bytes beside the working set, which the OS trims and
+            // refills on its own.
+            let private = parts.next().and_then(|value| value.parse::<u64>().ok());
+            json!({ "rssBytes": rss, "threads": threads, "privateBytes": private })
         }
         #[cfg(not(windows))]
         {

@@ -63,6 +63,14 @@ impl DesktopSpaceWakers {
     pub(super) fn current(&self) -> BTreeSet<RoomId> {
         self.rooms.lock_unpoisoned().clone()
     }
+    /// Drops the choices of Spaces not in `live` (never-brick D08).
+    pub(super) fn retain_live(&self, live: &BTreeSet<RoomId>) {
+        let rooms = self.current();
+        let next: BTreeSet<RoomId> = rooms.intersection(live).copied().collect();
+        if next.len() != rooms.len() {
+            self.save(next);
+        }
+    }
     fn save(&self, rooms: BTreeSet<RoomId>) -> bool {
         let ids: Vec<String> = rooms
             .iter()
@@ -163,6 +171,12 @@ impl DesktopState {
                 .map_err(map_scoped_room_error)?
             {
                 return Err(DesktopStateError::Scoped(ScopedErrorKind::WakeNotPermitted));
+            }
+        }
+        if input.enabled {
+            let rooms = self.space_wake_wakers.current();
+            if rooms.len() >= MAX_WAKER_SPACES && !rooms.contains(&room) {
+                self.forget_left_space_rows();
             }
         }
         let mut rooms = self.space_wake_wakers.current();

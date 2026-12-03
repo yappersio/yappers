@@ -10,7 +10,7 @@
 //! never touches stickers already sent.
 
 mod fetch;
-mod format;
+pub(crate) mod format;
 
 pub(crate) use fetch::HttpsStickerSource;
 pub(crate) use format::StickerCatalogError;

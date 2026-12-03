@@ -1866,6 +1866,9 @@ const _: () = assert!(
 /// P-ACCOUNT-LOG AL4: the most source selectors one `ACCOUNT_CHECKPOINT` covers, far above
 /// the active devices of an account plus their recent generations.
 pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
+/// H22: the most retired selectors one `ACCOUNT_CHECKPOINT` lists in extension field 3. Covered
+/// and retired heads share the checkpoint's one body bound ([`ACCOUNT_CHECKPOINT_BODY_BYTES`]).
+pub const ACCOUNT_CHECKPOINT_RETIRED_HEADS: usize = 512;
 /// Rule G (AP-5): how far above a device's sticky account-core anchor generation a checkpoint may
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
@@ -1891,9 +1894,14 @@ pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =
 /// 256-byte extension region that is 40,782 of the 49,152-byte account operation body.
 pub const ACCOUNT_CHECKPOINT_BYTES: usize =
     1 + 33 + 2 + ACCOUNT_CHECKPOINT_COVERED_HEADS * (32 + 5 + 10 + 32) + 10 + 32;
+/// The whole-body bound of one `ACCOUNT_CHECKPOINT`, unchanged by H22: 40,782 bytes. Its
+/// extension region may use whatever the core leaves of it, so a checkpoint covering few
+/// selectors can list many retired ones (H22), but the body never grows past this bound.
+pub const ACCOUNT_CHECKPOINT_BODY_BYTES: usize = ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES;
 const _: () = assert!(
     ACCOUNT_CHECKPOINT_COVERED_HEADS < 16_384
-        && ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES <= ACCOUNT_OPERATION_BODY_BYTES,
+        && ACCOUNT_CHECKPOINT_RETIRED_HEADS < 16_384
+        && ACCOUNT_CHECKPOINT_BODY_BYTES <= ACCOUNT_OPERATION_BODY_BYTES,
     "an account checkpoint must fit an account operation body"
 );
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;

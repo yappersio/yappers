@@ -563,9 +563,16 @@ impl AccountHost {
     /// still waiting for its purge refuses the bind, so no command reads the old page's data.
     pub(crate) async fn bind_ui_after_swap(&self) -> Result<(String, u64), &'static str> {
         let _swap = self.swap.lock().await;
-        let pending_bind = self
-            .current_slot()
-            .is_some_and(|slot| crate::web_storage_purge::pending(&self.root).contains(&slot));
+        // A purge the page keeps failing refuses only a bounded number of binds (D03).
+        let pending_bind = self.current_slot().is_some_and(|slot| {
+            crate::web_storage_purge::pending(&self.root).contains(&slot)
+                && crate::web_storage_purge::refuse_bind(&self.root, &slot).unwrap_or_else(
+                    |error| {
+                        tracing::warn!(%error, "the page storage purge refusal was not counted");
+                        true
+                    },
+                )
+        });
         if pending_bind {
             return Err("account_storage_purge_pending");
         }
@@ -1747,6 +1754,8 @@ impl AccountHost {
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
             crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
+            crate::web_storage_purge::WEB_STORAGE_EPOCH_FILE,
+            crate::web_storage_purge::WEB_STORAGE_EPOCH_FLOOR_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {
@@ -5014,7 +5023,7 @@ mod tests {
         let (root, host, a, _b) = two_slots();
         std::fs::write(
             root.path().join("web-storage-purge.json"),
-            format!(r#"{{"version":1,"value":["{}"]}}"#, a.as_str()),
+            format!(r#"{{"version":1,"value":[["{}",0]]}}"#, a.as_str()),
         )
         .unwrap();
         let error = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap_err();

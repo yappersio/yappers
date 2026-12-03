@@ -518,7 +518,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             account_document_operation_key, extract_saved_account_document_with_catalog,
         },
         checkpoint::{
-            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            RevokedSelectors, RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
             reduce_verified_account_sources_with_rotation, rotating_current_set,
         },
         reducer::reduce_account_with_rotation,
@@ -573,7 +573,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
         .unwrap();
         let before = fixture.account_sources(&history);
         let sources = ok_sources(&before);
-        let current = rotating_current_set(&sources, &[], None);
+        let current = rotating_current_set(&sources, &[], None, &RevokedSelectors::new());
         assert!(
             current.contains(&operation_id(&left_a)),
             "original signed Left must be carried"
@@ -582,7 +582,9 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             !current.contains(&operation_id(&joined_a)),
             "ended Joined remains superseded"
         );
-        let (checkpoint, _) = prepare_rotating_account_checkpoint(None, &sources, &[]).unwrap();
+        let (checkpoint, _) =
+            prepare_rotating_account_checkpoint(None, &sources, &[], &RevokedSelectors::new())
+                .unwrap();
         assert_eq!(
             checkpoint.current_count,
             u64::try_from(current.len()).unwrap()
@@ -726,7 +728,7 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
             extract_saved_account_document_with_catalog,
         },
         checkpoint::{
-            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            RevokedSelectors, RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
             reduce_verified_account_sources_with_rotation,
         },
         reducer::reduce_account_with_rotation,
@@ -741,8 +743,13 @@ fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() 
     let before = fixture.account_sources(&history);
     let sources = ok_sources(&before);
     let expected = fixture.reduce(&sources, &fixture.documents).unwrap();
-    let (checkpoint, _) =
-        prepare_rotating_account_checkpoint(None, &sources, &expected.profile().heads).unwrap();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        None,
+        &sources,
+        &expected.profile().heads,
+        &RevokedSelectors::new(),
+    )
+    .unwrap();
     let origin = AccountDocumentDescriptor::account_core(fixture.account_id).unwrap();
     let container =
         AccountDocumentDescriptor::account_core_generation(fixture.account_id, 3).unwrap();
@@ -960,7 +967,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             extract_saved_account_document_with_catalog,
         },
         checkpoint::{
-            RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
+            RevokedSelectors, RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
             reduce_verified_account_sources_with_rotation,
         },
         profile::ProfileRejectionReason,
@@ -1010,9 +1017,13 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     let before = fixture.account_sources(&old_ops);
     let before_sources = ok_sources(&before);
     let before_fold = fixture.reduce(&before_sources, &documents).unwrap();
-    let (checkpoint, _) =
-        prepare_rotating_account_checkpoint(None, &before_sources, &before_fold.profile().heads)
-            .unwrap();
+    let (checkpoint, _) = prepare_rotating_account_checkpoint(
+        None,
+        &before_sources,
+        &before_fold.profile().heads,
+        &RevokedSelectors::new(),
+    )
+    .unwrap();
     assert_eq!(
         checkpoint.current_count, 2,
         "only the profile head and newest declaration are current"

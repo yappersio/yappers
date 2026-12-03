@@ -1166,11 +1166,24 @@ impl<'app> MessageHistoryUseCases<'app> {
             return Err(MessageHistoryError::EmptyEdit);
         }
         hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
+        // CLK-A17: one revision above the edit that wins here, so this edit outranks it
+        // whatever clock either was signed on.
+        let revision = self
+            .app
+            .store()
+            .message_archive()
+            .edit(local_account, target)?
+            .map_or(0, |winner| winner.revision())
+            .saturating_add(1)
+            .min(hub_core::direct_message::MAX_EDIT_REVISION);
         let edit = DirectMessageEdit {
             version: WireVersion::new(),
             target,
             text: DirectMessageText::new(text.to_owned())?,
-            ext: Default::default(),
+            ext: hub_core::direct_message::DirectMessageEditExt {
+                revision: Some(revision),
+                ..Default::default()
+            },
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_EDIT_CONTENT_TYPE.to_owned())?,
@@ -1438,6 +1451,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                             LocalMessageDirection::Outgoing => ActivityDirection::SENT,
                             LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
                         }),
+                        revision: (edit.revision() > 0).then_some(edit.revision()),
                         ..Default::default()
                     },
                 };

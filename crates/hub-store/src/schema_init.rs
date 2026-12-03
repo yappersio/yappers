@@ -14,6 +14,8 @@ pub const FIRST_SCHEMA_VERSION: u64 = 2;
 /// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
 /// know is left alone: a dropped table never refuses a store, and an older build never wipes a
 /// newer build's table.
+/// 2: stored rows changed after the first baseline, the DM edit row among them (it holds its
+/// revision, CLK-A17); a store of 1 starts fresh.
 pub const CURRENT_SCHEMA_VERSION: u64 = 2;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
@@ -199,6 +201,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
     write.open_table(schema::CONTENT_QUARANTINES)?;
     write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
+    write.open_table(schema::STORAGE_UNSHARE)?;
     write.open_table(schema::PHYSICAL_BLOB_RECORDS)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNERS)?;
     write.open_table(schema::PHYSICAL_BLOB_LEASES)?;

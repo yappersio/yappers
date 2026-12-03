@@ -145,6 +145,7 @@ pub(crate) fn prepare_copied_edit(
                 edit_delivery_id: body.edit_delivery_id,
                 edit_packet_id: body.edit_packet_id,
                 edited_at_ms: body.edited_at_ms,
+                revision: body.ext.revision.unwrap_or(0),
                 text: body.text.as_str(),
             },
             admitted_at_ms,
