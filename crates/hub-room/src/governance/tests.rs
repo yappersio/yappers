@@ -4248,7 +4248,12 @@ fn unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
         let seed = 546 + u64::from(transferred);
         let mut story = Story::new(&cast, seed, member_bits());
         let (member, third) = join_both(&mut story);
-        let managers = story.define_role(0, RoomPermissions::MANAGE_ROLES, vec![third]);
+        // Hostile audit GV-2: the manager holds every bit of the role it removes.
+        let managers = story.define_role(
+            0,
+            RoomPermissions::MANAGE_ROLES.union(RoomPermissions::BAN),
+            vec![third],
+        );
         let manager = story.assign(0, managers, THIRD, third, vec![managers]);
         let role = story.define_role(0, RoomPermissions::BAN, vec![manager]);
         let target = story.assign(0, role, MEMBER, member, vec![role]);
