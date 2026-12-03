@@ -261,3 +261,79 @@ fn referenced_peer_records_survive_expiry_and_consumed_pages_release_in_64_page_
         .unwrap();
     assert!(repo.record_progress(account, job).unwrap().is_none());
 }
+
+/// Never-brick R12: a damaged job row is deleted with its pages by the cleanup sweep one day
+/// after the sweep first found it, instead of being kept (and charged) for good.
+#[test]
+fn an_undecodable_job_row_and_its_pages_are_deleted() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let repo = f.store.mailbox();
+    let pages = vec![vec![42; 100]; 70];
+    let job = [192; 16];
+    repo.begin_record_download(
+        account,
+        f.peer.account(),
+        Fixture::stores()[0],
+        job,
+        head(&pages),
+        true,
+        1000,
+    )
+    .unwrap();
+    for (index, page) in pages.iter().enumerate() {
+        repo.stage_record_page(account, job, index as u32, page, 1000)
+            .unwrap();
+    }
+    // Damage the job row in place, keeping its charged length.
+    {
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        {
+            let mut table = tx
+                .open_table(crate::mailbox::schema::MAILBOX_RESTORE_JOBS)
+                .unwrap();
+            let key = super::super::super::job_key(account, job);
+            let length = table.get(key.as_slice()).unwrap().unwrap().value().len();
+            table
+                .insert(key.as_slice(), vec![0xff; length].as_slice())
+                .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let sweep = |now: u64| {
+        let mut cursor = Default::default();
+        for _ in 0..4 {
+            let page = repo.cleanup_record_downloads(account, now, cursor).unwrap();
+            match page.next {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+    };
+    sweep(1001);
+    sweep(1001 + 86_400_000 - 1);
+    let page_held = |index: u32| {
+        let read = f.store.database().begin_read().unwrap();
+        let table = read
+            .open_table(crate::mailbox::schema::MAILBOX_RESTORE_PAGES)
+            .unwrap();
+        table
+            .get(super::super::super::page_key(account, job, index).as_slice())
+            .unwrap()
+            .is_some()
+    };
+    assert!(page_held(0), "kept for a day after it was found");
+    sweep(1001 + 86_400_000);
+    assert!(!page_held(0));
+    assert!(!page_held(69));
+    let read = f.store.database().begin_read().unwrap();
+    let table = read
+        .open_table(crate::mailbox::schema::MAILBOX_RESTORE_JOBS)
+        .unwrap();
+    assert!(
+        table
+            .get(super::super::super::job_key(account, job).as_slice())
+            .unwrap()
+            .is_none()
+    );
+}

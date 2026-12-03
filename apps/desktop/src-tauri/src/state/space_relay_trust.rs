@@ -22,7 +22,7 @@ use hub_core::ids::RoomId;
 use hub_core::sync::LockExt;
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -121,6 +121,33 @@ impl DesktopSpaceRelayTrust {
         self.rooms.lock_unpoisoned().clone()
     }
 
+    /// Drops the rows of Spaces not in `live` (left, or removed on another device): no screen
+    /// lists them any more, so only this can free their place (never-brick D08).
+    pub(super) fn retain_live(&self, live: &BTreeSet<RoomId>) {
+        let mut rooms = self.rooms.lock_unpoisoned();
+        let next: BTreeMap<RoomId, Vec<String>> = rooms
+            .iter()
+            .filter(|(room, _)| live.contains(room))
+            .map(|(room, relays)| (*room, relays.clone()))
+            .collect();
+        if next.len() == rooms.len() {
+            return;
+        }
+        let stored: BTreeMap<String, &Vec<String>> = next
+            .iter()
+            .map(|(room, relays)| (encode_id(room.as_bytes()), relays))
+            .collect();
+        if let Err(error) = write_sealed_settings_file(&self.path, &stored) {
+            tracing::warn!(%error, "Space relay trust of left Spaces was not removed on disk");
+        }
+        *rooms = next;
+    }
+
+    pub(super) fn is_full_without(&self, room: RoomId) -> bool {
+        let rooms = self.rooms.lock_unpoisoned();
+        rooms.len() >= MAX_TRUSTED_SPACES && !rooms.contains_key(&room)
+    }
+
     /// Trusts `room`'s `relays` (canonical), or no longer with `None`. Turning trust off
     /// holds for this run even when the file could not be written; turning it on holds
     /// only once saved.
@@ -173,6 +200,33 @@ fn same_relays(seen: &[String], pinned: &[String]) -> bool {
 }
 
 impl DesktopState {
+    /// The Spaces this account is in now, listed or still syncing; `None` when the list
+    /// cannot be read (then nothing is forgotten).
+    fn live_space_ids(&self) -> Option<BTreeSet<RoomId>> {
+        let rooms = self.app.scoped_rooms();
+        let listed = rooms.list_spaces().ok()?;
+        let syncing = rooms.syncing_spaces().ok()?;
+        Some(
+            listed
+                .into_iter()
+                .map(|space| space.room_id)
+                .chain(syncing.into_iter().map(|space| space.room_id))
+                .collect(),
+        )
+    }
+
+    /// Drops the relay-trust and waker rows of Spaces this account is no longer in, so a
+    /// device-local list never stays full of Spaces no screen shows (never-brick D08).
+    pub(super) fn forget_left_space_rows(&self) {
+        let Some(live) = self.live_space_ids() else {
+            return;
+        };
+        self.space_relay_trust.retain_live(&live);
+        self.space_wake_wakers.retain_live(&live);
+        self.apply_space_relay_trust();
+        self.apply_space_wake_wakers();
+    }
+
     /// Hands the trusted relays to hub-app, which wakes the relay plan on a change.
     pub(super) fn apply_space_relay_trust(&self) {
         self.app
@@ -221,6 +275,9 @@ impl DesktopState {
             let canonical = hub_app::canonical_space_relays(&pinned);
             if canonical.is_empty() {
                 return Err(scoped_invalid_input());
+            }
+            if self.space_relay_trust.is_full_without(room) {
+                self.forget_left_space_rows();
             }
             self.space_relay_trust.save(room, Some(canonical))?;
             self.apply_space_relay_trust();
@@ -276,6 +333,41 @@ mod tests {
         assert_eq!(trust.current(), expected);
         assert_eq!(DesktopSpaceRelayTrust::open(dir.path()).current(), expected);
         assert!(trust.save(room(3), Some(Vec::new())).is_err());
+    }
+
+    /// D08 (never-brick): rows of Spaces the account left are dropped when the list is full,
+    /// so a new Space can be trusted.
+    #[tokio::test]
+    async fn left_space_rows_are_forgotten_and_free_their_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let numbered = |index: usize| {
+            let mut bytes = [7; 32];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            RoomId::from_bytes(bytes)
+        };
+        for index in 0..MAX_TRUSTED_SPACES {
+            state
+                .space_relay_trust
+                .save(numbered(index), Some(relays(&["https://one.example/"])))
+                .unwrap();
+        }
+        let new_room = numbered(MAX_TRUSTED_SPACES);
+        assert!(state.space_relay_trust.is_full_without(new_room));
+
+        state.forget_left_space_rows();
+        assert!(
+            state.space_relay_trust.current().is_empty(),
+            "none is joined"
+        );
+        assert!(!state.space_relay_trust.is_full_without(new_room));
+        assert!(
+            DesktopSpaceRelayTrust::open(dir.path())
+                .current()
+                .is_empty(),
+            "forgotten on disk too"
+        );
     }
 
     #[test]

@@ -223,6 +223,11 @@ export interface DirectDeliveryView {
   label: DirectDeliveryLabel;
   /** Retry and Cancel are offered (the projection's own eligibility). */
   actionable: boolean;
+  /**
+   * The message was not delivered and left the queue (never-brick R4: given up after 30 days,
+   * or its friendship ended): "Send again" sends its text as a new message.
+   */
+  resendable: boolean;
 }
 
 /** The outgoing Activity entries of a conversation, by delivery id and by packet id, indexed once. */
@@ -260,6 +265,7 @@ export function directDeliveryView(
     tick: tick.state,
     label: tick.label,
     actionable: projection.kind !== "sent" && tickOffersRetry(tick.state, projection.retryEligible),
+    resendable: projection.kind === "failed",
   };
 }
 

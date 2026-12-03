@@ -441,3 +441,29 @@ async fn mixed_without_an_operator_catalog_starts_with_the_mailbox_unavailable()
     assert_ne!(settings.status, MailboxConfigurationStatus::Unavailable);
     assert_eq!(settings.configured_stores, ids(&[source(44)]));
 }
+
+/// D04 (never-brick): an operator catalog with more than two stores, or with one entry that
+/// does not validate, must not leave the default mailbox unavailable for every user. The
+/// default choice takes the first two usable operator stores in catalog order.
+#[tokio::test]
+async fn a_larger_or_partly_broken_operator_catalog_keeps_the_default_mailbox() {
+    let mut broken = source(46);
+    broken.service_key =
+        hub_crypto::mailbox::MailboxSigningKey::from_seed([99; 32].into()).public_key();
+    let operator = CatalogSources::new(vec![broken, source(47), source(48), source(49)]).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let state = reopen(directory.path(), operator.clone()).await;
+    let settings = state.mailbox_settings().await.unwrap();
+    assert_eq!(settings.choice, "operator");
+    assert_ne!(settings.status, MailboxConfigurationStatus::Unavailable);
+    let mut providers = state.app.mailbox_providers().unwrap();
+    providers.sort();
+    let mut expected = vec![source(47).store_id, source(48).store_id];
+    expected.sort();
+    assert_eq!(providers, expected);
+    // Saving the default again works too.
+    state
+        .set_mailbox_settings(MailboxSetting::Operator)
+        .await
+        .unwrap();
+}

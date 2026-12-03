@@ -590,6 +590,9 @@ impl<'store> OutboxRepository<'store> {
                 to_account,
                 active_revision: 0,
                 created_at_ms: envelope.created_at_ms,
+                // The queue clock as the give-up sweep last moved it on (an advance writes its
+                // file, so no enqueue does): at most a sweep's rest behind.
+                queued_at_ms: self.store.queue_clock().total_ms(),
                 queue_seq: allocation.packet_seq,
                 attempt_count: 0,
                 next_retry_at_ms: first_retry_at_ms(envelope.created_at_ms),
@@ -903,6 +906,18 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
+    /// Whether `delivery_id` is pending with no revision left to reseal it into.
+    fn revisions_exhausted(&self, delivery_id: DeliveryId) -> Result<bool, OutboxStoreError> {
+        let read = self.store.database().begin_read()?;
+        let outbox = read.open_table(schema::OUTBOX)?;
+        let Some(value) = outbox.get(delivery_id.as_bytes().as_slice())? else {
+            return Ok(false);
+        };
+        let meta = decode_meta(value.value())?;
+        Ok(meta.state == OutboxState::Pending
+            && meta.active_revision.saturating_add(1) >= MAX_REVISIONS_PER_DELIVERY)
+    }
+
     fn refresh_revision_inner<E, F>(
         &self,
         delivery_id: DeliveryId,
@@ -918,6 +933,18 @@ impl<'store> OutboxRepository<'store> {
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
+        // Never-brick R5: a delivery resealed so often that its revisions ran out would stay
+        // pending for good with an envelope no one opens. It is given up as not delivered
+        // instead, which frees its place in the queue; the person can send it again.
+        if self.revisions_exhausted(delivery_id)? {
+            self.transition_terminal(
+                delivery_id,
+                OutboxState::DeadLetter,
+                hub_core::time::unix_now_ms_saturating(),
+                false,
+            )?;
+            return Err(OutboxStoreError::RevisionQuotaExceeded);
+        }
         let mut mailbox_seed = [0; 32];
         entropy.fill(&mut mailbox_seed)?;
         let write = crate::durable_write(&self.store.database())?;
@@ -1672,7 +1699,7 @@ impl<'store> OutboxRepository<'store> {
         Ok(status)
     }
 
-    fn transition_terminal_in_write(
+    pub(super) fn transition_terminal_in_write(
         &self,
         write: &redb::WriteTransaction,
         delivery_id: DeliveryId,
@@ -1836,6 +1863,17 @@ fn apply_receipt_in_write(
         .value()
         .to_vec();
     let mut meta = decode_meta(&meta_bytes)?;
+    if meta.state == OutboxState::DeadLetter {
+        return apply_late_receipt_in_write(
+            write,
+            receipt,
+            canonical_receipt,
+            &authority,
+            meta,
+            &mut outbox,
+            &mut receipts,
+        );
+    }
     if meta.state != OutboxState::Pending {
         if meta.state == OutboxState::Delivered {
             let archive_key = receipt_key(
@@ -2045,6 +2083,80 @@ fn apply_receipt_in_write(
     )?;
     reindex_pending_in_write(write, unsigned.delivery_id, &meta)?;
     insert_terminal_index(&mut terminal_index, observed_at_ms, unsigned.delivery_id)?;
+    Ok(OutboxReceiptApplyOutcome::Applied {
+        status: OutboxStatus {
+            state: OutboxState::Delivered,
+            attempt_count: meta.attempt_count,
+            next_retry_at_ms: 0,
+            last_attempt_at_ms: meta.last_attempt_at_ms,
+            terminal_at_ms: meta.terminal_at_ms,
+        },
+        delivery: AppliedOutboxDelivery {
+            local_account_id: meta.sender.account_id,
+            peer_account_id: meta.to_account,
+            delivery_id: unsigned.delivery_id,
+        },
+    })
+}
+
+/// Never-brick R4: a delivery given up as not delivered whose receipt still arrives (the peer
+/// came back while a copy was held) was delivered after all: a real receipt is never ignored.
+/// Its revisions are gone, so the receipt is matched by what the given-up row still names: its
+/// own delivery id (only this device makes it), its route and a revision it reached; the peer's
+/// signature was verified by the caller and is checked against current authority here. The
+/// row keeps its terminal time and terminal index entry and archives the receipt.
+fn apply_late_receipt_in_write(
+    write: &redb::WriteTransaction,
+    receipt: &Receipt,
+    canonical_receipt: &[u8],
+    authority: &ReceiptSettlementAuthority<'_>,
+    mut meta: DeliveryMeta,
+    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+    let unsigned = &receipt.unsigned;
+    if unsigned.status != ReceiptStatus::RECEIVED
+        || unsigned.delivery_revision > meta.active_revision
+        || unsigned.sender_account != meta.sender.account_id
+        || unsigned.receiver_account != meta.to_account
+    {
+        return Err(OutboxStoreError::ReceiptMismatch);
+    }
+    if let ReceiptSettlementAuthority::Current(authority_guard) = authority {
+        if authority_guard.local_account() != unsigned.sender_account
+            || authority_guard.peer_account() != unsigned.receiver_account
+        {
+            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+        }
+        match crate::peer_governance::assert_frontier_guard_in_write(write, authority_guard) {
+            Ok(()) => {}
+            Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+                return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if authority_guard.refresh_required()
+            || authority_guard
+                .current_manifest()
+                .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
+        {
+            return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+        }
+    }
+    let archive_key = receipt_key(
+        unsigned.delivery_id,
+        unsigned.delivery_revision,
+        unsigned.packet_id,
+    );
+    if receipts.get(archive_key.as_slice())?.is_none() {
+        receipts.insert(archive_key.as_slice(), canonical_receipt)?;
+    }
+    meta.state = OutboxState::Delivered;
+    let encoded = encode_meta(&meta)?;
+    outbox.insert(
+        unsigned.delivery_id.as_bytes().as_slice(),
+        encoded.as_slice(),
+    )?;
     Ok(OutboxReceiptApplyOutcome::Applied {
         status: OutboxStatus {
             state: OutboxState::Delivered,

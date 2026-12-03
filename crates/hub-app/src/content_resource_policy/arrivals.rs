@@ -16,7 +16,7 @@
 //! schedules a pass.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hub_store::ContentResourcePolicy;
 
@@ -25,6 +25,10 @@ use crate::HubApp;
 /// The least time between an arrival and the pass it schedules, and so
 /// between two arrival passes.
 pub(crate) const ARRIVAL_PASS_DELAY: Duration = Duration::from_secs(30);
+
+/// A scheduled pass that has not begun this long after it was scheduled is taken as lost (its
+/// task was dropped with a runtime): the next arrival schedules a new one (never-brick NET-7).
+const LOST_PASS_AFTER: Duration = Duration::from_secs(4 * 30);
 
 /// See the module doc. One per [`HubApp`].
 #[derive(Default)]
@@ -42,7 +46,17 @@ struct ArrivalState {
     /// Arrivals since the running pass began reading the copies: they may be
     /// missing from what it reads.
     since_scan: (u64, u64),
-    scheduled: bool,
+    /// When the waiting pass was scheduled; `None` once it began.
+    scheduled_at: Option<Instant>,
+}
+
+impl ArrivalState {
+    /// Whether a scheduled pass is still to begin. One whose task never ran is forgotten after
+    /// [`LOST_PASS_AFTER`], so a dropped task never stops the passes for good.
+    fn pass_waiting(&self, now: Instant) -> bool {
+        self.scheduled_at
+            .is_some_and(|at| now.saturating_duration_since(at) < LOST_PASS_AFTER)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,13 +113,14 @@ pub(crate) fn note_copy_arrived(app: &Arc<HubApp>, bytes: u64) {
             estimate.bytes = estimate.bytes.saturating_add(bytes);
             estimate.count = estimate.count.saturating_add(1);
         }
-        if state.scheduled || state.estimate.is_some_and(Estimate::within_limits) {
+        let now = Instant::now();
+        if state.pass_waiting(now) || state.estimate.is_some_and(Estimate::within_limits) {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        state.scheduled = true;
+        state.scheduled_at = Some(now);
         runtime.spawn(arrival_pass(Arc::downgrade(app)));
     }
 }
@@ -116,7 +131,7 @@ async fn arrival_pass(app: Weak<HubApp>) {
         return;
     };
     // Arrivals from now on schedule the next pass, at least a delay away.
-    app.content_custody_arrivals.state().scheduled = false;
+    app.content_custody_arrivals.state().scheduled_at = None;
     if let Ok(now_ms) = hub_core::time::unix_now_ms()
         && let Err(error) = super::enforce_content_custody(&app, now_ms).await
     {
@@ -130,3 +145,24 @@ async fn arrival_pass(app: Weak<HubApp>) {
 
 #[cfg(test)]
 pub(super) type PassCounter = tokio::sync::watch::Sender<u32>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NET-7 (never-brick): a pass whose task was dropped before it ran must not keep every
+    /// later arrival from scheduling one.
+    #[test]
+    fn a_lost_pass_stops_counting_as_waiting() {
+        let now = Instant::now();
+        let mut state = ArrivalState {
+            scheduled_at: Some(now),
+            ..ArrivalState::default()
+        };
+        assert!(state.pass_waiting(now + ARRIVAL_PASS_DELAY));
+        assert!(!state.pass_waiting(now + LOST_PASS_AFTER));
+        state.scheduled_at = None;
+        assert!(!state.pass_waiting(now));
+        assert!(LOST_PASS_AFTER > ARRIVAL_PASS_DELAY);
+    }
+}

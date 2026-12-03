@@ -165,6 +165,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   sending: "Gönderiliyor…",
   sent: "Gönderildi",
   retrySend: "Tekrar gönder",
+  resendNeedsFiles: "Tekrar gönder (dosyaları yeniden göndermek için tekrar seç)",
   discardMessage: "Vazgeç",
   sendFailed: (code: string) => commandErrorMessage("tr", code, "messages.sendFailed"),
 

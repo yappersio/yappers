@@ -20,6 +20,7 @@ import {
   deviceStorage,
   MIRROR_RELOAD_KEY,
   purgeSlotStorage,
+  slotMirrorValue,
   sweepForeignSlots,
 } from "../../shared/storage/scopedStorage";
 import { beginHostSwitching } from "../../features/accounts/switchingStore";
@@ -37,8 +38,9 @@ export interface AccountBootDependencies {
   acknowledgePurge(slots: readonly string[]): Promise<void>;
   bind(): Promise<AccountBinding>;
   list(): Promise<AccountSlotEntry[]>;
-  mirrorMatches(slot: string): boolean;
-  writeMirror(slot: string): void;
+  /** Whether the slot mirror names the binding's slot at its storage epoch. */
+  mirrorMatches(binding: AccountBinding): boolean;
+  writeMirror(binding: AccountBinding): void;
   sweep(slots: readonly string[]): Promise<void>;
   reload(): void;
   reloadGuardUsed(): boolean;
@@ -76,15 +78,15 @@ const realDependencies: AccountBootDependencies = {
   acknowledgePurge: webStoragePurgeAck,
   bind: accountsBindUi,
   list: accountsList,
-  mirrorMatches: (slot) => {
+  mirrorMatches: (binding) => {
     try {
-      return deviceStorage.getItem(ACTIVE_SLOT_KEY) === slot;
+      return deviceStorage.getItem(ACTIVE_SLOT_KEY) === slotMirrorValue(binding.slot, binding.storageEpoch);
     } catch {
       return false;
     }
   },
-  writeMirror: (slot) => {
-    correctSlotMirror(slot);
+  writeMirror: (binding) => {
+    correctSlotMirror(binding.slot, binding.storageEpoch);
   },
   sweep: sweepForeignSlots,
   reload: () => window.location.reload(),
@@ -93,16 +95,41 @@ const realDependencies: AccountBootDependencies = {
   clearReloadGuard: clearGuard,
 };
 
+/** How long one boot waits for the pending page-storage purge before it binds anyway. */
+export const PURGE_WAIT_MS = 15_000;
+
+/** Settles `true` when `work` finished within `ms`, `false` when it failed or took longer. */
+function finishedWithin(work: Promise<void>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    work.then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(false);
+      },
+    );
+  });
+}
+
 /**
  * Purges the slots a wipe left behind (the host refuses to bind until they are
  * acknowledged), then binds, corrects the slot mirror once (one reload) and
  * sweeps the slots `accounts_list` no longer names. A root-scope failure
- * answers no slot and is left for the startup screen.
+ * answers no slot and is left for the startup screen. A purge that fails or
+ * hangs is not acknowledged and the boot still binds: the host refuses only a
+ * bounded number of binds for it, so a WebView that can never delete the data
+ * does not keep the account closed for good (never-brick D03).
  */
-export async function runAccountBoot(deps: AccountBootDependencies): Promise<AccountBootResult> {
+export async function runAccountBoot(
+  deps: AccountBootDependencies,
+  purgeWaitMs: number = PURGE_WAIT_MS,
+): Promise<AccountBootResult> {
   const pending = await deps.purgePending();
-  if (pending.length > 0) {
-    await deps.purgeStorage(pending);
+  if (pending.length > 0 && (await finishedWithin(deps.purgeStorage(pending), purgeWaitMs))) {
     await deps.acknowledgePurge(pending);
   }
   const binding = await deps.bind();
@@ -114,8 +141,8 @@ export async function runAccountBoot(deps: AccountBootDependencies): Promise<Acc
     if (entries !== null) await deps.sweep(entries.map((entry) => entry.slot));
     return { binding, reloaded: false };
   }
-  if (!deps.mirrorMatches(binding.slot)) {
-    deps.writeMirror(binding.slot);
+  if (!deps.mirrorMatches(binding)) {
+    deps.writeMirror(binding);
     if (!deps.reloadGuardUsed()) {
       deps.useReloadGuard();
       deps.reload();

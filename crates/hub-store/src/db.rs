@@ -7,12 +7,21 @@ use std::{
     time::Instant,
 };
 
+use hub_core::time::elapsed::{ElapsedCounter, Sample};
+
 use crate::{
     DataDir, StoreResult, data_dir::InstanceLock, room_scoped_admission::RelayedDurability,
     schema_init,
 };
 
 const DATABASE_FILE: &str = "hub.redb";
+/// The outbox queue clock's file and context ([`Store::queue_clock`]).
+const QUEUE_CLOCK_FILE: &str = "queue-clock";
+const QUEUE_CLOCK_CONTEXT: &str = "hub.outbox-queue-clock.v1";
+/// The most one reading of the outbox queue clock moves past the monotonic time that passed: a
+/// long sleep, or a long time closed, counts a day at a time. Bound class: per-reading credit;
+/// time frees it.
+const QUEUE_CLOCK_MAX_STEP_MS: u64 = 24 * 60 * 60 * 1_000;
 
 pub struct Store {
     data_dir: DataDir,
@@ -75,12 +84,29 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
+    /// The outbox queue clock (never-brick R4, [`Self::queue_clock`]).
+    queue_clock: ElapsedCounter,
     /// The earliest time a stored last-seen row can expire (see `room_scoped_last_seen`):
     /// 0 until the first prune of this process reads the table.
     pub(crate) room_scoped_last_seen_expiry: AtomicU64,
     /// One lock per outbox sender: its enqueues run one at a time (see `outbox`).
     outbox_sender_locks: Mutex<Vec<(crate::SenderSelector, std::sync::Arc<Mutex<()>>)>>,
     _lock: InstanceLock,
+}
+
+impl Store {
+    /// The clock outbox queue times are recorded and measured with (never-brick R4): the time
+    /// this device counted, kept across restarts beside the database ([`ElapsedCounter`]). A
+    /// message's own stamp is never used for that: a wrong clock may have put it far back or far
+    /// ahead. A wall clock set back moves this clock by the monotonic time alone, one set forward
+    /// moves it at most a day a reading, and the time the app was closed
+    /// counts up to the same step, so one jump can never make a fresh delivery look a month old.
+    /// The give-up sweep moves it on ([`ElapsedCounter::advance`] writes its file); an enqueue
+    /// records its total as of then.
+    #[must_use]
+    pub fn queue_clock(&self) -> &ElapsedCounter {
+        &self.queue_clock
+    }
 }
 
 impl Store {
@@ -155,6 +181,13 @@ impl Store {
         instance_lock: InstanceLock,
     ) -> StoreResult<Self> {
         let data_key = crate::data_key::for_data_dir(data_dir.path())?;
+        let queue_clock = ElapsedCounter::open(
+            data_dir.path().join(QUEUE_CLOCK_FILE),
+            QUEUE_CLOCK_CONTEXT,
+            QUEUE_CLOCK_MAX_STEP_MS,
+            Sample::now(),
+            None,
+        );
         let store = Self {
             data_key,
             data_dir,
@@ -186,6 +219,7 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
+            queue_clock,
             room_scoped_last_seen_expiry: AtomicU64::new(0),
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,

@@ -178,8 +178,7 @@ async fn start_inner(
                 failures = 0;
             }
             if let Err(reason) = outcome
-                && (super::permanent_reason(reason)
-                    || failures.saturating_add(1) >= MAX_AUTOMATIC_RESTORE_ATTEMPTS)
+                && super::permanent_reason(reason)
             {
                 status.phase = AccountRestorePhase::Incomplete;
                 status.reason = Some(reason);
@@ -191,7 +190,9 @@ async fn start_inner(
             if !progressed {
                 failures = failures.saturating_add(1);
             }
-            let delay = Duration::from_secs(2_u64.saturating_mul(1 << failures.min(7)).min(300));
+            let delay = super::automatic_restore_delay(failures, |failures| {
+                Duration::from_secs(2_u64.saturating_mul(1 << failures.min(7)).min(300))
+            });
             status.attempt_generation = status.attempt_generation.saturating_add(1);
             status.phase = AccountRestorePhase::Incomplete;
             status.reason = outcome.err();

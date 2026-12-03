@@ -10,7 +10,8 @@
 use super::*;
 use redb::ReadableTableMetadata;
 
-const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
+pub(super) const PENDING_INDEX_KEY_BYTES: usize =
+    2 * AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
 const PENDING_DUE_KEY_BYTES: usize = AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
 
 /// A pending delivery's row in the due index: its sender account, then its next retry time, so
@@ -84,7 +85,7 @@ pub(crate) fn retirement_blocked_in_write(
 
 /// Continuation within one sender's pending rows. It carries no delivery metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingRouteCursor([u8; PENDING_INDEX_KEY_BYTES]);
+pub struct PendingRouteCursor(pub(super) [u8; PENDING_INDEX_KEY_BYTES]);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingRoutePeerPage {
@@ -272,6 +273,26 @@ fn meta_index_key(delivery_id: DeliveryId, meta: &DeliveryMeta) -> [u8; PENDING_
     )
 }
 
+/// The first and last possible keys of one sender's rows, over every route.
+pub(super) fn sender_bounds(
+    from_account: AccountId,
+) -> ([u8; PENDING_INDEX_KEY_BYTES], [u8; PENDING_INDEX_KEY_BYTES]) {
+    (
+        pending_index_key(
+            from_account,
+            AccountId::from_bytes([0; 32]),
+            0,
+            DeliveryId::from_bytes([0; 16]),
+        ),
+        pending_index_key(
+            from_account,
+            AccountId::from_bytes([0xff; 32]),
+            u64::MAX,
+            DeliveryId::from_bytes([0xff; 16]),
+        ),
+    )
+}
+
 /// The first and last possible keys of one route's rows.
 pub(super) fn pending_route_bounds(
     from_account: AccountId,
@@ -289,7 +310,7 @@ pub(super) fn pending_route_bounds(
 }
 
 /// A stored route index key, checked for its size.
-fn index_key(key: &[u8]) -> Result<[u8; PENDING_INDEX_KEY_BYTES], OutboxStoreError> {
+pub(super) fn index_key(key: &[u8]) -> Result<[u8; PENDING_INDEX_KEY_BYTES], OutboxStoreError> {
     key.try_into()
         .map_err(|_| OutboxStoreError::Corrupt("outbox pending index key is invalid"))
 }

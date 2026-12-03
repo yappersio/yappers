@@ -139,13 +139,13 @@ describe("the account list", () => {
 
 describe("the page's bind", () => {
   it("reads the slot and the session, a failed slot's session 0 included", () => {
-    expect(parseAccountBinding({ slot: SLOT_A, sessionId: "42" })).toEqual({ slot: SLOT_A, sessionId: "42" });
-    expect(parseAccountBinding({ slot: SLOT_A, sessionId: "0" }).sessionId).toBe("0");
+    expect(parseAccountBinding({ slot: SLOT_A, sessionId: "42", storageEpoch: 0 })).toEqual({ slot: SLOT_A, sessionId: "42", storageEpoch: 0 });
+    expect(parseAccountBinding({ slot: SLOT_A, sessionId: "0", storageEpoch: 0 }).sessionId).toBe("0");
   });
 
   it("reads a root-scope failure's empty slot, and only with session 0", () => {
-    expect(parseAccountBinding({ slot: "", sessionId: "0" })).toEqual({ slot: "", sessionId: "0" });
-    expect(() => parseAccountBinding({ slot: "", sessionId: "1" })).toThrow(BridgeValidationError);
+    expect(parseAccountBinding({ slot: "", sessionId: "0", storageEpoch: 0 })).toEqual({ slot: "", sessionId: "0", storageEpoch: 0 });
+    expect(() => parseAccountBinding({ slot: "", sessionId: "1", storageEpoch: 0 })).toThrow(BridgeValidationError);
   });
 
   it.each(BAD_SLOTS.filter((slot) => slot !== ""))("refuses the slot %j", (slot) => {
@@ -173,8 +173,8 @@ describe("the switcher avatar", () => {
 
 describe("the account commands", () => {
   it("send their arguments and read their answers", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce({ slot: SLOT_A, sessionId: "7" });
-    await expect(accountsBindUi()).resolves.toEqual({ slot: SLOT_A, sessionId: "7" });
+    vi.mocked(invoke).mockResolvedValueOnce({ slot: SLOT_A, sessionId: "7", storageEpoch: 0 });
+    await expect(accountsBindUi()).resolves.toEqual({ slot: SLOT_A, sessionId: "7", storageEpoch: 0 });
     expect(invoke).toHaveBeenLastCalledWith("accounts_bind_ui");
 
     vi.mocked(invoke).mockResolvedValueOnce(two);
@@ -247,7 +247,7 @@ describe("the account commands", () => {
   it("refuses an answer where none is expected, and a bind the host shaped wrongly", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ slot: SLOT_A });
     await expect(accountsSwitch(SLOT_A)).rejects.toThrow(BridgeValidationError);
-    vi.mocked(invoke).mockResolvedValueOnce({ slot: "../x", sessionId: "1" });
+    vi.mocked(invoke).mockResolvedValueOnce({ slot: "../x", sessionId: "1", storageEpoch: 0 });
     await expect(accountsBindUi()).rejects.toThrow(BridgeValidationError);
   });
 });

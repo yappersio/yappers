@@ -166,6 +166,7 @@ export const messagesMessages = {
   sending: "Envoi…",
   sent: "Envoyé",
   retrySend: "Envoyer à nouveau",
+  resendNeedsFiles: "Envoyer à nouveau (choisis à nouveau les fichiers pour les renvoyer)",
   discardMessage: "Abandonner",
   sendFailed: (code: string) => commandErrorMessage("fr", code, "messages.sendFailed"),
 

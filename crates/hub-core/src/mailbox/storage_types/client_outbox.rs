@@ -28,6 +28,9 @@ mailbox_body! {
         active_revision: u32,
         /// Original composition timestamp, in corrected milliseconds.
         created_at_ms: u64,
+        /// When this device queued it, by the outbox queue clock (a jump-bounded clock kept
+        /// across restarts): what the undelivered give-up measures its age from.
+        queued_at_ms: u64,
         /// The sender allocator's sequence when the delivery was queued; later revisions keep it,
         /// so a route's pending deliveries leave in the order they were queued.
         queue_seq: u64,

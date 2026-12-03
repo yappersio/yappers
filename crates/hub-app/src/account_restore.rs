@@ -25,7 +25,25 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+/// Failures in a row after which an automatic restore slows to [`SLOW_RESTORE_RETRY`]. It never
+/// stops by count: only a permanent reason ends it, so an outage of any length heals by itself
+/// once the network is back (never-brick R13).
 const MAX_AUTOMATIC_RESTORE_ATTEMPTS: u32 = 12;
+/// How often an automatic restore past [`MAX_AUTOMATIC_RESTORE_ATTEMPTS`] tries again.
+const SLOW_RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The wait before the next automatic restore attempt after `failures` in a row: `quick`
+/// (the loop's own backoff) up to the slow-down, then [`SLOW_RESTORE_RETRY`].
+pub(crate) fn automatic_restore_delay(
+    failures: u32,
+    quick: impl FnOnce(u32) -> std::time::Duration,
+) -> std::time::Duration {
+    if failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS {
+        SLOW_RESTORE_RETRY
+    } else {
+        quick(failures)
+    }
+}
 
 pub(crate) struct RestoreCredentials {
     pub(crate) root: RootVaultSession,
@@ -676,5 +694,29 @@ mod reason_tests {
         ] {
             assert!(!permanent_reason(reason), "{reason:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    /// Never-brick R13: an automatic restore keeps a slow retry past any number of failures.
+    #[test]
+    fn an_automatic_restore_never_runs_out_of_attempts() {
+        for failures in [
+            MAX_AUTOMATIC_RESTORE_ATTEMPTS,
+            2 * MAX_AUTOMATIC_RESTORE_ATTEMPTS + 1,
+            u32::MAX,
+        ] {
+            assert_eq!(
+                automatic_restore_delay(failures, restore_retry_delay),
+                SLOW_RESTORE_RETRY
+            );
+        }
+        assert_eq!(
+            automatic_restore_delay(3, restore_retry_delay),
+            restore_retry_delay(3)
+        );
     }
 }

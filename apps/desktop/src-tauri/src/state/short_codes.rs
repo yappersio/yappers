@@ -1291,8 +1291,10 @@ mod tests {
         );
     }
 
+    /// NET-5 (never-brick): an unreadable book is kept aside, never deleted, and short codes
+    /// work again instead of failing every call.
     #[tokio::test]
-    async fn current_friend_code_peek_preserves_an_unreadable_book_instead_of_regenerating() {
+    async fn current_friend_code_peek_keeps_an_unreadable_book_aside_and_works_again() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("short-codes.v1");
         let old = b"unreadable existing short code book";
@@ -1301,11 +1303,11 @@ mod tests {
         drop(state);
         std::fs::write(&path, old).unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
-        assert!(matches!(
-            state.current_friend_short_code().await,
-            Err(DesktopStateError::ShortCodeFailed)
-        ));
-        assert_eq!(std::fs::read(path).unwrap(), old);
+        assert!(state.current_friend_short_code().await.is_ok());
+        assert_eq!(
+            std::fs::read(directory.path().join("short-codes.v1.damaged")).unwrap(),
+            old
+        );
     }
 
     /// A revoked Space code also revokes the join link it stands for: the Space's own admission

@@ -11,6 +11,9 @@ use std::{
     },
 };
 pub(super) const SETTINGS_FILE: &str = "mailbox-settings.json";
+/// Providers one device uses at once (primary and secondary), as `configure_mailbox_providers`
+/// accepts them.
+const MAX_PROVIDERS: usize = 2;
 pub(super) const TRUSTED_FILE: &str = "mailbox-trusted-catalog.json";
 const CATALOG_ENV: &str = "HUB_MAILBOX_CATALOG";
 const CATALOG_RESOURCE: &str = "mailbox-catalog.json";
@@ -142,17 +145,40 @@ impl DesktopMailboxSettings {
         choice: &MailboxSetting,
         trusted: &hub_net::mailbox_catalog::MailboxCatalog,
     ) -> Result<Vec<hub_core::mailbox::ids::StoreId>, DesktopStateError> {
-        let selected = catalog::compile(&self.selected(choice))
+        let selected_sources = self.selected(choice);
+        let selected = catalog::compile(&selected_sources)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
-        if !selected.issues.is_empty()
-            || selected.catalog.stores().count() > 2
-            || matches!(choice,MailboxSetting::Custom {sources} if sources.as_slice().len()!=1)
+        if matches!(choice,MailboxSetting::Custom {sources} if sources.as_slice().len()!=1)
             || matches!(choice,MailboxSetting::Mixed {sources} if sources.as_slice().len()!=1 || self.operator.as_slice().is_empty())
         {
             return Err(DesktopStateError::MailboxSettingsUnavailable);
         }
+        // D04 (never-brick): the operator catalog may list more stores than one device uses,
+        // and an entry that does not validate only drops itself. The device takes the usable
+        // stores in the catalog's own order, at most `MAX_PROVIDERS`, so every device picks
+        // the same ones. A user's own source that does not validate still refuses: it is
+        // their only choice and the settings screen must say so.
+        let user_issue = selected.issues.iter().any(|issue| {
+            !self
+                .operator
+                .as_slice()
+                .iter()
+                .any(|source| source.store_id == issue.store)
+        });
+        if user_issue {
+            return Err(DesktopStateError::MailboxSettingsUnavailable);
+        }
         let mut providers = Vec::new();
-        for store in selected.catalog.stores() {
+        for source in &selected_sources {
+            if providers.len() == MAX_PROVIDERS {
+                break;
+            }
+            let Some(store) = selected.catalog.get(source.store_id) else {
+                continue;
+            };
+            if providers.contains(&source.store_id) {
+                continue;
+            }
             if trusted
                 .pin(store.pin().store_id())
                 .is_none_or(|pin| pin.service_key() != store.pin().service_key())
@@ -160,6 +186,9 @@ impl DesktopMailboxSettings {
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
             }
             providers.push(store.pin().store_id());
+        }
+        if providers.is_empty() && !selected_sources.is_empty() {
+            return Err(DesktopStateError::MailboxSettingsUnavailable);
         }
         Ok(providers)
     }
