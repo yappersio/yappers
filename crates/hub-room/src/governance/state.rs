@@ -2485,6 +2485,19 @@ impl GovernanceState {
             .is_some_and(|member| member.admin)
     }
 
+    /// Hostile audit GV-1 (purge preview): whether a prune `pruner` signed now -- at this
+    /// state's frontier, having seen every record -- would spare `author`'s content. It is the
+    /// rule the evaluator applies to an effective prune (`Ctx::prune_spared`) for a record that
+    /// has seen everything: nobody for the owner's prune; otherwise the owner it faces (the
+    /// owner now; a record that saw every handover races none) and every Admin now (no
+    /// appointment races it), never `pruner` itself.
+    #[must_use]
+    pub fn prune_spares(&self, pruner: AccountId, author: AccountId) -> bool {
+        self.owner != Some(pruner)
+            && author != pruner
+            && (self.owner == Some(author) || self.is_admin(author))
+    }
+
     /// Every standing role the account holds through its current
     /// incarnation.
     #[must_use]
