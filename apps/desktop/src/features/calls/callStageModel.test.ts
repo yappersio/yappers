@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  callGridFit, callStageLayout, callStageTiles, callStripFit, screenTileState, stageHoldKey,
+  CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, callStripFit, screenTileState, stageHoldKey,
   stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
@@ -192,6 +192,46 @@ describe("the grid's 16:9 fit", () => {
     expect(callGridFit(4, 0, 0).columns).toBe(2);
     expect(callGridFit(9, 0, 0).columns).toBe(3);
     expect(callGridFit(0, 0, 0)).toEqual({ columns: 1, rows: 0, scroll: false });
+  });
+});
+
+describe("a direct call with a screen share on the desktop stage", () => {
+  // The grid box the stage measures in the preview harness (screen-share-dm, Sky): the strip
+  // over the chat at 1024 x 700 and 1440 x 900, a tall 900 x 1400 window, and the large stage.
+  const BOXES: [string, number, number][] = [
+    ["1024 x 700", 702, 221], ["1440 x 900", 824, 325], ["900 x 1400", 602, 585],
+    ["large 1440 x 900", 824, 700],
+  ];
+  const key = "1:d:screen";
+  const source = input({ streams: [screen(AIKO)], watchedScreen: key,
+    media: new Map([[key, media(key, "screen")]]) });
+  const tiles = callStageTiles(source);
+  const layout = callStageLayout(source, tiles);
+
+  it("lays out both people and the screen as a grid with a picture, not a voice strip", () => {
+    expect(layout.mode).toBe("grid");
+    expect(layout.grid.map(tile => tile.state)).toEqual(["camera-off", "camera-off",
+      "screen-watched"]);
+    expect(layout.grid.some(tileHasPicture)).toBe(true);
+  });
+
+  it.each(BOXES)("gives every tile a real 16:9 box that fits the stage at %s", (_, w, h) => {
+    const fit = callGridFit(layout.grid.length, w, h);
+    expect(fit.scroll).toBe(false);
+    const size = callGridTileSize(fit, w, h);
+    expect(size).not.toBeNull();
+    expect(size!.height).toBeGreaterThanOrEqual(120);
+    expect(Math.abs(size!.width / size!.height - CALL_TILE_ASPECT)).toBeLessThan(0.02);
+    expect(fit.columns * size!.width + (fit.columns - 1) * 8).toBeLessThanOrEqual(w);
+    expect(fit.rows * size!.height + (fit.rows - 1) * 8).toBeLessThanOrEqual(h);
+  });
+
+  it("keeps a scrolling grid's tile no taller than the box and waits for the first measure", () => {
+    const fit = callGridFit(3, 1500, 60);
+    const size = callGridTileSize(fit, 1500, 60)!;
+    expect(size.height).toBeLessThanOrEqual(60);
+    expect(callGridTileSize(callGridFit(3, 0, 0), 0, 0)).toBeNull();
+    expect(callGridTileSize(callGridFit(0, 800, 600), 800, 600)).toBeNull();
   });
 });
 

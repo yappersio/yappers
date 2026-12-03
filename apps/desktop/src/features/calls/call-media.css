@@ -320,6 +320,23 @@
   .call-grid[data-audio-only] > .call-tile {
     aspect-ratio:1;
   }
+  /* Once measured, every tile takes its box in px (`callGridTileSize`, the same 16:9 or square
+   * shape): WebKit did not derive a wrapped flex item's height from `aspect-ratio` and collapsed
+   * the tiles to a thin, clipped strip in the middle of the stage. The padding keeps a row to
+   * `--call-cols` tiles, centred, when a short box makes the tiles narrower than a column. */
+  .call-grid[data-sized] {
+    box-sizing:border-box;
+    padding-inline:max(0px,calc((100% - var(--call-cols) * var(--call-tile-w) -
+      (var(--call-cols) - 1) * var(--hub-space-2)) / 2));
+  }
+  .call-grid[data-sized] > .call-tile {
+    box-sizing:border-box;
+    flex:0 0 var(--call-tile-w);
+    inline-size:var(--call-tile-w);
+    block-size:var(--call-tile-h);
+    max-block-size:none;
+    aspect-ratio:auto;
+  }
   /* The voice-only strip: one fixed square per person (`callStripFit`), one row or two balanced
    * rows centred over the chat (the padding centres a row of `--call-cols` squares, so the grid
    * keeps its measured width), past two full rows a two-row strip that scrolls sideways. */
