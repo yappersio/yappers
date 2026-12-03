@@ -783,7 +783,10 @@ fn release_replaced_images_at(
             }
             Err(error) => {
                 // Not waited for, so not kept for good either.
-                tracing::debug!(?error, "covers: a replaced Space image upload was not noted");
+                tracing::debug!(
+                    ?error,
+                    "covers: a replaced Space image upload was not noted"
+                );
                 removals.push(upload_removal(&release, now_ms));
             }
         }
@@ -817,7 +820,10 @@ pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
     let rows = match store.space_image_releases() {
         Ok(rows) => rows,
         Err(error) => {
-            tracing::debug!(?error, "covers: the waiting Space image uploads were not read");
+            tracing::debug!(
+                ?error,
+                "covers: the waiting Space image uploads were not read"
+            );
             next_release.fetch_min(retry_at, Ordering::AcqRel);
             return;
         }

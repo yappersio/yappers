@@ -52,9 +52,9 @@ fn decode_key(key: &[u8]) -> Option<(RoomId, SpaceImageSlot)> {
     let slot = match (key.get(32)?, key.len()) {
         (&AVATAR, 33) => SpaceImageSlot::Avatar,
         (&BANNER, 33) => SpaceImageSlot::Banner,
-        (&CHANNEL, 65) => SpaceImageSlot::Channel(RoomChannelId::from_bytes(
-            key.get(33..)?.try_into().ok()?,
-        )),
+        (&CHANNEL, 65) => {
+            SpaceImageSlot::Channel(RoomChannelId::from_bytes(key.get(33..)?.try_into().ok()?))
+        }
         _ => return None,
     };
     Some((room_id, slot))
@@ -91,7 +91,10 @@ impl Store {
         let write = crate::durable_write(&self.database())?;
         let mut table = write.open_table(schema::SPACE_IMAGE_RELEASES)?;
         let replaced = table
-            .insert(key(room_id, slot).as_slice(), encode_value(release).as_slice())?
+            .insert(
+                key(room_id, slot).as_slice(),
+                encode_value(release).as_slice(),
+            )?
             .and_then(|value| decode_value(value.value()));
         drop(table);
         write.commit()?;

@@ -792,6 +792,7 @@ fn cover_jpeg_sized(width: u32, height: u32, marker: u8) -> Vec<u8> {
 #[tokio::test]
 async fn an_unsettled_replacement_keeps_the_uploaders_original() {
     use hub_core::{limits::ALLOWED_CLOCK_SKEW_MS, room_permissions::RoomPermissions};
+    use hub_room::GovernanceView;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -931,10 +932,7 @@ async fn a_restart_inside_the_wait_still_releases_the_replaced_upload() {
         owner.app.store().physical_blobs().is_held(key).unwrap(),
         "still inside the window after the restart"
     );
-    super::space_covers::release_settled_image_uploads(
-        &owner.app,
-        now + 2 * ALLOWED_CLOCK_SKEW_MS,
-    );
+    super::space_covers::release_settled_image_uploads(&owner.app, now + 2 * ALLOWED_CLOCK_SKEW_MS);
     assert!(
         !owner.app.store().physical_blobs().is_held(key).unwrap(),
         "released after the restart"
