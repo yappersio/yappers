@@ -69,10 +69,11 @@
 //! right after [`HubApp::begin_deadhand_wipe`], and the app then starts at
 //! onboarding as if newly installed.
 //!
-//! The store is not encrypted at rest. DM history is sealed to the device
-//! key, which goes first; Space histories, attachments, the profile cache and
-//! the settings are plain files, and deleting a file on an SSD can leave its
-//! blocks readable to forensic tools until the drive reuses them. Other
+//! The store is encrypted at rest (ADR 0067): the databases, documents,
+//! stickers, photos and logs are ciphertext under one data-at-rest key that
+//! the OS keystore seals, and the wipe removes that key together with the
+//! device key. Deleting a file on an SSD can still leave its blocks readable
+//! to forensic tools until the drive reuses them. Other
 //! people keep their copies: DMs on the friend's devices, Space histories on
 //! the members'. No device revocation goes out: governance has no
 //! self-revocation a device key can sign (only a root key revokes).
