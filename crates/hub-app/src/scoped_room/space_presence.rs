@@ -2405,10 +2405,17 @@ impl ScopedSpacePresence {
                 }
             }
         }
+        // Another member's state that carries its activity is never handed on: this device
+        // cannot know whether the asker is in that member's audience (a friends-only activity),
+        // so only the member's own device answers with it, after its own check. The member
+        // shows online to the asker once its own next state arrives.
         let mut states: Vec<SignedPresenceState> = room
             .held
             .values()
             .filter(|held| now_ms < held.expires_at_ms())
+            .filter(|held| {
+                held.state.unsigned.ext.activity.is_none() || held.state.unsigned.account_id == peer
+            })
             .map(|held| held.state.clone())
             .collect();
         // This device's own: any while it shares, its hidden one while it
@@ -4071,19 +4078,23 @@ async fn run_room(
         };
         match step {
             RoomStep::Admission(Ok(admission)) => {
-                let may_change_standing = admission
-                    .operations
+                let operations = &admission.operations;
+                // A join or any other membership change: a friends-only activity leaves
+                // this Space before anything is answered. A role or channel change does not.
+                if operations
                     .iter()
-                    .any(|admitted| voice_presence::changes_standing(&admitted.operation));
-                if may_change_standing {
-                    // A join or any other membership change: a friends-only
-                    // activity leaves this Space before anything is answered.
-                    if let Some(now_ms) = presence_now_ms() {
-                        app.scoped_room_runtime
-                            .space_presence()
-                            .revoke_friends_room(room_id, now_ms)
-                            .apply(&app);
-                    }
+                    .any(|admitted| voice_presence::changes_membership(&admitted.operation))
+                    && let Some(now_ms) = presence_now_ms()
+                {
+                    app.scoped_room_runtime
+                        .space_presence()
+                        .revoke_friends_room(room_id, now_ms)
+                        .apply(&app);
+                }
+                if operations
+                    .iter()
+                    .any(|admitted| voice_presence::changes_standing(&admitted.operation))
+                {
                     drop_lost(&app, room_id);
                 }
             }
@@ -5318,6 +5329,78 @@ mod tests {
             .answer(room(), account(9), true, None, NOW + 7_000)
             .expect("a cold peer is answered");
         assert_eq!(states, vec![hidden], "the signed hide is served");
+    }
+
+    /// Round-1 review: only a record that writes a membership (a join, leave,
+    /// kick, ban or approval) or ends the Space takes a Space out of a
+    /// friends-only audience; a role, channel or setting change does not,
+    /// so a governance operation no longer costs two re-signs.
+    #[test]
+    fn only_a_membership_change_revokes_a_friends_only_audience() {
+        use hub_core::{
+            bounded::BoundedVec,
+            ids::RoomOperationId,
+            room_scoped_governance::{GovernanceHeader, SubjectKey, SubjectWrite},
+        };
+        let header = |subjects: Vec<SubjectKey>| GovernanceHeader {
+            writes: BoundedVec::new(
+                subjects
+                    .into_iter()
+                    .map(|subject| SubjectWrite {
+                        subject,
+                        supersedes: BoundedVec::new(Vec::new()).unwrap(),
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+            reads: BoundedVec::new(Vec::new()).unwrap(),
+            authority: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        };
+        assert!(voice_presence::header_changes_membership(&header(vec![
+            SubjectKey::Member(account(4))
+        ])));
+        assert!(voice_presence::header_changes_membership(&header(vec![
+            SubjectKey::SpaceArchived
+        ])));
+        let role = RoomOperationId::from_bytes([5; 32]);
+        assert!(!voice_presence::header_changes_membership(&header(vec![
+            SubjectKey::Role(role)
+        ])));
+        assert!(!voice_presence::header_changes_membership(&header(vec![
+            SubjectKey::Everyone
+        ])));
+        assert!(!voice_presence::header_changes_membership(&header(
+            Vec::new()
+        )));
+    }
+
+    /// Round-1 review of B2: a member's held state that carries its activity
+    /// is never handed on in a snapshot answer, so a stranger asking a friend
+    /// of that member learns no one's activity; the member's own device is
+    /// the only one that answers with it, after its own audience check.
+    #[test]
+    fn a_snapshot_answer_hands_on_no_other_members_activity() {
+        let presence = ScopedSpacePresence::default();
+        let mut playing = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        playing.unsigned.ext.activity = Some(activity("Counter-Strike 2"));
+        let quiet = state(2, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let _ = presence.admit(room(), vec![playing, quiet.clone()], Vec::new(), NOW);
+        assert_eq!(
+            presence.state().rooms[&room()].activity_of(account(1), NOW + 1),
+            Some(activity("Counter-Strike 2")),
+            "this device still shows the member's activity itself"
+        );
+        let (states, _) = presence
+            .answer(room(), account(9), true, None, NOW + 2)
+            .expect("the stranger is answered");
+        assert!(
+            states
+                .iter()
+                .all(|state| state.unsigned.ext.activity.is_none()),
+            "no state answered carries an activity"
+        );
+        assert!(states.contains(&quiet), "states without one still go");
     }
 
     /// B2: a friends-only activity leaves a Space the moment a non-friend
