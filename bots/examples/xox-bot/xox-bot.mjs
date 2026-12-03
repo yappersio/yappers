@@ -92,8 +92,9 @@ async function game(space, channel, sent, opponentAccount, invokerAccount) {
   };
   games.set(record.instance, record);
   await save(record);
-  await publish(record);
+  // Handlers first: a join may arrive as soon as the first board is out.
   register(record);
+  await publish(record);
   return record;
 }
 

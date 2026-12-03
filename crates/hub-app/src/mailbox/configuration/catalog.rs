@@ -109,6 +109,20 @@ pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
         .map_err(Into::into)
 }
 
+/// Reads an operator-published catalog: the bundled `operator/mailbox-catalog.json`, its
+/// installed resource, or a `HUB_MAILBOX_CATALOG` file. That is the bare JSON array of sources
+/// an operator assembles (`yappers-relay mailbox-catalog` prints one store's), read as
+/// [`decode`] reads the bundled copy; app-written catalog files carry [`read`]'s envelope.
+/// Absence is distinct from invalid input.
+pub fn read_published(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    decode(&read_bounded(file)?).map(Some)
+}
+
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>, CatalogFileError> {
     let mut bytes = Vec::new();
     reader

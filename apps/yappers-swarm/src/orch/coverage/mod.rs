@@ -157,6 +157,51 @@ pub(super) async fn online(exec: &Exec, account: &PlanAccount, up: bool) -> Resu
     Ok(())
 }
 
+/// One member's honest send pace in one Space channel: the per-author rate limit
+/// (`hub_core::limits::SPACE_MESSAGE_RATE_LIMIT_CREATES` creates per
+/// `SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`) that every device enforces and an honest client
+/// refuses before signing (`scoped_send_paced`). A probe that writes a backlog through a
+/// member who is not exempt waits here, as a person would, rather than being refused.
+pub(super) struct SendPace {
+    sent: std::collections::VecDeque<tokio::time::Instant>,
+}
+
+impl SendPace {
+    pub(super) fn new() -> Self {
+        Self {
+            sent: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// When the next create would be inside the limit. A send is recorded once its answer
+    /// came back, at or after the time its device signed it, so this never runs early.
+    fn free_at(&self) -> Option<tokio::time::Instant> {
+        let window = Duration::from_millis(hub_core::limits::SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS);
+        (self.sent.len() >= hub_core::limits::SPACE_MESSAGE_RATE_LIMIT_CREATES)
+            .then(|| self.sent.front().copied())
+            .flatten()
+            .map(|oldest| oldest + window + Duration::from_millis(50))
+    }
+
+    /// Sends `args` with `send_space` from `device` once the pace has room, and records it.
+    pub(super) async fn send(
+        &mut self,
+        exec: &Exec,
+        device: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        if let Some(at) = self.free_at() {
+            tokio::time::sleep_until(at).await;
+        }
+        let sent = call(exec, device, "send_space", args).await?;
+        self.sent.push_back(tokio::time::Instant::now());
+        while self.sent.len() > hub_core::limits::SPACE_MESSAGE_RATE_LIMIT_CREATES {
+            self.sent.pop_front();
+        }
+        Ok(sent)
+    }
+}
+
 pub(super) async fn wait_dm(
     exec: &Exec,
     device: &str,

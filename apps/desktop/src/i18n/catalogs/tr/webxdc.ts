@@ -43,6 +43,13 @@ export const webxdcMessages = {
   trustChanged: "Bu, güvendiğin sürümden farklı.",
   trustOfficial: "Resmî katalog ✓",
   trustOpen: "Bu uygulamaya güveniyorum, aç",
+  storageQuotaTitle: "Bu Yapp daha fazla alan istiyor",
+  storageQuotaBody: (now: string): string => `Bu Yapp artık bu cihazda en fazla ${now} tutabilir.`,
+  storageQuotaChanges:
+    "Kayıtlı durumu ve güncellemeleri, uygulamayı bıraktığın yerden açabilmesi için bu cihazda kalır. Yapp'i ve durumunu daha sonra birlikte kaldırabilirsin.",
+  storageQuotaPrevious: (previous: string, now: string): string =>
+    `Önceki sürüm en fazla ${previous} tutuyordu; bu sürüm ${now} değerine çıkarıyor.`,
+  storageQuotaOpen: "Tamam, aç",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",
   paneRetry: "Tekrar dene",

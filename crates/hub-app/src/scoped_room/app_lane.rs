@@ -224,10 +224,14 @@ impl ScopedRoomUseCases {
                 let operation = match index::indexed_app_update(store, channel_id, operation_id)? {
                     index::AppUpdateRead::Shown(operation) => operation,
                     index::AppUpdateRead::Gone => {
+                        app_verdict(create_operation_id, operation_id, "gone");
                         done.push((signed_at_ms, operation_id));
                         continue;
                     }
-                    index::AppUpdateRead::Later => continue,
+                    index::AppUpdateRead::Later => {
+                        app_verdict(create_operation_id, operation_id, "later_index");
+                        continue;
+                    }
                 };
                 let body = &operation.unsigned.id_body;
                 let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
@@ -236,10 +240,12 @@ impl ScopedRoomUseCases {
                     // Y7 (review 5.10): a newer build's update stays queued for the build
                     // that reads it, and is never counted as refused.
                     LaneUpdate::Unknown => {
+                        app_verdict(create_operation_id, operation_id, "unknown_newer_build");
                         unknown = true;
                         continue;
                     }
                     LaneUpdate::Malformed => {
+                        app_verdict(create_operation_id, operation_id, "malformed");
                         done.push((signed_at_ms, operation_id));
                         sync.refused += 1;
                         continue;
@@ -258,6 +264,13 @@ impl ScopedRoomUseCases {
                 webxdc.apply_lane_updates(&key, record.account, &record.instance, &opened)?;
             let mut applied = 0;
             for (outcome, queued) in outcomes.into_iter().zip(opened_keys) {
+                tracing::debug!(
+                    target: super::diag::APPS,
+                    instance = %crate::latency_trace::Short(create_operation_id.as_bytes()),
+                    op = %crate::latency_trace::Short(queued.1.as_bytes()),
+                    ?outcome,
+                    "app queue: store outcome"
+                );
                 match outcome {
                     WebxdcUpdateOutcome::Inserted { .. } => {
                         applied += 1;
@@ -653,11 +666,25 @@ impl ScopedRoomUseCases {
             &publication.commitment,
         )?;
         let Some(object) = self.app.store().room_scoped_object(digest)? else {
+            app_verdict(
+                publication
+                    .original_create_operation_id
+                    .unwrap_or(operation.unsigned.operation_id),
+                operation.unsigned.operation_id,
+                "later_object_missing",
+            );
             return Ok(LaneUpdate::Later);
         };
         let Some(epoch_key) =
             self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
         else {
+            app_verdict(
+                publication
+                    .original_create_operation_id
+                    .unwrap_or(operation.unsigned.operation_id),
+                operation.unsigned.operation_id,
+                "later_epoch_key_missing",
+            );
             return Ok(LaneUpdate::Later);
         };
         let plaintext = hub_crypto::open_channel_object_with_epoch(
@@ -674,6 +701,17 @@ impl ScopedRoomUseCases {
             },
         )
     }
+}
+
+/// Rank 69 diagnostics: one queued update's verdict in a sync pass.
+fn app_verdict(instance: RoomOperationId, operation_id: RoomOperationId, verdict: &'static str) {
+    tracing::debug!(
+        target: super::diag::APPS,
+        instance = %crate::latency_trace::Short(instance.as_bytes()),
+        op = %crate::latency_trace::Short(operation_id.as_bytes()),
+        verdict,
+        "app queue: verdict"
+    );
 }
 
 /// The room, channel and queue key of a lane instance: a text channel's app

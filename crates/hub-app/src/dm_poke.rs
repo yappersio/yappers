@@ -969,10 +969,11 @@ impl HubApp {
             .live_notices
             .admit_account(body.from_account, std::time::Instant::now())
         {
+            tracing::debug!("dm poke: a friend's poke was over the account's live notice budget");
             return Ok(());
         }
         let muted = self.dm_poke_mutes.is_muted(account, body.from_account);
-        let _ = self.dm_poke.receive_from(
+        let verdict = self.dm_poke.receive_from(
             epoch,
             identity,
             body.from_account,
@@ -983,6 +984,9 @@ impl HubApp {
             self.dm_poke.accepts_pokes(epoch),
             muted,
         )?;
+        if verdict != PokeVerdict::Accepted {
+            tracing::debug!(?verdict, "dm poke: a friend's poke was not shown");
+        }
         Ok(())
     }
 }
@@ -1254,6 +1258,44 @@ mod tests {
             global_accepted: VecDeque::new(),
             events,
         });
+    }
+
+    /// Rank 67: the opt-in read back from the account's own profile follows every write, on
+    /// and off, and so does the running owner's cached opt-in once it rechecks.
+    #[test]
+    fn the_stored_opt_in_follows_each_profile_write() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        own_owner(&fixture);
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let account = identity.account_id();
+        let device = fixture.local.device(0);
+        fixture
+            .app
+            .profile_authoring()
+            .set(
+                &device,
+                crate::ProfileUpdate {
+                    display_name: hub_core::bounded::BoundedString::new("Poker".to_owned())
+                        .unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: crate::ProfileAvatarUpdate::Remove,
+                    banner: crate::ProfileBannerUpdate::Remove,
+                    automated: None,
+                },
+                9_000,
+            )
+            .unwrap();
+        for (at, accepts) in [(10_000, true), (11_000, false), (12_000, true)] {
+            fixture
+                .app
+                .profile_authoring()
+                .set_accepts_pokes(&device, accepts, at)
+                .unwrap();
+            assert_eq!(fixture.app.stored_accepts_pokes(account), accepts);
+            fixture.app.sync_dm_poke_acceptance(account);
+            assert_eq!(fixture.app.dm_poke.accepts_pokes(1), accepts);
+        }
     }
 
     /// M9: a profile edit drops the stored view until its rebuild; a recheck in that window

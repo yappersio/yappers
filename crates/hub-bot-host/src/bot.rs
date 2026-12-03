@@ -757,10 +757,14 @@ impl Bot {
         Ok(())
     }
 
-    /// Storage use: the account's history and files, the kv store and the log.
+    /// Storage use: the account's history and files, the kv store and the log. Files are the
+    /// blob store's file data (`data` and its in-progress `temp`); its own databases, there
+    /// from the first start whether or not anything was downloaded (two preallocated files of
+    /// about a megabyte each), count with the history.
     pub fn storage(&self) -> Value {
         let account = self.root.join(ACCOUNT_DIR);
-        let files = tree_bytes(&account.join("content-blobs"));
+        let blobs = account.join("content-blobs");
+        let files = tree_bytes(&blobs.join("data")) + tree_bytes(&blobs.join("temp"));
         let kv = self.host.kv().bytes();
         let logs = self.host.logs().bytes();
         let total = tree_bytes(&account);
