@@ -170,6 +170,24 @@ impl RootSigningKey {
         )
     }
 
+    /// Signs a governance checkpoint over `parents`, the covered heads. The payload states what
+    /// the covered operations reduce to (`hub_viewbase::governance_checkpoint_payload`); a device
+    /// that holds them refuses a checkpoint that states anything else.
+    pub fn sign_governance_checkpoint(
+        &self,
+        payload: &hub_core::governance::GovernanceCheckpointPayload,
+        parents: GovernanceRefs,
+        logical_height: u64,
+    ) -> Result<GovernanceEnvelope, CryptoError> {
+        self.sign_action(
+            GovernanceActionKind::CHECKPOINT,
+            1,
+            payload,
+            parents,
+            logical_height,
+        )
+    }
+
     fn sign_action<T: hub_core::codec::CanonicalBody>(
         &self,
         action_kind: GovernanceActionKind,

@@ -2,6 +2,11 @@
 
 mod authorization;
 pub use authorization::{AuthorizationExtensions, DeviceAuthorizedPayload};
+mod checkpoint;
+pub use checkpoint::{
+    CheckpointAuthorizationBytes, CheckpointDevice, CheckpointFreeze, CheckpointGeneration,
+    CheckpointRestatement, GOVERNANCE_AUTHORIZATION_BYTES, GovernanceCheckpointPayload,
+};
 mod current;
 pub use current::{
     GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSemantics,

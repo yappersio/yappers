@@ -659,7 +659,12 @@ fn validate_exact_ancestor_closure(
         let envelope = by_id
             .get(&operation_id)
             .ok_or(ManifestRefreshShapeError::InvalidClosure)?;
-        pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
+        pending.extend(
+            envelope
+                .closure_parents(|parent| by_id.contains_key(parent))
+                .iter()
+                .copied(),
+        );
     }
     if reachable.len() != envelopes.len() {
         return Err(ManifestRefreshShapeError::InvalidClosure);

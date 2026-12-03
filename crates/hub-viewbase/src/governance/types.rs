@@ -51,6 +51,10 @@ pub struct FreezeConstraint {
     pub frozen_head: Option<OperationId>,
     pub relationship_lane_map_root: SparseMerkleRoot,
     pub room_lane_map_root: Option<SparseMerkleRoot>,
+    /// The removal's instant (ADR 0062 R5): Space records the removed generation signed from
+    /// then on are refused. Read it here, never from the removal operation, which a device
+    /// that holds only a later checkpoint no longer has.
+    pub revoked_at_ms: u64,
 }
 
 /// A removal of a device generation signed with earlier removals of it in its history.
@@ -67,6 +71,8 @@ pub struct DeviceGenerationState<A = DeviceAuthorizedPayload> {
     pub authorization_ids: Vec<GovernanceOpId>,
     pub selected_authorization_id: Option<GovernanceOpId>,
     pub authorization: Option<A>,
+    /// Whether the selected authorization needs the device's own activation (schema 2).
+    pub requires_activation: bool,
     pub conflicting_authorizations: bool,
     pub conflict_resolved: bool,
     pub freezes: Vec<FreezeConstraint>,
@@ -96,6 +102,18 @@ pub struct GovernanceReduction {
     /// Accepted activations the whole set voids: they never activate their generation
     /// (security finding #4).
     pub void_activations: Vec<GovernanceOpId>,
+    /// Accepted operations counted through every checkpoint below the base: the manifest
+    /// generation. Equal for a device that holds the whole history and one that holds only
+    /// the base checkpoint and what is above it (H1).
+    pub accepted_count: usize,
+    /// The checkpoint the reduction starts from, when one closes everything below it; the
+    /// operations below it may be pruned.
+    pub base_checkpoint: Option<GovernanceOpId>,
+    /// Chained commitment to the accepted operations (the base's covered digest, then the
+    /// sorted ids above it): the `covered_digest` a checkpoint over these heads states.
+    pub accepted_digest: [u8; 32],
+    /// Per device, the generations an accepted removal named.
+    pub removed_generations: BTreeMap<DeviceId, BTreeSet<u32>>,
     pub manifest: Result<DeviceManifest, ManifestError>,
 }
 
@@ -150,6 +168,10 @@ impl CompleteGovernance {
                 governance_heads: Vec::new(),
                 devices: Vec::new(),
                 void_activations: Vec::new(),
+                accepted_count: 0,
+                base_checkpoint: None,
+                accepted_digest: [0; 32],
+                removed_generations: BTreeMap::new(),
                 manifest: Ok(manifest),
             },
             trusted_digests: Arc::new(BTreeMap::new()),

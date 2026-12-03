@@ -34,7 +34,7 @@ pub(super) fn validate_ignorable_device_signers<F: Family>(
             continue;
         }
         let current = node(nodes, &id)?;
-        let parents = current.body().parents.as_slice();
+        let parents = current.parents();
         if let Some(parent) = parents
             .iter()
             .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
@@ -64,7 +64,7 @@ pub(super) fn validate_ignorable_device_signers<F: Family>(
                     continue;
                 }
                 consume_ancestry_step(steps, max_ancestry_steps)?;
-                pending.extend(node(nodes, &ancestor)?.body().parents.as_slice());
+                pending.extend(node(nodes, &ancestor)?.parents());
             }
             let devices = reduce_devices::<F>(
                 &causal.into_iter().collect::<Vec<_>>(),

@@ -102,7 +102,7 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
         consume_ancestry_step(&mut self.steps, self.max_steps)?;
         let mut pending = vec![descendant];
         while let Some(id) = pending.last().copied() {
-            let parents = node(self.nodes, &id)?.body().parents.as_slice();
+            let parents = node(self.nodes, &id)?.parents();
             if parents
                 .iter()
                 .any(|parent| candidates.contains(parent) || memo.get(parent) == Some(&true))
@@ -170,7 +170,7 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
                 continue;
             }
             consume_ancestry_step(&mut self.steps, self.max_steps)?;
-            for parent in node(self.nodes, &id)?.body().parents.as_slice() {
+            for parent in node(self.nodes, &id)?.parents() {
                 if required.contains(parent) {
                     found.insert(*parent);
                 }

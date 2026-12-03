@@ -154,6 +154,7 @@ fn invalid_freeze_outranks_an_earlier_missing_freeze() {
         frozen_head: Some(invalid_head),
         relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms: 1,
     });
     let result = fixture.reduce(&[first.clone(), invalid], state);
 
@@ -183,6 +184,7 @@ fn divergent_freezes_preserve_only_common_verified_prefix() {
         frozen_head: Some(id(&right)),
         relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms: 1,
     });
     let result = fixture.reduce(&[right, left, first.clone()], state);
 
@@ -522,6 +524,7 @@ fn frozen(frozen_seq: u64, frozen_head: Option<OperationId>) -> DeviceGeneration
         frozen_head,
         relationship_lane_map_root: hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
         room_lane_map_root: None,
+        revoked_at_ms: 1,
     }])
 }
 
@@ -533,6 +536,7 @@ fn state(freezes: Vec<FreezeConstraint>) -> DeviceGenerationState {
         authorization_ids: Vec::new(),
         selected_authorization_id: None,
         authorization: None,
+        requires_activation: false,
         conflicting_authorizations: false,
         conflict_resolved: true,
         freezes,

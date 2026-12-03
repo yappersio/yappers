@@ -21,7 +21,7 @@ use crate::{
     domains::IdentifierDomain,
     governance::{
         DeviceActivatedPayload, DeviceRevokedWithLanesPayload, GovernanceActionPayload,
-        GovernanceRefs, GovernanceSigner,
+        GovernanceCheckpointPayload, GovernanceRefs, GovernanceSigner,
     },
     ids::{AccountId, GovernanceOpId},
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
@@ -31,8 +31,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 crate::wire::open_u16_registry!(
-    /// Open governance actions; retired plain revocation code 2 always fails decoding.
-    GovernanceActionKind { AUTHORIZE = 1, REVOKE_WITH_LANES = 3, DEVICE_ACTIVATED = 4 } reserved [2]
+    /// Open governance actions; retired plain revocation code 2 always fails decoding. Checkpoint
+    /// code 5 is odd: a build that does not read it needs a newer app.
+    GovernanceActionKind {
+        AUTHORIZE = 1, REVOKE_WITH_LANES = 3, DEVICE_ACTIVATED = 4, CHECKPOINT = 5
+    } reserved [2]
 );
 impl crate::codec::ValidateField for GovernanceActionKind {}
 
@@ -102,9 +105,9 @@ impl GovernanceOpIdBody {
         // build may skip. Only an unknown kind follows the even/odd allocation rule.
         let supported = match self.action_kind {
             GovernanceActionKind::AUTHORIZE => Some(matches!(self.action_schema_version, 1 | 2)),
-            GovernanceActionKind::REVOKE_WITH_LANES | GovernanceActionKind::DEVICE_ACTIVATED => {
-                Some(self.action_schema_version == 1)
-            }
+            GovernanceActionKind::REVOKE_WITH_LANES
+            | GovernanceActionKind::DEVICE_ACTIVATED
+            | GovernanceActionKind::CHECKPOINT => Some(self.action_schema_version == 1),
             _ => None,
         };
         match supported {
@@ -169,6 +172,14 @@ impl GovernanceOpIdBody {
                     ));
                 }
             }
+            GovernanceActionKind::CHECKPOINT => {
+                // A checkpoint closes the operations below it, so it always has some.
+                if parents.is_empty() {
+                    return Err(CanonicalShapeError::new("checkpoint without covered heads"));
+                }
+                decode_canonical_body::<GovernanceCheckpointPayload>(payload)
+                    .map_err(child_error)?;
+            }
             unknown => return Err(CanonicalShapeError::unknown(unknown.code())),
         }
         Ok(())
@@ -229,6 +240,20 @@ impl GovernanceEnvelope {
             unsigned: self.unsigned.clone(),
             signature: Ed25519Signature::from_bytes([0; 64]),
         })
+    }
+
+    /// The parents a closure walk follows from this operation: all of them, except for a
+    /// checkpoint whose covered parents the closure does not hold (`held`). That checkpoint is the
+    /// closure's root: its covered operations were pruned and it states what they reduce to.
+    pub fn closure_parents(&self, held: impl Fn(&GovernanceOpId) -> bool) -> &[GovernanceOpId] {
+        let parents = self.unsigned.id_body.parents.as_slice();
+        if self.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+            && !parents.iter().any(held)
+        {
+            &[]
+        } else {
+            parents
+        }
     }
 
     /// What this build can do with the operation. Its shape must already be valid.

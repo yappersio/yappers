@@ -159,6 +159,46 @@ impl ValidatedGovernanceClosure {
         )?)
     }
 
+    /// This closure without the operations below its base checkpoint (the checkpoint that
+    /// closes everything below it), or itself when it has none. Its authority is unchanged: the
+    /// checkpoint stands for what it covers.
+    pub fn pruned_to_base(&self) -> Result<Self, ValidatedGovernanceClosureError> {
+        let Some(base) = self.complete_governance().reduction().base_checkpoint else {
+            return Ok(self.clone());
+        };
+        let mut above = std::collections::BTreeSet::from([base]);
+        let mut by_height = self.operations().iter().collect::<Vec<_>>();
+        by_height.sort_by_key(|operation| operation.unsigned.id_body.logical_height);
+        for operation in by_height {
+            if operation
+                .unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .any(|parent| above.contains(parent))
+            {
+                above.insert(operation.unsigned.governance_op_id);
+            }
+        }
+        if above.len() == self.operations().len() {
+            return Ok(self.clone());
+        }
+        let operations = self
+            .operations()
+            .iter()
+            .filter(|operation| above.contains(&operation.unsigned.governance_op_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let refs = operations.iter().collect::<Vec<_>>();
+        let complete = validate_complete_trusted_governance(
+            self.account_id(),
+            &refs,
+            &[self.complete_governance()],
+        )?;
+        Self::from_complete(self.account_id(), operations, complete)
+    }
+
     fn from_complete(
         account_id: AccountId,
         operations: Vec<GovernanceEnvelope>,

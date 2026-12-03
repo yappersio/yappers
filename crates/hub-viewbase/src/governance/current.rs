@@ -136,7 +136,7 @@ impl ValidatedMailboxAuthority {
         }
         let manifest = derive_manifest(
             account,
-            reduction.accepted.len(),
+            reduction.accepted_count,
             &reduction.governance_heads,
             &reduction.devices,
         );

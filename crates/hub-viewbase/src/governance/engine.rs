@@ -18,13 +18,62 @@ pub(super) fn reduce_semantic_governance<F: Family>(
 pub(super) fn reduce_semantic_governance_with_work<F: Family>(
     _account_id: AccountId,
     nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: BTreeMap<GovernanceOpId, DagStatus>,
+    max_steps: usize,
+    ancestry_steps: &mut usize,
+) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
+    reduce_with_checkpoints::<F>(
+        nodes,
+        statuses,
+        max_steps,
+        ancestry_steps,
+        &mut BTreeMap::new(),
+    )
+}
+
+/// The whole reduction. Checkpoints over operations the set holds are checked against them
+/// (G2); then, when one checkpoint closes everything below it, the set reduces from that
+/// checkpoint's seed exactly as a device that holds only the checkpoint and what is above it
+/// does, so both derive the same authority. Otherwise the whole set reduces as one graph and a
+/// checkpoint is a link that changes no device state.
+pub(super) fn reduce_with_checkpoints<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
     mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
     max_steps: usize,
     ancestry_steps: &mut usize,
+    verified: &mut CheckpointVerdicts,
 ) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
     #[cfg(test)]
     record_reduction();
     reduce_dag::<F>(nodes, &mut statuses)?;
+    validate_checkpoints::<F>(nodes, &mut statuses, max_steps, ancestry_steps, verified)?;
+    propagate_rejections::<F>(nodes, &mut statuses)?;
+    #[cfg(test)]
+    let use_base = !KEEP_EVERYTHING_ORACLE.get();
+    #[cfg(not(test))]
+    let use_base = true;
+    if let Some(base) =
+        select_base::<F>(nodes, &statuses, max_steps, ancestry_steps)?.filter(|_| use_base)
+    {
+        return reduce_from_base::<F>(nodes, statuses, base, max_steps, ancestry_steps);
+    }
+    // A closure that starts from a checkpoint part with no complete checkpoint above it lacks
+    // its seed: everything in it waits, never reducing to a different authority.
+    if let Some((root, parents)) = nodes
+        .iter()
+        .find(|(_, node)| node.rootless)
+        .map(|(id, node)| (*id, node.body().parents.as_slice().to_vec()))
+    {
+        for (id, status) in &mut statuses {
+            if matches!(status, DagStatus::Accepted) {
+                *status = DagStatus::Buffered(if *id == root {
+                    parents.clone()
+                } else {
+                    vec![root]
+                });
+            }
+        }
+    }
     let void = validate_device_activations::<F>(nodes, &mut statuses, max_steps, ancestry_steps)?;
     validate_ignorable_device_signers::<F>(nodes, &mut statuses, max_steps, ancestry_steps, &void)?;
 
@@ -32,6 +81,101 @@ pub(super) fn reduce_semantic_governance_with_work<F: Family>(
         .into_iter()
         .filter(|id| matches!(statuses.get(id), Some(DagStatus::Accepted)))
         .collect::<Vec<_>>();
+    let devices =
+        reduce_devices::<F>(&accepted_ids, nodes, max_steps, ancestry_steps, None, &void)?;
+    finish_reduction::<F>(
+        nodes,
+        &statuses,
+        &accepted_ids,
+        &accepted_ids,
+        None,
+        devices,
+        void,
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: reduce every set as one graph, checkpoints as links (the oracle the
+    /// checkpoint-rooted reduction must equal).
+    pub(crate) static KEEP_EVERYTHING_ORACLE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The reduction of `above` (the base checkpoint and everything that descends from it) on top
+/// of the base's seed; every other accepted operation is covered by the base.
+fn reduce_from_base<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
+    base: Base<F::Authorization>,
+    max_steps: usize,
+    ancestry_steps: &mut usize,
+) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
+    let mut above = BTreeMap::new();
+    for id in &base.above {
+        let mut copy = Node::clone(node(nodes, id)?);
+        copy.rootless = *id == base.id;
+        if copy.rootless {
+            // The reduction above reads the whole table from the node it starts from.
+            copy.action = Action::Checkpoint(Arc::clone(&base.seed));
+        }
+        above.insert(*id, copy);
+    }
+    let mut above_statuses = base
+        .above
+        .iter()
+        .map(|id| (*id, DagStatus::Accepted))
+        .collect::<BTreeMap<_, _>>();
+    let void =
+        validate_device_activations::<F>(&above, &mut above_statuses, max_steps, ancestry_steps)?;
+    validate_ignorable_device_signers::<F>(
+        &above,
+        &mut above_statuses,
+        max_steps,
+        ancestry_steps,
+        &void,
+    )?;
+    statuses.extend(
+        above_statuses
+            .iter()
+            .map(|(id, status)| (*id, status.clone())),
+    );
+    let accepted_above = ordered_ids::<F>(&above)
+        .into_iter()
+        .filter(|id| matches!(above_statuses.get(id), Some(DagStatus::Accepted)))
+        .collect::<Vec<_>>();
+    let accepted_ids = ordered_ids::<F>(nodes)
+        .into_iter()
+        .filter(|id| matches!(statuses.get(id), Some(DagStatus::Accepted)))
+        .collect::<Vec<_>>();
+    let devices = reduce_devices::<F>(
+        &accepted_above,
+        &above,
+        max_steps,
+        ancestry_steps,
+        None,
+        &void,
+    )?;
+    let seed = base.seed;
+    finish_reduction::<F>(
+        nodes,
+        &statuses,
+        &accepted_ids,
+        &accepted_above,
+        Some((base.id, &seed)),
+        devices,
+        void,
+    )
+}
+
+fn finish_reduction<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: &BTreeMap<GovernanceOpId, DagStatus>,
+    accepted_ids: &[GovernanceOpId],
+    counted: &[GovernanceOpId],
+    base: Option<(GovernanceOpId, &Seed<F::Authorization>)>,
+    devices: Vec<DeviceGovernanceState<F::Authorization>>,
+    void: BTreeSet<GovernanceOpId>,
+) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
     let accepted = accepted_ids
         .iter()
         .map(|id| {
@@ -41,20 +185,58 @@ pub(super) fn reduce_semantic_governance_with_work<F: Family>(
             })
         })
         .collect::<Result<Vec<_>, GovernanceReduceError>>()?;
-    let buffered = collect_buffered(&statuses);
-    let rejected = collect_rejected(&statuses);
-    let governance_heads = governance_heads::<F>(&accepted_ids, nodes)?;
-    let devices =
-        reduce_devices::<F>(&accepted_ids, nodes, max_steps, ancestry_steps, None, &void)?;
-
+    let mut removed_generations = base
+        .map(|(_, seed)| seed.removed.clone())
+        .unwrap_or_default();
+    for id in counted {
+        if let Action::RevokeWithLanes(payload) = &node(nodes, id)?.action {
+            removed_generations
+                .entry(payload.device_id)
+                .or_default()
+                .insert(payload.device_generation);
+        }
+    }
+    let accepted_count = base
+        .map_or(0, |(_, seed)| seed.base_accepted_count as usize)
+        .checked_add(counted.len())
+        .ok_or(GovernanceReduceError::InternalInvariant)?;
     Ok(SemanticReduction {
         accepted,
-        buffered,
-        rejected,
-        governance_heads,
+        buffered: collect_buffered(statuses),
+        rejected: collect_rejected(statuses),
+        governance_heads: governance_heads::<F>(accepted_ids, nodes)?,
         devices,
         void_activations: void.into_iter().collect(),
+        accepted_count,
+        base_checkpoint: base.map(|(id, _)| id),
+        accepted_digest: chain_digest(base.map(|(_, seed)| seed.covered_digest), counted),
+        removed_generations,
     })
+}
+
+/// Rejects every accepted operation that rests on a rejected one, in height order.
+fn propagate_rejections<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
+) -> Result<(), GovernanceReduceError> {
+    for id in ordered_ids::<F>(nodes) {
+        if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) {
+            continue;
+        }
+        if let Some(parent) = node(nodes, &id)?
+            .parents()
+            .iter()
+            .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
+            .min()
+            .copied()
+        {
+            statuses.insert(
+                id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent }),
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn enforce_governance_operation_limit(
@@ -106,9 +288,7 @@ pub(super) fn validate_device_activations<F: Family>(
             continue;
         }
         if let Some(parent) = node(nodes, &id)?
-            .body()
-            .parents
-            .as_slice()
+            .parents()
             .iter()
             .find(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
         {
@@ -131,7 +311,7 @@ pub(super) fn validate_device_activations<F: Family>(
             );
             continue;
         };
-        let parents = node(nodes, &id)?.body().parents.as_slice();
+        let parents = node(nodes, &id)?.parents();
         let parent_frontiers = parents
             .iter()
             .map(|parent| {
@@ -177,7 +357,7 @@ pub(super) fn validate_device_activations<F: Family>(
                         continue;
                     }
                     consume_ancestry_step(steps, max_ancestry_steps)?;
-                    for parent in node(nodes, &root)?.body().parents.as_slice() {
+                    for parent in node(nodes, &root)?.parents() {
                         pending.extend(
                             root_frontiers
                                 .get(parent)
@@ -212,9 +392,7 @@ pub(super) fn validate_device_activations<F: Family>(
                     .authorization
                     .as_ref()
                     .is_some_and(|authorization| authorization.signing_key() == signing_public_key)
-                && nodes
-                    .get(&payload.authorization_op_id)
-                    .is_some_and(|node| node.body().action_schema_version == 2)
+                && generation.requires_activation
         });
         if !valid {
             statuses.insert(
@@ -240,14 +418,7 @@ fn causal_past<F: Family>(
             continue;
         }
         consume_ancestry_step(steps, max_ancestry_steps)?;
-        pending.extend(
-            node(nodes, &current)?
-                .body()
-                .parents
-                .as_slice()
-                .iter()
-                .copied(),
-        );
+        pending.extend(node(nodes, &current)?.parents().iter().copied());
     }
     Ok(past)
 }
@@ -288,10 +459,32 @@ fn void_activations<F: Family>(
                 .entry((payload.device_id, payload.device_generation))
                 .or_default()
                 .push(*id),
-            Action::Authorize(_) | Action::Ignorable => {}
+            Action::Authorize(_) | Action::Checkpoint(_) | Action::Ignorable => {}
         }
     }
     let mut void = BTreeSet::new();
+    // Above a base checkpoint, the covered operations still count: a covered removal of the
+    // generation saw none of these activations, and a covered activation of the same
+    // authorization is in each one's causal past.
+    if let Some(seed) = base_seed::<F>(nodes) {
+        for ((device_id, generation, authorization), ids) in &activations {
+            let removed = seed
+                .removed
+                .get(device_id)
+                .is_some_and(|removed| removed.contains(generation));
+            let repeated = seed
+                .devices
+                .get(device_id)
+                .and_then(|generations| generations.get((*generation as usize).wrapping_sub(1)))
+                .is_some_and(|state| {
+                    state.activation_id.is_some()
+                        && state.selected_authorization_id == Some(*authorization)
+                });
+            if removed || repeated {
+                void.extend(ids.iter().copied());
+            }
+        }
+    }
     let mut removal_pasts = BTreeMap::<GovernanceOpId, BTreeSet<GovernanceOpId>>::new();
     for ((device_id, generation, _), ids) in &activations {
         for removal in removals
@@ -328,10 +521,16 @@ pub(super) fn reduce_dag<F: Family>(
     let ordered_ids = ordered_ids::<F>(nodes);
 
     for id in ordered_ids {
-        let body = &node(nodes, &id)?.body();
-        if let Some(parent) = body
-            .parents
-            .as_slice()
+        let current = node(nodes, &id)?;
+        let body = &current.body();
+        let parents = current.parents();
+        if current.rootless {
+            // The checkpoint a pruned closure starts from: its signature and payload were
+            // checked, its covered operations are not here.
+            statuses.insert(id, DagStatus::Accepted);
+            continue;
+        }
+        if let Some(parent) = parents
             .iter()
             .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
             .min()
@@ -439,7 +638,7 @@ pub(super) fn governance_heads<F: Family>(
 ) -> Result<Vec<GovernanceOpId>, GovernanceReduceError> {
     let mut heads: BTreeSet<_> = accepted_ids.iter().copied().collect();
     for id in accepted_ids {
-        for parent in node(nodes, id)?.body().parents.as_slice() {
+        for parent in node(nodes, id)?.parents() {
             heads.remove(parent);
         }
     }
@@ -454,4 +653,8 @@ pub(super) struct SemanticReduction<A> {
     pub(super) governance_heads: Vec<GovernanceOpId>,
     pub(super) devices: Vec<DeviceGovernanceState<A>>,
     pub(super) void_activations: Vec<GovernanceOpId>,
+    pub(super) accepted_count: usize,
+    pub(super) base_checkpoint: Option<GovernanceOpId>,
+    pub(super) accepted_digest: [u8; 32],
+    pub(super) removed_generations: BTreeMap<DeviceId, BTreeSet<u32>>,
 }

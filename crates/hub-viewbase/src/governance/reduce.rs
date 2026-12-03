@@ -124,7 +124,7 @@ fn project_reduction(
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
     let manifest = derive_manifest(
         account_id,
-        state.accepted.len(),
+        state.accepted_count,
         &state.governance_heads,
         &state.devices,
     );
@@ -136,6 +136,10 @@ fn project_reduction(
         governance_heads: state.governance_heads,
         devices: state.devices,
         void_activations: state.void_activations,
+        accepted_count: state.accepted_count,
+        base_checkpoint: state.base_checkpoint,
+        accepted_digest: state.accepted_digest,
+        removed_generations: state.removed_generations,
         manifest,
     })
 }

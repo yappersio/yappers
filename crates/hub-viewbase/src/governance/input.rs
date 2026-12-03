@@ -7,6 +7,8 @@ pub(super) enum Action<A = DeviceAuthorizedPayload> {
     Authorize(Box<A>),
     RevokeWithLanes(DeviceRevokedWithLanesPayload),
     Activate(DeviceActivatedPayload),
+    /// A checkpoint: the device state its covered operations reduce to.
+    Checkpoint(Arc<Seed<A>>),
     /// An action this build does not read but may ignore: an accepted link that changes no
     /// device state.
     Ignorable,
@@ -23,6 +25,9 @@ pub(super) struct Node<'a, F: Family = Current> {
     pub(super) envelope: &'a F::Envelope,
     pub(super) action: Action<F::Authorization>,
     pub(super) digest: Option<[u8; 32]>,
+    /// The checkpoint a reduction starts from: its covered parents are not part of this graph,
+    /// so it has none here.
+    pub(super) rootless: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +37,7 @@ pub(super) struct Revocation {
     pub(super) frozen_head: Option<OperationId>,
     pub(super) relationship_lane_map_root: SparseMerkleRoot,
     pub(super) room_lane_map_root: Option<SparseMerkleRoot>,
+    pub(super) revoked_at_ms: u64,
 }
 
 #[derive(Clone)]
@@ -147,6 +153,7 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
                     envelope: operation,
                     action,
                     digest,
+                    rootless: false,
                 });
                 break;
             }
@@ -166,7 +173,34 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
             statuses.insert(id, DagStatus::Rejected(reason));
         }
     }
+    mark_root_checkpoint(&mut nodes, &statuses);
     (nodes, statuses)
+}
+
+/// Marks the checkpoint a pruned closure starts from: a checkpoint none of whose parents the
+/// set holds. Of several, the highest wins, the smallest id on a tie (G5); the others stay
+/// buffered on their missing parents.
+fn mark_root_checkpoint<F: Family>(
+    nodes: &mut BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: &BTreeMap<GovernanceOpId, DagStatus>,
+) {
+    let root = nodes
+        .iter()
+        .filter(|(_, node)| {
+            matches!(node.action, Action::Checkpoint(_))
+                && node
+                    .body()
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .all(|parent| !nodes.contains_key(parent) && !statuses.contains_key(parent))
+        })
+        .map(|(id, node)| (std::cmp::Reverse(node.body().logical_height), *id))
+        .min()
+        .map(|(_, id)| id);
+    if let Some(node) = root.and_then(|id| nodes.get_mut(&id)) {
+        node.rootless = true;
+    }
 }
 
 pub(crate) fn complete_governance_envelope_digest(
@@ -205,6 +239,10 @@ pub(super) fn decode_action<F: Family>(
         GovernanceActionKind::DEVICE_ACTIVATED => decode_canonical_body(body.action_payload)
             .ok()
             .map(Action::Activate),
+        GovernanceActionKind::CHECKPOINT => decode_canonical_body(body.action_payload)
+            .ok()
+            .and_then(|payload| decode_seed::<F::Authorization>(payload))
+            .map(|seed| Action::Checkpoint(Arc::new(seed))),
         _ => None,
     }
 }
@@ -215,6 +253,20 @@ impl<F: Family> Node<'_, F> {
     }
     pub(super) fn signer(&self) -> hub_core::governance::GovernanceSigner {
         F::signer(self.envelope)
+    }
+    /// The parents inside this graph: none for the checkpoint it starts from.
+    pub(super) fn parents(&self) -> &[GovernanceOpId] {
+        if self.rootless {
+            &[]
+        } else {
+            F::body(self.envelope).parents.as_slice()
+        }
+    }
+    pub(super) fn seed(&self) -> Option<&Arc<Seed<F::Authorization>>> {
+        match &self.action {
+            Action::Checkpoint(seed) => Some(seed),
+            _ => None,
+        }
     }
 }
 

@@ -933,7 +933,12 @@ fn validate_advertised_manifest(
                 add_evidence_bytes(catalog_bytes, encoded_len, limits.max_governance_bytes)?;
         }
         valid.insert(governance_op_id, envelope);
-        pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
+        pending.extend(
+            envelope
+                .closure_parents(|parent| grouped.contains_key(parent))
+                .iter()
+                .copied(),
+        );
     }
 
     let closure_operations: Vec<_> = closure
