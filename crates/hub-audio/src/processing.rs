@@ -79,11 +79,14 @@ pub struct VoiceProcessingConfig {
 }
 
 impl Default for VoiceProcessingConfig {
+    /// WebRTC's voice chain as Chrome ships it (docs/audio/reference-pipelines-2026-12-02.md):
+    /// high-pass, echo cancellation, high noise suppression and adaptive gain, run in that
+    /// order inside the APM; the AI noise suppression is an opt-in.
     fn default() -> Self {
         Self {
             echo_cancellation: true,
-            noise_suppression: Some(NoiseSuppressionLevel::Moderate),
-            ai_noise_suppression: true,
+            noise_suppression: Some(NoiseSuppressionLevel::High),
+            ai_noise_suppression: false,
             automatic_gain_control: true,
             high_pass_filter: true,
         }
@@ -99,9 +102,9 @@ impl Default for VoiceProcessingConfig {
 pub enum NoiseSuppressionLevel {
     /// Approximately 6 dB of suppression.
     Low,
-    /// Approximately 12 dB of suppression (default).
+    /// Approximately 12 dB of suppression.
     Moderate,
-    /// Approximately 18 dB of suppression.
+    /// Approximately 18 dB of suppression (default, as Chrome ships it).
     High,
     /// Approximately 21 dB of suppression.
     VeryHigh,
@@ -475,6 +478,7 @@ mod tests {
         };
         let moderate = VoiceProcessingConfig {
             ai_noise_suppression: false,
+            noise_suppression: Some(NoiseSuppressionLevel::Moderate),
             ..VoiceProcessingConfig::default()
         };
         assert_eq!(
@@ -501,8 +505,14 @@ mod tests {
 
     #[test]
     fn the_ai_noise_suppression_needs_48_khz() {
-        let config = VoiceProcessingConfig::default();
-        assert!(config.ai_noise_suppression, "on by default");
+        let config = VoiceProcessingConfig {
+            ai_noise_suppression: true,
+            ..VoiceProcessingConfig::default()
+        };
+        assert!(
+            !VoiceProcessingConfig::default().ai_noise_suppression,
+            "off by default"
+        );
         assert_eq!(
             VoiceProcessor::new(config, 16_000, AudioChannels::Mono).err(),
             Some(VoiceProcessingError::AiNoiseSuppressionRate(16_000))
@@ -525,10 +535,10 @@ mod tests {
 
     #[test]
     fn the_ai_noise_suppression_switches_on_and_off_while_running() {
-        let on = VoiceProcessingConfig::default();
-        let off = VoiceProcessingConfig {
-            ai_noise_suppression: false,
-            ..on
+        let off = VoiceProcessingConfig::default();
+        let on = VoiceProcessingConfig {
+            ai_noise_suppression: true,
+            ..off
         };
         let mut processor = VoiceProcessor::new(off, 48_000, AudioChannels::Mono).unwrap();
         let mut block = vec![0.01_f32; PROCESSING_BLOCK_SAMPLES];

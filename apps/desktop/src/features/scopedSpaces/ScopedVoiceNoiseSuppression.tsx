@@ -5,16 +5,16 @@ import { setScopedVoiceNoiseSuppression } from "./scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 
 /**
- * The AI noise suppression's switch (test round 1, T17): on by default, it
+ * The AI noise suppression's switch (test round 1, T17): off by default; on, it
  * filters the microphone on this device before the rest of the chain, in
  * every voice channel and call and in the microphone test. The switch shows
- * the backend's setting -- the default, on, until it is read, when it cannot
+ * the backend's setting -- the default, off, until it is read, when it cannot
  * be changed -- and is busy while its own command runs; another voice command
  * running waits it out.
  */
 export function ScopedVoiceNoiseSuppression() {
   const known = useScopedVoiceStore((state) => state.voice !== null);
-  const enabled = useScopedVoiceStore((state) => state.voice?.aiNoiseSuppression ?? true);
+  const enabled = useScopedVoiceStore((state) => state.voice?.aiNoiseSuppression ?? false);
   const pending = useScopedVoiceStore((state) => state.pending);
   return (
     <ScopedVoiceNoiseSuppressionSwitch
