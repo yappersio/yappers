@@ -1341,18 +1341,22 @@ fn offering_a_role_needs_every_bit_and_access_grant_it_carries() {
     );
 }
 
-/// Hostile audit of land/c2: a self-assignment gains no channel override
-/// beyond taking part. A role offered while plain that later carries an
-/// override allowing more than `ONBOARDING_SELF_ROLE_PERMISSIONS` is never
-/// self-assigned with effect on any device.
+/// Hostile audit of land/c2, review M1: a self-assignable role never carries
+/// an override beyond taking part. An override widening a role the
+/// onboarding in force offers is refused, so a self-assignment keeps only
+/// taking part; one within taking part stands. The other way round, a role
+/// already carrying a wider override cannot be offered.
 #[test]
-fn a_self_assigned_role_carrying_a_wider_override_has_no_effect() {
+fn a_self_assignable_role_never_carries_a_wider_override() {
     let owner = TestAccount::create("ob-override-owner");
     let member = TestAccount::create("ob-override-member");
     let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
     register_all(room_id, &[&owner, &member]);
     let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
-    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    let dwarf = role(&owner, room_id, "Dwarf", RoomPermissions::NONE, 2_010);
+    let target = |role_id| hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+        role_id,
+    };
     owner
         .app
         .scoped_rooms()
@@ -1360,32 +1364,63 @@ fn a_self_assigned_role_carrying_a_wider_override_has_no_effect() {
             owner.device(),
             room_id,
             channel_id,
-            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id: elf },
+            target(dwarf),
             RoomPermissions::PIN_MESSAGES,
             RoomPermissions::NONE,
-            ON_AT + 10 * STEP,
+            2_020,
         )
-        .expect("the owner lets Elves pin in general");
+        .expect("dwarves pin in general while no onboarding offers them");
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .set_onboarding(
+                owner.device(),
+                room_id,
+                &offering(&[("Dwarf", dwarf)]),
+                ON_AT - 10 * STEP
+            )
+            .is_err(),
+        "a role carrying a wider override is never offered"
+    );
+    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    let widened = owner.app.scoped_rooms().set_channel_permission_override(
+        owner.device(),
+        room_id,
+        channel_id,
+        target(elf),
+        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::NONE,
+        ON_AT + 10 * STEP,
+    );
+    assert!(
+        matches!(
+            widened,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::OnboardingSelfRoleTooWide
+            ))
+        ),
+        "{widened:?}"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room_id,
+            channel_id,
+            target(elf),
+            RoomPermissions::ADD_REACTIONS,
+            RoomPermissions::NONE,
+            ON_AT + 20 * STEP,
+        )
+        .expect("an override within taking part stands");
     join(&owner, &member, room_id, ON_AT + 100 * STEP);
     import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
-    import_scope(
-        &owner,
-        &member,
-        room_id,
-        authoring::channel_scope(room_id, channel_id),
-    );
-    let version = required_version(&member, room_id);
-    let answers = answers_for(&member, room_id, &[elf]);
-    let _ = member.app.scoped_rooms().accept_onboarding(
-        member.device(),
-        room_id,
-        version,
-        &answers,
-        ON_AT + 200 * STEP,
-    );
+    accept(&member, room_id, &[elf], ON_AT + 200 * STEP);
     import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
     let state = governance::state(&owner.app, room_id).unwrap();
-    assert!(!state.member_roles(member.account_id()).contains(&elf));
+    assert!(state.member_roles(member.account_id()).contains(&elf));
 }
 
 /// Hostile audit of land/c2: acceptances are latest-state. One naming a

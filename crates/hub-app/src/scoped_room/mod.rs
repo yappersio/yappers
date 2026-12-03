@@ -2048,6 +2048,12 @@ impl ScopedRoomUseCases {
                 ScopedRejectReason::ChannelCreatePermissionDenied,
             ));
         }
+        // Hostile audit of land/c2: the rule refuses a creation dated before the newest record
+        // of its device's own Space chain its anchor holds, so a device whose clock was set back
+        // dates it no earlier than that record.
+        let now_ms = now_ms.max(
+            governance::own_space_newest_ms(&self.app, room_id, account_id, device)?.unwrap_or(0),
+        );
         let membership =
             space_state
                 .membership(account_id)

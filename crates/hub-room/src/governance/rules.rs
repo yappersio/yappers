@@ -2451,34 +2451,6 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// The signed time of the newest record of `node`'s author device's own
-    /// Space chain that `node`'s anchor holds, if any: the chain's records up
-    /// to the highest one held, read once each; on a forked chain, every
-    /// record is asked.
-    fn own_space_newest_held(&self, node: NodeId) -> Option<u64> {
-        let record = self.record(node);
-        let head = record.anchor_heads().find_map(|head| self.lookup(head))?;
-        let body = record.body();
-        let chain_ref = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
-            &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
-                version: hub_core::wire::WireVersion::new(),
-                scope: self.record(head).body().scope,
-                account_id: body.author_account_id,
-                device_id: body.author_device_id,
-                device_generation: body.author_device_generation,
-            },
-        )
-        .ok()?;
-        let chain = &self.graph.chains[self.graph.chain_index(&chain_ref)?];
-        let held = |own: &NodeId| self.anchor_head_holds(node, *own);
-        let signed = |own: &NodeId| self.record(*own).body().created_at_ms;
-        if chain.forked || !chain.monotonic_seq {
-            return chain.nodes.iter().filter(|own| held(own)).map(signed).max();
-        }
-        let top = chain.nodes.iter().rposition(held)?;
-        chain.nodes[..=top].iter().map(signed).max()
-    }
-
     /// A channel's effective genesis.
     pub(super) fn channel_genesis(&self, channel: RoomChannelId) -> Option<NodeId> {
         self.effective_of(SubjectId::Channel(channel)).next()
@@ -5177,8 +5149,9 @@ impl<'a> Ctx<'a> {
         // standing on its current Space view.
         if matches!(record.action, Action::ChannelCreated(_))
             && self
-                .own_space_newest_held(node)
-                .is_some_and(|signed_at| signed_at > floor)
+                .graph
+                .own_space_held(node)
+                .is_some_and(|(_, signed_at)| signed_at > floor)
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
@@ -5604,6 +5577,38 @@ impl<'a> Ctx<'a> {
 
     /// The kind's rule.
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let verdict = self.kind_rule(node)?;
+        if verdict.is_effective() && self.widens_a_self_role(node) {
+            return Ok(no_effect(ScopedRejectReason::OnboardingSelfRoleTooWide));
+        }
+        Ok(verdict)
+    }
+
+    /// Review M1 (land/c2): whether `node` is a channel or category override of a role the
+    /// onboarding in force for it offers ([`Ctx::onboarding_in_force`]), allowing more than
+    /// [`hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS`]: such an override has no
+    /// effect, so a self-assigned role never gains more than taking part. One check per
+    /// override; an override within taking part reads nothing.
+    fn widens_a_self_role(&self, node: NodeId) -> bool {
+        let Some((
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id },
+            allow,
+            _,
+        )) = override_pair(&self.record(node).action)
+        else {
+            return false;
+        };
+        if hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow) {
+            return false;
+        }
+        self.onboarding_in_force(node)
+            .is_some_and(|version| match &self.record(version).action {
+                Action::OnboardingSet(set) => set.enabled && set.self_assignable(role_id),
+                _ => false,
+            })
+    }
+
+    fn kind_rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
         // A GROUP Space's genesis restricts some kinds (`group_restriction`):
@@ -6108,6 +6113,27 @@ impl<'a> Ctx<'a> {
                 record.body().created_at_ms.saturating_sub(signed)
                     < hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS
             }) {
+                return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
+            }
+            // Hostile audit review of land/c2 (B1.3): at most a burst of creations of one
+            // bucket -- device, own Space-chain record its anchor holds, anchor day -- by (signed
+            // time, id) have effect, so a spread dated back over one old anchor gains no more
+            // than a burst. Read under the same rank watch; the fold has no anchors and counts
+            // the signed-time rate only.
+            let own = (record.body().created_at_ms, record.id());
+            if self
+                .graph
+                .creation_bucket
+                .get(&node)
+                .and_then(|bucket| self.graph.creation_buckets.get(bucket))
+                .is_some_and(|creations| {
+                    creations
+                        .range(..own)
+                        .rev()
+                        .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
+                        .is_some()
+                })
+            {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
             }
         }
@@ -8514,14 +8540,22 @@ impl<'a> Ctx<'a> {
             return Ok(verdict);
         }
         let mut bits = RoomPermissions::NONE;
+        let mut wide = false;
         for role in set.self_roles.as_slice() {
             let (allow, access) = self.role_extras_at(node, *role);
             bits = bits.union(self.mask_at(node, *role)).union(allow);
+            wide |= !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow);
             if access {
                 bits = bits.union(RoomPermissions::MANAGE_CHANNELS);
             }
         }
-        self.require_grant(node, bits)
+        let verdict = self.require_grant(node, bits)?;
+        // Review M1: an offered role whose overrides allow more than taking part is never
+        // self-assignable, so the offer has no effect rather than each assignment checking.
+        if verdict.is_effective() && wide {
+            return Ok(no_effect(ScopedRejectReason::OnboardingSelfRoleTooWide));
+        }
+        Ok(verdict)
     }
 
     fn role_updated(
@@ -8596,9 +8630,10 @@ impl<'a> Ctx<'a> {
     /// giving its membership `membership` the self-assignable `role`, which
     /// then needs no permission. All of:
     ///
-    /// - the role's permissions, and the allows of its channel and category
-    ///   overrides ([`Ctx::role_extras_at`]), stay within
-    ///   [`ONBOARDING_SELF_ROLE_PERMISSIONS`];
+    /// - the role's permissions stay within [`ONBOARDING_SELF_ROLE_PERMISSIONS`]
+    ///   (its overrides cannot widen it: [`Ctx::widens_a_self_role`] and
+    ///   [`Ctx::onboarding_set`] refuse that, one check per override, never
+    ///   one per assignment -- review M1);
     /// - an effective acceptance of `membership` lies in `node`'s causal past
     ///   (its batch or before): roles are chosen in the flow, never alone;
     /// - the onboarding in force for it -- the latest effective version
@@ -8627,13 +8662,6 @@ impl<'a> Ctx<'a> {
         if self.record(node).author() != account
             || !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
                 .contains(self.mask_at(node, role))
-        {
-            return false;
-        }
-        // Hostile audit of land/c2: nor do the role's channel and category
-        // overrides allow more than taking part.
-        if !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
-            .contains(self.role_extras_at(node, role).0)
         {
             return false;
         }

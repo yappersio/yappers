@@ -1519,6 +1519,13 @@ impl GovernanceEvaluator {
         self.graph.chain_newest_within(chain, at_most_ms)
     }
 
+    /// The newest signed time of the device chain `chain` this evaluator holds (hostile audit
+    /// of land/c2: a device dates its channel creation no earlier).
+    #[must_use]
+    pub fn chain_latest_signed_ms(&self, chain: &hub_core::ids::ChainRef) -> Option<u64> {
+        self.graph.chain_latest_signed_ms(chain)
+    }
+
     /// A stored record's verdict.
     #[must_use]
     pub fn verdict(&self, operation_id: RoomOperationId) -> Option<&GovernanceVerdict> {

@@ -1338,6 +1338,29 @@ pub(super) fn state(
     with(app, room_id, |governance| Ok(governance.read()))
 }
 
+/// The newest signed time of `device`'s own Space chain in `room_id` that this device holds:
+/// a channel creation is never dated before it (hostile audit of land/c2), so a device whose
+/// clock was corrected back still creates.
+pub(super) fn own_space_newest_ms(
+    app: &HubApp,
+    room_id: RoomId,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+) -> Result<Option<u64>, ScopedRoomError> {
+    let chain = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+        &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            scope: authoring::space_scope(room_id),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        },
+    )?;
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.chain_latest_signed_ms(&chain))
+    })
+}
+
 /// Whether an anchor naming `heads` holds the loss `loss` in `room_id`'s
 /// governance (P-SPACE-AUTHZ): what the content index reads a lane's anchors
 /// by.

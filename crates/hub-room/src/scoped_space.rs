@@ -786,6 +786,11 @@ pub enum ScopedRejectReason {
     /// later version than the one required.
     #[error("no onboarding in force asks the version the acceptance names")]
     OnboardingNotAsked,
+    /// Space onboarding (review M1 of land/c2): an onboarding offering a role whose overrides
+    /// allow more than taking part, or such an override of a role the onboarding in force
+    /// offers.
+    #[error("a self-assignable role would allow more than taking part")]
+    OnboardingSelfRoleTooWide,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.
