@@ -1259,7 +1259,7 @@ mod tests {
     fn a_stored_sticker_starts_without_a_name() {
         let directory = tempfile::tempdir().unwrap();
         let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
-        let stored = state.expressions_store_sticker(&PNG).unwrap();
+        let stored = state.expressions_store_sticker(&PNG).unwrap().sticker;
         assert_eq!(stored.title, "");
     }
 
@@ -1283,7 +1283,8 @@ mod tests {
                     .expressions_store_sticker(&bytes)
                     .unwrap_or_else(|error| {
                         panic!("{} is not canonical: {error:?}", path.display())
-                    });
+                    })
+                    .sticker;
                 assert_eq!(
                     stored.sticker_id,
                     crate::state::encode_id(blake3::hash(&bytes).as_bytes())
@@ -1311,7 +1312,7 @@ mod tests {
         metadata.extend_from_slice(b"EXIF\x04\0\0\0meta");
         let riff = u32::try_from(metadata.len() - 8).unwrap();
         metadata[4..8].copy_from_slice(&riff.to_le_bytes());
-        let cleaned = state.expressions_store_sticker(&metadata).unwrap();
+        let cleaned = state.expressions_store_sticker(&metadata).unwrap().sticker;
         assert_ne!(
             cleaned.sticker_id,
             crate::state::encode_id(blake3::hash(&metadata).as_bytes())
