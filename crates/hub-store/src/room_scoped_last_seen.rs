@@ -4,8 +4,11 @@
 //! identity and ordering fields, the flags, and the last-seen time this
 //! device derived from it (the state's creation time clamped to receipt).
 //! The full signed state and its extension (including any activity label)
-//! are deliberately not stored. A HIDDEN record is the account's tombstone:
-//! it shows no last seen, and no evidence older than it is taken again.
+//! are deliberately not stored -- except a tombstone's: a HIDDEN record is
+//! the account's tombstone, which shows no last seen, lets no evidence older
+//! than it be taken again, and keeps its signed state as the proof a cold
+//! peer is served after a restart, so a hide keeps spreading. A HIDDEN state
+//! carries no activity (its shape refuses one), so that proof holds none.
 //!
 //! `hub-app`'s presence book is the only writer: it puts an account's row
 //! when the account turns offline (expiry or an OFFLINE state) and at once
@@ -49,8 +52,9 @@ use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 /// The store schema carries the row layout; no older reader exists
-/// (pre-release stores start fresh).
-const VALUE_VERSION: u16 = 2;
+/// (pre-release stores start fresh). Version 3 appends a tombstone's signed
+/// state.
+const VALUE_VERSION: u16 = 3;
 /// Version, last seen, created time, sequence, generation and flags.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>() + 8 + 8 + 8 + 4 + 1;
 /// The reduced identity: room, account and device ids plus incarnation.
@@ -87,6 +91,9 @@ pub struct RoomScopedLastSeen {
     pub sequence: u64,
     pub created_at_ms: u64,
     pub flags: PresenceFlags,
+    /// A tombstone's signed `HIDDEN` state, which a cold peer is served (see
+    /// the module doc); `None` for every other row.
+    pub proof: Option<SignedPresenceState>,
 }
 
 impl RoomScopedLastSeen {
@@ -104,6 +111,10 @@ impl RoomScopedLastSeen {
             sequence: unsigned.sequence,
             created_at_ms: unsigned.created_at_ms,
             flags: unsigned.flags,
+            proof: unsigned
+                .flags
+                .contains(PresenceFlags::HIDDEN)
+                .then(|| state.clone()),
         }
     }
 
@@ -372,6 +383,19 @@ fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenEr
     {
         return Err(RoomScopedLastSeenError::InvalidEntry);
     }
+    // Only a tombstone keeps a signed state, and only its own: the reduced
+    // fields are that state's, and it carries no activity.
+    if let Some(proof) = &entry.proof {
+        let mut reduced = entry.unsigned();
+        reduced.ext = proof.unsigned.ext.clone();
+        if !entry.is_tombstone()
+            || proof.unsigned != reduced
+            || proof.unsigned.ext.activity.is_some()
+            || proof.validate_shape().is_err()
+        {
+            return Err(RoomScopedLastSeenError::InvalidEntry);
+        }
+    }
     Ok(())
 }
 
@@ -413,13 +437,19 @@ fn encode_value(entry: &RoomScopedLastSeen) -> Result<Vec<u8>, RoomScopedLastSee
     value.extend_from_slice(entry.device_id.as_bytes());
     value.extend_from_slice(entry.incarnation.as_bytes());
     debug_assert_eq!(value.len(), VALUE_BYTES);
+    if let Some(proof) = &entry.proof {
+        value.extend_from_slice(
+            &hub_core::codec::encode_canonical_body(proof)
+                .map_err(|_| RoomScopedLastSeenError::InvalidEntry)?,
+        );
+    }
     Ok(value)
 }
 
 /// Decodes one row, checking everything a put checked and that the record
 /// names the row's own room and account.
 fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScopedLastSeenError> {
-    if key.len() != KEY_BYTES || value.len() != VALUE_BYTES {
+    if key.len() != KEY_BYTES || value.len() < VALUE_BYTES {
         return Err(RoomScopedLastSeenError::Corrupt);
     }
     let version = u16::from_be_bytes([value[0], value[1]]);
@@ -458,6 +488,13 @@ fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScoped
         account_id: AccountId::from_bytes(account_id),
         device_id: DeviceId::from_bytes(device_id),
         incarnation: PresenceIncarnation::from_bytes(incarnation),
+        proof: match &value[VALUE_BYTES..] {
+            [] => None,
+            proof => Some(
+                hub_core::codec::decode_canonical_body::<SignedPresenceState>(proof)
+                    .map_err(|_| RoomScopedLastSeenError::Corrupt)?,
+            ),
+        },
     };
     validate_entry(&entry).map_err(|_| RoomScopedLastSeenError::Corrupt)?;
     if encode_key(entry.room_id, entry.account_id).as_slice() != key {
@@ -499,6 +536,7 @@ mod tests {
             sequence: 1,
             created_at_ms,
             flags: PresenceFlags::OFFLINE,
+            proof: None,
         }
     }
 
@@ -550,6 +588,64 @@ mod tests {
             decode_row(&encode_key(row.room_id, row.account_id), &value).unwrap(),
             row
         );
+    }
+
+    fn signed(flags: PresenceFlags, sequence: u64) -> SignedPresenceState {
+        use hub_core::{
+            presence_state::PresenceStateExt,
+            wire::{Ed25519Signature, WireVersion},
+        };
+        SignedPresenceState {
+            version: WireVersion::new(),
+            unsigned: PresenceStateUnsigned {
+                version: WireVersion::new(),
+                room_id: room(1),
+                account_id: AccountId::from_bytes([3; 32]),
+                device_id: DeviceId::from_bytes([5; 32]),
+                device_generation: 1,
+                incarnation: PresenceIncarnation::from_bytes([6; 16]),
+                sequence,
+                flags,
+                created_at_ms: CREATED_AT_MS,
+                ext: PresenceStateExt::default(),
+            },
+            device_signature: Ed25519Signature::from_bytes([9; 64]),
+        }
+    }
+
+    /// A tombstone keeps its signed HIDDEN state across a restart, so the
+    /// hide can still be served to a cold peer; other rows keep none, and a
+    /// proof that is not the row's own tombstone is refused.
+    #[test]
+    fn a_tombstone_keeps_its_signed_state_across_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let hidden = signed(PresenceFlags::OFFLINE | PresenceFlags::HIDDEN, 4);
+        let tombstone = RoomScopedLastSeen::of_state(CREATED_AT_MS, &hidden);
+        assert_eq!(tombstone.proof.as_ref(), Some(&hidden));
+        let offline =
+            RoomScopedLastSeen::of_state(CREATED_AT_MS, &signed(PresenceFlags::OFFLINE, 4));
+        assert_eq!(offline.proof, None);
+        store
+            .put_room_scoped_last_seen(std::slice::from_ref(&tombstone))
+            .unwrap();
+        drop(store);
+
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        let rows = reopened.room_scoped_last_seen(room(1)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].proof.as_ref(), Some(&hidden));
+
+        let mut foreign = tombstone.clone();
+        foreign.proof = Some(signed(PresenceFlags::OFFLINE | PresenceFlags::HIDDEN, 5));
+        let mut on_evidence = offline;
+        on_evidence.proof = Some(hidden);
+        for invalid in [foreign, on_evidence] {
+            assert!(matches!(
+                reopened.put_room_scoped_last_seen(&[invalid]),
+                Err(RoomScopedLastSeenError::InvalidEntry)
+            ));
+        }
     }
 
     /// P-NO-CAPS D4: a full cache evicts its oldest evidence instead of

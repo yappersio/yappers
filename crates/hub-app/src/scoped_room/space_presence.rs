@@ -326,6 +326,11 @@ enum ActivityRooms {
     All,
     /// Only these Spaces; empty shares nothing.
     Only(BTreeSet<RoomId>),
+    /// Only these Spaces, chosen because every member was a friend when the
+    /// list was made: a Space leaves it the moment its membership changes or
+    /// a non-friend asks for its presence ([`ScopedSpacePresence::revoke_friends_room`]),
+    /// before the friends-only list is computed again.
+    Friends(BTreeSet<RoomId>),
 }
 
 impl Default for ActivityRooms {
@@ -341,7 +346,7 @@ fn activity_for<'a>(
 ) -> Option<&'a PresenceActivity> {
     match rooms {
         ActivityRooms::All => activity.as_ref(),
-        ActivityRooms::Only(rooms) => rooms
+        ActivityRooms::Only(rooms) | ActivityRooms::Friends(rooms) => rooms
             .contains(&room_id)
             .then_some(activity.as_ref())
             .flatten(),
@@ -415,7 +420,9 @@ impl LocalPresence {
                 mirror: mirror.then_some(()),
                 waker: waker.then_some(()),
                 renewal_ms: (renewal_ms > PRESENCE_RENEWAL_MIN_MS).then_some(renewal_ms),
-                activity,
+                // An offline or hidden state carries no activity (its shape
+                // refuses one), so a sign-off or a hide never leaks it.
+                activity: activity.filter(|_| !flags.contains(PresenceFlags::OFFLINE)),
                 ..PresenceStateExt::default()
             },
         })?)
@@ -534,8 +541,9 @@ struct RoomBook {
     /// stored form is reduced; it never holds an activity label.
     last_seen: BTreeMap<AccountId, RoomScopedLastSeen>,
     /// The full signed state behind each in-memory last seen, for a cold
-    /// peer's evidence request only. Never loaded from or written to the
-    /// store, so a restart cannot bring an old activity back.
+    /// peer's evidence request only. Only a tombstone's is stored and loaded
+    /// back (a HIDDEN state carries no activity), so a restart cannot bring
+    /// an old activity back but still serves the hide.
     last_seen_proof: BTreeMap<AccountId, SignedPresenceState>,
     /// Whether the Space's stored last seen was read ([`load_last_seen`]).
     loaded: bool,
@@ -994,7 +1002,7 @@ impl RoomBook {
                     held.state.unsigned.sequence,
                 )
             })
-            .and_then(|(_, held)| held.state.unsigned.ext.activity.clone())
+            .and_then(|(_, held)| held.state.unsigned.displayed_activity().cloned())
     }
 
     /// What the book shows of `account_id` at `now_ms`.
@@ -2535,9 +2543,13 @@ impl ScopedSpacePresence {
         for row in rows {
             let account_id = row.account_id;
             if room.outranks(&row.unsigned(), row.last_seen_ms) {
-                // The stored row has no signed proof; never answer a peer
-                // with proof older than the row that just won.
-                room.last_seen_proof.remove(&account_id);
+                // A stored tombstone keeps its signed state, so a hide is
+                // still served to a cold peer after a restart; any other row
+                // has none, and no older proof may answer for it.
+                match row.proof.clone() {
+                    Some(proof) => room.last_seen_proof.insert(account_id, proof),
+                    None => room.last_seen_proof.remove(&account_id),
+                };
                 room.last_seen.insert(account_id, row);
                 room.refresh(account_id, now_ms, false, &mut change);
             }
@@ -2800,6 +2812,68 @@ impl ScopedSpacePresence {
     }
 
     /// Sets this device's activity status (owner-approved 2026-11-30) to
+    /// Whether `room_id` shares this device's activity only because every
+    /// member was a friend ([`ActivityRooms::Friends`]).
+    fn friends_room(&self, room_id: RoomId) -> bool {
+        matches!(&self.state().activity_rooms, ActivityRooms::Friends(rooms) if rooms.contains(&room_id))
+    }
+
+    /// Takes `room_id` out of a friends-only activity audience at `now_ms`:
+    /// its membership changed, or a peer that is no friend asks for its
+    /// presence. This device's state there is signed again without the
+    /// activity and announced at once, so no stranger is answered with it
+    /// before the friends-only list is computed again.
+    fn revoke_friends_room(&self, room_id: RoomId, now_ms: u64) -> Effects {
+        let mut effects = Effects::default();
+        let mut book = self.state();
+        let PresenceBook {
+            rooms: books,
+            local,
+            activity_rooms,
+            ..
+        } = &mut *book;
+        let ActivityRooms::Friends(rooms) = activity_rooms else {
+            return effects;
+        };
+        if !rooms.remove(&room_id) {
+            return effects;
+        }
+        let (Some(signer), Some(room)) = (local.as_ref(), books.get_mut(&room_id)) else {
+            return effects;
+        };
+        let Some(own) = room
+            .own
+            .as_ref()
+            .filter(|own| own.unsigned.ext.activity.is_some())
+        else {
+            return effects;
+        };
+        match signer.next(
+            room_id,
+            Some(own),
+            own.unsigned.flags,
+            room.mirror,
+            room.waker,
+            room.renewal_ms(),
+            now_ms,
+            None,
+        ) {
+            Ok(next) => {
+                room.set_own(next.clone());
+                effects.announce.push((room_id, next));
+                if room.note_change(now_ms) {
+                    effects.publish.insert(room_id);
+                }
+            }
+            Err(error) => tracing::debug!(
+                room = ?room_id,
+                ?error,
+                "scoped space presence: the activity could not be withdrawn"
+            ),
+        }
+        effects
+    }
+
     /// `activity` in `rooms` at `now_ms`: a new state is signed and announced
     /// at once for every running Space whose activity differs, so "Playing X"
     /// and its clearing reach peers without waiting for the renewal. Activity
@@ -3455,6 +3529,22 @@ impl SessionPresence {
         let Some(now_ms) = presence_now_ms() else {
             return Ok(());
         };
+        let presence = self.app.scoped_room_runtime.space_presence();
+        if presence.friends_room(self.room_id) {
+            let friend = self
+                .app
+                .scoped_room_runtime
+                .local_account_id(self.app.store())
+                .is_ok_and(|local| {
+                    crate::content_contact::require_accepted_contact(&self.app, local, self.peer)
+                        .is_ok()
+                });
+            if !friend {
+                presence
+                    .revoke_friends_room(self.room_id, now_ms)
+                    .apply(&self.app);
+            }
+        }
         let Some((states, next)) = self.app.scoped_room_runtime.space_presence().answer(
             self.room_id,
             self.peer,
@@ -3842,6 +3932,7 @@ impl ScopedRoomUseCases {
         let rooms = match audience {
             ScopedActivityAudience::Everyone => ActivityRooms::All,
             ScopedActivityAudience::Rooms(rooms) => ActivityRooms::Only(rooms),
+            ScopedActivityAudience::Friends(rooms) => ActivityRooms::Friends(rooms),
         };
         self.app
             .scoped_room_runtime
@@ -3985,6 +4076,14 @@ async fn run_room(
                     .iter()
                     .any(|admitted| voice_presence::changes_standing(&admitted.operation));
                 if may_change_standing {
+                    // A join or any other membership change: a friends-only
+                    // activity leaves this Space before anything is answered.
+                    if let Some(now_ms) = presence_now_ms() {
+                        app.scoped_room_runtime
+                            .space_presence()
+                            .revoke_friends_room(room_id, now_ms)
+                            .apply(&app);
+                    }
                     drop_lost(&app, room_id);
                 }
             }
@@ -4366,6 +4465,11 @@ pub enum ScopedActivityAudience {
     Everyone,
     /// Only these Spaces.
     Rooms(BTreeSet<RoomId>),
+    /// Only these Spaces, because every member is a friend: a Space whose
+    /// membership changes, or whose presence a non-friend asks for, leaves
+    /// the list at once (the audience is checked when it is used, not only
+    /// when it was computed).
+    Friends(BTreeSet<RoomId>),
 }
 
 /// Privacy-filtered read-side evidence for a current accepted contact. No stored/wire carrier.
@@ -4453,7 +4557,7 @@ impl ScopedRoomUseCases {
                             proof: Some(held.state.clone()),
                             last_seen_ms: None,
                             online: held.is_online(now_ms),
-                            activity: held.state.unsigned.ext.activity.clone(),
+                            activity: held.state.unsigned.displayed_activity().cloned(),
                         });
                     }
                 }
@@ -5163,34 +5267,121 @@ mod tests {
         assert_eq!(presence.last_seen_of(room(), alice), Some(tombstone));
     }
 
+    /// An offline state that carries an activity is refused whole (its shape
+    /// forbids one), so neither the book nor the store ever holds its label.
     #[test]
-    fn an_activity_is_not_persisted_with_the_last_seen() {
+    fn an_offline_state_with_an_activity_is_refused() {
         let directory = tempfile::tempdir().expect("create a data directory");
         let app = HubApp::open(Some(directory.path())).expect("open app");
         let presence = ScopedSpacePresence::default();
         let mut offline = state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW + 5_000);
         offline.unsigned.ext.activity = Some(activity("A private song"));
-        let effects = presence.admit(room(), vec![offline.clone()], Vec::new(), NOW + 5_000);
+        let effects = presence.admit(room(), vec![offline], Vec::new(), NOW + 5_000);
         effects.apply(&app);
+        assert!(
+            app.store()
+                .room_scoped_last_seen(room())
+                .expect("read the stored last seen")
+                .is_empty()
+        );
+        assert_eq!(shown(&presence, account(1), NOW + 5_000), (false, None));
+    }
 
-        let stored = app
+    /// B1: a tombstone keeps its signed HIDDEN state in the store, so after a
+    /// restart the book still serves the hide to a cold peer asking for last
+    /// seen.
+    #[test]
+    fn after_a_restart_a_hide_is_still_served_to_a_cold_peer() {
+        let directory = tempfile::tempdir().expect("create a data directory");
+        let app = HubApp::open(Some(directory.path())).expect("open app");
+        let presence = ScopedSpacePresence::default();
+        let hidden = state(
+            1,
+            1,
+            1,
+            3,
+            PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+            NOW + 6_000,
+        );
+        presence
+            .admit(room(), vec![hidden.clone()], Vec::new(), NOW + 6_000)
+            .apply(&app);
+
+        // A restart: a fresh book loads the stored rows.
+        let restarted = ScopedSpacePresence::default();
+        let rows = app
             .store()
             .room_scoped_last_seen(room())
             .expect("read the stored last seen");
-        assert_eq!(stored.len(), 1);
+        restarted.load(room(), rows, NOW + 7_000);
+        let (states, _) = restarted
+            .answer(room(), account(9), true, None, NOW + 7_000)
+            .expect("a cold peer is answered");
+        assert_eq!(states, vec![hidden], "the signed hide is served");
+    }
+
+    /// B2: a friends-only activity leaves a Space the moment a non-friend
+    /// asks for its presence (or its membership changes): this device's
+    /// state is signed again without it before anything is answered.
+    #[test]
+    fn a_friends_only_activity_is_withdrawn_before_a_stranger_is_answered() {
+        let presence = ScopedSpacePresence::default();
+        let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        presence.state().local = Some(LocalPresence {
+            device: Arc::new(device),
+            account_id: account(7),
+            incarnation: PresenceIncarnation::from_bytes([3; 16]),
+        });
+        presence.session_started(room(), account(8), NOW, &mut Effects::default());
+        presence
+            .set_activity(
+                Some(activity("Counter-Strike 2")),
+                ActivityRooms::Friends(BTreeSet::from([room()])),
+                NOW + 1,
+            )
+            .unwrap();
+        let own_activity = |presence: &ScopedSpacePresence| {
+            presence.state().rooms[&room()]
+                .own
+                .as_ref()
+                .and_then(|own| own.unsigned.ext.activity.clone())
+        };
+        assert!(own_activity(&presence).is_some());
+        assert!(presence.friends_room(room()));
+
+        let effects = presence.revoke_friends_room(room(), NOW + 2);
         assert_eq!(
-            stored[0],
-            RoomScopedLastSeen::of_state(NOW + 5_000, &offline)
+            effects.announce.len(),
+            1,
+            "the withdrawal is announced at once"
         );
+        assert!(effects.announce[0].1.unsigned.ext.activity.is_none());
+        assert!(own_activity(&presence).is_none());
+        assert!(!presence.friends_room(room()));
+        let (states, _) = presence
+            .answer(room(), account(9), false, None, NOW + 3)
+            .expect("the stranger is answered");
         assert!(
-            !format!("{stored:?}").contains("A private song"),
-            "the persisted row carries no activity label"
+            states
+                .iter()
+                .all(|state| state.unsigned.ext.activity.is_none()),
+            "no state answered carries the activity"
         );
-        assert_eq!(
-            shown(&presence, account(1), NOW + 5_000),
-            (false, Some(NOW + 5_000)),
-            "the last-seen UI reads the same time"
+        // An explicit Spaces list is the person's choice: no revocation.
+        presence
+            .set_activity(
+                Some(activity("Counter-Strike 2")),
+                ActivityRooms::Only(BTreeSet::from([room()])),
+                NOW + 4,
+            )
+            .unwrap();
+        assert!(
+            presence
+                .revoke_friends_room(room(), NOW + 5)
+                .announce
+                .is_empty()
         );
+        assert!(own_activity(&presence).is_some());
     }
 
     /// Review finding P-2: a tombstone refuses every older evidence and
