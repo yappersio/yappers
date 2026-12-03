@@ -37,16 +37,12 @@ pub(super) fn deadline() -> Result<AuthorityExchangeDeadline, Error> {
     AuthorityExchangeDeadline::start(crate::resources::artifact_authority_exchange_policy())
         .map_err(|_| Error::Limit)
 }
-/// Fixed-start maximum phase deadline for the complete 64 MiB response.
-pub(super) fn phase(deadline: AuthorityExchangeDeadline) -> Result<Instant, Error> {
-    deadline
-        .cumulative_deadline(
-            MAX_FRIEND_RECOVERY_BYTES as u64,
-            MAX_FRIEND_RECOVERY_BYTES as u64,
-        )
-        .map_err(|_| Error::Limit)
-}
 /// Reserves a declared shared frame before allocating and preserves future routing.
+///
+/// The read's phase is the exchange's hard deadline. Each frame's own deadline already follows
+/// the bytes admitted so far at the minimum rate, while a phase sized for the whole
+/// [`MAX_FRIEND_RECOVERY_BYTES`] (the governance reachability ceiling) lies past the hard
+/// maximum and would refuse every read.
 pub(super) async fn read<R: AsyncRead + Unpin + Send>(
     recv: &mut R,
     deadline: AuthorityExchangeDeadline,
@@ -56,7 +52,7 @@ pub(super) async fn read<R: AsyncRead + Unpin + Send>(
     let raw = crate::frame_io::read_authority_frame_generic(
         recv,
         &[hub_core::message::MessageType::FriendRecoveryFrame],
-        phase(deadline)?,
+        deadline.hard_deadline(),
         deadline,
         budget,
         admission,
