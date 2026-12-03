@@ -2831,10 +2831,14 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             LocalDiagnosticOutcome::Accepted,
         ]
     );
+    // The deferred attempt's diagnostic is dated by its flush's clock, like every diagnostic of
+    // a batch; its outbox attempt row is dated when the attempt ended, so its backoff runs from
+    // there (c2b28fd6c).
     assert_eq!(
         outbound_diagnostics.last().unwrap().occurred_at_ms,
-        attempted_at_ms
+        ACTIVITY_BASE_MS + 3_200
     );
+    assert!(attempted_at_ms >= ACTIVITY_BASE_MS + 3_200);
     assert!(
         outbound_diagnostics.first().unwrap().occurred_at_ms
             >= outbound_diagnostics.last().unwrap().occurred_at_ms
