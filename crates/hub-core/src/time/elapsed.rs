@@ -7,6 +7,10 @@
 //! it, up to `max_step`; a wall clock moved forward by hand gains at most `max_step`. A wall
 //! clock stepped back credits nothing. Across a restart there is no monotonic sample: the wall
 //! delta is credited, clamped to `[0, max_step]`.
+//!
+//! The counter file keeps three values: the total, the highest wall time seen, and the
+//! recovery ceiling (0 when there is none, see [`CounterState`]), so a ceiling holds across a
+//! restart as well as within a run.
 
 use std::{
     path::PathBuf,
@@ -91,13 +95,27 @@ struct CounterState {
     /// After a recovery lowered the highest ([`RECOVER_AFTER_MS`]): the highest it came down
     /// from, kept moving with the monotonic clock. A wall rise up to it is the counter
     /// returning to a time it already counted (a clock that booted in the past and is set
-    /// right later), so within this run it earns only the monotonic time, never wall-only
-    /// time. Cleared once the wall clock reaches it; not kept across a restart.
+    /// right later), so it earns only the monotonic time, never wall-only time: within this
+    /// run, and between runs, where a restart on a clock past it credits only the rise past
+    /// it. Cleared once the wall clock reaches it; kept in the file, so a restart after the
+    /// clock is set right never credits the years a dead RTC fell behind.
     ceiling_ms: Option<u64>,
     /// The wall-only time this run may still credit: [`ElapsedCounter`]'s `max_step` at most,
     /// refilled at `max_step` per hour of monotonic time, so a wall clock stepped forward
     /// again and again gains at most one step per real hour, however often it is sampled.
     allowance_ms: u64,
+}
+
+impl CounterState {
+    /// The values the counter file keeps: the total, the highest wall time, the ceiling (0
+    /// for none).
+    fn kept(&self) -> [u64; 3] {
+        [
+            self.total_ms,
+            self.highest_wall_ms,
+            self.ceiling_ms.unwrap_or(0),
+        ]
+    }
 }
 
 /// The monotonic time over which a spent wall-only allowance refills by one step.
@@ -117,13 +135,14 @@ impl ElapsedCounter {
         now: Sample,
         recovery_floor_ms: Option<u64>,
     ) -> Self {
-        let (total_ms, highest_wall_ms) = super::persisted::read(&path, context, 2, |_| true)
-            .map_or(
+        let (total_ms, highest_wall_ms, ceiling_ms) =
+            super::persisted::read(&path, context, 3, |_| true).map_or(
                 (
                     0,
                     recovery_floor_ms.map_or(now.wall_ms, |floor_ms| floor_ms.min(now.wall_ms)),
+                    None,
                 ),
-                |kept| (kept[0], kept[1]),
+                |kept| (kept[0], kept[1], (kept[2] != 0).then_some(kept[2])),
             );
         let counter = Self {
             path,
@@ -134,7 +153,7 @@ impl ElapsedCounter {
                 highest_wall_ms,
                 monotonic: None,
                 below_ms: 0,
-                ceiling_ms: None,
+                ceiling_ms,
                 allowance_ms: max_step_ms,
             }),
         };
@@ -179,7 +198,22 @@ impl ElapsedCounter {
                 state.allowance_ms -= wall_only_ms;
                 (monotonic_ms, wall_only_ms)
             }
-            _ => (0, rise_ms.min(self.max_step_ms)),
+            _ => {
+                // Between runs, a clock at or past the ceiling was set right after a recovery
+                // from a reading behind it: only its rise past the ceiling is new, and the
+                // ceiling is done. A clock still below it either still reads wrong (the next
+                // run's rise up to it earns only monotonic time) or the ceiling was a reading
+                // far ahead: the rise counts as before and the ceiling stays, which can only
+                // under-credit.
+                let mut rise_ms = rise_ms;
+                if let Some(ceiling_ms) = state.ceiling_ms
+                    && now.wall_ms >= ceiling_ms
+                {
+                    rise_ms = rise_ms.min(now.wall_ms - ceiling_ms);
+                    state.ceiling_ms = None;
+                }
+                (0, rise_ms.min(self.max_step_ms))
+            }
         };
         state.total_ms = state
             .total_ms
@@ -201,7 +235,7 @@ impl ElapsedCounter {
             state.below_ms = 0;
         }
         state.monotonic = now.monotonic;
-        let kept = [state.total_ms, state.highest_wall_ms];
+        let kept = state.kept();
         // Written under the lock, so two callers never interleave their writes of one file.
         let written = super::persisted::write(&self.path, self.context, &kept);
         drop(state);
@@ -222,7 +256,7 @@ impl ElapsedCounter {
             return;
         }
         state.total_ms = floor_ms;
-        let kept = [state.total_ms, state.highest_wall_ms];
+        let kept = state.kept();
         let _ = super::persisted::write(&self.path, self.context, &kept);
     }
 
@@ -530,6 +564,65 @@ mod tests {
         assert_eq!(after.wall_only_ms, HOUR - 1_000);
     }
 
+    /// Round-1 review of 5A-1: the recovery ceiling survives a restart. A dead CMOS battery
+    /// boots in 2000, the desktop stays offline for more than an hour (the counter recovers
+    /// down to the wrong clock), the app quits, NTP sets the clock right and the app starts
+    /// again: with an unbounded step (the deadhand's) the years in between are still no credit.
+    #[test]
+    fn the_recovery_ceiling_survives_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("elapsed");
+        let real = 20_000 * 24 * HOUR;
+        drop(ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            u64::MAX,
+            sample(real, None),
+            None,
+        ));
+        let year_2000 = 946_684_800_000;
+        let start = Instant::now();
+        let counter = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            u64::MAX,
+            sample(year_2000, Some(start)),
+            None,
+        );
+        let mut at = Duration::ZERO;
+        for _ in 0..8 {
+            at += Duration::from_millis(15 * 60 * 1_000);
+            let elapsed = u64::try_from(at.as_millis()).unwrap();
+            counter.advance(sample(year_2000 + elapsed, Some(start + at)));
+        }
+        let before_quit = counter.total_ms();
+        drop(counter);
+        // Quit; NTP sets the clock right (real time plus the two hours); the app starts again.
+        let reopened = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            u64::MAX,
+            sample(real + 2 * HOUR + 60_000, Some(Instant::now())),
+            None,
+        );
+        assert!(
+            reopened.total_ms() - before_quit <= HOUR,
+            "credited {} ms across the restart",
+            reopened.total_ms() - before_quit
+        );
+        // Once the clock is past what was already counted, a restart credits again.
+        let total = reopened.total_ms();
+        drop(reopened);
+        let later = ElapsedCounter::open(
+            path,
+            CONTEXT,
+            u64::MAX,
+            sample(real + 30 * HOUR, None),
+            None,
+        );
+        assert!(later.total_ms() - total >= 20 * HOUR);
+    }
+
     /// 5A-3: a wall clock stepped forward again and again gains at most one step per real
     /// hour of monotonic time, not one step per sample.
     #[test]
@@ -621,7 +714,7 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
-        let kept = super::super::persisted::read(&path, CONTEXT, 2, |_| true).expect("readable");
+        let kept = super::super::persisted::read(&path, CONTEXT, 3, |_| true).expect("readable");
         assert_eq!(kept[0], counter.total_ms());
     }
 }
