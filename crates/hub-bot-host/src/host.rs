@@ -45,6 +45,8 @@ const TIMEOUTS_MS: [u64; 6] = [
 ];
 /// Command invocations remembered for ephemeral replies.
 const INVOCATIONS: usize = 1_000;
+/// How long a typed `admin` command reuses a member's owner-or-Admin standing.
+const STANDING_TTL: Duration = Duration::from_secs(5);
 const MAX_MEMBERS_PAGE: u64 = 500;
 const MAX_FILES: usize = 10;
 /// The largest `.xdc` a bot may send (the host's reader cap).
@@ -120,6 +122,9 @@ pub struct BotHost {
     running: Mutex<Option<Running>>,
     commands: Mutex<Vec<SlashCommand>>,
     invocations: Mutex<VecDeque<(String, String)>>,
+    /// Recent owner-or-Admin standings `(space, account)` for typed `admin` commands, so a
+    /// burst of them asks the member list once (`STANDING_TTL`).
+    standings: Mutex<BTreeMap<(String, String), (Instant, bool)>>,
     latencies: Mutex<VecDeque<Duration>>,
     subscription: Mutex<Subscription>,
     /// What the script registered (custom-id prefixes and Yapp methods), mirrored into the app.
@@ -471,14 +476,19 @@ fn declarations(input: protocol::HostDeclaration) -> Result<BotHostDeclarations,
 }
 
 /// The embed and buttons of `record`'s consent card.
-fn card_rich(record: &SpaceConsent) -> Result<ScopedBotRich, Refusal> {
+/// The consent card's text (never empty: the app refuses a message with neither text nor an
+/// attachment) and its embed and buttons.
+fn card_rich(record: &SpaceConsent) -> Result<(String, ScopedBotRich), Refusal> {
     let card = ai_consent::card(record);
-    Ok(ScopedBotRich {
-        embeds: protocol::parse_embeds(&card, "embeds", 0)
-            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-        components: protocol::parse_components(&card, "components")
-            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-    })
+    Ok((
+        card["text"].as_str().unwrap_or_default().to_owned(),
+        ScopedBotRich {
+            embeds: protocol::parse_embeds(&card, "embeds", 0)
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+            components: protocol::parse_components(&card, "components")
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+        },
+    ))
 }
 
 /// Whether `kind` is part of `declarations` (the script's own surface, checked again here so a
@@ -642,6 +652,7 @@ impl BotHost {
             running: Mutex::new(None),
             commands: Mutex::new(Vec::new()),
             invocations: Mutex::new(VecDeque::new()),
+            standings: Mutex::new(BTreeMap::new()),
             latencies: Mutex::new(VecDeque::new()),
             subscription: Mutex::new(Subscription::default()),
             declarations: Mutex::new(BotHostDeclarations::default()),
@@ -1571,7 +1582,21 @@ impl BotHost {
         let Some(actor) = routed.actor.as_deref() else {
             return false;
         };
-        let allowed = self.standing(&routed.space, actor).await.1;
+        let key = (routed.space.clone(), actor.to_owned());
+        let cached = lock(&self.standings)
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < STANDING_TTL)
+            .map(|(_, allowed)| *allowed);
+        let allowed = match cached {
+            Some(allowed) => allowed,
+            None => {
+                let allowed = self.standing(&routed.space, actor).await.1;
+                let mut standings = lock(&self.standings);
+                standings.retain(|_, (at, _)| at.elapsed() < STANDING_TTL);
+                standings.insert(key, (Instant::now(), allowed));
+                allowed
+            }
+        };
         if !allowed {
             self.logs.append(&format!(
                 "[host] /{name} is for the Space owner and Admins: a member's invocation was dropped"
@@ -2450,7 +2475,7 @@ impl BotHost {
         channels: Vec<String>,
         mut record: SpaceConsent,
     ) -> Result<SpaceConsent, Refusal> {
-        let rich = card_rich(&record)?;
+        let (text, rich) = card_rich(&record)?;
         let mut last = Refusal::new(
             ErrorCode::Forbidden,
             "the bot can write in no channel of this Space",
@@ -2461,7 +2486,7 @@ impl BotHost {
                     space: space.to_owned(),
                     channel: channel.clone(),
                     thread: None,
-                    text: String::new(),
+                    text: text.clone(),
                     reply_to: None,
                     files: Vec::new(),
                     sticker: None,
@@ -2578,7 +2603,7 @@ impl BotHost {
         } else {
             self.delete_fallen_cards(space).await.unwrap_or(record)
         };
-        let rich = card_rich(&record)?;
+        let (text, rich) = card_rich(&record)?;
         // The decision stands even when the edit cannot be sent now (the check reads the record,
         // never the card); a card that is gone is posted again.
         if let Err(refusal) = self
@@ -2586,7 +2611,7 @@ impl BotHost {
                 space: space.to_owned(),
                 channel: record.channel.clone(),
                 id: record.card.clone(),
-                text: String::new(),
+                text,
                 rich,
             })
             .await
@@ -3419,6 +3444,39 @@ mod tests {
         );
     }
 
+    /// A burst of typed admin commands asks the member list once: the standing is kept briefly.
+    #[tokio::test]
+    async fn typed_admin_commands_reuse_a_recent_standing() {
+        let (host, account) = host().await;
+        let ada = "a1".repeat(32);
+        lock(&account.members).insert(
+            ada.clone(),
+            json!({"accountId": ada, "displayName": "x", "isOwner": false, "isAdmin": false}),
+        );
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "grant", "admin": true}]}),
+        )
+        .await
+        .unwrap();
+        let typed = Routed {
+            space: "s".into(),
+            actor: Some(ada.clone()),
+            text: Some("/grant 5".to_owned()),
+            event: json!({}),
+        };
+        let asked = || {
+            lock(&account.calls)
+                .iter()
+                .filter(|call| matches!(call, AccountCall::MembersById { .. }))
+                .count()
+        };
+        for _ in 0..20 {
+            assert!(!host.typed_command_allowed(&typed).await);
+        }
+        assert_eq!(asked(), 1, "one look for the burst");
+    }
+
     #[tokio::test]
     async fn poll_requests_are_bounded_before_the_account() {
         let (host, account) = host().await;
@@ -3787,6 +3845,35 @@ mod tests {
         // It survives a restart of the host (sealed in the account folder).
         let reopened = BotHost::new("echo", account.clone(), Limits::default());
         assert_eq!(reopened.ai_consent(SPACE).await, AiConsent::Allowed);
+    }
+
+    /// A channel message with no text and no attachment is refused by the app
+    /// (`EmptyPayload`, `scoped_invalid_input`): the consent card, posted and edited, always
+    /// carries its readable fallback text with its embed and buttons.
+    #[tokio::test]
+    async fn the_consent_card_always_carries_text() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::ALLOW).await,
+            BotReplyAnswer::Ack
+        );
+        let texts: Vec<String> = lock(&account.calls)
+            .iter()
+            .filter_map(|call| match call {
+                AccountCall::Send { text, rich, .. } | AccountCall::Edit { text, rich, .. }
+                    if rich.components.is_some() =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "posted, then edited: {texts:?}");
+        assert!(texts[0].starts_with("AI access to this Space: Not allowed yet."));
+        assert!(texts[1].starts_with("AI access to this Space: AI operated since"));
     }
 
     #[tokio::test]

@@ -378,7 +378,9 @@ pub fn card(record: &SpaceConsent) -> Value {
         }
     };
     json!({
-        "text": "",
+        // A channel message needs text or an attachment; the text is also what a reader
+        // without embeds shows.
+        "text": format!("AI access to this Space: {status}"),
         "embeds": [{
             "title": "AI access to this Space",
             "description": ASK,
