@@ -768,7 +768,9 @@ fn release_replaced_images_at(
             ciphertext_bytes: old.ciphertext_bytes,
             due_at_ms: replaced_at.saturating_add(ALLOWED_CLOCK_SKEW_MS),
         };
-        // Review: a row only for this device's own upload; a fetched copy has gone above.
+        // Review: a row only for this device's own upload; a fetched copy has gone above. A
+        // read error notes the row anyway: releasing an owner this device does not hold
+        // changes nothing, while skipping the row would keep an own upload for good.
         let own = store
             .physical_blobs()
             .has_exact_owner(
@@ -778,7 +780,7 @@ fn release_replaced_images_at(
                     kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
                 },
             )
-            .unwrap_or(false);
+            .unwrap_or(true);
         if !own {
             continue;
         }
@@ -809,15 +811,17 @@ fn release_replaced_images_at(
     }
 }
 
+/// How long past its due time a waiting upload of a Space that does not read stays.
+const UNREADABLE_SPACE_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
+
 /// Releases this device's own uploads of replaced Space images whose
 /// replacement has settled by `now_ms`, unless the image shows again in its
 /// slot (a loss re-judged the replacement), which keeps it. Reads the table
 /// only once its earliest due time (`next_image_release_ms`, 0 after a
-/// start) has come; the table holds one row per slot replaced inside the
-/// wait. A row whose Space cannot be read, or whose release fails, stays for
-/// a later pass.
-/// How long past its due time a waiting upload of a Space that does not read stays.
-const UNREADABLE_SPACE_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
+/// start) has come; the table holds one row per replaced upload (slot and
+/// content) inside the wait. A row whose Space cannot be read now, or whose
+/// release fails, stays for a later pass; one of a Space this device left or
+/// cannot read goes [`UNREADABLE_SPACE_GRACE_MS`] past its due time.
 
 pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
     let next_release = &app.scoped_room_runtime.next_image_release_ms;
@@ -856,11 +860,22 @@ pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
             }
             // Review: a Space this device left or can no longer read shows nothing of it, so
             // its waiting uploads go once a day past their time rather than wait for good.
-            Err(_) if release.due_at_ms.saturating_add(UNREADABLE_SPACE_GRACE_MS) <= now_ms => {
+            // Any other error (a store error, a reopen) is retried, never taken for a departure.
+            Err(
+                ScopedRoomError::SpaceNotFound { .. }
+                | ScopedRoomError::NotSpaceMember { .. }
+                | ScopedRoomError::AccountBanned { .. },
+            ) if release.due_at_ms.saturating_add(UNREADABLE_SPACE_GRACE_MS) <= now_ms => {
                 removals.push(upload_removal(&release, now_ms));
                 done.push((room_id, slot, release.content_id));
             }
-            Err(_) => next = next.min(retry_at),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "covers: a waiting Space image upload waits on a read"
+                );
+                next = next.min(retry_at);
+            }
         }
     }
     if !removals.is_empty()
