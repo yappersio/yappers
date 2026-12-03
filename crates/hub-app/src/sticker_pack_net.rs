@@ -203,44 +203,107 @@ impl StickerPackFolders {
         Ok((id, created))
     }
 
-    /// Where the marks of stickers a received message needs live: one empty file per sticker
-    /// id, beside the sticker folder (never in it, so the folder holds only stickers).
+    /// Where the marks of stickers received messages need live, beside the sticker folder
+    /// (never in it, so the folder holds only stickers): one folder per sticker id, holding one
+    /// empty file per message delivery that needs it, and `origin` while the file is the
+    /// received messages' alone (no personal sticker of this account holds it).
     fn received_marks(&self) -> PathBuf {
         self.stickers.with_file_name("stickers-received")
     }
 
-    /// Marks sticker `id` as needed by a received message, whose own ciphertext was let go
-    /// once the plaintext joined this store: [`Self::remove_sticker`] keeps it from then on.
-    pub fn keep_for_received(&self, id: &[u8; 32]) -> std::io::Result<()> {
-        let marks = self.received_marks();
-        std::fs::create_dir_all(&marks)?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(marks.join(hex(id)))
-            .map(drop)
+    fn sticker_path(&self, id: &[u8; 32]) -> PathBuf {
+        self.stickers.join(format!("{}.webp", hex(id)))
     }
 
-    /// Whether a received message needs sticker `id` ([`Self::keep_for_received`]).
+    /// Keeps canonical sticker `bytes` for the received message delivered as `delivery`, whose
+    /// own ciphertext is let go once the plaintext is here: the mark goes in first, under the
+    /// process-wide sticker lock, so no delete or sweep removes the file in between. A file
+    /// this call wrote is the received messages' own (`origin`) and goes with their last mark.
+    pub fn write_received_sticker(
+        &self,
+        bytes: &[u8],
+        delivery: &[u8],
+    ) -> std::io::Result<[u8; 32]> {
+        let _guard = received_lock();
+        let id = *blake3::hash(bytes).as_bytes();
+        let marks = self.received_marks().join(hex(&id));
+        std::fs::create_dir_all(&marks)?;
+        touch(&marks.join(data_encoding::HEXLOWER.encode(delivery)))?;
+        let (_, created) = self.write_sticker_reporting(bytes)?;
+        if created {
+            touch(&marks.join(RECEIVED_ORIGIN))?;
+        }
+        Ok(id)
+    }
+
+    /// Sticker `id` is this account's own now (a personal sticker stored it): it no longer goes
+    /// when the received messages that need it go.
+    pub fn adopt_sticker(&self, id: &[u8; 32]) -> std::io::Result<()> {
+        let _guard = received_lock();
+        remove_if_present(&self.received_marks().join(hex(id)).join(RECEIVED_ORIGIN))
+    }
+
+    /// Whether a received message still needs sticker `id`.
     #[must_use]
     pub fn kept_for_received(&self, id: &[u8; 32]) -> bool {
-        self.received_marks().join(hex(id)).exists()
+        has_delivery_marks(&self.received_marks().join(hex(id)))
     }
 
-    /// Removes sticker `id`'s file unless a received message needs it: the folder is shared
-    /// by personal, received, pack and Space stickers, so a personal delete or a forward's
-    /// cleanup checks at the moment of removal. Answers whether the file went (or was
-    /// already gone).
+    /// Removes sticker `id`'s file, a personal delete or a forward's cleanup, checked under the
+    /// sticker lock at the moment of removal. While a received message still needs the file it
+    /// stays, handed back to those messages, so it goes with the last of them
+    /// ([`Self::sweep_received`]). Answers whether the file went (or was already gone).
     pub fn remove_sticker(&self, id: &[u8; 32]) -> std::io::Result<bool> {
-        if self.kept_for_received(id) {
+        let _guard = received_lock();
+        let marks = self.received_marks().join(hex(id));
+        if has_delivery_marks(&marks) {
+            touch(&marks.join(RECEIVED_ORIGIN))?;
             return Ok(false);
         }
-        match std::fs::remove_file(self.stickers.join(format!("{}.webp", hex(id)))) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
+        remove_if_present(&self.sticker_path(id))?;
+        if marks.exists() {
+            std::fs::remove_dir_all(&marks)?;
         }
+        Ok(true)
+    }
+
+    /// Drops every received-sticker mark whose delivery `still_needed` no longer names (the
+    /// message expired, was deleted, its conversation cleared or its friend removed). A sticker
+    /// no mark is left for goes too when it was the received messages' own. Answers how many
+    /// sticker files went.
+    pub fn sweep_received(&self, still_needed: impl Fn(&[u8]) -> bool) -> std::io::Result<usize> {
+        let _guard = received_lock();
+        let root = self.received_marks();
+        let entries = match std::fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let entry = entry?;
+            let Some(id) = decode_hex32(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
+            let marks = entry.path();
+            for mark in std::fs::read_dir(&marks)? {
+                let mark = mark?;
+                if let Some(delivery) = decode_delivery(&mark.file_name().to_string_lossy())
+                    && !still_needed(&delivery)
+                {
+                    remove_if_present(&mark.path())?;
+                }
+            }
+            if has_delivery_marks(&marks) {
+                continue;
+            }
+            if marks.join(RECEIVED_ORIGIN).exists() {
+                remove_if_present(&self.sticker_path(&id))?;
+                removed += 1;
+            }
+            std::fs::remove_dir_all(&marks)?;
+        }
+        Ok(removed)
     }
 
     fn published_path(&self, pack_id: &[u8; 16]) -> PathBuf {
@@ -408,6 +471,58 @@ impl StickerPackFolders {
 
 fn hex(bytes: &[u8; 32]) -> String {
     data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// The mark that a sticker file is the received messages' own ([`StickerPackFolders`]).
+const RECEIVED_ORIGIN: &str = "origin";
+
+/// One lock for every process's view of the received-sticker marks and the files they keep:
+/// a mark and its write, and a check and its removal, never interleave.
+fn received_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn touch(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map(drop)
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a sticker's mark folder names at least one delivery.
+fn has_delivery_marks(marks: &Path) -> bool {
+    std::fs::read_dir(marks).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| decode_delivery(&entry.file_name().to_string_lossy()).is_some())
+    })
+}
+
+/// A delivery mark's id: lowercase hex, never the `origin` mark.
+fn decode_delivery(text: &str) -> Option<Vec<u8>> {
+    data_encoding::HEXLOWER
+        .decode(text.as_bytes())
+        .ok()
+        .filter(|bytes| !bytes.is_empty())
+}
+
+fn decode_hex32(text: &str) -> Option<[u8; 32]> {
+    data_encoding::HEXLOWER
+        .decode(text.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()
 }
 
 /// Per-peer and global request and byte budgets over a sliding minute.

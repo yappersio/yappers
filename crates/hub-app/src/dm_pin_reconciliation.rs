@@ -44,6 +44,10 @@ pub(crate) fn reconcile(
         });
     };
     let report = result.map_err(|_| ())?;
+    // Received stickers whose messages went (expired, deleted, cleared) leave no plaintext.
+    if let Err(error) = crate::sticker_store::sweep_received_stickers(app, account) {
+        tracing::debug!(?error, "received sticker marks could not be swept");
+    }
     // Close the registration race: a source that settled before it was registered wakes this
     // queue now. Only sources of this batch's affected hashes are checked.
     for delivery in report.waiting {

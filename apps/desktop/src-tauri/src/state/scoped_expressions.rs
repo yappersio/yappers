@@ -614,9 +614,13 @@ impl DesktopState {
         &self,
         sticker: &hub_app::ImportedSticker,
     ) -> Result<StoredStickerDto, DesktopStateError> {
-        let (_, created) = self
-            .sticker_folders()
+        let folders = self.sticker_folders();
+        let (id, created) = folders
             .write_sticker_reporting(&sticker.bytes)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        // Stored by the person: no longer only the received messages' to drop.
+        folders
+            .adopt_sticker(&id)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         Ok(StoredStickerDto {
             sticker: ExpressionsStickerDto {

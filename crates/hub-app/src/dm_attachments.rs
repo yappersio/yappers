@@ -900,7 +900,7 @@ pub async fn direct_message_sticker_bytes(
         return Err(DirectMessageAttachmentError::ContentMismatch);
     }
     let stored = if direction == LocalMessageDirection::Incoming {
-        crate::sticker_store::store_received_sticker(app, &bytes)
+        crate::sticker_store::store_received_sticker(app, &bytes, delivery_id)
     } else {
         crate::store_local_sticker(app, &bytes)
     };
