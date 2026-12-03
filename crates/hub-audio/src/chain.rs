@@ -130,7 +130,7 @@ impl CaptureChain {
             frame = self.assembler.push_block(&block)?;
         }
         let level = frame_level(sum_of_squares / FRAME_SAMPLES_PER_CHANNEL as f32);
-        let open = self.gate.admit(level, voice_probability);
+        let open = self.gate.admit(level);
         let mut pcm = frame.unwrap_or([0; FRAME_SAMPLES_PER_CHANNEL]);
         self.gate.envelope(&mut pcm, open);
         let speech = capture_speech(level, open, voice_probability);

@@ -17,9 +17,10 @@ mod stream_audio;
 mod tuning;
 
 pub use adaptation::{
-    Adaptation, AdaptationDecision, AdaptationError, EncoderSettings, INITIAL_BITRATE_BPS,
-    MAX_BITRATE_BPS, MIN_BITRATE_BPS, RECEIVER_REPORT_INTERVAL_MS, RECEIVER_REPORT_MAX_FRAMES,
-    RECEIVER_REPORT_MAX_JITTER_MS, RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport,
+    Adaptation, AdaptationDecision, AdaptationError, DIRECT_INITIAL_BITRATE_BPS,
+    DIRECT_MIN_BITRATE_BPS, EncoderSettings, INITIAL_BITRATE_BPS, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
+    RECEIVER_REPORT_INTERVAL_MS, RECEIVER_REPORT_MAX_FRAMES, RECEIVER_REPORT_MAX_JITTER_MS,
+    RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport,
 };
 pub use chain::{CaptureChain, ProcessedCapture};
 pub use gate::{
