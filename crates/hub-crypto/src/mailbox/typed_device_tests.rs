@@ -119,7 +119,7 @@ fn request_and_exchange_issuance_match_independent_vectors() {
     assert!(device.sign_mailbox_ticket_exchange(wrong_exchange).is_err());
     let mut critical_request = request;
     critical_request.ext.unknown =
-        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 5])
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 9, 1, 5])
             .unwrap()
             .unknown;
     assert!(matches!(

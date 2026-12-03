@@ -71,7 +71,7 @@ fn bootstrap_and_first_contact_refuse_critical_fields_after_valid_raw_signatures
         Err(CryptoError::UnsupportedMailboxBody)
     ));
 
-    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 9])
+    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 9, 1, 9])
         .unwrap()
         .unknown;
     let unsigned = request.unsigned_bytes().unwrap();
