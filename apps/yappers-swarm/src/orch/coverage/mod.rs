@@ -19,6 +19,7 @@ mod calls;
 mod catch_up;
 mod clock_skew;
 mod clock_skew_grid;
+mod covers;
 mod demotion;
 mod device_remove;
 mod dm_history;
@@ -641,6 +642,7 @@ coverage_ranks! {
     75 => tokio::time::timeout(bot_crons::TIMEOUT, bot_crons::run(exec))
         .await
         .map_err(|_| "coverage rank 75 (bot-crons) timed out".to_owned())?,
+    76 => covers::run(exec).await,
 }
 
 #[cfg(test)]

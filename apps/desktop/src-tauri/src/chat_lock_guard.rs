@@ -447,6 +447,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "profile or Space image metadata only; no message content.",
     ),
     (
+        "scoped_clear_space_banner",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_clear_channel_cover",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
         "scoped_close_ownership_offer",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
@@ -484,6 +492,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     ),
     (
         "scoped_fetch_space_avatar",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_fetch_space_banner",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_fetch_channel_cover",
         "profile or Space image metadata only; no message content.",
     ),
     (
@@ -651,6 +667,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "profile or Space image metadata only; no message content.",
     ),
     (
+        "scoped_set_space_banner",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_set_channel_cover",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
         "scoped_set_space_relay_trust",
         "relay settings only; no message content.",
     ),
@@ -668,6 +692,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     ),
     (
         "scoped_space_avatar_image",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_space_banner_image",
+        "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_channel_cover_image",
         "profile or Space image metadata only; no message content.",
     ),
     (
@@ -1122,6 +1154,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_check_outgoing_text",
     "scoped_choose_join_history",
     "scoped_clear_space_avatar",
+    "scoped_clear_space_banner",
+    "scoped_clear_channel_cover",
     "scoped_close_ownership_offer",
     "scoped_create_category",
     "scoped_create_channel",
@@ -1138,6 +1172,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_delete_role",
     "scoped_deny_join_request",
     "scoped_fetch_space_avatar",
+    "scoped_fetch_space_banner",
+    "scoped_fetch_channel_cover",
     "scoped_fetch_space_sound",
     "scoped_grant_channel_access",
     "scoped_history_policy",
@@ -1190,12 +1226,16 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_on_screen",
     "scoped_set_slow_mode",
     "scoped_set_space_avatar",
+    "scoped_set_space_banner",
+    "scoped_set_channel_cover",
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
     "scoped_set_channel_chat",
     "scoped_set_word_filter",
     "scoped_shared_spaces",
     "scoped_space_avatar_image",
+    "scoped_space_banner_image",
+    "scoped_channel_cover_image",
     "scoped_space_bans",
     "scoped_space_channels",
     "scoped_space_members_by_id",

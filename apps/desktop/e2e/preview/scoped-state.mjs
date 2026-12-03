@@ -5,6 +5,7 @@
 // and every DTO exactly as the Tauri commands shape it.
 
 import { avatarImage, avatarSvg } from "./fixtures/avatars.mjs";
+import { coverImage, coverSummary } from "./fixtures/covers.mjs";
 import { DEFAULT_PERMISSIONS } from "./fixtures/spaces.mjs";
 import {
   accountId,
@@ -248,6 +249,9 @@ export function buildSpaceState(spec, localKey) {
       channelType: channel.type ?? "text",
       categoryId: channel.category === null ? null : categoryId(key, channel.category),
       topic: channel.topic ?? null,
+      // A fixture cover (fixtures/covers.mjs): its summary and image, for the channel header.
+      cover: channel.cover === undefined ? null : coverSummary(channel.cover, hexId(`cover:${key}:${channel.key}`)),
+      coverImage: channel.cover === undefined ? null : coverImage(channel.cover),
       grants: grantsForAccess(fixtureAccess(key, channel.access), nextGrantId),
       unreadCount: channel.unread ?? 0,
       // SEC-1: a fixture may carry the removed-member notice explicitly.
@@ -281,6 +285,9 @@ export function buildSpaceState(spec, localKey) {
             available: spec.avatar.available,
           },
     avatarImage: spec.avatar === null ? null : avatarImage(spec.avatar),
+    // The Space banner (fixtures/covers.mjs); `null` for none.
+    banner: spec.banner === undefined ? null : coverSummary(spec.banner, hexId(`banner:${key}`)),
+    bannerImage: spec.banner === undefined ? null : coverImage(spec.banner),
     // Set only by `scoped_delete_space`; no fixture starts pre-archived.
     archived: false,
     updateRequired: false,
@@ -423,6 +430,7 @@ export function spaceSummary(space, account) {
     isAdmin: findMember(space, account)?.isAdmin === true,
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
+    ...(space.banner === null || space.banner === undefined ? {} : { banner: { ...space.banner } }),
     archived: space.archived === true,
     updateRequired: space.updateRequired === true,
   };
@@ -441,6 +449,7 @@ export function channelSummary(space, channel, account) {
     // Test round 1, T10: a fixture channel names no icon.
     icon: channel.icon ?? null,
     pinnedCount: pinnedCountOf(channel),
+    ...(channel.cover === null || channel.cover === undefined ? {} : { cover: { ...channel.cover } }),
     // SEC-1: a fixture may carry the flag explicitly; every other channel is quiet.
     removedMemberMayRead: channel.removedMemberMayRead === true,
     // #214: a voice or app channel's own chat, while it names a text channel of the Space.

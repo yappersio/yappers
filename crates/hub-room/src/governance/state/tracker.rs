@@ -59,9 +59,9 @@ use super::{
 use crate::{
     GrantLoss, GrantLosses, JoinGuardVersion, ModerationPrune, ModerationPurge, ModerationRecord,
     ModerationSetting, ModerationTimeout, OnboardingAcceptance, OnboardingVersion,
-    ScopedChannelKeyEpoch, ScopedForumTags, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
-    ScopedSpaceThread, SpaceModeration,
+    ScopedChannelKeyEpoch, ScopedCoverState, ScopedForumTags, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -817,6 +817,27 @@ impl Book {
                     _ => None,
                 }
             });
+        // 2026-11-29 covers: the latest update that carries the banner
+        // decides it, set or cleared.
+        state.banner = current(
+            ctx,
+            space_field(SpaceField::Banner),
+            |action| matches!(action, Action::SpaceUpdated(update) if update.ext.banner.is_some()),
+        )
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::SpaceUpdated(update) => {
+                update
+                    .ext
+                    .banner
+                    .clone()
+                    .flatten()
+                    .map(|cover| ScopedCoverState {
+                        operation_id: graph.nodes[node].id(),
+                        cover,
+                    })
+            }
+            _ => None,
+        });
         state.avatar = None;
         if let Some(node) = current(ctx, space_field(SpaceField::Avatar), |_| true)
             && let Action::SpaceAvatarSet(set) = &graph.nodes[node].action
@@ -1531,6 +1552,27 @@ impl Book {
             Action::ChannelUpdated(update) => update.ext.chat.flatten(),
             _ => None,
         });
+        // 2026-11-29 covers: the latest update that carries the cover
+        // decides it, set or cleared; the creation names none.
+        let cover = current(
+            ctx,
+            field(ChannelField::Cover),
+            |action| matches!(action, Action::ChannelUpdated(update) if update.ext.cover.is_some()),
+        )
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ChannelUpdated(update) => {
+                update
+                    .ext
+                    .cover
+                    .clone()
+                    .flatten()
+                    .map(|cover| ScopedCoverState {
+                        operation_id: graph.nodes[node].id(),
+                        cover,
+                    })
+            }
+            _ => None,
+        });
         let placement = current(ctx, field(ChannelField::Placement), |_| true).and_then(
             |placement| match &graph.nodes[placement].action {
                 Action::ChannelPlacementSet(set) => Some(ScopedChannelPlacement {
@@ -1573,6 +1615,7 @@ impl Book {
                 topic,
                 icon,
                 chat,
+                cover,
                 channel_type: creation.channel_type,
                 // Review M2: only a text channel holds the pack.
                 expressions: crate::scoped_space::marks_expressions_channel(creation),

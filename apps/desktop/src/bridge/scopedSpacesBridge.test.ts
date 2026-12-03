@@ -107,6 +107,30 @@ describe("scopedListSpaces", () => {
     expect(response.directoryOverflow).toBe(0);
   });
 
+  it("reads a banner the host sends only when set", async () => {
+    const banner = {
+      operationId: AVATAR_OPERATION_ID, mediaType: "image/png", pixelWidth: 1600, pixelHeight: 400,
+      encodedBytes: 70_000, focalX: 0, focalY: 100, available: true,
+    };
+    vi.mocked(invoke).mockResolvedValue({
+      spaces: [{ ...spaceWithoutAvatar, banner }, spaceWithoutAvatar], syncing: [], directoryOverflow: 0,
+    });
+    const response = await scopedListSpaces();
+    expect(response.spaces[0]?.banner).toEqual(banner);
+    expect(response.spaces[1]).not.toHaveProperty("banner");
+  });
+
+  it.each([
+    ["a null banner", null],
+    ["an extra banner key", { operationId: AVATAR_OPERATION_ID, mediaType: "image/png", pixelWidth: 1, pixelHeight: 1,
+      encodedBytes: 1, focalX: 1, focalY: 1, available: true, extra: 1 }],
+    ["a banner focal point over 100", { operationId: AVATAR_OPERATION_ID, mediaType: "image/png", pixelWidth: 1,
+      pixelHeight: 1, encodedBytes: 1, focalX: 1, focalY: 101, available: true }],
+  ])("rejects a Space with %s", async (_label, banner) => {
+    vi.mocked(invoke).mockResolvedValue({ spaces: [{ ...spaceWithoutAvatar, banner }], syncing: [], directoryOverflow: 0 });
+    await expect(scopedListSpaces()).rejects.toThrow();
+  });
+
   it.each([
     ["extra top-level key", { spaces: [], syncing: [], directoryOverflow: 0, extra: true }],
     ["missing syncing", { spaces: [], directoryOverflow: 0 }],
@@ -273,6 +297,36 @@ describe("scopedSpaceChannels", () => {
       categories: [],
     });
     await expect(scopedSpaceChannels(SPACE_ID)).rejects.toThrow("chatChannelId");
+  });
+
+  describe("channel cover", () => {
+    const cover = {
+      operationId: AVATAR_OPERATION_ID, mediaType: "image/jpeg", pixelWidth: 1600, pixelHeight: 400,
+      encodedBytes: 90_000, focalX: 30, focalY: 70, available: false,
+    };
+
+    it("reads a cover the host sends only when set", async () => {
+      vi.mocked(invoke).mockResolvedValue({ channels: [{ ...channel, cover }, channel], categories: [] });
+      const response = await scopedSpaceChannels(SPACE_ID);
+      expect(response.channels[0]?.cover).toEqual(cover);
+      expect(response.channels[1]).not.toHaveProperty("cover");
+    });
+
+    it.each([
+      ["a null cover", null],
+      ["an extra key", { ...cover, extra: 1 }],
+      ["a missing focal point", { ...cover, focalY: undefined }],
+      ["a focal point over 100", { ...cover, focalX: 101 }],
+      ["a fractional focal point", { ...cover, focalX: 12.5 }],
+      ["a negative focal point", { ...cover, focalY: -1 }],
+      ["a width out of u16 range", { ...cover, pixelWidth: 70_000 }],
+      ["a bad operation id", { ...cover, operationId: "nope" }],
+      ["an empty media type", { ...cover, mediaType: "" }],
+      ["a non-boolean available", { ...cover, available: "yes" }],
+    ])("refuses %s", async (_label, bad) => {
+      vi.mocked(invoke).mockResolvedValue({ channels: [{ ...channel, cover: bad }], categories: [] });
+      await expect(scopedSpaceChannels(SPACE_ID)).rejects.toThrow();
+    });
   });
 
   it("accepts a channel with no icon", async () => {

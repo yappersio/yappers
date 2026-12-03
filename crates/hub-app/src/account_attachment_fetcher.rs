@@ -33,7 +33,7 @@ use crate::dm_attachments::{
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, current_reference,
-    discard_partial_ciphertext, fetch_scoped_attachment_ciphertext,
+    discard_partial_ciphertext, fetch_scoped_attachment_ciphertext, fetch_scoped_cover_ciphertext,
     fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext,
     fetch_space_sound_clip, wake_projection,
 };
@@ -250,6 +250,32 @@ impl AccountAttachmentFetcher {
             &self.sessions,
             &self.guards,
             room_id,
+        )
+        .await
+    }
+
+    /// 2026-11-29 covers: downloads `slot`'s current cover ciphertext in
+    /// `room_id` (the Space banner or a channel's cover), so
+    /// [`crate::ScopedRoomUseCases::cover_image`] reads it. Needs no signing
+    /// device: the image's identity comes from its record.
+    pub async fn fetch_scoped_cover(
+        &self,
+        room_id: RoomId,
+        slot: hub_crypto::CoverSlot,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let _foreground = self.guards.foreground.begin();
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        fetch_scoped_cover_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+            slot,
         )
         .await
     }

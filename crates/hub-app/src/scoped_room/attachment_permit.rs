@@ -461,6 +461,12 @@ impl ScopedRoomUseCases {
                     ciphertext_bytes: u64::from(commands.bytes),
                 });
             }
+            // 2026-11-29 covers: the banner's or a channel cover's record.
+            if let Some(outcome) =
+                self.resolve_cover_permit(room_id, peer_account_id, origin_operation_id, state)?
+            {
+                return Ok(outcome);
+            }
             if let Some(sound) = state.space_sound(origin_operation_id) {
                 return self.resolve_space_sound_permit(room_id, peer_account_id, sound, state);
             }

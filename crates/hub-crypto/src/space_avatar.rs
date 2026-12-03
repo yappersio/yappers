@@ -11,8 +11,9 @@
 use std::io::Cursor;
 
 use hub_core::{
+    ids::RoomChannelId,
     ids::{CiphertextBlobHash, ContentId, RoomBrandingId, RoomId},
-    room_metadata::{RoomAvatarContentRef, derive_room_branding_blob_hash},
+    room_metadata::{RoomAvatarContentRef, RoomImageBounds, derive_room_branding_blob_hash},
     room_scoped_control::{RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey},
     wire::WireVersion,
 };
@@ -27,6 +28,62 @@ use crate::{
 };
 
 const SPACE_AVATAR_CONTENT_ID_CONTEXT: &str = "hub.space-avatar-content-id.v1";
+const SPACE_COVER_CONTENT_ID_CONTEXT: &str = "hub.space-cover-content-id.v1";
+
+/// Whose cover an image is (2026-11-29 covers): the Space's banner, or one
+/// channel's cover. Part of the content id, so a banner's ciphertext never
+/// opens as a channel's cover, nor one channel's as another's, nor either as
+/// the avatar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CoverSlot {
+    SpaceBanner,
+    Channel(RoomChannelId),
+}
+
+/// The content id of a cover or banner image: bound to its Space, its slot
+/// and its image identity, like [`derive_space_avatar_content_id`].
+#[must_use]
+pub fn derive_space_cover_content_id(
+    room_id: RoomId,
+    slot: CoverSlot,
+    branding_id: RoomBrandingId,
+) -> ContentId {
+    let mut transcript = [0_u8; 97];
+    transcript[..32].copy_from_slice(room_id.as_bytes());
+    if let CoverSlot::Channel(channel_id) = slot {
+        transcript[32] = 1;
+        transcript[33..65].copy_from_slice(channel_id.as_bytes());
+    }
+    transcript[65..].copy_from_slice(branding_id.as_bytes());
+    ContentId::from_bytes(blake3::derive_key(
+        SPACE_COVER_CONTENT_ID_CONTEXT,
+        &transcript,
+    ))
+}
+
+/// Encrypts a cover or banner image like [`encrypt_space_avatar`], bounded by
+/// [`RoomImageBounds::COVER`] and bound to its slot's content id.
+pub fn encrypt_space_cover(
+    room_id: RoomId,
+    slot: CoverSlot,
+    image: &RoomAvatarContentRef,
+    encoded: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedSpaceAvatar, SpaceAvatarCryptoError> {
+    let content_id = derive_space_cover_content_id(room_id, slot, image.branding_id);
+    encrypt_image(content_id, RoomImageBounds::COVER, image, encoded, entropy)
+}
+
+/// Opens a cover or banner image like [`open_space_avatar`].
+pub fn open_space_cover(
+    room_id: RoomId,
+    slot: CoverSlot,
+    image: &RoomScopedSpaceAvatar,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, SpaceAvatarCryptoError> {
+    let content_id = derive_space_cover_content_id(room_id, slot, image.image.branding_id);
+    open_image(content_id, RoomImageBounds::COVER, image, ciphertext)
+}
 
 /// One freshly encrypted Space avatar, ready to embed in a `SPACE_AVATAR_SET`
 /// action and to store/serve as a ciphertext blob.
@@ -62,8 +119,19 @@ pub fn encrypt_space_avatar(
     encoded: &[u8],
     entropy: &mut impl EntropySource,
 ) -> Result<EncryptedSpaceAvatar, SpaceAvatarCryptoError> {
+    let content_id = derive_space_avatar_content_id(room_id, image.branding_id);
+    encrypt_image(content_id, RoomImageBounds::AVATAR, image, encoded, entropy)
+}
+
+fn encrypt_image(
+    content_id: ContentId,
+    bounds: RoomImageBounds,
+    image: &RoomAvatarContentRef,
+    encoded: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedSpaceAvatar, SpaceAvatarCryptoError> {
     image
-        .validate_shape()
+        .validate_within(bounds)
         .map_err(|_| SpaceAvatarCryptoError::InvalidReference)?;
     if encoded.len() as u64 != u64::from(image.encoded_bytes) {
         return Err(SpaceAvatarCryptoError::PlaintextLengthMismatch);
@@ -77,7 +145,6 @@ pub fn encrypt_space_avatar(
         .fill(&mut content_key_bytes)
         .map_err(|_| SpaceAvatarCryptoError::EntropyUnavailable)?;
     let content_key = ContentKey::from_secret_bytes(Zeroizing::new(content_key_bytes));
-    let content_id = derive_space_avatar_content_id(room_id, image.branding_id);
 
     let mut reader = Cursor::new(encoded);
     let mut writer = Cursor::new(Vec::new());
@@ -106,7 +173,7 @@ pub fn encrypt_space_avatar(
     // fail, but it keeps this function from ever handing back a carrier that
     // could fail its own shape check.
     avatar
-        .validate_shape()
+        .validate_within(bounds)
         .map_err(|_| SpaceAvatarCryptoError::InvalidReference)?;
     Ok(EncryptedSpaceAvatar { avatar, ciphertext })
 }
@@ -119,8 +186,18 @@ pub fn open_space_avatar(
     avatar: &RoomScopedSpaceAvatar,
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, SpaceAvatarCryptoError> {
+    let content_id = derive_space_avatar_content_id(room_id, avatar.image.branding_id);
+    open_image(content_id, RoomImageBounds::AVATAR, avatar, ciphertext)
+}
+
+fn open_image(
+    expected_content_id: ContentId,
+    bounds: RoomImageBounds,
+    avatar: &RoomScopedSpaceAvatar,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, SpaceAvatarCryptoError> {
     avatar
-        .validate_shape()
+        .validate_within(bounds)
         .map_err(|_| SpaceAvatarCryptoError::InvalidReference)?;
     if ciphertext.len() as u64 != avatar.ciphertext_bytes {
         return Err(SpaceAvatarCryptoError::CiphertextLengthMismatch);
@@ -136,7 +213,6 @@ pub fn open_space_avatar(
     let mut plaintext = Vec::new();
     let verified = decrypt_content_container_to_staging(&mut reader, &mut plaintext, &content_key)?;
 
-    let expected_content_id = derive_space_avatar_content_id(room_id, avatar.image.branding_id);
     if verified.content_id() != expected_content_id {
         return Err(SpaceAvatarCryptoError::RoomMismatch);
     }

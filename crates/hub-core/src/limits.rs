@@ -864,6 +864,17 @@ pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
 pub const ROOM_AVATAR_MAX_PIXELS: u32 = 1_048_576;
+/// Bound on one channel cover's or Space banner's encoded image (2026-11-29
+/// covers). Class: latest-state, per subject -- one image per channel and
+/// one per Space, freed by the next set or clear of that subject; never
+/// accumulates with history.
+pub const ROOM_COVER_ENCODED_BYTES: usize = 400 * 1_024;
+/// Bound on a cover's longer side: the client crops to at most 1600x400.
+pub const ROOM_COVER_MAX_DIMENSION: u16 = 1_600;
+/// Bound on a cover's pixels: 1600x400.
+pub const ROOM_COVER_MAX_PIXELS: u32 = 640_000;
+/// The focal point's coordinate range: an integer percent of each side.
+pub const ROOM_COVER_FOCAL_MAX: u8 = 100;
 pub const ROOM_ATTACHMENT_REFS: usize = 8;
 
 /// Bound on the scopes one `RoomScopedHello` may request in a single Space

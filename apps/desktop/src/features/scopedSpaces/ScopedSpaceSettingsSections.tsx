@@ -52,6 +52,7 @@ import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSafetySettings } from "./ScopedSafetySettings";
 import { SaveSpaceTemplateDialog } from "../spaceTemplates/SaveSpaceTemplateDialog";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
+import { ScopedSpaceBannerEditor } from "./ScopedCoverSections";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
@@ -206,6 +207,7 @@ export function ScopedSpaceSettingsSections({
       >
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        {can.manageSpace && <ScopedSpaceBannerEditor spaceId={spaceId} />}
         {can.manageSpace && (
           <div data-scope="space-settings" data-part="setting"
             className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
@@ -363,6 +365,7 @@ export function ScopedSpaceSettingsSections({
     return (
       <div className="space-settings-mobile">
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} layout="row" />}
+        {can.manageSpace && <ScopedSpaceBannerEditor spaceId={spaceId} />}
         <div className="mobile-settings-index">
           <section>
             {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => setShortSetting("name"), spaceName)}

@@ -459,6 +459,9 @@ pub(crate) fn implied_subject_keys<'a>(
             if update.ext.giphy_rating.is_some() {
                 writes.push(SubjectKey::SpaceField(SpaceField::GiphyRating));
             }
+            if update.ext.banner.is_some() {
+                writes.push(SubjectKey::SpaceField(SpaceField::Banner));
+            }
             writes
         }
         Action::ChannelUpdated(update) => {
@@ -474,6 +477,9 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             if update.ext.chat.is_some() {
                 writes.push(field_of(ChannelField::Chat)?);
+            }
+            if update.ext.cover.is_some() {
+                writes.push(field_of(ChannelField::Cover)?);
             }
             writes
         }

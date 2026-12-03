@@ -35,7 +35,9 @@
       "name": "Laurel crown",
       "tags": [
         "laurels", "wreath", "champion", "winner", "honor", "victory", "defne", "tac", "sampiyon",
-        "zafer"
+        "zafer", "sport", "sports", "fitness", "win", "league", "spor", "kazanan", "lig", "turnuva",
+        "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon",
+        "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
       ]
     },
     {
@@ -45,7 +47,11 @@
       "name": "Heart shield",
       "tags": [
         "protect", "love", "guard", "care", "healer", "friend", "kalkan", "kalp", "koruma", "sevgi",
-        "supporter", "helper"
+        "supporter", "helper", "shield", "defense", "savunma", "schild", "verteidigung", "schutz",
+        "escudo", "defensa", "proteccion", "bouclier", "protection", "defesa", "protecao", "help",
+        "support", "question", "info", "information", "assist", "yardim", "destek", "soru", "bilgi",
+        "hilfe", "unterstutzung", "frage", "ayuda", "soporte", "pregunta", "informacion", "aide",
+        "assistance", "ajuda", "suporte", "pergunta", "informacao"
       ]
     },
     {
@@ -54,7 +60,9 @@
       "category": "roles",
       "name": "Checkered shield",
       "tags": [
-        "heraldry", "guard", "defense", "knight", "kalkan", "damali", "koruma", "sovalye", "mod"
+        "heraldry", "guard", "defense", "knight", "kalkan", "damali", "koruma", "sovalye", "mod",
+        "shield", "protect", "savunma", "schild", "verteidigung", "schutz", "escudo", "defensa",
+        "proteccion", "bouclier", "protection", "defesa", "protecao"
       ]
     },
     {
@@ -63,7 +71,9 @@
       "category": "roles",
       "name": "Castle shield",
       "tags": [
-        "castle", "tower", "fortress", "defense", "wall", "kale", "kalkan", "savunma", "moderator"
+        "castle", "tower", "fortress", "defense", "wall", "kale", "kalkan", "savunma", "moderator",
+        "shield", "protect", "guard", "koruma", "schild", "verteidigung", "schutz", "escudo",
+        "defensa", "proteccion", "bouclier", "protection", "defesa", "protecao"
       ]
     },
     {
@@ -71,7 +81,11 @@
       "source": "delapouite/dragon-shield.svg",
       "category": "roles",
       "name": "Dragon shield",
-      "tags": ["wyvern", "guard", "defense", "beast", "ejderha", "kalkan"]
+      "tags": [
+        "wyvern", "guard", "defense", "beast", "ejderha", "kalkan", "shield", "protect", "savunma",
+        "koruma", "schild", "verteidigung", "schutz", "escudo", "defensa", "proteccion", "bouclier",
+        "protection", "defesa", "protecao"
+      ]
     },
     {
       "id": "lightning-shield",
@@ -79,7 +93,9 @@
       "category": "roles",
       "name": "Lightning shield",
       "tags": [
-        "thunder", "bolt", "storm", "guard", "energy", "simsek", "yildirim", "kalkan", "moderator"
+        "thunder", "bolt", "storm", "guard", "energy", "simsek", "yildirim", "kalkan", "moderator",
+        "shield", "defense", "protect", "savunma", "koruma", "schild", "verteidigung", "schutz",
+        "escudo", "defensa", "proteccion", "bouclier", "protection", "defesa", "protecao"
       ]
     },
     {
@@ -87,14 +103,22 @@
       "source": "lorc/winged-shield.svg",
       "category": "roles",
       "name": "Winged shield",
-      "tags": ["wings", "angel", "guardian", "protect", "kanat", "kalkan", "koruyucu"]
+      "tags": [
+        "wings", "angel", "guardian", "protect", "kanat", "kalkan", "koruyucu", "shield", "defense",
+        "guard", "savunma", "koruma", "schild", "verteidigung", "schutz", "escudo", "defensa",
+        "proteccion", "bouclier", "protection", "defesa", "protecao"
+      ]
     },
     {
       "id": "round-shield",
       "source": "delapouite/viking-shield.svg",
       "category": "roles",
       "name": "Round shield",
-      "tags": ["viking", "norse", "buckler", "guard", "kalkan", "yuvarlak"]
+      "tags": [
+        "viking", "norse", "buckler", "guard", "kalkan", "yuvarlak", "shield", "defense", "protect",
+        "savunma", "koruma", "schild", "verteidigung", "schutz", "escudo", "defensa", "proteccion",
+        "bouclier", "protection", "defesa", "protecao"
+      ]
     },
     {
       "id": "broadsword",
@@ -102,7 +126,8 @@
       "category": "roles",
       "name": "Broadsword",
       "tags": [
-        "sword", "blade", "warrior", "fight", "knight", "weapon", "kilic", "savasci", "silah"
+        "sword", "blade", "warrior", "fight", "knight", "weapon", "kilic", "savasci", "silah",
+        "duel", "savas", "dovus", "schwert", "kampf", "espada", "lucha", "epee", "combat", "luta"
       ]
     },
     {
@@ -111,7 +136,8 @@
       "category": "roles",
       "name": "Crossed swords",
       "tags": [
-        "duel", "battle", "fight", "war", "pvp", "arena", "capraz", "kilic", "savas", "dovus"
+        "duel", "battle", "fight", "war", "pvp", "arena", "capraz", "kilic", "savas", "dovus",
+        "sword", "blade", "schwert", "kampf", "espada", "lucha", "epee", "combat", "luta"
       ]
     },
     {
@@ -119,14 +145,21 @@
       "source": "lorc/winged-sword.svg",
       "category": "roles",
       "name": "Winged sword",
-      "tags": ["sword", "flying", "legend", "blade", "kanatli", "kilic"]
+      "tags": [
+        "sword", "flying", "legend", "blade", "kanatli", "kilic", "fight", "duel", "savas", "dovus",
+        "schwert", "kampf", "espada", "lucha", "epee", "combat", "luta"
+      ]
     },
     {
       "id": "sword-in-stone",
       "source": "lorc/sword-in-stone.svg",
       "category": "roles",
       "name": "Sword in the stone",
-      "tags": ["excalibur", "legend", "chosen", "king", "kilic", "tas", "efsane"]
+      "tags": [
+        "excalibur", "legend", "chosen", "king", "kilic", "tas", "efsane", "sword", "blade",
+        "fight", "duel", "savas", "dovus", "schwert", "kampf", "espada", "lucha", "epee", "combat",
+        "luta"
+      ]
     },
     {
       "id": "viking-helmet",
@@ -178,70 +211,127 @@
       "source": "lorc/medal.svg",
       "category": "roles",
       "name": "Medal",
-      "tags": ["award", "prize", "honor", "winner", "madalya", "odul", "veteran"]
+      "tags": [
+        "award", "prize", "honor", "winner", "madalya", "odul", "veteran", "sport", "sports",
+        "fitness", "win", "champion", "league", "spor", "kazanan", "sampiyon", "lig", "turnuva",
+        "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon",
+        "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "ribbon-medal",
       "source": "delapouite/ribbon-medal.svg",
       "category": "roles",
       "name": "Ribbon medal",
-      "tags": ["award", "rosette", "prize", "honor", "madalya", "kurdele", "odul"]
+      "tags": [
+        "award", "rosette", "prize", "honor", "madalya", "kurdele", "odul", "sport", "sports",
+        "fitness", "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig",
+        "turnuva", "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador",
+        "campeon", "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "star-medal",
       "source": "delapouite/star-medal.svg",
       "category": "roles",
       "name": "Star medal",
-      "tags": ["award", "star", "honor", "veteran", "yildiz", "madalya", "odul"]
+      "tags": [
+        "award", "star", "honor", "veteran", "yildiz", "madalya", "odul", "sport", "sports",
+        "fitness", "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig",
+        "turnuva", "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador",
+        "campeon", "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "trophy",
       "source": "lorc/trophy.svg",
       "category": "roles",
       "name": "Trophy",
-      "tags": ["cup", "winner", "champion", "first", "prize", "kupa", "sampiyon", "odul"]
+      "tags": [
+        "cup", "winner", "champion", "first", "prize", "kupa", "sampiyon", "odul", "sport",
+        "sports", "fitness", "win", "league", "spor", "kazanan", "lig", "turnuva", "gewinner",
+        "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon", "torneo",
+        "esporte", "vencedor", "campeao", "gagnant", "tournoi", "event", "events", "calendar",
+        "date", "schedule", "agenda", "party", "celebration", "etkinlik", "takvim", "tarih",
+        "program", "parti", "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest",
+        "evento", "calendario", "fecha", "horario", "fiesta", "celebracion", "evenement",
+        "calendrier", "fete", "festa", "celebracao", "data"
+      ]
     },
     {
       "id": "diamond-trophy",
       "source": "delapouite/diamond-trophy.svg",
       "category": "roles",
       "name": "Diamond trophy",
-      "tags": ["premium", "gem", "winner", "vip", "elmas", "kupa"]
+      "tags": [
+        "premium", "gem", "winner", "vip", "elmas", "kupa", "sport", "sports", "fitness", "win",
+        "champion", "league", "spor", "kazanan", "sampiyon", "lig", "turnuva", "gewinner",
+        "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon", "torneo",
+        "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "achievement",
       "source": "skoll/achievement.svg",
       "category": "roles",
       "name": "Achievement",
-      "tags": ["rosette", "badge", "award", "ribbon", "basari", "rozet"]
+      "tags": [
+        "rosette", "badge", "award", "ribbon", "basari", "rozet", "sport", "sports", "fitness",
+        "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig", "turnuva",
+        "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon",
+        "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "royal-seal",
       "source": "lorc/wax-seal.svg",
       "category": "roles",
       "name": "Royal seal",
-      "tags": ["stamp", "official", "verified", "crown", "muhur", "onayli"]
+      "tags": [
+        "stamp", "official", "verified", "crown", "muhur", "onayli", "rules", "rule", "law",
+        "policy", "guide", "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika",
+        "rehber", "belge", "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation",
+        "reglas", "regla", "ley", "politica", "guia", "documentacion", "regles", "regle", "loi",
+        "politique", "documentation", "regras", "regra", "lei", "documentacao", "value", "rich",
+        "wealth", "deger", "zengin", "servet", "wert", "reich", "vermogen", "valor", "rico",
+        "riqueza", "valeur", "riche", "richesse"
+      ]
     },
     {
       "id": "rank-1",
       "source": "skoll/rank-1.svg",
       "category": "roles",
       "name": "Rank 1",
-      "tags": ["chevron", "tier", "level", "bronze", "rutbe", "seviye"]
+      "tags": [
+        "chevron", "tier", "level", "bronze", "rutbe", "seviye", "sport", "sports", "fitness",
+        "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig", "turnuva",
+        "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon",
+        "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "rank-2",
       "source": "skoll/rank-2.svg",
       "category": "roles",
       "name": "Rank 2",
-      "tags": ["chevrons", "tier", "level", "silver", "rutbe", "seviye"]
+      "tags": [
+        "chevrons", "tier", "level", "silver", "rutbe", "seviye", "sport", "sports", "fitness",
+        "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig", "turnuva",
+        "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador", "campeon",
+        "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "rank-3",
       "source": "skoll/rank-3.svg",
       "category": "roles",
       "name": "Rank 3",
-      "tags": ["chevrons", "star", "tier", "level", "gold", "rutbe", "seviye", "yildiz"]
+      "tags": [
+        "chevrons", "star", "tier", "level", "gold", "rutbe", "seviye", "yildiz", "sport", "sports",
+        "fitness", "win", "winner", "champion", "league", "spor", "kazanan", "sampiyon", "lig",
+        "turnuva", "gewinner", "meister", "liga", "turnier", "deporte", "deportes", "ganador",
+        "campeon", "torneo", "esporte", "vencedor", "campeao", "gagnant", "tournoi"
+      ]
     },
     {
       "id": "king",
@@ -269,7 +359,11 @@
       "source": "delapouite/archer.svg",
       "category": "roles",
       "name": "Archer",
-      "tags": ["bow", "ranger", "hunter", "arrow", "okcu", "yay"]
+      "tags": [
+        "bow", "ranger", "hunter", "arrow", "okcu", "yay", "sport", "archery", "riding", "okculuk",
+        "binicilik", "bogenschiessen", "reiten", "tiro", "con", "arco", "equitacion", "tir", "arc",
+        "equitation", "flecha", "equitacao"
+      ]
     },
     {
       "id": "ninja",
@@ -283,7 +377,11 @@
       "source": "skoll/mounted-knight.svg",
       "category": "roles",
       "name": "Knight on horse",
-      "tags": ["cavalry", "paladin", "lance", "rider", "sovalye", "at", "suvari"]
+      "tags": [
+        "cavalry", "paladin", "lance", "rider", "sovalye", "suvari", "sport", "archery", "riding",
+        "okculuk", "binicilik", "bogenschiessen", "reiten", "tiro", "con", "arco", "equitacion",
+        "tir", "arc", "equitation", "flecha", "equitacao", "at"
+      ]
     },
     {
       "id": "rune-stone",
@@ -346,7 +444,21 @@
       "source": "delapouite/spell-book.svg",
       "category": "magic",
       "name": "Spell book",
-      "tags": ["grimoire", "tome", "magic", "buyu", "kitabi"]
+      "tags": [
+        "grimoire", "tome", "magic", "buyu", "kitabi", "rules", "rule", "law", "policy", "guide",
+        "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge",
+        "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla",
+        "ley", "politica", "guia", "documentacion", "regles", "regle", "loi", "politique",
+        "documentation", "regras", "regra", "lei", "documentacao", "book", "read", "library",
+        "kitap", "oku", "kutuphane", "buch", "lesen", "bibliothek", "libro", "leer", "biblioteca",
+        "livre", "lire", "bibliotheque", "livro", "ler", "study", "school", "learn", "homework",
+        "exam", "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev",
+        "sinav", "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben",
+        "prufung", "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela",
+        "aprender", "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier",
+        "ecole", "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova",
+        "aula", "universidade"
+      ]
     },
     {
       "id": "crystal-ball",
@@ -388,42 +500,60 @@
       "source": "lorc/potion-ball.svg",
       "category": "magic",
       "name": "Potion",
-      "tags": ["flask", "brew", "elixir", "iksir"]
+      "tags": [
+        "flask", "brew", "elixir", "iksir", "drink", "beverage", "icecek", "getrank", "trinken",
+        "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "round-potion",
       "source": "caro-asercion/round-potion.svg",
       "category": "magic",
       "name": "Round potion",
-      "tags": ["flask", "elixir", "brew", "iksir", "sise"]
+      "tags": [
+        "flask", "elixir", "brew", "iksir", "sise", "drink", "beverage", "icecek", "getrank",
+        "trinken", "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "health-potion",
       "source": "delapouite/health-potion.svg",
       "category": "magic",
       "name": "Health potion",
-      "tags": ["heal", "heart", "elixir", "life", "can", "iksiri", "saglik"]
+      "tags": [
+        "heal", "heart", "elixir", "life", "can", "iksiri", "saglik", "drink", "beverage", "icecek",
+        "getrank", "trinken", "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "bubbling-flask",
       "source": "lorc/bubbling-flask.svg",
       "category": "magic",
       "name": "Bubbling flask",
-      "tags": ["potion", "brew", "alchemy", "kabarcikli", "iksir", "simya"]
+      "tags": [
+        "potion", "brew", "alchemy", "kabarcikli", "iksir", "simya", "drink", "beverage", "icecek",
+        "getrank", "trinken", "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "potion-bottle",
       "source": "lorc/standing-potion.svg",
       "category": "magic",
       "name": "Potion bottle",
-      "tags": ["flask", "elixir", "iksir", "sise"]
+      "tags": [
+        "flask", "elixir", "iksir", "sise", "drink", "beverage", "icecek", "getrank", "trinken",
+        "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "love-potion",
       "source": "lorc/heart-bottle.svg",
       "category": "magic",
       "name": "Love potion",
-      "tags": ["heart", "elixir", "romance", "ask", "iksiri", "kalp"]
+      "tags": [
+        "heart", "elixir", "romance", "ask", "iksiri", "kalp", "drink", "beverage", "icecek",
+        "getrank", "trinken", "bebida", "beber", "boisson", "boire"
+      ]
     },
     {
       "id": "dragon-orb",
@@ -472,7 +602,13 @@
       "source": "lorc/cauldron.svg",
       "category": "magic",
       "name": "Cauldron",
-      "tags": ["brew", "witch", "pot", "potion", "kazan", "cadi"]
+      "tags": [
+        "brew", "witch", "pot", "potion", "kazan", "cadi", "food", "eat", "meal", "snack", "yemek",
+        "yiyecek", "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo",
+        "nourriture", "manger", "repas", "refeicao", "lanche", "drink", "beverage", "icecek",
+        "getrank", "trinken", "bebida", "beber", "boisson", "boire", "stew", "soup", "corba",
+        "suppe", "sopa", "soupe"
+      ]
     },
     {
       "id": "star-swirl",
@@ -577,7 +713,12 @@
       "source": "lorc/cat.svg",
       "category": "creatures",
       "name": "Cat",
-      "tags": ["kitty", "pet", "kedi"]
+      "tags": [
+        "kitty", "pet", "kedi", "meme", "memes", "funny", "laugh", "lol", "joke", "humor", "fun",
+        "komik", "gulmek", "saka", "mizah", "eglence", "lustig", "lachen", "witz", "spass",
+        "gracioso", "reir", "broma", "diversion", "drole", "rire", "blague", "humour", "amusant",
+        "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "owl",
@@ -633,7 +774,12 @@
       "source": "lorc/frog.svg",
       "category": "creatures",
       "name": "Frog",
-      "tags": ["toad", "pond", "kurbaga"]
+      "tags": [
+        "toad", "pond", "kurbaga", "meme", "memes", "funny", "laugh", "lol", "joke", "humor", "fun",
+        "komik", "gulmek", "saka", "mizah", "eglence", "lustig", "lachen", "witz", "spass",
+        "gracioso", "reir", "broma", "diversion", "drole", "rire", "blague", "humour", "amusant",
+        "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "turtle",
@@ -696,14 +842,23 @@
       "source": "delapouite/horse-head.svg",
       "category": "creatures",
       "name": "Horse",
-      "tags": ["steed", "stallion", "at"]
+      "tags": [
+        "steed", "stallion", "sport", "archery", "riding", "okculuk", "binicilik", "bogenschiessen",
+        "reiten", "tiro", "con", "arco", "equitacion", "tir", "arc", "equitation", "flecha",
+        "equitacao", "at"
+      ]
     },
     {
       "id": "t-rex",
       "source": "lorc/dinosaur-rex.svg",
       "category": "creatures",
       "name": "T-rex",
-      "tags": ["dinosaur", "dino", "dinozor"]
+      "tags": [
+        "dinosaur", "dino", "dinozor", "meme", "memes", "funny", "laugh", "lol", "joke", "humor",
+        "fun", "komik", "gulmek", "saka", "mizah", "eglence", "lustig", "lachen", "witz", "spass",
+        "gracioso", "reir", "broma", "diversion", "drole", "rire", "blague", "humour", "amusant",
+        "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "flame",
@@ -717,7 +872,10 @@
       "source": "lorc/campfire.svg",
       "category": "nature",
       "name": "Campfire",
-      "tags": ["fire", "camp", "wood", "kamp", "atesi"]
+      "tags": [
+        "fire", "camp", "wood", "kamp", "atesi", "tavern", "inn", "pub", "bar", "taverna", "han",
+        "kahvehane", "kneipe", "gasthaus", "taberna", "posada", "auberge", "taverne", "estalagem"
+      ]
     },
     {
       "id": "lightning-bolt",
@@ -731,28 +889,43 @@
       "source": "lorc/sun.svg",
       "category": "nature",
       "name": "Sun",
-      "tags": ["day", "sunny", "light", "gunes"]
+      "tags": [
+        "day", "sunny", "light", "gunes", "photo", "photos", "picture", "image", "gallery",
+        "scenery", "landscape", "foto", "fotograf", "resim", "galeri", "manzara", "bild", "bilder",
+        "galerie", "landschaft", "imagen", "fotografia", "paisaje", "photographie", "paysage",
+        "imagem", "galeria", "paisagem"
+      ]
     },
     {
       "id": "sunrise",
       "source": "delapouite/sunrise.svg",
       "category": "nature",
       "name": "Sunrise",
-      "tags": ["dawn", "morning", "gun", "dogumu"]
+      "tags": [
+        "dawn", "morning", "gun", "dogumu", "photo", "photos", "picture", "image", "gallery",
+        "scenery", "landscape", "foto", "fotograf", "resim", "galeri", "manzara", "bild", "bilder",
+        "galerie", "landschaft", "imagen", "fotografia", "paisaje", "photographie", "paysage",
+        "imagem", "galeria", "paisagem"
+      ]
     },
     {
       "id": "moon",
       "source": "lorc/moon.svg",
       "category": "nature",
       "name": "Moon",
-      "tags": ["crescent", "night", "ay", "gece"]
+      "tags": ["crescent", "night", "gece", "ay"]
     },
     {
       "id": "night-sky",
       "source": "lorc/night-sky.svg",
       "category": "nature",
       "name": "Night sky",
-      "tags": ["moon", "mountains", "dark", "gece", "gokyuzu"]
+      "tags": [
+        "moon", "mountains", "dark", "gece", "gokyuzu", "photo", "photos", "picture", "image",
+        "gallery", "scenery", "landscape", "foto", "fotograf", "resim", "galeri", "manzara", "bild",
+        "bilder", "galerie", "landschaft", "imagen", "fotografia", "paisaje", "photographie",
+        "paysage", "imagem", "galeria", "paisagem"
+      ]
     },
     {
       "id": "star",
@@ -815,14 +988,19 @@
       "source": "sbed/water-drop.svg",
       "category": "nature",
       "name": "Water drop",
-      "tags": ["rain", "liquid", "su", "damla"]
+      "tags": ["rain", "liquid", "damla", "su"]
     },
     {
       "id": "mountains",
       "source": "lorc/mountains.svg",
       "category": "nature",
       "name": "Mountains",
-      "tags": ["peaks", "hike", "dag"]
+      "tags": [
+        "peaks", "hike", "dag", "photo", "photos", "picture", "image", "gallery", "scenery",
+        "landscape", "foto", "fotograf", "resim", "galeri", "manzara", "bild", "bilder", "galerie",
+        "landschaft", "imagen", "fotografia", "paisaje", "photographie", "paysage", "imagem",
+        "galeria", "paisagem"
+      ]
     },
     {
       "id": "pine-tree",
@@ -871,7 +1049,12 @@
       "source": "delapouite/sunflower.svg",
       "category": "nature",
       "name": "Sunflower",
-      "tags": ["flower", "yellow", "aycicegi", "cicek"]
+      "tags": [
+        "flower", "yellow", "aycicegi", "cicek", "photo", "photos", "picture", "image", "gallery",
+        "scenery", "landscape", "foto", "fotograf", "resim", "galeri", "manzara", "bild", "bilder",
+        "galerie", "landschaft", "imagen", "fotografia", "paisaje", "photographie", "paysage",
+        "imagem", "galeria", "paisagem"
+      ]
     },
     {
       "id": "rose",
@@ -920,21 +1103,51 @@
       "source": "lorc/open-book.svg",
       "category": "objects",
       "name": "Open book",
-      "tags": ["read", "library", "story", "kitap", "oku"]
+      "tags": [
+        "read", "library", "story", "kitap", "oku", "rules", "rule", "law", "policy", "guide",
+        "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge",
+        "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla",
+        "ley", "politica", "guia", "documentacion", "regles", "regle", "loi", "politique",
+        "documentation", "regras", "regra", "lei", "documentacao", "book", "kutuphane", "buch",
+        "lesen", "bibliothek", "libro", "leer", "biblioteca", "livre", "lire", "bibliotheque",
+        "livro", "ler", "study", "school", "learn", "homework", "exam", "class", "university",
+        "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav", "sinif", "universite",
+        "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse", "universitat",
+        "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea", "examen", "clase",
+        "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre", "devoir", "classe",
+        "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "old-book",
       "source": "lorc/book-cover.svg",
       "category": "objects",
       "name": "Old book",
-      "tags": ["tome", "journal", "diary", "eski", "kitap"]
+      "tags": [
+        "tome", "journal", "diary", "eski", "kitap", "rules", "rule", "law", "policy", "guide",
+        "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge",
+        "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla",
+        "ley", "politica", "guia", "documentacion", "regles", "regle", "loi", "politique",
+        "documentation", "regras", "regra", "lei", "documentacao", "book", "read", "library", "oku",
+        "kutuphane", "buch", "lesen", "bibliothek", "libro", "leer", "biblioteca", "livre", "lire",
+        "bibliotheque", "livro", "ler", "study", "school", "learn", "homework", "exam", "class",
+        "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav", "sinif",
+        "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse",
+        "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea",
+        "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre",
+        "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "key",
       "source": "lorc/key.svg",
       "category": "objects",
       "name": "Key",
-      "tags": ["unlock", "access", "anahtar", "admin"]
+      "tags": [
+        "unlock", "access", "anahtar", "admin", "value", "rich", "wealth", "deger", "zengin",
+        "servet", "wert", "reich", "vermogen", "valor", "rico", "riqueza", "valeur", "riche",
+        "richesse"
+      ]
     },
     {
       "id": "heart-key",
@@ -948,84 +1161,179 @@
       "source": "lorc/lantern.svg",
       "category": "objects",
       "name": "Lantern",
-      "tags": ["light", "lamp", "fener"]
+      "tags": [
+        "light", "lamp", "fener", "help", "support", "question", "info", "information", "assist",
+        "yardim", "destek", "soru", "bilgi", "hilfe", "unterstutzung", "frage", "ayuda", "soporte",
+        "pregunta", "informacion", "aide", "assistance", "ajuda", "suporte", "pergunta",
+        "informacao"
+      ]
     },
     {
       "id": "hourglass",
       "source": "lorc/hourglass.svg",
       "category": "objects",
       "name": "Hourglass",
-      "tags": ["time", "wait", "sand", "kum", "saati", "zaman"]
+      "tags": [
+        "time", "wait", "sand", "kum", "saati", "zaman", "event", "events", "calendar", "date",
+        "schedule", "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program",
+        "parti", "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest", "evento",
+        "calendario", "fecha", "horario", "fiesta", "celebracion", "evenement", "calendrier",
+        "fete", "festa", "celebracao", "data", "study", "school", "learn", "homework", "exam",
+        "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung",
+        "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender",
+        "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole",
+        "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula",
+        "universidade"
+      ]
     },
     {
       "id": "treasure-map",
       "source": "lorc/treasure-map.svg",
       "category": "objects",
       "name": "Treasure map",
-      "tags": ["pirate", "quest", "hazine", "harita"]
+      "tags": [
+        "pirate", "quest", "hazine", "harita", "map", "maps", "atlas", "route", "yol", "karte",
+        "landkarte", "mapa", "ruta", "carte", "itineraire", "rota", "travel", "trip", "tour",
+        "holiday", "vacation", "adventure", "journey", "seyahat", "gezi", "tatil", "macera",
+        "yolculuk", "reise", "urlaub", "abenteuer", "ausflug", "viaje", "vacaciones", "aventura",
+        "voyage", "vacances", "aventure", "viagem", "ferias"
+      ]
     },
     {
       "id": "compass",
       "source": "lorc/compass.svg",
       "category": "objects",
       "name": "Compass",
-      "tags": ["navigate", "direction", "pusula"]
+      "tags": [
+        "navigate", "direction", "pusula", "map", "maps", "atlas", "route", "harita", "yol",
+        "karte", "landkarte", "mapa", "ruta", "carte", "itineraire", "rota", "travel", "trip",
+        "tour", "holiday", "vacation", "adventure", "journey", "seyahat", "gezi", "tatil", "macera",
+        "yolculuk", "reise", "urlaub", "abenteuer", "ausflug", "viaje", "vacaciones", "aventura",
+        "voyage", "vacances", "aventure", "viagem", "ferias", "help", "support", "question", "info",
+        "information", "assist", "yardim", "destek", "soru", "bilgi", "hilfe", "unterstutzung",
+        "frage", "ayuda", "soporte", "pregunta", "informacion", "aide", "assistance", "ajuda",
+        "suporte", "pergunta", "informacao"
+      ]
     },
     {
       "id": "anchor",
       "source": "lorc/anchor.svg",
       "category": "objects",
       "name": "Anchor",
-      "tags": ["ship", "harbor", "sea", "capa", "demir"]
+      "tags": [
+        "ship", "harbor", "sea", "capa", "demir", "travel", "trip", "tour", "holiday", "vacation",
+        "adventure", "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk", "reise", "urlaub",
+        "abenteuer", "ausflug", "viaje", "vacaciones", "aventura", "voyage", "vacances", "aventure",
+        "viagem", "ferias"
+      ]
     },
     {
       "id": "scroll",
       "source": "lorc/scroll-unfurled.svg",
       "category": "objects",
       "name": "Scroll",
-      "tags": ["parchment", "paper", "letter", "parsomen"]
+      "tags": [
+        "parchment", "paper", "letter", "parsomen", "announcement", "announcements", "news",
+        "notice", "update", "herald", "duyuru", "duyurular", "haber", "bildirim", "guncelleme",
+        "ankundigung", "nachrichten", "mitteilung", "anuncio", "anuncios", "noticias", "aviso",
+        "annonce", "annonces", "actualites", "avis", "novidades", "rules", "rule", "law", "policy",
+        "guide", "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge",
+        "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla",
+        "ley", "politica", "guia", "documentacion", "regles", "regle", "loi", "politique",
+        "documentation", "regras", "regra", "lei", "documentacao", "study", "school", "learn",
+        "homework", "exam", "class", "university", "science", "ders", "calismak", "okul",
+        "ogrenmek", "odev", "sinav", "sinif", "universite", "bilim", "lernen", "schule", "studium",
+        "hausaufgaben", "prufung", "klasse", "universitat", "wissenschaft", "estudio", "estudiar",
+        "escuela", "aprender", "tarea", "examen", "clase", "universidad", "ciencia", "etude",
+        "etudier", "ecole", "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao",
+        "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "diamond",
       "source": "lorc/cut-diamond.svg",
       "category": "objects",
       "name": "Diamond",
-      "tags": ["gem", "jewel", "premium", "elmas", "mucevher", "vip"]
+      "tags": [
+        "gem", "jewel", "premium", "elmas", "mucevher", "vip", "finance", "money", "bank", "budget",
+        "pay", "payment", "price", "shop", "trade", "crypto", "para", "finans", "banka", "butce",
+        "odeme", "fiyat", "dukkan", "ticaret", "geld", "finanzen", "zahlung", "preis", "laden",
+        "handel", "dinero", "finanzas", "banco", "presupuesto", "pago", "precio", "tienda",
+        "comercio", "argent", "banque", "paiement", "prix", "boutique", "commerce", "dinheiro",
+        "financas", "orcamento", "pagamento", "preco", "loja"
+      ]
     },
     {
       "id": "ring",
       "source": "skoll/big-diamond-ring.svg",
       "category": "objects",
       "name": "Ring",
-      "tags": ["engagement", "jewel", "diamond", "yuzuk"]
+      "tags": [
+        "engagement", "jewel", "diamond", "yuzuk", "value", "rich", "wealth", "deger", "zengin",
+        "servet", "wert", "reich", "vermogen", "valor", "rico", "riqueza", "valeur", "riche",
+        "richesse"
+      ]
     },
     {
       "id": "treasure-chest",
       "source": "skoll/open-treasure-chest.svg",
       "category": "objects",
       "name": "Treasure chest",
-      "tags": ["loot", "gold", "hazine", "sandik"]
+      "tags": [
+        "loot", "gold", "hazine", "sandik", "finance", "money", "bank", "budget", "pay", "payment",
+        "price", "shop", "trade", "crypto", "para", "finans", "banka", "butce", "odeme", "fiyat",
+        "dukkan", "ticaret", "geld", "finanzen", "zahlung", "preis", "laden", "handel", "dinero",
+        "finanzas", "banco", "presupuesto", "pago", "precio", "tienda", "comercio", "argent",
+        "banque", "paiement", "prix", "boutique", "commerce", "dinheiro", "financas", "orcamento",
+        "pagamento", "preco", "loja"
+      ]
     },
     {
       "id": "coins",
       "source": "delapouite/coins.svg",
       "category": "objects",
       "name": "Coins",
-      "tags": ["gold", "money", "para", "altin", "donor"]
+      "tags": [
+        "gold", "money", "para", "altin", "donor", "finance", "bank", "budget", "pay", "payment",
+        "price", "shop", "trade", "crypto", "finans", "banka", "butce", "odeme", "fiyat", "dukkan",
+        "ticaret", "geld", "finanzen", "zahlung", "preis", "laden", "handel", "dinero", "finanzas",
+        "banco", "presupuesto", "pago", "precio", "tienda", "comercio", "argent", "banque",
+        "paiement", "prix", "boutique", "commerce", "dinheiro", "financas", "orcamento",
+        "pagamento", "preco", "loja"
+      ]
     },
     {
       "id": "coin-pouch",
       "source": "seregacthtuf/pouch-with-beads.svg",
       "category": "objects",
       "name": "Coin pouch",
-      "tags": ["money", "bag", "loot", "kese", "para"]
+      "tags": [
+        "money", "bag", "loot", "kese", "para", "finance", "bank", "budget", "pay", "payment",
+        "price", "shop", "trade", "crypto", "finans", "banka", "butce", "odeme", "fiyat", "dukkan",
+        "ticaret", "geld", "finanzen", "zahlung", "preis", "laden", "handel", "dinero", "finanzas",
+        "banco", "presupuesto", "pago", "precio", "tienda", "comercio", "argent", "banque",
+        "paiement", "prix", "boutique", "commerce", "dinheiro", "financas", "orcamento",
+        "pagamento", "preco", "loja"
+      ]
     },
     {
       "id": "bell",
       "source": "lorc/ringing-bell.svg",
       "category": "objects",
       "name": "Bell",
-      "tags": ["notification", "alert", "ring", "zil"]
+      "tags": [
+        "notification", "alert", "ring", "zil", "event", "events", "calendar", "date", "schedule",
+        "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program", "parti",
+        "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest", "evento", "calendario",
+        "fecha", "horario", "fiesta", "celebracion", "evenement", "calendrier", "fete", "festa",
+        "celebracao", "data", "announcement", "announcements", "news", "notice", "update", "herald",
+        "duyuru", "duyurular", "haber", "bildirim", "guncelleme", "ankundigung", "nachrichten",
+        "mitteilung", "anuncio", "anuncios", "noticias", "aviso", "annonce", "annonces",
+        "actualites", "avis", "novidades", "voice", "audio", "talk", "speak", "stage", "ses",
+        "konusma", "sohbet", "stimme", "ton", "sprechen", "reden", "voz", "hablar", "habla", "voix",
+        "son", "parler", "falar", "conversa"
+      ]
     },
     {
       "id": "candle",
@@ -1039,21 +1347,46 @@
       "source": "delapouite/telescope.svg",
       "category": "objects",
       "name": "Telescope",
-      "tags": ["stars", "view", "space", "teleskop"]
+      "tags": [
+        "stars", "view", "space", "teleskop", "study", "school", "learn", "homework", "exam",
+        "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung",
+        "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender",
+        "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole",
+        "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula",
+        "universidade"
+      ]
     },
     {
       "id": "magnifying-glass",
       "source": "lorc/magnifying-glass.svg",
       "category": "objects",
       "name": "Magnifying glass",
-      "tags": ["search", "find", "zoom", "buyutec", "ara"]
+      "tags": [
+        "search", "find", "zoom", "buyutec", "ara", "help", "support", "question", "info",
+        "information", "assist", "yardim", "destek", "soru", "bilgi", "hilfe", "unterstutzung",
+        "frage", "ayuda", "soporte", "pregunta", "informacion", "aide", "assistance", "ajuda",
+        "suporte", "pergunta", "informacao", "study", "school", "learn", "homework", "exam",
+        "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung",
+        "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender",
+        "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole",
+        "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula",
+        "universidade"
+      ]
     },
     {
       "id": "padlock",
       "source": "lorc/padlock.svg",
       "category": "objects",
       "name": "Padlock",
-      "tags": ["lock", "secure", "private", "kilit"]
+      "tags": [
+        "lock", "secure", "private", "kilit", "rules", "rule", "law", "policy", "guide", "docs",
+        "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge", "regeln",
+        "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla", "ley",
+        "politica", "guia", "documentacion", "regles", "regle", "loi", "politique", "documentation",
+        "regras", "regra", "lei", "documentacao"
+      ]
     },
     {
       "id": "open-padlock",
@@ -1067,7 +1400,13 @@
       "source": "skoll/pocket-watch.svg",
       "category": "objects",
       "name": "Pocket watch",
-      "tags": ["time", "clock", "cep", "saati"]
+      "tags": [
+        "time", "clock", "cep", "saati", "event", "events", "calendar", "date", "schedule",
+        "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program", "parti",
+        "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest", "evento", "calendario",
+        "fecha", "horario", "fiesta", "celebracion", "evenement", "calendrier", "fete", "festa",
+        "celebracao", "data"
+      ]
     },
     {
       "id": "torch",
@@ -1081,245 +1420,452 @@
       "source": "lorc/quill-ink.svg",
       "category": "objects",
       "name": "Quill and ink",
-      "tags": ["write", "feather", "pen", "kalem", "murekkep"]
+      "tags": [
+        "write", "feather", "pen", "kalem", "murekkep", "art", "paint", "draw", "design",
+        "creative", "sanat", "boya", "resim", "cizim", "tasarim", "yaratici", "kunst", "malen",
+        "zeichnen", "gestaltung", "kreativ", "arte", "pintura", "dibujo", "diseno", "creativo",
+        "peinture", "dessin", "creation", "desenho", "criativo", "rules", "rule", "law", "policy",
+        "guide", "docs", "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge",
+        "regeln", "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla",
+        "ley", "politica", "guia", "documentacion", "regles", "regle", "loi", "politique",
+        "documentation", "regras", "regra", "lei", "documentacao", "study", "school", "learn",
+        "homework", "exam", "class", "university", "science", "ders", "calismak", "okul",
+        "ogrenmek", "odev", "sinav", "sinif", "universite", "bilim", "lernen", "schule", "studium",
+        "hausaufgaben", "prufung", "klasse", "universitat", "wissenschaft", "estudio", "estudiar",
+        "escuela", "aprender", "tarea", "examen", "clase", "universidad", "ciencia", "etude",
+        "etudier", "ecole", "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao",
+        "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "palette",
       "source": "delapouite/palette.svg",
       "category": "objects",
       "name": "Palette",
-      "tags": ["art", "colors", "paint", "palet", "boya"]
+      "tags": [
+        "art", "colors", "paint", "palet", "boya", "draw", "design", "creative", "sanat", "resim",
+        "cizim", "tasarim", "yaratici", "kunst", "malen", "zeichnen", "gestaltung", "kreativ",
+        "arte", "pintura", "dibujo", "diseno", "creativo", "peinture", "dessin", "creation",
+        "desenho", "criativo", "photo", "photos", "picture", "image", "gallery", "scenery",
+        "landscape", "foto", "fotograf", "galeri", "manzara", "bild", "bilder", "galerie",
+        "landschaft", "imagen", "fotografia", "paisaje", "photographie", "paysage", "imagem",
+        "galeria", "paisagem"
+      ]
     },
     {
       "id": "scales",
       "source": "lorc/scales.svg",
       "category": "objects",
       "name": "Scales",
-      "tags": ["justice", "balance", "law", "terazi", "adalet"]
+      "tags": [
+        "justice", "balance", "law", "terazi", "adalet", "rules", "rule", "policy", "guide", "docs",
+        "wiki", "faq", "kurallar", "kural", "kanun", "politika", "rehber", "belge", "regeln",
+        "regel", "gesetz", "richtlinien", "anleitung", "dokumentation", "reglas", "regla", "ley",
+        "politica", "guia", "documentacion", "regles", "regle", "loi", "politique", "documentation",
+        "regras", "regra", "lei", "documentacao", "finance", "money", "bank", "budget", "pay",
+        "payment", "price", "shop", "trade", "crypto", "para", "finans", "banka", "butce", "odeme",
+        "fiyat", "dukkan", "ticaret", "geld", "finanzen", "zahlung", "preis", "laden", "handel",
+        "dinero", "finanzas", "banco", "presupuesto", "pago", "precio", "tienda", "comercio",
+        "argent", "banque", "paiement", "prix", "boutique", "commerce", "dinheiro", "financas",
+        "orcamento", "pagamento", "preco", "loja"
+      ]
     },
     {
       "id": "backpack",
       "source": "delapouite/backpack.svg",
       "category": "objects",
       "name": "Backpack",
-      "tags": ["bag", "travel", "adventure", "sirt", "cantasi"]
+      "tags": [
+        "bag", "travel", "adventure", "sirt", "cantasi", "trip", "tour", "holiday", "vacation",
+        "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk", "reise", "urlaub", "abenteuer",
+        "ausflug", "viaje", "vacaciones", "aventura", "voyage", "vacances", "aventure", "viagem",
+        "ferias", "study", "school", "learn", "homework", "exam", "class", "university", "science",
+        "ders", "calismak", "okul", "ogrenmek", "odev", "sinav", "sinif", "universite", "bilim",
+        "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse", "universitat",
+        "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea", "examen", "clase",
+        "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre", "devoir", "classe",
+        "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "world",
       "source": "lorc/world.svg",
       "category": "objects",
       "name": "World",
-      "tags": ["globe", "earth", "planet", "dunya", "kure"]
+      "tags": [
+        "globe", "earth", "planet", "dunya", "kure", "map", "maps", "atlas", "route", "harita",
+        "yol", "karte", "landkarte", "mapa", "ruta", "carte", "itineraire", "rota", "travel",
+        "trip", "tour", "holiday", "vacation", "adventure", "journey", "seyahat", "gezi", "tatil",
+        "macera", "yolculuk", "reise", "urlaub", "abenteuer", "ausflug", "viaje", "vacaciones",
+        "aventura", "voyage", "vacances", "aventure", "viagem", "ferias"
+      ]
     },
     {
       "id": "lyre",
       "source": "lorc/lyre.svg",
       "category": "play",
       "name": "Lyre",
-      "tags": ["harp", "music", "strings", "lir", "muzik"]
+      "tags": [
+        "harp", "music", "strings", "lir", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao"
+      ]
     },
     {
       "id": "harp",
       "source": "delapouite/harp.svg",
       "category": "play",
       "name": "Harp",
-      "tags": ["music", "strings", "arp", "muzik"]
+      "tags": [
+        "music", "strings", "arp", "muzik", "song", "instrument", "band", "sarki", "enstruman",
+        "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson", "cancao"
+      ]
     },
     {
       "id": "violin",
       "source": "zajkonur/violin.svg",
       "category": "play",
       "name": "Violin",
-      "tags": ["music", "strings", "fiddle", "keman", "muzik"]
+      "tags": [
+        "music", "strings", "fiddle", "keman", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao"
+      ]
     },
     {
       "id": "guitar",
       "source": "lorc/guitar.svg",
       "category": "play",
       "name": "Guitar",
-      "tags": ["music", "strings", "rock", "gitar", "muzik"]
+      "tags": [
+        "music", "strings", "rock", "gitar", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao"
+      ]
     },
     {
       "id": "french-horn",
       "source": "caro-asercion/french-horn.svg",
       "category": "play",
       "name": "French horn",
-      "tags": ["music", "brass", "korno", "muzik"]
+      "tags": [
+        "music", "brass", "korno", "muzik", "song", "instrument", "band", "sarki", "enstruman",
+        "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson", "cancao",
+        "announcement", "announcements", "news", "notice", "update", "herald", "duyuru",
+        "duyurular", "haber", "bildirim", "guncelleme", "ankundigung", "nachrichten", "mitteilung",
+        "anuncio", "anuncios", "noticias", "aviso", "annonce", "annonces", "actualites", "avis",
+        "novidades"
+      ]
     },
     {
       "id": "trumpet",
       "source": "delapouite/trumpet.svg",
       "category": "play",
       "name": "Trumpet",
-      "tags": ["music", "brass", "fanfare", "trompet", "muzik"]
+      "tags": [
+        "music", "brass", "fanfare", "trompet", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao", "announcement", "announcements", "news", "notice", "update", "herald", "duyuru",
+        "duyurular", "haber", "bildirim", "guncelleme", "ankundigung", "nachrichten", "mitteilung",
+        "anuncio", "anuncios", "noticias", "aviso", "annonce", "annonces", "actualites", "avis",
+        "novidades"
+      ]
     },
     {
       "id": "horn",
       "source": "lorc/hunting-horn.svg",
       "category": "play",
       "name": "Horn",
-      "tags": ["call", "signal", "hunt", "boru", "boynuz"]
+      "tags": [
+        "call", "signal", "hunt", "boru", "boynuz", "music", "song", "instrument", "band", "muzik",
+        "sarki", "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique",
+        "chanson", "cancao", "announcement", "announcements", "news", "notice", "update", "herald",
+        "duyuru", "duyurular", "haber", "bildirim", "guncelleme", "ankundigung", "nachrichten",
+        "mitteilung", "anuncio", "anuncios", "noticias", "aviso", "annonce", "annonces",
+        "actualites", "avis", "novidades", "voice", "audio", "talk", "speak", "stage", "ses",
+        "konusma", "sohbet", "stimme", "ton", "sprechen", "reden", "voz", "hablar", "habla", "voix",
+        "son", "parler", "falar", "conversa"
+      ]
     },
     {
       "id": "drum",
       "source": "delapouite/drum.svg",
       "category": "play",
       "name": "Drum",
-      "tags": ["music", "beat", "rhythm", "davul", "muzik"]
+      "tags": [
+        "music", "beat", "rhythm", "davul", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao"
+      ]
     },
     {
       "id": "maracas",
       "source": "delapouite/maracas.svg",
       "category": "play",
       "name": "Maracas",
-      "tags": ["music", "party", "shake", "marakas", "muzik"]
+      "tags": [
+        "music", "party", "shake", "marakas", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao"
+      ]
     },
     {
       "id": "music-notes",
       "source": "delapouite/musical-notes.svg",
       "category": "play",
       "name": "Music notes",
-      "tags": ["song", "melody", "tune", "nota", "muzik", "sarki"]
+      "tags": [
+        "song", "melody", "tune", "nota", "muzik", "sarki", "music", "instrument", "band",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao", "playlist", "calma", "listesi", "wiedergabeliste", "lista", "reproduccion",
+        "liste", "lecture", "reproducao"
+      ]
     },
     {
       "id": "treble-clef",
       "source": "delapouite/g-clef.svg",
       "category": "play",
       "name": "Treble clef",
-      "tags": ["music", "score", "sol", "anahtari", "muzik"]
+      "tags": [
+        "music", "score", "sol", "anahtari", "muzik", "song", "instrument", "band", "sarki",
+        "enstruman", "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson",
+        "cancao", "playlist", "calma", "listesi", "wiedergabeliste", "lista", "reproduccion",
+        "liste", "lecture", "reproducao"
+      ]
     },
     {
       "id": "grand-piano",
       "source": "caro-asercion/grand-piano.svg",
       "category": "play",
       "name": "Grand piano",
-      "tags": ["music", "keys", "piyano", "muzik"]
+      "tags": [
+        "music", "keys", "piyano", "muzik", "song", "instrument", "band", "sarki", "enstruman",
+        "musik", "lied", "musica", "cancion", "instrumento", "musique", "chanson", "cancao"
+      ]
     },
     {
       "id": "headphones",
       "source": "delapouite/headphones.svg",
       "category": "play",
       "name": "Headphones",
-      "tags": ["listen", "audio", "music", "kulaklik", "muzik"]
+      "tags": [
+        "listen", "audio", "music", "kulaklik", "muzik", "headphones", "headset", "podcast",
+        "dinle", "kopfhorer", "horen", "auriculares", "escuchar", "casque", "ecouter", "fones",
+        "ouvir", "voice", "talk", "speak", "stage", "ses", "konusma", "sohbet", "stimme", "ton",
+        "sprechen", "reden", "voz", "hablar", "habla", "voix", "son", "parler", "falar", "conversa",
+        "song", "instrument", "band", "sarki", "enstruman", "musik", "lied", "musica", "cancion",
+        "instrumento", "musique", "chanson", "cancao"
+      ]
     },
     {
       "id": "microphone",
       "source": "delapouite/microphone.svg",
       "category": "play",
       "name": "Microphone",
-      "tags": ["sing", "voice", "karaoke", "mikrofon", "ses"]
+      "tags": [
+        "sing", "voice", "karaoke", "mikrofon", "ses", "mic", "microphone", "radio", "mikro",
+        "micro", "microfone", "audio", "talk", "speak", "stage", "konusma", "sohbet", "stimme",
+        "ton", "sprechen", "reden", "voz", "hablar", "habla", "voix", "son", "parler", "falar",
+        "conversa", "announcement", "announcements", "news", "notice", "update", "herald", "duyuru",
+        "duyurular", "haber", "bildirim", "guncelleme", "ankundigung", "nachrichten", "mitteilung",
+        "anuncio", "anuncios", "noticias", "aviso", "annonce", "annonces", "actualites", "avis",
+        "novidades"
+      ]
     },
     {
       "id": "dice",
       "source": "delapouite/rolling-dices.svg",
       "category": "play",
       "name": "Dice",
-      "tags": ["roll", "random", "luck", "game", "zar", "sans", "oyun"]
+      "tags": [
+        "roll", "random", "luck", "game", "zar", "sans", "oyun", "games", "play", "tabletop",
+        "board", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
+        "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "dice", "die", "wurfel",
+        "dado", "des"
+      ]
     },
     {
       "id": "d20",
       "source": "delapouite/dice-twenty-faces-twenty.svg",
       "category": "play",
       "name": "D20",
-      "tags": ["dice", "rpg", "roleplay", "critical", "zar"]
+      "tags": [
+        "dice", "rpg", "roleplay", "critical", "zar", "game", "games", "play", "tabletop", "board",
+        "oyun", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
+        "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "die", "roll", "wurfel",
+        "dado", "des"
+      ]
     },
     {
       "id": "ace-of-spades",
       "source": "aussiesim/card-ace-spades.svg",
       "category": "play",
       "name": "Ace of spades",
-      "tags": ["card", "poker", "game", "kart", "as", "iskambil"]
+      "tags": [
+        "card", "poker", "game", "kart", "iskambil", "games", "play", "tabletop", "board", "oyun",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "as"
+      ]
     },
     {
       "id": "joker-card",
       "source": "delapouite/card-joker.svg",
       "category": "play",
       "name": "Joker card",
-      "tags": ["card", "jester", "game", "kart", "palyaco"]
+      "tags": [
+        "card", "jester", "game", "kart", "palyaco", "games", "play", "tabletop", "board", "oyun",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "meme", "memes", "funny", "laugh",
+        "lol", "joke", "humor", "fun", "komik", "gulmek", "saka", "mizah", "eglence", "lustig",
+        "lachen", "witz", "spass", "gracioso", "reir", "broma", "diversion", "drole", "rire",
+        "blague", "humour", "amusant", "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "chess-king",
       "source": "skoll/chess-king.svg",
       "category": "play",
       "name": "Chess king",
-      "tags": ["chess", "board", "strategy", "satranc", "sah"]
+      "tags": [
+        "chess", "board", "strategy", "satranc", "sah", "game", "games", "play", "tabletop", "oyun",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "chess-queen",
       "source": "skoll/chess-queen.svg",
       "category": "play",
       "name": "Chess queen",
-      "tags": ["chess", "board", "strategy", "satranc", "vezir"]
+      "tags": [
+        "chess", "board", "strategy", "satranc", "vezir", "game", "games", "play", "tabletop",
+        "oyun", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
+        "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "chess-knight",
       "source": "skoll/chess-knight.svg",
       "category": "play",
       "name": "Chess knight",
-      "tags": ["chess", "board", "strategy", "satranc", "at"]
+      "tags": [
+        "chess", "board", "strategy", "satranc", "game", "games", "play", "tabletop", "oyun",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "at"
+      ]
     },
     {
       "id": "chess-pawn",
       "source": "skoll/chess-pawn.svg",
       "category": "play",
       "name": "Chess pawn",
-      "tags": ["chess", "board", "strategy", "satranc", "piyon"]
+      "tags": [
+        "chess", "board", "strategy", "satranc", "piyon", "game", "games", "play", "tabletop",
+        "oyun", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
+        "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "meeple",
       "source": "delapouite/meeple.svg",
       "category": "play",
       "name": "Meeple",
-      "tags": ["board", "game", "player", "figure", "masa", "oyunu"]
+      "tags": [
+        "board", "game", "player", "figure", "masa", "oyunu", "games", "play", "tabletop", "oyun",
+        "oyunlar", "kutu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa", "jeu",
+        "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "gamepad",
       "source": "delapouite/gamepad.svg",
       "category": "play",
       "name": "Gamepad",
-      "tags": ["controller", "console", "gaming", "oyun", "kolu"]
+      "tags": [
+        "controller", "console", "gaming", "oyun", "kolu", "game", "games", "play", "tabletop",
+        "board", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos",
+        "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "esports", "konsol",
+        "kumanda", "konsole", "consola", "mando", "controle"
+      ]
     },
     {
       "id": "retro-controller",
       "source": "skoll/retro-controller.svg",
       "category": "play",
       "name": "Retro controller",
-      "tags": ["gamepad", "console", "classic", "gaming", "oyun", "kolu"]
+      "tags": [
+        "gamepad", "console", "classic", "gaming", "oyun", "kolu", "game", "games", "play",
+        "tabletop", "board", "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego",
+        "juegos", "mesa", "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro", "esports",
+        "controller", "konsol", "kumanda", "konsole", "consola", "mando", "controle"
+      ]
     },
     {
       "id": "joystick",
       "source": "delapouite/joystick.svg",
       "category": "play",
       "name": "Joystick",
-      "tags": ["arcade", "gaming", "oyun", "kolu"]
+      "tags": [
+        "arcade", "gaming", "oyun", "kolu", "game", "games", "play", "tabletop", "board", "oyunlar",
+        "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa", "jeu", "jeux",
+        "societe", "jogo", "jogos", "tabuleiro", "esports", "console", "controller", "konsol",
+        "kumanda", "konsole", "consola", "mando", "controle"
+      ]
     },
     {
       "id": "puzzle-piece",
       "source": "lorc/jigsaw-piece.svg",
       "category": "play",
       "name": "Puzzle piece",
-      "tags": ["jigsaw", "part", "bulmaca", "parca"]
+      "tags": [
+        "jigsaw", "part", "bulmaca", "parca", "game", "games", "play", "tabletop", "board", "oyun",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "tic-tac-toe",
       "source": "delapouite/tic-tac-toe.svg",
       "category": "play",
       "name": "Tic-tac-toe",
-      "tags": ["noughts", "crosses", "game", "xox", "oyun"]
+      "tags": [
+        "noughts", "crosses", "game", "xox", "oyun", "games", "play", "tabletop", "board",
+        "oyunlar", "kutu", "oyunu", "spiel", "spiele", "brettspiel", "juego", "juegos", "mesa",
+        "jeu", "jeux", "societe", "jogo", "jogos", "tabuleiro"
+      ]
     },
     {
       "id": "theater-masks",
       "source": "lorc/drama-masks.svg",
       "category": "play",
       "name": "Theater masks",
-      "tags": ["drama", "comedy", "tragedy", "stage", "tiyatro", "maske"]
+      "tags": [
+        "drama", "comedy", "tragedy", "stage", "tiyatro", "maske", "art", "paint", "draw", "design",
+        "creative", "sanat", "boya", "resim", "cizim", "tasarim", "yaratici", "kunst", "malen",
+        "zeichnen", "gestaltung", "kreativ", "arte", "pintura", "dibujo", "diseno", "creativo",
+        "peinture", "dessin", "creation", "desenho", "criativo", "movie", "movies", "film",
+        "cinema", "video", "media", "sinema", "kino", "izle", "dizi", "medya", "pelicula", "cine",
+        "medios", "medias", "filme", "midia", "meme", "memes", "funny", "laugh", "lol", "joke",
+        "humor", "fun", "komik", "gulmek", "saka", "mizah", "eglence", "lustig", "lachen", "witz",
+        "spass", "gracioso", "reir", "broma", "diversion", "drole", "rire", "blague", "humour",
+        "amusant", "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "party-popper",
       "source": "delapouite/party-popper.svg",
       "category": "play",
       "name": "Party popper",
-      "tags": ["celebrate", "confetti", "fun", "kutlama", "eglence"]
+      "tags": [
+        "celebrate", "confetti", "fun", "kutlama", "eglence", "event", "events", "calendar", "date",
+        "schedule", "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program",
+        "parti", "veranstaltung", "kalender", "termin", "feier", "fest", "evento", "calendario",
+        "fecha", "horario", "fiesta", "celebracion", "evenement", "calendrier", "fete", "festa",
+        "celebracao", "data", "meme", "memes", "funny", "laugh", "lol", "joke", "humor", "komik",
+        "gulmek", "saka", "mizah", "lustig", "lachen", "witz", "spass", "gracioso", "reir", "broma",
+        "diversion", "drole", "rire", "blague", "humour", "amusant", "engracado", "rir", "piada",
+        "diversao"
+      ]
     },
     {
       "id": "hammer",
@@ -1354,21 +1900,39 @@
       "source": "lorc/cog.svg",
       "category": "craft",
       "name": "Cog",
-      "tags": ["gear", "settings", "mechanism", "disli", "ayarlar"]
+      "tags": [
+        "gear", "settings", "mechanism", "disli", "ayarlar", "code", "coding", "dev", "developer",
+        "programming", "software", "tech", "technology", "server", "kod", "yazilim", "programlama",
+        "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler", "technik",
+        "programacion", "desarrollador", "tecnologia", "servidor", "developpeur", "programmation",
+        "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "gears",
       "source": "lorc/gears.svg",
       "category": "craft",
       "name": "Gears",
-      "tags": ["cogs", "machine", "mechanism", "dislier", "makine"]
+      "tags": [
+        "cogs", "machine", "mechanism", "dislier", "makine", "code", "coding", "dev", "developer",
+        "programming", "software", "tech", "technology", "server", "kod", "yazilim", "programlama",
+        "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler", "technik",
+        "programacion", "desarrollador", "tecnologia", "servidor", "developpeur", "programmation",
+        "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "spanner",
       "source": "lorc/spanner.svg",
       "category": "craft",
       "name": "Spanner",
-      "tags": ["wrench", "tool", "repair", "anahtar", "tamir"]
+      "tags": [
+        "wrench", "tool", "repair", "anahtar", "tamir", "code", "coding", "dev", "developer",
+        "programming", "software", "tech", "technology", "server", "kod", "yazilim", "programlama",
+        "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler", "technik",
+        "programacion", "desarrollador", "tecnologia", "servidor", "developpeur", "programmation",
+        "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "pickaxe-and-hammer",
@@ -1382,7 +1946,11 @@
       "source": "lorc/wood-axe.svg",
       "category": "craft",
       "name": "Axe",
-      "tags": ["wood", "chop", "lumber", "balta"]
+      "tags": [
+        "wood", "chop", "lumber", "balta", "sport", "archery", "riding", "okculuk", "binicilik",
+        "bogenschiessen", "reiten", "tiro", "con", "arco", "equitacion", "tir", "arc", "equitation",
+        "flecha", "equitacao"
+      ]
     },
     {
       "id": "trowel",
@@ -1396,77 +1964,148 @@
       "source": "delapouite/yarn.svg",
       "category": "craft",
       "name": "Yarn",
-      "tags": ["knit", "wool", "craft", "sew", "thread", "ip", "yun", "orgu"]
+      "tags": [
+        "knit", "wool", "craft", "sew", "thread", "yun", "orgu", "art", "paint", "draw", "design",
+        "creative", "sanat", "boya", "resim", "cizim", "tasarim", "yaratici", "kunst", "malen",
+        "zeichnen", "gestaltung", "kreativ", "arte", "pintura", "dibujo", "diseno", "creativo",
+        "peinture", "dessin", "creation", "desenho", "criativo", "ip"
+      ]
     },
     {
       "id": "pencil-and-ruler",
       "source": "delapouite/pencil-ruler.svg",
       "category": "craft",
       "name": "Pencil and ruler",
-      "tags": ["draw", "design", "draft", "kalem", "cetvel"]
+      "tags": [
+        "draw", "design", "draft", "kalem", "cetvel", "art", "paint", "creative", "sanat", "boya",
+        "resim", "cizim", "tasarim", "yaratici", "kunst", "malen", "zeichnen", "gestaltung",
+        "kreativ", "arte", "pintura", "dibujo", "diseno", "creativo", "peinture", "dessin",
+        "creation", "desenho", "criativo", "study", "school", "learn", "homework", "exam", "class",
+        "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav", "sinif",
+        "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse",
+        "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea",
+        "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre",
+        "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "microscope",
       "source": "lord-berandas/microscope.svg",
       "category": "craft",
       "name": "Microscope",
-      "tags": ["science", "lab", "research", "mikroskop", "bilim"]
+      "tags": [
+        "science", "lab", "research", "mikroskop", "bilim", "study", "school", "learn", "homework",
+        "exam", "class", "university", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse",
+        "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea",
+        "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre",
+        "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "atom",
       "source": "skoll/atom.svg",
       "category": "craft",
       "name": "Atom",
-      "tags": ["science", "physics", "nucleus", "atom", "bilim"]
+      "tags": [
+        "science", "physics", "nucleus", "atom", "bilim", "study", "school", "learn", "homework",
+        "exam", "class", "university", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "lernen", "schule", "studium", "hausaufgaben", "prufung", "klasse",
+        "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender", "tarea",
+        "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole", "apprendre",
+        "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula", "universidade"
+      ]
     },
     {
       "id": "flask",
       "source": "lorc/erlenmeyer.svg",
       "category": "craft",
       "name": "Flask",
-      "tags": ["chemistry", "lab", "science", "erlenmayer", "kimya"]
+      "tags": [
+        "chemistry", "lab", "science", "erlenmayer", "kimya", "study", "school", "learn",
+        "homework", "exam", "class", "university", "ders", "calismak", "okul", "ogrenmek", "odev",
+        "sinav", "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben",
+        "prufung", "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela",
+        "aprender", "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier",
+        "ecole", "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova",
+        "aula", "universidade"
+      ]
     },
     {
       "id": "microchip",
       "source": "lorc/microchip.svg",
       "category": "craft",
       "name": "Microchip",
-      "tags": ["chip", "cpu", "tech", "electronics", "islemci", "cip"]
+      "tags": [
+        "chip", "cpu", "tech", "electronics", "islemci", "cip", "code", "coding", "dev",
+        "developer", "programming", "software", "technology", "server", "kod", "yazilim",
+        "programlama", "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler",
+        "technik", "programacion", "desarrollador", "tecnologia", "servidor", "developpeur",
+        "programmation", "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "circuit",
       "source": "lorc/circuitry.svg",
       "category": "craft",
       "name": "Circuit",
-      "tags": ["electronics", "board", "tech", "devre"]
+      "tags": [
+        "electronics", "board", "tech", "devre", "code", "coding", "dev", "developer",
+        "programming", "software", "technology", "server", "kod", "yazilim", "programlama",
+        "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler", "technik",
+        "programacion", "desarrollador", "tecnologia", "servidor", "developpeur", "programmation",
+        "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "retro-robot",
       "source": "lorc/vintage-robot.svg",
       "category": "craft",
       "name": "Retro robot",
-      "tags": ["bot", "machine", "android", "robot"]
+      "tags": [
+        "bot", "machine", "android", "robot", "code", "coding", "dev", "developer", "programming",
+        "software", "tech", "technology", "server", "kod", "yazilim", "programlama", "gelistirici",
+        "teknoloji", "sunucu", "programmieren", "entwickler", "technik", "programacion",
+        "desarrollador", "tecnologia", "servidor", "developpeur", "programmation", "technologie",
+        "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "robot",
       "source": "delapouite/robot-antennas.svg",
       "category": "craft",
       "name": "Robot",
-      "tags": ["bot", "machine", "android", "robot"]
+      "tags": [
+        "bot", "machine", "android", "robot", "code", "coding", "dev", "developer", "programming",
+        "software", "tech", "technology", "server", "kod", "yazilim", "programlama", "gelistirici",
+        "teknoloji", "sunucu", "programmieren", "entwickler", "technik", "programacion",
+        "desarrollador", "tecnologia", "servidor", "developpeur", "programmation", "technologie",
+        "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "rocket",
       "source": "lorc/rocket.svg",
       "category": "craft",
       "name": "Rocket",
-      "tags": ["launch", "space", "ship", "roket", "uzay"]
+      "tags": [
+        "launch", "space", "ship", "roket", "uzay", "travel", "trip", "tour", "holiday", "vacation",
+        "adventure", "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk", "reise", "urlaub",
+        "abenteuer", "ausflug", "viaje", "vacaciones", "aventura", "voyage", "vacances", "aventure",
+        "viagem", "ferias"
+      ]
     },
     {
       "id": "space-shuttle",
       "source": "delapouite/space-shuttle.svg",
       "category": "craft",
       "name": "Space shuttle",
-      "tags": ["launch", "nasa", "orbit", "uzay", "mekigi"]
+      "tags": [
+        "launch", "nasa", "orbit", "uzay", "mekigi", "travel", "trip", "tour", "holiday",
+        "vacation", "adventure", "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk",
+        "reise", "urlaub", "abenteuer", "ausflug", "viaje", "vacaciones", "aventura", "voyage",
+        "vacances", "aventure", "viagem", "ferias"
+      ]
     },
     {
       "id": "ufo",
@@ -1487,56 +2126,104 @@
       "source": "lorc/light-bulb.svg",
       "category": "craft",
       "name": "Light bulb",
-      "tags": ["idea", "lamp", "bright", "fikir", "ampul"]
+      "tags": [
+        "idea", "lamp", "bright", "fikir", "ampul", "help", "support", "question", "info",
+        "information", "assist", "yardim", "destek", "soru", "bilgi", "hilfe", "unterstutzung",
+        "frage", "ayuda", "soporte", "pregunta", "informacion", "aide", "assistance", "ajuda",
+        "suporte", "pergunta", "informacao", "study", "school", "learn", "homework", "exam",
+        "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung",
+        "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender",
+        "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole",
+        "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula",
+        "universidade"
+      ]
     },
     {
       "id": "laptop",
       "source": "delapouite/laptop.svg",
       "category": "craft",
       "name": "Laptop",
-      "tags": ["computer", "notebook", "work", "dizustu", "bilgisayar"]
+      "tags": [
+        "computer", "notebook", "work", "dizustu", "bilgisayar", "code", "coding", "dev",
+        "developer", "programming", "software", "tech", "technology", "server", "kod", "yazilim",
+        "programlama", "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler",
+        "technik", "programacion", "desarrollador", "tecnologia", "servidor", "developpeur",
+        "programmation", "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "database",
       "source": "delapouite/database.svg",
       "category": "craft",
       "name": "Database",
-      "tags": ["data", "storage", "server", "veritabani"]
+      "tags": [
+        "data", "storage", "server", "veritabani", "code", "coding", "dev", "developer",
+        "programming", "software", "tech", "technology", "kod", "yazilim", "programlama",
+        "gelistirici", "teknoloji", "sunucu", "programmieren", "entwickler", "technik",
+        "programacion", "desarrollador", "tecnologia", "servidor", "developpeur", "programmation",
+        "technologie", "desenvolvedor", "programacao"
+      ]
     },
     {
       "id": "castle",
       "source": "lorc/castle.svg",
       "category": "places",
       "name": "Castle",
-      "tags": ["fortress", "kingdom", "keep", "kale"]
+      "tags": [
+        "fortress", "kingdom", "keep", "kale", "city", "town", "urban", "street", "sehir", "kasaba",
+        "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
+        "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "stone-tower",
       "source": "lorc/stone-tower.svg",
       "category": "places",
       "name": "Stone tower",
-      "tags": ["castle", "keep", "rook", "kule"]
+      "tags": [
+        "castle", "keep", "rook", "kule", "city", "town", "urban", "street", "sehir", "kasaba",
+        "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
+        "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "watchtower",
       "source": "delapouite/watchtower.svg",
       "category": "places",
       "name": "Watchtower",
-      "tags": ["lookout", "guard", "tower", "gozcu", "kulesi"]
+      "tags": [
+        "lookout", "guard", "tower", "gozcu", "kulesi", "city", "town", "urban", "street", "sehir",
+        "kasaba", "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville",
+        "rue", "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "clock-tower",
       "source": "caro-asercion/clock-tower.svg",
       "category": "places",
       "name": "Clock tower",
-      "tags": ["bell", "time", "town", "saat", "kulesi"]
+      "tags": [
+        "bell", "time", "town", "saat", "kulesi", "city", "urban", "street", "sehir", "kasaba",
+        "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
+        "cidade", "cidadezinha", "rua", "event", "events", "calendar", "date", "schedule", "agenda",
+        "party", "celebration", "etkinlik", "takvim", "tarih", "program", "parti", "kutlama",
+        "veranstaltung", "kalender", "termin", "feier", "fest", "evento", "calendario", "fecha",
+        "horario", "fiesta", "celebracion", "evenement", "calendrier", "fete", "festa",
+        "celebracao", "data"
+      ]
     },
     {
       "id": "lighthouse",
       "source": "delapouite/lighthouse.svg",
       "category": "places",
       "name": "Lighthouse",
-      "tags": ["beacon", "coast", "sea", "deniz", "feneri"]
+      "tags": [
+        "beacon", "coast", "sea", "deniz", "feneri", "travel", "trip", "tour", "holiday",
+        "vacation", "adventure", "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk",
+        "reise", "urlaub", "abenteuer", "ausflug", "viaje", "vacaciones", "aventura", "voyage",
+        "vacances", "aventure", "viagem", "ferias"
+      ]
     },
     {
       "id": "tipi",
@@ -1550,7 +2237,12 @@
       "source": "delapouite/camping-tent.svg",
       "category": "places",
       "name": "Camping tent",
-      "tags": ["camp", "outdoors", "cadir", "kamp"]
+      "tags": [
+        "camp", "outdoors", "cadir", "kamp", "travel", "trip", "tour", "holiday", "vacation",
+        "adventure", "journey", "seyahat", "gezi", "tatil", "macera", "yolculuk", "reise", "urlaub",
+        "abenteuer", "ausflug", "viaje", "vacaciones", "aventura", "voyage", "vacances", "aventure",
+        "viagem", "ferias"
+      ]
     },
     {
       "id": "forest-camp",
@@ -1564,7 +2256,10 @@
       "source": "delapouite/wood-cabin.svg",
       "category": "places",
       "name": "Log cabin",
-      "tags": ["house", "lodge", "cottage", "kulube"]
+      "tags": [
+        "house", "lodge", "cottage", "kulube", "tavern", "inn", "pub", "bar", "taverna", "han",
+        "kahvehane", "kneipe", "gasthaus", "taberna", "posada", "auberge", "taverne", "estalagem"
+      ]
     },
     {
       "id": "treehouse",
@@ -1578,7 +2273,12 @@
       "source": "delapouite/house.svg",
       "category": "places",
       "name": "House",
-      "tags": ["home", "cottage", "ev"]
+      "tags": [
+        "home", "cottage", "tavern", "inn", "pub", "bar", "taverna", "han", "kahvehane", "kneipe",
+        "gasthaus", "taberna", "posada", "auberge", "taverne", "estalagem", "city", "town", "urban",
+        "street", "sehir", "kasaba", "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo",
+        "calle", "ville", "rue", "cidade", "cidadezinha", "rua", "ev"
+      ]
     },
     {
       "id": "mushroom-house",
@@ -1599,7 +2299,11 @@
       "source": "delapouite/barn.svg",
       "category": "places",
       "name": "Barn",
-      "tags": ["farm", "stable", "ciftlik", "ambar"]
+      "tags": [
+        "farm", "stable", "ciftlik", "ambar", "city", "town", "urban", "street", "sehir", "kasaba",
+        "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
+        "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "dungeon-gate",
@@ -1613,203 +2317,343 @@
       "source": "delapouite/village.svg",
       "category": "places",
       "name": "Village",
-      "tags": ["town", "houses", "settlement", "koy", "kasaba"]
+      "tags": [
+        "town", "houses", "settlement", "koy", "kasaba", "tavern", "inn", "pub", "bar", "taverna",
+        "han", "kahvehane", "kneipe", "gasthaus", "taberna", "posada", "auberge", "taverne",
+        "estalagem", "city", "urban", "street", "sehir", "kent", "sokak", "stadt", "ort", "strasse",
+        "ciudad", "pueblo", "calle", "ville", "rue", "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "observatory",
       "source": "delapouite/observatory.svg",
       "category": "places",
       "name": "Observatory",
-      "tags": ["stars", "telescope", "dome", "gozlemevi"]
+      "tags": [
+        "stars", "telescope", "dome", "gozlemevi", "study", "school", "learn", "homework", "exam",
+        "class", "university", "science", "ders", "calismak", "okul", "ogrenmek", "odev", "sinav",
+        "sinif", "universite", "bilim", "lernen", "schule", "studium", "hausaufgaben", "prufung",
+        "klasse", "universitat", "wissenschaft", "estudio", "estudiar", "escuela", "aprender",
+        "tarea", "examen", "clase", "universidad", "ciencia", "etude", "etudier", "ecole",
+        "apprendre", "devoir", "classe", "estudo", "estudar", "escola", "licao", "prova", "aula",
+        "universidade"
+      ]
     },
     {
       "id": "colosseum",
       "source": "delapouite/coliseum.svg",
       "category": "places",
       "name": "Colosseum",
-      "tags": ["arena", "rome", "amphitheater", "kolezyum"]
+      "tags": [
+        "arena", "rome", "amphitheater", "kolezyum", "city", "town", "urban", "street", "sehir",
+        "kasaba", "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville",
+        "rue", "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "stone-bridge",
       "source": "delapouite/stone-bridge.svg",
       "category": "places",
       "name": "Stone bridge",
-      "tags": ["arch", "river", "crossing", "kopru"]
+      "tags": [
+        "arch", "river", "crossing", "kopru", "city", "town", "urban", "street", "sehir", "kasaba",
+        "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville", "rue",
+        "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "windmill",
       "source": "delapouite/windmill.svg",
       "category": "places",
       "name": "Windmill",
-      "tags": ["mill", "farm", "wind", "yel", "degirmeni"]
+      "tags": [
+        "mill", "farm", "wind", "yel", "degirmeni", "city", "town", "urban", "street", "sehir",
+        "kasaba", "kent", "sokak", "stadt", "ort", "strasse", "ciudad", "pueblo", "calle", "ville",
+        "rue", "cidade", "cidadezinha", "rua"
+      ]
     },
     {
       "id": "cake-slice",
       "source": "lorc/cake-slice.svg",
       "category": "food",
       "name": "Cake slice",
-      "tags": ["dessert", "sweet", "birthday", "pasta", "dilim"]
+      "tags": [
+        "dessert", "sweet", "birthday", "pasta", "dilim", "food", "eat", "meal", "snack", "yemek",
+        "yiyecek", "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo",
+        "nourriture", "manger", "repas", "refeicao", "lanche", "event", "events", "calendar",
+        "date", "schedule", "agenda", "party", "celebration", "etkinlik", "takvim", "tarih",
+        "program", "parti", "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest",
+        "evento", "calendario", "fecha", "horario", "fiesta", "celebracion", "evenement",
+        "calendrier", "fete", "festa", "celebracao", "data", "anniversary", "dogum", "gunu",
+        "yildonumu", "geburtstag", "jubilaum", "cumpleanos", "aniversario", "anniversaire"
+      ]
     },
     {
       "id": "cupcake",
       "source": "delapouite/cupcake.svg",
       "category": "food",
       "name": "Cupcake",
-      "tags": ["dessert", "muffin", "sweet", "kek"]
+      "tags": [
+        "dessert", "muffin", "sweet", "kek", "food", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche", "birthday", "anniversary", "dogum", "gunu",
+        "yildonumu", "geburtstag", "jubilaum", "cumpleanos", "aniversario", "anniversaire"
+      ]
     },
     {
       "id": "cookie",
       "source": "delapouite/cookie.svg",
       "category": "food",
       "name": "Cookie",
-      "tags": ["biscuit", "sweet", "snack", "kurabiye"]
+      "tags": [
+        "biscuit", "sweet", "snack", "kurabiye", "food", "eat", "meal", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "donut",
       "source": "delapouite/donut.svg",
       "category": "food",
       "name": "Donut",
-      "tags": ["doughnut", "sweet", "pastry", "corek"]
+      "tags": [
+        "doughnut", "sweet", "pastry", "corek", "food", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche", "meme", "memes", "funny", "laugh", "lol", "joke",
+        "humor", "fun", "komik", "gulmek", "saka", "mizah", "eglence", "lustig", "lachen", "witz",
+        "spass", "gracioso", "reir", "broma", "diversion", "drole", "rire", "blague", "humour",
+        "amusant", "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "ice-cream",
       "source": "delapouite/ice-cream-cone.svg",
       "category": "food",
       "name": "Ice cream",
-      "tags": ["dessert", "cone", "sweet", "dondurma"]
+      "tags": [
+        "dessert", "cone", "sweet", "dondurma", "food", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "pizza",
       "source": "delapouite/pizza-slice.svg",
       "category": "food",
       "name": "Pizza",
-      "tags": ["slice", "food", "italian", "pizza", "dilim"]
+      "tags": [
+        "slice", "food", "italian", "pizza", "dilim", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "burger",
       "source": "delapouite/hamburger.svg",
       "category": "food",
       "name": "Burger",
-      "tags": ["hamburger", "fast", "food", "sandwich", "yemek"]
+      "tags": [
+        "hamburger", "fast", "food", "sandwich", "yemek", "eat", "meal", "snack", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "fries",
       "source": "delapouite/french-fries.svg",
       "category": "food",
       "name": "Fries",
-      "tags": ["potato", "fast", "food", "patates", "kizartmasi"]
+      "tags": [
+        "potato", "fast", "food", "patates", "kizartmasi", "eat", "meal", "snack", "yemek",
+        "yiyecek", "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo",
+        "nourriture", "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "taco",
       "source": "delapouite/tacos.svg",
       "category": "food",
       "name": "Taco",
-      "tags": ["food", "mexican", "tako"]
+      "tags": [
+        "food", "mexican", "tako", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik",
+        "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger",
+        "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "croissant",
       "source": "delapouite/croissant.svg",
       "category": "food",
       "name": "Croissant",
-      "tags": ["pastry", "bakery", "kruvasan"]
+      "tags": [
+        "pastry", "bakery", "kruvasan", "food", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "cheese",
       "source": "lorc/cheese-wedge.svg",
       "category": "food",
       "name": "Cheese",
-      "tags": ["dairy", "food", "peynir"]
+      "tags": [
+        "dairy", "food", "peynir", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik",
+        "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger",
+        "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "chicken-leg",
       "source": "lorc/chicken-leg.svg",
       "category": "food",
       "name": "Chicken leg",
-      "tags": ["meat", "food", "drumstick", "tavuk", "but"]
+      "tags": [
+        "meat", "food", "drumstick", "tavuk", "but", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "pineapple",
       "source": "delapouite/pineapple.svg",
       "category": "food",
       "name": "Pineapple",
-      "tags": ["fruit", "tropical", "food", "ananas"]
+      "tags": [
+        "fruit", "tropical", "food", "ananas", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche", "meyve", "obst", "frucht", "fruta"
+      ]
     },
     {
       "id": "banana",
       "source": "delapouite/banana.svg",
       "category": "food",
       "name": "Banana",
-      "tags": ["fruit", "food", "muz"]
+      "tags": [
+        "fruit", "food", "muz", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik", "essen",
+        "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger", "repas",
+        "refeicao", "lanche", "meyve", "obst", "frucht", "fruta", "meme", "memes", "funny", "laugh",
+        "lol", "joke", "humor", "fun", "komik", "gulmek", "saka", "mizah", "eglence", "lustig",
+        "lachen", "witz", "spass", "gracioso", "reir", "broma", "diversion", "drole", "rire",
+        "blague", "humour", "amusant", "engracado", "rir", "piada", "diversao"
+      ]
     },
     {
       "id": "cherries",
       "source": "delapouite/cherry.svg",
       "category": "food",
       "name": "Cherries",
-      "tags": ["fruit", "food", "kiraz"]
+      "tags": [
+        "fruit", "food", "kiraz", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik",
+        "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger",
+        "repas", "refeicao", "lanche", "meyve", "obst", "frucht", "fruta"
+      ]
     },
     {
       "id": "strawberry",
       "source": "delapouite/strawberry.svg",
       "category": "food",
       "name": "Strawberry",
-      "tags": ["fruit", "food", "cilek"]
+      "tags": [
+        "fruit", "food", "cilek", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik",
+        "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger",
+        "repas", "refeicao", "lanche", "meyve", "obst", "frucht", "fruta"
+      ]
     },
     {
       "id": "grapes",
       "source": "lorc/grapes.svg",
       "category": "food",
       "name": "Grapes",
-      "tags": ["fruit", "vine", "uzum"]
+      "tags": [
+        "fruit", "vine", "uzum", "food", "eat", "meal", "snack", "yemek", "yiyecek", "atistirmalik",
+        "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture", "manger",
+        "repas", "refeicao", "lanche", "meyve", "obst", "frucht", "fruta"
+      ]
     },
     {
       "id": "chili-pepper",
       "source": "delapouite/chili-pepper.svg",
       "category": "food",
       "name": "Chili pepper",
-      "tags": ["spicy", "hot", "food", "aci", "biber"]
+      "tags": [
+        "spicy", "hot", "food", "aci", "biber", "eat", "meal", "snack", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "popcorn",
       "source": "delapouite/popcorn.svg",
       "category": "food",
       "name": "Popcorn",
-      "tags": ["movie", "snack", "corn", "patlamis", "misir"]
+      "tags": [
+        "movie", "snack", "corn", "patlamis", "misir", "food", "eat", "meal", "yemek", "yiyecek",
+        "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo", "nourriture",
+        "manger", "repas", "refeicao", "lanche", "movies", "film", "cinema", "video", "media",
+        "sinema", "kino", "izle", "dizi", "medya", "pelicula", "cine", "medios", "medias", "filme",
+        "midia"
+      ]
     },
     {
       "id": "coffee",
       "source": "delapouite/coffee-cup.svg",
       "category": "food",
       "name": "Coffee",
-      "tags": ["cafe", "drink", "hot", "kahve", "fincan"]
+      "tags": [
+        "cafe", "drink", "hot", "kahve", "fincan", "beverage", "icecek", "getrank", "trinken",
+        "bebida", "beber", "boisson", "boire", "tea", "cay", "tee", "the", "cha", "tavern", "inn",
+        "pub", "bar", "taverna", "han", "kahvehane", "kneipe", "gasthaus", "taberna", "posada",
+        "auberge", "taverne", "estalagem"
+      ]
     },
     {
       "id": "teapot",
       "source": "lorc/teapot.svg",
       "category": "food",
       "name": "Teapot",
-      "tags": ["tea", "drink", "hot", "cay", "demlik"]
+      "tags": [
+        "tea", "drink", "hot", "cay", "demlik", "beverage", "icecek", "getrank", "trinken",
+        "bebida", "beber", "boisson", "boire", "cafe", "tee", "the", "cha", "tavern", "inn", "pub",
+        "bar", "taverna", "han", "kahvehane", "kneipe", "gasthaus", "taberna", "posada", "auberge",
+        "taverne", "estalagem"
+      ]
     },
     {
       "id": "gingerbread-man",
       "source": "delapouite/gingerbread-man.svg",
       "category": "food",
       "name": "Gingerbread man",
-      "tags": ["cookie", "sweet", "christmas", "zencefilli", "kurabiye"]
+      "tags": [
+        "cookie", "sweet", "christmas", "zencefilli", "kurabiye", "food", "eat", "meal", "snack",
+        "yemek", "yiyecek", "atistirmalik", "essen", "speise", "imbiss", "comida", "comer",
+        "aperitivo", "nourriture", "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "lollipop",
       "source": "delapouite/spiral-lollipop.svg",
       "category": "food",
       "name": "Lollipop",
-      "tags": ["candy", "sweet", "sugar", "lolipop", "seker"]
+      "tags": [
+        "candy", "sweet", "sugar", "lolipop", "seker", "food", "eat", "meal", "snack", "yemek",
+        "yiyecek", "atistirmalik", "essen", "speise", "imbiss", "comida", "comer", "aperitivo",
+        "nourriture", "manger", "repas", "refeicao", "lanche"
+      ]
     },
     {
       "id": "present",
       "source": "delapouite/present.svg",
       "category": "food",
       "name": "Present",
-      "tags": ["gift", "surprise", "birthday", "hediye"]
+      "tags": [
+        "gift", "surprise", "birthday", "hediye", "event", "events", "calendar", "date", "schedule",
+        "agenda", "party", "celebration", "etkinlik", "takvim", "tarih", "program", "parti",
+        "kutlama", "veranstaltung", "kalender", "termin", "feier", "fest", "evento", "calendario",
+        "fecha", "horario", "fiesta", "celebracion", "evenement", "calendrier", "fete", "festa",
+        "celebracao", "data", "anniversary", "dogum", "gunu", "yildonumu", "geburtstag", "jubilaum",
+        "cumpleanos", "aniversario", "anniversaire"
+      ]
     }
   ]
 }

@@ -588,6 +588,11 @@ const KEYS_WANTED: usize = 1_024;
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
     pub(super) dashboard: Mutex<super::dashboard::DashboardCache>,
+    /// 2026-11-30 review: the earliest due time of this device's own uploads
+    /// of replaced Space images that wait for their replacement to settle, a
+    /// cache of `hub_store::SpaceImageRelease`'s rows (`super::space_covers`);
+    /// 0 after a start, so the first pass reads them.
+    pub(super) next_image_release_ms: std::sync::atomic::AtomicU64,
     pub(super) pin_projection: Mutex<super::pins::projection::PinBook>,
     pub(super) report_maintenance: OnceLock<super::reporting::Maintenance>,
     #[cfg(test)]

@@ -45,6 +45,7 @@ import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
+import { coversMessages } from "./covers";
 import { photosMessages } from "./photos";
 import { presenceMessages } from "./presence";
 import { profileMessages } from "./profile";
@@ -125,6 +126,7 @@ export const esCatalog: MessageCatalog = isolateCatalog({
   lock: lockMessages,
   deadhand: deadhandMessages,
   notifications: notificationsMessages,
+  covers: coversMessages,
   photos: photosMessages,
   presence: presenceMessages,
   profile: profileMessages,

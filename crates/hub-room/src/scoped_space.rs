@@ -36,8 +36,8 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ForumTag, RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
-        RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji, RoomSoundName, ThreadAutoArchive,
-        ThreadTitle,
+        RoomScopedCover, RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji, RoomSoundName,
+        ThreadAutoArchive, ThreadTitle,
     },
 };
 
@@ -137,6 +137,9 @@ pub struct ScopedSpaceChannel {
     /// chat, declared; `None` for none. Whether it is effective for a reader
     /// is [`GovernanceState::channel_chat`]'s answer.
     pub chat: Option<RoomChannelId>,
+    /// 2026-11-29 covers: the channel's cover and the `CHANNEL_UPDATED`
+    /// that set it; `None` for none.
+    pub cover: Option<ScopedCoverState>,
     pub channel_type: RoomChannelType,
     /// The channel is the hidden expressions channel that holds the Space
     /// sticker pack: new clients keep it out of the channel list, unread
@@ -301,6 +304,16 @@ pub struct ScopedChannelPlacement {
 pub struct ScopedSpaceAvatarState {
     pub operation_id: RoomOperationId,
     pub avatar: RoomScopedSpaceAvatar,
+}
+
+/// A channel's current cover or the Space's current banner (2026-11-29
+/// covers): the record that set it -- a `CHANNEL_UPDATED` or `SPACE_UPDATED`
+/// carrying the cover -- and the cover itself. Latest-state, like the
+/// avatar: the latest set or clear of the subject decides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedCoverState {
+    pub operation_id: RoomOperationId,
+    pub cover: RoomScopedCover,
 }
 
 /// One Space role as it stands (ADR 0055 plan slice S33a, owner decision

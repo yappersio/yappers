@@ -47,7 +47,7 @@ import { MobileSyncStatusLogo } from "./MobileSyncStatusLogo";
 import { RoutedPushBanner } from "./RoutedPushBanner";
 
 function createHosts(): RegionHosts {
-  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
+  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileCover", "mobileTools"].map((key) => {
     const host = document.createElement("div");
     host.dataset.mobileHost = key;
     return [key, host];
@@ -246,6 +246,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
         <div className="mobile-main" inert={drawer.side !== null || undefined}>
           <header className="mobile-header" data-search={headerSearch?.open ? "open" : "closed"}>
             <MobileThemeChrome />
+            <div ref={mountHost(hosts.mobileCover ?? null)} className="mobile-header-cover" />
             {/* Keyed: a tap on Back that closes a tab's search never lands on the logo that replaces it. */}
             {tabRoot && !headerSearch?.open && headerBack === null ? <MobileSyncStatusLogo key="sync" accountId={accountId} /> :
               <HubIconButton key="leading" label={page || dmOpen || headerBack || headerSearch?.open ? copy.back : copy.menu} icon={page || dmOpen || headerBack || headerSearch?.open ? <ArrowLeft size={24} /> : <Menu size={24} />}

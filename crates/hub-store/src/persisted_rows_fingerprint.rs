@@ -228,6 +228,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
     "room_scoped_touches",
+    "space_image_releases",
     "space_private_report_meta",
     "space_private_report_rates",
     "space_private_report_statuses",
@@ -403,6 +404,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "room_scoped_poll_voters",
     "room_scoped_read_markers",
     "room_scoped_touches",
+    "space_image_releases",
     "space_wake_cleared_registration_counts",
     "space_wake_cleared_registrations",
     "space_wake_members",
@@ -846,7 +848,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            260 + crate::mailbox::schema::TABLES.len()
+            261 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

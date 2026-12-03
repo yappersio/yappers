@@ -1226,6 +1226,9 @@ pub struct ScopedSpaceState {
     /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
     /// decision 22). `None` covers both "never set" and "explicitly cleared".
     space_avatar: Option<ScopedSpaceAvatarState>,
+    /// 2026-11-29 covers: the Space's banner, from the `SPACE_UPDATED` the
+    /// fold applied last that carries one.
+    space_banner: Option<ScopedCoverState>,
     /// The Space's current join policy, once at least one
     /// `SPACE_JOIN_POLICY_SET` has been admitted (ADR 0055 plan slice S25a,
     /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
@@ -1388,6 +1391,7 @@ impl ScopedSpaceState {
             categories: BTreeMap::new(),
             channel_placements: BTreeMap::new(),
             space_avatar: None,
+            space_banner: None,
             join_policy: None,
             infrastructure: None,
             history_policies: BTreeMap::new(),
@@ -2596,6 +2600,12 @@ impl ScopedSpaceState {
     #[must_use]
     pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
         self.space_avatar.as_ref()
+    }
+
+    /// 2026-11-29 covers: the Space's current banner, `None` for none.
+    #[must_use]
+    pub fn space_banner(&self) -> Option<&ScopedCoverState> {
+        self.space_banner.as_ref()
     }
 
     /// The relay pin selected by canonical governance order.
@@ -9061,6 +9071,7 @@ fn apply_admitted_governance(
                         topic: None,
                         icon: action.icon,
                         chat: None,
+                        cover: None,
                         channel_type: action.channel_type,
                         expressions,
                         archived: None,
@@ -9518,6 +9529,12 @@ fn apply_admitted_governance(
                 if let Some(chat) = action.ext.chat {
                     channel.chat = chat;
                 }
+                if let Some(cover) = action.ext.cover {
+                    channel.cover = cover.map(|cover| ScopedCoverState {
+                        operation_id,
+                        cover,
+                    });
+                }
             }
         }
         // Terminal: the first deletion the fold applies is kept, and a later
@@ -9540,6 +9557,12 @@ fn apply_admitted_governance(
             }
             if let Some(rating) = action.ext.giphy_rating {
                 state.giphy_rating = Some(rating);
+            }
+            if let Some(banner) = action.ext.banner {
+                state.space_banner = banner.map(|cover| ScopedCoverState {
+                    operation_id,
+                    cover,
+                });
             }
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {

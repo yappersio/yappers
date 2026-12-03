@@ -1,11 +1,13 @@
 import { Blocks, Hash, Images, Lock, Megaphone, MessagesSquare, Pin, UsersRound } from "lucide-react";
-import type { Ref } from "react";
+import { useRef, useState, type Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
 import { MobileChannelTool } from "../../mobile/MobileChannelTool";
+import { MobileHeaderCover } from "../../mobile/MobileHeaderCover";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
+import type { ScopedCoverSummary } from "../../bridge/scopedCoverBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
@@ -13,6 +15,7 @@ import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { coverObjectPosition, useCoverImage } from "./coverImages";
 import { useFollowedThreadUnread } from "./threads/ScopedSidebarThreads";
 
 import {
@@ -20,6 +23,37 @@ import {
   type ScopedChannelSearchFieldHandle,
 } from "./ScopedChannelSearchField";
 import { ScopedChannelTopic } from "./ScopedChannelTopic";
+
+/**
+ * The channel's cover behind its header: drawn only once the browser decoded it, so a cover that
+ * is still being fetched, or that cannot be loaded, leaves the header as it is without one. The
+ * header's height never depends on it; the layer fills the header and fades toward the actions.
+ */
+function ChannelHeaderCover({ spaceId, channelId, cover }: { spaceId: string; channelId: string; cover: ScopedCoverSummary }) {
+  const image = useCoverImage(spaceId, channelId, cover);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const source = image.status === "ready" ? image.url : null;
+  const identity = JSON.stringify([channelId, cover.operationId, source]);
+  const latest = useRef(identity);
+  latest.current = identity;
+  if (source === null || failed === identity) return null;
+  const layer = (
+    <span data-scope="channel-header" data-part="cover" aria-hidden="true"
+      data-ready={loaded === identity ? "" : undefined}
+      className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-cover"
+    >
+      <img key={identity} data-scope="channel-header" data-part="cover-image" src={source} alt=""
+        draggable={false} decoding="async" style={{ objectPosition: coverObjectPosition(cover) }}
+        onLoad={() => { if (latest.current === identity) setLoaded(identity); }}
+        onError={() => { if (latest.current === identity) setFailed(identity); }}
+        className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-cover-image"
+      />
+    </span>
+  );
+  // A phone has one app bar for the whole stage: the layer goes behind all of it.
+  return isMobileRuntime() ? <MobileHeaderCover>{layer}</MobileHeaderCover> : layer;
+}
 
 export interface ScopedChannelHeaderProps {
   spaceId: string;
@@ -99,8 +133,11 @@ export function ScopedChannelHeader({
       data-scope="channel-header"
       data-part="root"
       data-private={channel.isPrivate ? "" : undefined}
-      data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
+      data-read-only={readOnly ? "" : undefined}
+      data-cover={channel.cover === undefined ? undefined : ""}
+      className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
+      {channel.cover !== undefined && <ChannelHeaderCover spaceId={spaceId} channelId={channel.channelId} cover={channel.cover} />}
       <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
         {categoryName !== null && (
           <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">

@@ -182,7 +182,9 @@ pub use resources::{
     HubDialer, HubRecvStream, HubSendStream, HubStreamError, HubTransportObservation,
     HubTransportPath, wait_for_endpoint_addr_change,
 };
-pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
+pub use room_branding::{
+    RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar, validate_room_cover,
+};
 pub use room_gossip::{
     ROOM_GOSSIP_DISPATCH_TIMEOUT, ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_GRAFT_RETRY,
     ROOM_GOSSIP_GRAFT_TIMEOUT, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,

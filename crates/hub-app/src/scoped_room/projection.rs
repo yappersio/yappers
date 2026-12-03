@@ -232,6 +232,8 @@ pub struct ScopedSpaceSummary {
     pub is_admin: bool,
     pub channel_count: usize,
     pub avatar: Option<ScopedSpaceAvatarSummary>,
+    /// 2026-11-29 covers: the Space's banner, `None` for none.
+    pub banner: Option<super::ScopedCoverSummary>,
     /// Whether the Space's owner deleted it (ADR 0055 plan slice S41c, owner
     /// decision 72): its members see it as deleted and remove it by leaving.
     /// The owner's own deleted Space is never listed.
@@ -475,6 +477,8 @@ pub struct ScopedChannelSummary {
     /// local account, when it names one it may read; `None` for a text
     /// channel or an unpaired voice channel.
     pub chat_channel_id: Option<RoomChannelId>,
+    /// 2026-11-29 covers: the channel's cover, `None` for none.
+    pub cover: Option<super::ScopedCoverSummary>,
     /// Unread message count for the local account in this channel (ADR
     /// 0055 plan slice S7a), saturating at
     /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`]: a value equal to the cap means
@@ -1340,6 +1344,10 @@ impl ScopedRoomUseCases {
                     }),
                     None => None,
                 };
+                let banner = state
+                    .space_banner()
+                    .map(|banner| self.cover_summary(banner))
+                    .transpose()?;
                 Ok(Some(ScopedSpaceSummary {
                     room_id,
                     name: name.clone(),
@@ -1352,6 +1360,7 @@ impl ScopedRoomUseCases {
                     is_admin: state.is_admin(local_account_id),
                     channel_count,
                     avatar,
+                    banner,
                     archived,
                     update_required: state.update_required(),
                 }))
@@ -1711,6 +1720,10 @@ impl ScopedRoomUseCases {
             channel_type: channel.channel_type,
             voice_standing: state.voice_standing(local, channel_id),
             chat_channel_id: state.channel_chat(local, channel_id),
+            cover: state
+                .channel_cover(channel_id)
+                .map(|cover| self.cover_summary(cover))
+                .transpose()?,
             unread_count,
             category_id,
             order_key,

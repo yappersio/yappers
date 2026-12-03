@@ -4,6 +4,7 @@
 // `scopedInvitesBridge.ts` and `scopedJoinBridge.ts` command.
 
 import { sniffAvatarMediaType } from "./fixtures/avatars.mjs";
+import { sniffCoverSize } from "./fixtures/covers.mjs";
 import { DEFAULT_PERMISSIONS } from "./fixtures/spaces.mjs";
 import { base64UrlFromHex, hexFromBase64Url, hexId } from "./ids.mjs";
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
@@ -89,6 +90,50 @@ export function spaceHandlers(context) {
     return found;
   }
 
+  // A Space banner or a channel cover (`holder.banner`/`holder.cover`): an image sets or replaces it,
+  // `null` keeps the image and moves only the focal point; the focal point is a whole percent.
+  function writeCover(holder, field, args, kind, ...scopes) {
+    const imageField = `${field}Image`;
+    if (!Number.isInteger(args.focalX) || args.focalX < 0 || args.focalX > 100
+      || !Number.isInteger(args.focalY) || args.focalY < 0 || args.focalY > 100) {
+      refuse("scoped_invalid_input");
+    }
+    if (args.imageBase64 === null) {
+      if (holder[field] === null || holder[field] === undefined) refuse("scoped_invalid_input");
+    } else if (typeof args.imageBase64 !== "string" || args.imageBase64.length === 0
+      || Math.floor((args.imageBase64.length * 3) / 4) > 409_600) {
+      refuse("scoped_invalid_input");
+    }
+    const response = operation(kind, ...scopes);
+    if (args.imageBase64 !== null) {
+      const mediaType = sniffAvatarMediaType(args.imageBase64);
+      const size = sniffCoverSize(args.imageBase64);
+      holder[imageField] = { mediaType, ...size, dataBase64: args.imageBase64 };
+      holder[field] = {
+        mediaType, ...size, encodedBytes: Math.floor((args.imageBase64.length * 3) / 4),
+        available: true, focalX: args.focalX, focalY: args.focalY, operationId: response.operationId,
+      };
+    } else {
+      holder[field] = { ...holder[field], focalX: args.focalX, focalY: args.focalY, operationId: response.operationId };
+    }
+    return response;
+  }
+
+  function coverImageOf(holder, field) {
+    if (holder[field] === null || holder[field] === undefined) return { image: null };
+    if (!holder[field].available) refuse("scoped_not_found");
+    return { image: { ...holder[`${field}Image`] } };
+  }
+
+  function fetchCoverOf(holder, field) {
+    if (holder[field] === null || holder[field] === undefined) refuse("scoped_not_found");
+    if (!holder[field].available) {
+      if (context.offline) refuse("scoped_network_unavailable");
+      holder[field].available = true;
+    }
+    return { fetched: true };
+  }
+
   function operation(kind, ...scopes) {
     context.invalidate(...scopes);
     return { operationId: context.nextId(kind) };
@@ -118,6 +163,8 @@ export function spaceHandlers(context) {
       ownerAccountId: local,
       avatar: null,
       avatarImage: null,
+      banner: null,
+      bannerImage: null,
       archived: false,
       updateRequired: false,
       joinPolicy: "invite_only",
@@ -586,6 +633,47 @@ export function spaceHandlers(context) {
         space.avatar.available = true;
       }
       return { fetched: true };
+    },
+    scoped_set_space_banner(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      return writeCover(space, "banner", args, "banner", scope.spaceList(), scope.space(space.spaceId));
+    },
+    scoped_clear_space_banner(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      space.banner = null;
+      space.bannerImage = null;
+      return operation("banner", scope.spaceList(), scope.space(space.spaceId));
+    },
+    scoped_space_banner_image(args) {
+      return coverImageOf(context.memberSpace(args.spaceId), "banner");
+    },
+    scoped_fetch_space_banner(args) {
+      return fetchCoverOf(context.memberSpace(args.spaceId), "banner");
+    },
+    scoped_set_channel_cover(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const channel = context.channel(space, args.channelId);
+      return writeCover(channel, "cover", args, "channel-cover", scope.space(space.spaceId),
+        scope.channel(space.spaceId, channel.channelId));
+    },
+    scoped_clear_channel_cover(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const channel = context.channel(space, args.channelId);
+      channel.cover = null;
+      channel.coverImage = null;
+      return operation("channel-cover", scope.space(space.spaceId), scope.channel(space.spaceId, channel.channelId));
+    },
+    scoped_channel_cover_image(args) {
+      const space = context.memberSpace(args.spaceId);
+      return coverImageOf(context.channel(space, args.channelId), "cover");
+    },
+    scoped_fetch_channel_cover(args) {
+      const space = context.memberSpace(args.spaceId);
+      return fetchCoverOf(context.channel(space, args.channelId), "cover");
     },
     scoped_create_invite_link(args) {
       const space = context.memberSpace(args.spaceId);

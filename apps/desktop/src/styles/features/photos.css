@@ -186,6 +186,68 @@
   object-position: center;
 }
 
+/* A banner fills the header art the way the icon photo does, kept in view at its focal point. */
+.hub-scope-space-header.hub-part-photo-layer[data-kind="banner"] {
+  transition: opacity var(--hub-motion-enter) ease-out;
+}
+
+/*
+ * A channel's cover behind its header (the header keeps its own height; the layer only fills it).
+ * The image fades out toward the actions -- strong at the start edge, gone by 70% -- and is washed
+ * with the look's own chrome colour, so the title and topic keep the contrast the look designed
+ * them for in its dark and its light schemes alike.
+ */
+.hub-scope-channel-header.hub-part-root[data-cover] {
+  position: relative;
+  isolation: isolate;
+}
+
+.hub-scope-channel-header.hub-part-cover {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, rgb(0 0 0 / 0.8) 30%, transparent 70%);
+  mask-image: linear-gradient(to right, #000 0%, rgb(0 0 0 / 0.8) 30%, transparent 70%);
+}
+
+.hub-scope-channel-header.hub-part-cover:dir(rtl) {
+  -webkit-mask-image: linear-gradient(to left, #000 0%, rgb(0 0 0 / 0.8) 30%, transparent 70%);
+  mask-image: linear-gradient(to left, #000 0%, rgb(0 0 0 / 0.8) 30%, transparent 70%);
+}
+
+.hub-scope-channel-header.hub-part-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--hub-surface-chrome-solid) 55%, transparent);
+}
+
+.hub-scope-channel-header.hub-part-cover[data-ready] { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hub-scope-channel-header.hub-part-cover { transition: opacity var(--hub-motion-enter) ease-out; }
+}
+
+/* The phone's app bar holds the cover behind all of it: the host fills the bar, under its buttons. */
+.mobile-header-cover,
+.mobile-header-cover-slot {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.hub-scope-channel-header.hub-part-cover-image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
 /* A Space's uploaded icon in front of its name in the Space header. */
 .hub-scope-space-header.hub-part-icon {
   flex: none;
@@ -194,6 +256,101 @@
   object-fit: cover;
   border-radius: var(--hub-radius-avatar);
   margin-inline-end: var(--hub-space-2);
+}
+
+/* The Space banner and channel cover editor in settings: the picture with its focal point, then its buttons. */
+.hub-scope-cover-editor.hub-part-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-cover-editor.hub-part-label {
+  color: var(--hub-text-primary);
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
+}
+
+.hub-scope-cover-editor:is(.hub-part-hint, .hub-part-message) {
+  min-height: 16px;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-cover-editor.hub-part-message[data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-cover-editor.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-cover-picker.hub-part-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-1-5);
+  min-width: 0;
+}
+
+.hub-scope-cover-picker.hub-part-frame {
+  position: relative;
+  max-inline-size: 100%;
+  overflow: hidden;
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.hub-scope-cover-picker.hub-part-frame:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-accent);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-cover-picker.hub-part-frame[data-disabled] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.hub-scope-cover-picker.hub-part-image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+/* The part of a new picture the cover keeps: everything outside is dimmed. */
+.hub-scope-cover-picker.hub-part-band {
+  position: absolute;
+  border: 2px solid var(--hub-accent);
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.45);
+  pointer-events: none;
+}
+
+.hub-scope-cover-picker.hub-part-marker {
+  position: absolute;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--hub-accent);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55), 0 1px 4px rgb(0 0 0 / 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.hub-scope-cover-picker.hub-part-help {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
 }
 
 /* Forced colours drop shadows: the guide becomes an outline in the system's own colour. */

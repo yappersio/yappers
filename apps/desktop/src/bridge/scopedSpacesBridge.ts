@@ -61,6 +61,7 @@ import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import { profileAvatarMediaType, type ProfileAvatarImage } from "./backend";
+import { parseScopedCoverSummary, type ScopedCoverSummary } from "./scopedCoverBridge";
 
 import {
   array,
@@ -108,6 +109,8 @@ export interface ScopedSpaceSummary {
   isAdmin: boolean;
   channelCount: number;
   avatar: ScopedSpaceAvatarSummary | null;
+  /** The banner across the top of the Space's channel list; absent for none. */
+  banner?: ScopedCoverSummary;
   /** Whether its owner deleted the Space: the members see it as deleted and remove it by leaving. */
   archived: boolean;
   /** The Space holds governance this build cannot apply: it offers no management until an update. */
@@ -171,6 +174,8 @@ export interface ScopedChannelSummary {
   icon: string | null;
   /** #214: the text channel a voice channel names as its chat, absent for none. */
   chatChannelId?: string;
+  /** The cover image behind the channel's header; absent for none. */
+  cover?: ScopedCoverSummary;
   /** How many of the channel's messages show as pinned on this device. */
   pinnedCount: number;
   /**
@@ -267,9 +272,11 @@ function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary
 
 function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   const summary = record(value, "Scoped space summary");
+  const hasBanner = Object.hasOwn(summary, "banner");
   exactKeys(
     summary,
     [
+      ...(hasBanner ? ["banner"] : []),
       "spaceId",
       "name",
       "ownerAccountId",
@@ -296,6 +303,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   assertBoolean(summary.isAdmin, "Scoped space summary isAdmin");
   assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
   const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
+  const banner = hasBanner ? parseScopedCoverSummary(summary.banner, "space banner") : null;
   assertBoolean(summary.archived, "Scoped space summary archived");
   assertBoolean(summary.updateRequired, "Scoped space summary updateRequired");
   return {
@@ -308,6 +316,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
     isAdmin: summary.isAdmin,
     channelCount: summary.channelCount,
     avatar,
+    ...(banner === null ? {} : { banner }),
     archived: summary.archived,
     updateRequired: summary.updateRequired,
   };
@@ -373,10 +382,12 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
   // #214: the host names a voice channel's chat only when it has one.
   const hasChat = Object.hasOwn(channel, "chatChannelId");
+  const hasCover = Object.hasOwn(channel, "cover");
   exactKeys(
     channel,
     [
       ...(hasChat ? ["chatChannelId"] : []),
+      ...(hasCover ? ["cover"] : []),
       "channelId",
       "name",
       "mode",
@@ -409,6 +420,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   assertOptionalScopedIconId(channel.icon, "Scoped channel summary icon");
   assertSafeCount(channel.pinnedCount, "Scoped channel summary pinnedCount", U32_MAX);
   if (hasChat) assertScopedId(channel.chatChannelId, "chatChannelId");
+  const cover = hasCover ? parseScopedCoverSummary(channel.cover, "channel cover") : null;
   assertBoolean(
     channel.removedMemberMayRead,
     "Scoped channel summary removedMemberMayRead",
@@ -425,6 +437,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     icon: channel.icon,
     pinnedCount: channel.pinnedCount,
     ...(hasChat ? { chatChannelId: channel.chatChannelId as string } : {}),
+    ...(cover === null ? {} : { cover }),
     removedMemberMayRead: channel.removedMemberMayRead,
   };
 }

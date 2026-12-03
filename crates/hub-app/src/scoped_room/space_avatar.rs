@@ -26,9 +26,7 @@ use hub_core::{
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_permissions::RoomPermissions,
-    room_scoped_control::{
-        RoomScopedControlAction, RoomScopedSpaceAvatar, RoomSpaceAvatarSetAction,
-    },
+    room_scoped_control::{RoomScopedControlAction, RoomSpaceAvatarSetAction},
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -107,6 +105,35 @@ pub(super) fn space_avatar_media_type_string(media_type: RoomAvatarMediaType) ->
     }
 }
 
+/// The validator a reader runs on an opened Space image: the avatar's or
+/// the cover's (`hub_net`).
+pub(super) type ImageValidator =
+    fn(Vec<u8>) -> Result<hub_net::ValidatedRoomAvatar, hub_net::RoomAvatarValidationError>;
+
+/// 2026-11-30 review: a reader validates the bytes it opened, not only the
+/// sizes the signed record claims -- format, dimensions, decode bounds and
+/// the chunk allow-list -- off the executor, and keeps them only when they
+/// are exactly the image the record names. A manager who signed a
+/// decompression bomb, another format or a file full of metadata gets no
+/// image shown, never more.
+pub(super) async fn verify_opened_image(
+    room_id: RoomId,
+    plaintext: Vec<u8>,
+    reference: &RoomAvatarContentRef,
+    validate: ImageValidator,
+) -> Result<Vec<u8>, ScopedRoomError> {
+    let task: BlockingContentTask<
+        Result<hub_net::ValidatedRoomAvatar, hub_net::RoomAvatarValidationError>,
+        ScopedRoomError,
+    > = BlockingContentTask::spawn(move |_cancelled| Ok(validate(plaintext)));
+    let validated = task.wait().await.map_err(ScopedRoomError::from)??;
+    let validated = validated?;
+    if validated.reference() != reference {
+        return Err(ScopedRoomError::ImageMismatch { room_id });
+    }
+    Ok(validated.into_parts().1)
+}
+
 impl ScopedRoomUseCases {
     /// Sets `room_id`'s members-only Space avatar (`SPACE_AVATAR_SET`, ADR
     /// 0055 plan slice S24b, owner decision 22): validates `encoded`,
@@ -129,8 +156,8 @@ impl ScopedRoomUseCases {
     /// for why encryption itself runs on a blocking thread rather than
     /// inline, never read back from afterward.
     ///
-    /// The avatar it replaces is released once the operation commits
-    /// (owner decision 2026-10-24, [`Self::release_replaced_space_avatar`]).
+    /// The avatar it replaces is released once the operation lands
+    /// (owner decision 2026-10-24, `super::space_covers::release_replaced_images`).
     /// Setting the image the Space already shows, held here, authors nothing
     /// and returns the current avatar's operation.
     pub async fn set_space_avatar(
@@ -225,8 +252,6 @@ impl ScopedRoomUseCases {
 
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let previous = self.current_space_avatar(room_id);
-
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar: Some(encrypted.avatar),
@@ -256,8 +281,6 @@ impl ScopedRoomUseCases {
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
-        self.release_replaced_space_avatar(room_id, previous, now_ms);
-
         Ok(operation_id)
     }
 
@@ -267,7 +290,7 @@ impl ScopedRoomUseCases {
     /// distinct carrier -- same permission rule as [`Self::set_space_avatar`],
     /// left to `super::governance::sign` to surface since there is no blob
     /// work here to protect against an orphan. The cleared avatar is released
-    /// once the operation commits ([`Self::release_replaced_space_avatar`]).
+    /// once the operation lands (`super::space_covers::release_replaced_images`).
     pub fn clear_space_avatar(
         &self,
         device: &DeviceKeyBundle,
@@ -283,7 +306,6 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let previous = state.space_avatar().map(|current| current.avatar.clone());
 
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
@@ -311,61 +333,7 @@ impl ScopedRoomUseCases {
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
-        self.release_replaced_space_avatar(room_id, previous, now_ms);
-
         Ok(operation_id)
-    }
-
-    fn current_space_avatar(&self, room_id: RoomId) -> Option<RoomScopedSpaceAvatar> {
-        let state = governance::state(&self.app, room_id).ok()?;
-        state.space_avatar().map(|current| current.avatar.clone())
-    }
-
-    /// Owner decision 2026-10-24: once the local account's
-    /// `SPACE_AVATAR_SET` committed, releases this device's custody of
-    /// `previous`, the avatar it replaced or cleared, unless the Space's
-    /// current avatar still names it (a concurrent set ordered after this
-    /// one). The upload (`PhysicalBlobOwnerKind::ScopedAttachment`) and a
-    /// fetched copy go; a mirrored Space's copy stays. Custody is per Space
-    /// (the content id names the room), so another Space's avatar is never
-    /// touched. The blob then waits for the content collection. Best effort:
-    /// an avatar kept by mistake costs only its own bytes.
-    fn release_replaced_space_avatar(
-        &self,
-        room_id: RoomId,
-        previous: Option<RoomScopedSpaceAvatar>,
-        now_ms: u64,
-    ) {
-        let Some(previous) = previous else {
-            return;
-        };
-        if self
-            .current_space_avatar(room_id)
-            .is_none_or(|current| current.ciphertext_blob_hash != previous.ciphertext_blob_hash)
-        {
-            let content_id = derive_space_avatar_content_id(room_id, previous.image.branding_id);
-            let removal = PhysicalBlobOwnerRemoval {
-                key: PhysicalBlobKey::from_bytes(*previous.ciphertext_blob_hash.as_bytes()),
-                exact_bytes: previous.ciphertext_bytes,
-                owners: vec![
-                    PhysicalBlobOwner {
-                        kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
-                    },
-                    PhysicalBlobOwner {
-                        kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
-                    },
-                ],
-                now_ms,
-            };
-            if let Err(error) = self
-                .app
-                .store()
-                .physical_blobs()
-                .remove_owners(std::slice::from_ref(&removal))
-            {
-                tracing::debug!(?error, "space avatar: the replaced avatar was not released");
-            }
-        }
     }
 
     /// Test 0.0.1 #23: clears what an earlier set of the same image left
@@ -467,6 +435,13 @@ impl ScopedRoomUseCases {
         }
 
         let plaintext = open_space_avatar(room_id, avatar, &ciphertext)?;
+        let plaintext = verify_opened_image(
+            room_id,
+            plaintext,
+            &avatar.image,
+            hub_net::validate_room_avatar,
+        )
+        .await?;
         Ok(Some(ScopedSpaceAvatarImage {
             media_type: space_avatar_media_type_string(avatar.image.media_type).to_owned(),
             pixel_width: avatar.image.pixel_width,

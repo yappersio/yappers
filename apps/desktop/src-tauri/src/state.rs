@@ -381,6 +381,7 @@ mod scoped_bot_interactions;
 mod scoped_roles;
 mod scoped_space_templates;
 pub use scoped_space_templates::{SpaceTemplateCreated, SpaceTemplatePlan};
+mod scoped_covers;
 mod scoped_space_settings;
 mod scoped_space_sounds;
 mod scoped_threads;
