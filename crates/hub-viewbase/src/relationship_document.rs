@@ -25,17 +25,17 @@ pub use request::latest_pending_inbound;
 #[cfg(test)]
 mod request_tests;
 
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
-/// bound: history-pending:unowned -- L15 after M19: pruning (ADR 0065) bounds friend cycles and
-/// requests by live state, but every frozen lane of a removed device generation keeps its
-/// newest two epochs and pinned freeze head for life; no lane removes frozen lanes yet.
+/// bound: live -- one pair's live lanes (newest two epochs each) and what live requests pin;
+/// pruning drops settled epochs, superseded requests and frozen lanes of removed generations
+/// whole (ADR 0065), so friend cycles and device removals never fill it.
 pub const MAX_RELATIONSHIP_EVENT_BYTES: usize = 4 * 1024 * 1024;
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_RELATIONSHIP_FREEZE_BYTES: usize = 2 * 1024 * 1024;

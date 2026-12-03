@@ -11,9 +11,9 @@ use hub_core::{
 
 use crate::relationship_lane::{RelationshipLaneReduction, RelationshipLaneSelector};
 
-/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
-/// generations stay frozen in the pair for life (only the selector bound frees them); no
-/// lane removes frozen lanes yet.
+/// bound: live -- the lanes of one direction of a pair: its live device generations (32) and the
+/// frozen lanes a live request pins; other frozen lanes are pruned whole (ADR 0065), and a
+/// retired pair gains no lane.
 pub const MAX_RELATIONSHIP_DIRECTION_CANDIDATE_LANES: usize = 512;
 
 #[derive(Clone)]

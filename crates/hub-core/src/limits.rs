@@ -261,8 +261,9 @@ pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 /// friend with two devices a side, 2.3 KiB with twelve lane heads) fits: the count binds, never
 /// the bytes.
 ///
-/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
-/// lanes of removed device generations included, for life; no lane removes them yet.
+/// bound: history-pending:unowned -- L10/L8: lane heads are live now (frozen lanes pruned, ADR
+/// 0065), but the snapshot still carries every source selector (L8: removed device generations
+/// are never retired from the source log; overlaps the governance checkpoint).
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
@@ -2182,9 +2183,9 @@ pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
 /// bound: object -- events in one lane epoch; a full epoch closes and the lane continues in the next
 /// (ADR 0065), and pruning keeps only the newest two epochs.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
-/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
-/// generations stay frozen in the pair for life (only the selector bound frees them); no
-/// lane removes frozen lanes yet.
+/// bound: history-pending:retired-peers -- L2: a revoked generation's lane heads toward every
+/// pair it wrote in, retired pairs included, which stay until the retired-peers work deletes
+/// them (L11); frozen lanes no longer add to it.
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
@@ -2199,9 +2200,8 @@ pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
 /// bound: live -- live device generations writing toward the peer; a signed removal frees its place
 /// (ADR 0065 / ADR 0013).
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
-/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
-/// generations stay frozen in the pair for life (only the selector bound frees them); no
-/// lane removes frozen lanes yet.
+/// bound: live -- one head per live lane of a live pair; frozen lanes of removed generations
+/// are pruned whole (ADR 0065) and retired pairs carry no heads.
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// The most relationship peers -- friends and pending or ignored requests -- one account holds
 /// at once. The store enforces it when it writes a relationship reservation, and it bounds every
@@ -2245,8 +2245,9 @@ pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_IN
 /// deletes ex-friends' rows once every own device acknowledged them.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
-/// bound: history-pending:unowned -- L10 after M19: the snapshot carries every lane head, frozen
-/// lanes of removed device generations included, for life; no lane removes them yet.
+/// bound: history-pending:unowned -- L10/L8: lane heads are live now (frozen lanes pruned, ADR
+/// 0065), but the snapshot still carries every source selector (L8: removed device generations
+/// are never retired from the source log; overlaps the governance checkpoint).
 pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.
