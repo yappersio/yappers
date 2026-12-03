@@ -415,6 +415,22 @@ export interface MemberList {
   [field: string]: unknown;
 }
 
+export interface GetMemberOptions {
+  space: string;
+  account: string;
+}
+
+export interface Member {
+  member: {
+    account: string;
+    name: string;
+    owner: boolean;
+    admin: boolean;
+    roles: string[];
+    bot: boolean;
+  };
+}
+
 export interface GetMessageOptions {
   space: string;
   channel: string;
@@ -631,6 +647,8 @@ export interface Bot {
   registerCommands(commands: CommandDefinition[]): Promise<unknown>;
   setProfile(profile: ProfileOptions): Promise<unknown>;
   listMembers(options: ListMembersOptions): Promise<MemberList>;
+  /** One member of a Space now (owner and admin flags, role ids); rejects `not_found`. */
+  getMember(options: GetMemberOptions): Promise<Member>;
   getMessage(options: GetMessageOptions): Promise<Message>;
   /** Post a Yapp into a channel (catalog id or a packaged `.xdc`). */
   sendYapp(options: SendYappOptions): Promise<SendYappResult>;

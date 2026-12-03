@@ -261,6 +261,11 @@ class Bot {
     });
   }
 
+  // One member of a Space now: name, owner and admin flags, role ids; `not_found` for none.
+  getMember({ space, account } = {}) {
+    return this._request("get_member", { space, account });
+  }
+
   getMessage({ space, channel, messageId } = {}) {
     return this._request("get_message", {
       space,

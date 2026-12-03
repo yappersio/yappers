@@ -366,6 +366,10 @@ class Bot:
             fields["limit"] = limit
         return await self._request("list_members", fields)
 
+    async def get_member(self, *, space: str, account: str) -> dict[str, Any]:
+        """One member of a Space now: name, owner and admin flags, role ids."""
+        return await self._request("get_member", {"space": space, "account": account})
+
     async def get_message(
         self,
         *,

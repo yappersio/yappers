@@ -428,6 +428,8 @@ pub fn host_commands() -> Vec<crate::protocol::SlashCommand> {
         name: name.to_owned(),
         description: description.to_owned(),
         options: Vec::new(),
+        admin: false,
+        destructive: false,
     })
     .collect()
 }

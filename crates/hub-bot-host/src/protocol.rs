@@ -173,6 +173,14 @@ pub struct SlashCommand {
     pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<CommandOption>,
+    /// Only the Space's owner or an Admin may invoke it (typed or run by the bot's AI agent on
+    /// their behalf); the host refuses anyone else before the script sees it. Not published.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin: bool,
+    /// It deletes or takes something away: the AI agent's `run_command` waits for the owner's
+    /// approval (while approval is on). Not published.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructive: bool,
 }
 
 /// A command or option name: 1 to 32 characters of `[a-z0-9_-]`.
@@ -959,6 +967,8 @@ mod tests {
                 name: format!("c{i}"),
                 description: String::new(),
                 options: vec![],
+                admin: false,
+                destructive: false,
             })
             .collect();
         assert!(validate_commands(&many).is_err());
