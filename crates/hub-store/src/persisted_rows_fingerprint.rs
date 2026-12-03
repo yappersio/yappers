@@ -238,6 +238,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
+    "storage_unshare",
     "thread_local_state",
     "dm_history_share_incoming",
     "dm_history_share_outgoing",
@@ -407,6 +408,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
+    "storage_unshare",
     "store_audit_state",
     // Mini apps: an update waiting for its instance message, the recent-author causal index, and
     // which app rooms this device pulls the lanes of.
@@ -841,7 +843,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            252 + crate::mailbox::schema::TABLES.len()
+            259 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

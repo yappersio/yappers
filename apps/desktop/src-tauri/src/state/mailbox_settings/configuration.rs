@@ -213,7 +213,7 @@ pub(crate) fn installed_catalog(resource_dir: Option<&Path>) -> CatalogSources {
     let Some(path) = path else {
         return bundled_catalog();
     };
-    match catalog::read(&path) {
+    match catalog::read_published(&path) {
         Ok(Some(sources)) => sources,
         Ok(None) => bundled_catalog(),
         Err(error) => {

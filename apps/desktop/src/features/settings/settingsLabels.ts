@@ -32,6 +32,7 @@ export function sectionLabel(
     sectionPrivacy: string;
     sectionActivity: string;
     sectionContribution: string;
+    sectionStorage: string;
     sectionNetwork: string;
     sectionDevices: string;
     sectionAbout: string;
@@ -74,6 +75,8 @@ export function sectionLabel(
       return mailboxSection;
     case "contribution":
       return messages.sectionContribution;
+    case "storage":
+      return messages.sectionStorage;
     case "network":
       return messages.sectionNetwork;
     case "devices":

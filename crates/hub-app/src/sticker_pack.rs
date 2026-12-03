@@ -161,8 +161,8 @@ pub fn verify_sticker_pack_manifest(
 
 impl HubApp {
     /// The signing key of `account_id`'s active device `device_id` at
-    /// `generation`: from the account's own governance this app holds (a
-    /// friend, or this account), else from the Space `room_id` both are in.
+    /// `generation`: from this account's own governance, a friend's current
+    /// peer governance, else from the Space `room_id` both are in.
     /// `None` for a device no manifest held here lists as active.
     pub fn sticker_pack_signer_key(
         self: &std::sync::Arc<Self>,
@@ -180,8 +180,24 @@ impl HubApp {
                 .find(|entry| entry.device_id == device_id && entry.device_generation == generation)
                 .map(|entry| entry.signing_public_key)
         };
+        // This account: its own governance.
         if let Ok(authority) = self.current_manifest_authority(account_id)
             && let Some(key) = find(authority.manifest())
+        {
+            return Some(key);
+        }
+        // A friend: the current manifest its peer governance proves here (the account's own
+        // governance store holds only this account's).
+        if let Some(local) = self
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| identity.account_id())
+            && local != account_id
+            && let Ok(manifest) =
+                crate::delivery_retry::recipient_devices::current_manifest(self, local, account_id)
+            && let Some(key) = find(&manifest)
         {
             return Some(key);
         }
