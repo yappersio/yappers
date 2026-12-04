@@ -192,7 +192,8 @@ pub use short_code::{
     SHORT_CODE_MAX_LIFETIME_MS, SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode,
     ShortCodeError, ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind,
     generate_code_secret, open_permanent_ticket, open_short_ticket, seal_permanent_ticket,
-    seal_retirement, seal_short_ticket, short_ticket_chunk_count,
+    seal_retirement, seal_short_ticket, seal_space_short_retirement, seal_space_short_ticket,
+    short_ticket_chunk_count,
 };
 #[cfg(any(test, feature = "internal-test-hooks"))]
 pub use short_code::{forget_record_root_for_test, record_root_computations_for_test};

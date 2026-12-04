@@ -38,11 +38,16 @@ pub const fn is_published_work_bits(bits: u8) -> bool {
 }
 
 extensions! {
-    /// A short-code ticket's extension region (7h). Every field is ignorable.
+    /// A short-code ticket's extension region (7h): field 2 ignorable, field 5 critical.
     pub struct ShortTicketExt {
         /// For a friend ticket: the work, in leading zero bits, its owner asks of a friend
         /// request from a stranger; absent while it asks none.
         2 => friend_request_work_bits: u8,
+        /// For a Space short code that outlives its ticket (`hub_crypto::seal_space_short_ticket`):
+        /// when the code itself stops working, Unix ms, `0` for a code that lives until it is
+        /// revoked. The code is bound to this value rather than to the ticket's expiry. Critical:
+        /// a build that does not know it cannot check the code's binding.
+        5 => space_code_ends_at_ms: u64,
     }
 }
 
@@ -133,5 +138,17 @@ mod tests {
         let (ignorable, rest) = ShortTicketExt::decode(&[3, 4, 1, 0]).unwrap();
         assert!(rest.is_empty());
         assert_eq!(ignorable.unknown.len(), 1);
+    }
+
+    #[test]
+    fn a_space_code_end_round_trips_never_included() {
+        for ends in [0, 1_700_000_000_000] {
+            let region = ShortTicketExt {
+                space_code_ends_at_ms: Some(ends),
+                ..ShortTicketExt::default()
+            };
+            let bytes = region.encode().unwrap();
+            assert_eq!(ShortTicketExt::decode(&bytes).unwrap(), (region, &[][..]));
+        }
     }
 }

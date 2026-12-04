@@ -594,6 +594,7 @@ fn a_lookup_ticket_must_expire_within_the_lifetime_and_skew() {
             &publisher,
             SUBJECT,
             &invite(expiry),
+            None,
             &mut Fixed(2),
         )
         .unwrap();
@@ -687,6 +688,7 @@ fn a_ticket_with_a_substituted_key_or_secret_is_unbound() {
             signer,
             SUBJECT,
             &forged,
+            None,
             &mut Fixed(2),
         )
         .unwrap();
@@ -953,4 +955,146 @@ fn a_pairing_short_code_round_trips_expires_and_retires() {
         ),
         Err(ShortCodeError::Unbound)
     );
+}
+
+const ROOM: RoomId = RoomId::from_bytes([0x3c; 32]);
+
+/// A Space short code that outlives its ticket: one ending in 30 days and one that never ends
+/// open while their ticket lives, keep the same text across reseals, and stop at their end.
+#[test]
+fn a_space_short_code_outlives_its_ticket_until_its_own_end() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(91)).unwrap();
+    let secret = generate_code_secret(&mut Fixed(92)).unwrap();
+    let month = NOW_MS + 30 * DAY_MS;
+    for ends in [Some(month), None] {
+        let code = ShortCode::bind_space(&publisher.public_key(), &secret, ends, ROOM).unwrap();
+        // Sealed now and again three weeks on: the same code, each ticket a week long.
+        for sealed_at in [NOW_MS, NOW_MS + 21 * DAY_MS] {
+            let expiry = sealed_at + LOOKUP_TICKET_LIFETIME_MS;
+            let chunks = seal_space_short_ticket(
+                &code,
+                &secret,
+                &publisher,
+                ROOM,
+                ends,
+                &ticket(ShortTicketKind::SpaceJoin, b"link", Some(expiry.min(month))),
+                sealed_at,
+                &mut Fixed(1),
+            )
+            .unwrap();
+            let opened = open_short_ticket(&code, &chunks, sealed_at + HOUR_MS).unwrap();
+            assert_eq!(opened.kind, ShortTicketKind::SpaceJoin);
+            assert_eq!(opened.subject, CodeSubject::Room(ROOM));
+            assert_eq!(
+                open_short_ticket(&code, &chunks, expiry.min(month)),
+                Err(ShortCodeError::Expired)
+            );
+        }
+        // The ticket may not outlive the lookup window.
+        assert_eq!(
+            seal_space_short_ticket(
+                &code,
+                &secret,
+                &publisher,
+                ROOM,
+                ends,
+                &ticket(
+                    ShortTicketKind::SpaceJoin,
+                    b"link",
+                    Some(NOW_MS + LOOKUP_TICKET_LIFETIME_MS + 1)
+                ),
+                NOW_MS,
+                &mut Fixed(1),
+            ),
+            Err(ShortCodeError::Malformed)
+        );
+        // Another key cannot seal under it.
+        let holder = ShortCodePublisher::generate(&mut Fixed(93)).unwrap();
+        assert_eq!(
+            seal_space_short_ticket(
+                &code,
+                &secret,
+                &holder,
+                ROOM,
+                ends,
+                &ticket(ShortTicketKind::SpaceJoin, b"link", Some(NOW_MS + DAY_MS)),
+                NOW_MS,
+                &mut Fixed(1),
+            ),
+            Err(ShortCodeError::Unbound)
+        );
+    }
+    // A code bound to one end does not open as bound to another, and an ended code is refused.
+    let month_code =
+        ShortCode::bind_space(&publisher.public_key(), &secret, Some(month), ROOM).unwrap();
+    let never_code = ShortCode::bind_space(&publisher.public_key(), &secret, None, ROOM).unwrap();
+    assert_ne!(month_code, never_code);
+    assert_eq!(
+        seal_space_short_ticket(
+            &month_code,
+            &secret,
+            &publisher,
+            ROOM,
+            Some(month),
+            &ticket(ShortTicketKind::SpaceJoin, b"link", Some(month + DAY_MS)),
+            month,
+            &mut Fixed(1),
+        ),
+        Err(ShortCodeError::Expired)
+    );
+}
+
+/// Only a Space code may carry its own end, and a retirement over it reads as retired.
+#[test]
+fn a_space_short_code_end_is_for_spaces_only_and_retires() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(94)).unwrap();
+    let secret = generate_code_secret(&mut Fixed(95)).unwrap();
+    // A friend short code sealed with an end of its own: its binding never matches.
+    let friend = ShortCode::bind(&publisher.public_key(), &secret, 0, SUBJECT).unwrap();
+    let chunks = seal(
+        CodeForm::Short,
+        &friend.seal_key(),
+        &secret,
+        &publisher,
+        SUBJECT,
+        &ticket(
+            ShortTicketKind::FriendInvite,
+            b"invite",
+            Some(NOW_MS + DAY_MS),
+        ),
+        Some(0),
+        &mut Fixed(1),
+    )
+    .unwrap();
+    assert_eq!(
+        open_short_ticket(&friend, &chunks, NOW_MS),
+        Err(ShortCodeError::Unbound)
+    );
+    // Some(0) is not an end: never is `None`.
+    let code = ShortCode::bind_space(&publisher.public_key(), &secret, None, ROOM).unwrap();
+    assert_eq!(
+        seal_space_short_ticket(
+            &code,
+            &secret,
+            &publisher,
+            ROOM,
+            Some(0),
+            &ticket(ShortTicketKind::SpaceJoin, b"link", Some(NOW_MS + DAY_MS)),
+            NOW_MS,
+            &mut Fixed(1),
+        ),
+        Err(ShortCodeError::Malformed)
+    );
+    let retired = seal_space_short_retirement(
+        &code,
+        &secret,
+        &publisher,
+        ROOM,
+        None,
+        NOW_MS,
+        &mut Fixed(2),
+    )
+    .unwrap();
+    let opened = open_short_ticket(&code, &retired, NOW_MS).unwrap();
+    assert_eq!(opened.kind, ShortTicketKind::Retired);
 }
