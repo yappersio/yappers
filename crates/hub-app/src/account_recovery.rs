@@ -53,15 +53,21 @@ impl AccountRecoveryContext {
             identity.device_id(),
             identity.device_generation(),
         )?;
-        let authority_heads = governance
-            .complete()
-            .reduction()
-            .governance_heads
-            .as_slice()
-            .to_vec();
+        let reduction = governance.complete().reduction();
+        let authority_heads = reduction.governance_heads.as_slice().to_vec();
+        // The claim: this device's own operations and the checkpoint parts that state its
+        // generation. Once the governance has a base checkpoint, only those at or above it:
+        // a peer that pruned below the base cannot take an operation from under it (two roots),
+        // and the base's parts stand for what was pruned.
         let governance = governance
             .operations()
             .iter()
+            .filter(|operation| {
+                reduction.base_checkpoint.is_none()
+                    || reduction
+                        .above_base
+                        .contains(&operation.unsigned.governance_op_id)
+            })
             .filter(|operation| {
                 hub_core::recovery::is_claimant_operation(
                     operation,
