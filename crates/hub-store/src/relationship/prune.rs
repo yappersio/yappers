@@ -122,7 +122,7 @@ pub(crate) fn prune_pair_in_write(
                 continue;
             }
             let body = &event.unsigned.id_body;
-            let selector = RelationshipLaneSelector::of_body(&body);
+            let selector = RelationshipLaneSelector::of_body(body);
             let key = keys::event_key(local, *event_id);
             let Some(row) = events.remove(key.as_slice())? else {
                 continue;
@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     #[path = "../../../../../hub-core/tests/support/mailbox_request.rs"]
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::duplicate_mod)]
     mod canonical;
 
     /// A request node record of `sender` with id `marker`, naming `supersedes`.

@@ -281,7 +281,7 @@ fn policies(
 }
 
 fn heads(pair: &RelationshipPairReduction) -> Vec<RelationshipEventId> {
-    pair.retirement_frontier()
+    pair.next_retirement(true).1
 }
 
 fn unknown_kind() -> PrivateRelationshipPolicyCode {

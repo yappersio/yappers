@@ -163,7 +163,11 @@ fn a_strangers_fresh_roots_stay_inside_one_share() {
         .iter()
         .filter_map(crate::relationship::retired_set::record_incarnation)
         .collect();
-    assert_eq!(incarnations.len(), roots.len(), "each root is its own incarnation");
+    assert_eq!(
+        incarnations.len(),
+        roots.len(),
+        "each root is its own incarnation"
+    );
     assert!(
         super::super::open_inbound_count(&roots, peer).unwrap()
             > super::super::MAX_INBOUND_REQUEST_NODES_PER_PEER,

@@ -1015,7 +1015,7 @@ fn reduce_proof(
         .ok_or(FriendIngressError::InvalidRelationshipProof)?;
     let body = &target.unsigned.id_body;
     let reduction = reduce_relationship_lane(RelationshipLaneInput {
-        selector: RelationshipLaneSelector::of_body(&body),
+        selector: RelationshipLaneSelector::of_body(body),
         governance,
         events,
         freeze_openings: openings,

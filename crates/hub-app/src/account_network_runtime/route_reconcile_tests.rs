@@ -253,13 +253,7 @@ impl Fixture {
                 vec![requested_id],
             );
             let own = reduce_relationship_lane(RelationshipLaneInput {
-                selector: RelationshipLaneSelector {
-                    event_account: local,
-                    peer_account: peer.root.account_id(),
-                    device_id: self.device.device_id(),
-                    device_generation: self.device.generation(),
-                    incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
-                },
+                selector: RelationshipLaneSelector::of(&accepted),
                 governance: authority.governance(),
                 events: std::slice::from_ref(&accepted),
                 freeze_openings: &[],
@@ -379,12 +373,13 @@ fn event(
     body: Vec<u8>,
     parents: Vec<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
+    // The event answers the request node it names first, so it continues that incarnation.
+    let incarnation = parents
+        .first()
+        .copied()
+        .unwrap_or(hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]));
     let id_body = RelationshipEventIdBody {
-        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
-            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
-            0,
-            None,
-        ),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(incarnation, 0, None),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,

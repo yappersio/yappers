@@ -1,7 +1,7 @@
 use hub_core::{
     account_view::AccountViewCheckpoint,
     bounded::LimitError,
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     limits::RELATIONSHIP_CAUSAL_PARENTS,
@@ -425,55 +425,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             let view = &prepared.checkpoint;
             validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
             let checkpoint = view.checkpoint();
-            let contact = checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .find(|contact| contact.peer_account == peer);
-            let eligible = match contact {
-                None => true,
-                Some(contact) if contact.state == ContactState::IGNORED => true,
-                Some(contact) if contact.state == ContactState::BLOCKED => {
-                    block_names_no_relationship(
-                        prepared.evidence.sources(),
-                        contact.private_policy_operation_id,
-                    )
-                }
-                Some(_) => false,
-            };
-            if !eligible {
-                return Ok(None);
-            }
-            let Some(frontier) = view.retirement_frontier(peer) else {
+            // L11: the view's next retirement for the pair: every incarnation of an ended pair,
+            // else only its ended incarnations, a RETIRE's worth at a time, with their frontier.
+            let (Some(incarnations), Some(heads)) = (
+                view.retirement_incarnations(peer),
+                view.retirement_frontier(peer),
+            ) else {
                 return Ok(None);
             };
-            // L11: the RETIRE names the incarnations the frontier belongs to -- every live one
-            // has a head or an uncovered node there -- at most a RETIRE's worth at a time, and
-            // their part of the frontier; the next pass retires the rest.
-            let mut by_incarnation = std::collections::BTreeMap::<_, Vec<_>>::new();
-            for head in frontier {
-                let incarnation = self
-                    .app
-                    .store()
-                    .relationships()
-                    .incarnation_of(account, peer, *head)?
-                    .ok_or(FriendPrivateDecisionError::OperationRejected)?;
-                by_incarnation.entry(incarnation).or_default().push(*head);
-            }
-            let incarnations: Vec<_> = by_incarnation
-                .keys()
-                .copied()
-                .take(hub_core::limits::RELATIONSHIP_RETIRED_INCARNATIONS)
-                .collect();
-            let more = by_incarnation.len() > incarnations.len();
-            let mut heads: Vec<_> = incarnations
-                .iter()
-                .flat_map(|incarnation| by_incarnation[incarnation].iter().copied())
-                .collect();
-            heads.sort_unstable();
-            heads.dedup();
+            let (incarnations, heads) = (incarnations.to_vec(), heads.to_vec());
             let manifest = &checkpoint.snapshot.id_body.manifest;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
@@ -507,9 +467,6 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .store()
                 .relationships()
                 .prepare_authored_retirement(&prepared.evidence, view, local, peer)?;
-            // Never-brick R4: the pair ended, so its pending messages can never be delivered;
-            // they leave the queue now instead of keeping the pair from retiring.
-            crate::undelivered::cancel_pending_messages(self.app, account, peer, created_at_ms);
             match self.app.local_documents().publish_retirement(
                 local,
                 head,
@@ -532,13 +489,26 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
+                    // Never-brick R4: a pair retired whole ended for good, so its pending
+                    // messages can never be delivered; they leave the queue now.
+                    if self
+                        .app
+                        .store()
+                        .relationships()
+                        .pair_is_retired(account, peer)?
+                    {
+                        crate::undelivered::cancel_pending_messages(
+                            self.app,
+                            account,
+                            peer,
+                            created_at_ms,
+                        );
+                    }
                     self.app.account_view_after_write(account)?;
                     self.app.notify_peer_account_state_changed(account, peer);
-                    if more {
-                        // L11: one RETIRE names a bounded number of incarnations; the rest go
-                        // in the next one.
-                        return self.retire_ended_settled(device, peer, created_at_ms, wait);
-                    }
+                    // L11: one RETIRE names a bounded number of incarnations; the rest go in the
+                    // next one, which the next view shows.
+                    self.retire_ended_settled(device, peer, created_at_ms, wait)?;
                     return Ok(Some(operation.unsigned.operation_id));
                 }
                 Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
@@ -548,11 +518,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
     }
 
-    /// Whether the current per-peer view already shows `peer` has nothing to retire: no
-    /// retirement stands, and the pair has no retirement frontier or a contact a retirement
-    /// may not end. It reads `peer`'s row and, for a block, the account's own sources -- never
-    /// the whole view -- so a block or an ignore that owes no retirement costs no rebuild. Any
-    /// other case goes through the whole-view retirement path, which decides alike.
+    /// Whether the current per-peer view shows `peer` has nothing to retire: its row names no
+    /// incarnation for a next RETIRE. It reads `peer`'s row alone -- never the whole view -- so
+    /// a decision that owes no retirement costs no rebuild.
     fn nothing_to_retire(
         &self,
         account: AccountId,
@@ -562,33 +530,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let view = self
             .app
             .settled_peer_read(account, peer, wait, || self.app.current_view(account))?;
-        let Some(row) = view.peer(peer) else {
-            return Ok(true);
-        };
-        if row.retirement_frontier.as_slice().is_empty() {
-            return Ok(true);
-        }
-        Ok(match row.contact.as_ref() {
-            None => false,
-            Some(contact) if contact.state == ContactState::IGNORED => false,
-            Some(contact) if contact.state == ContactState::BLOCKED => {
-                let evidence = self
-                    .app
-                    .store()
-                    .account_views()
-                    .load_account_evidence_in_read(account)
-                    .map_err(|error| {
-                        RebuildAccountViewError::Prepare(Box::new(
-                            crate::AccountViewPublicationError::Store(error),
-                        ))
-                    })?;
-                !block_names_no_relationship(
-                    evidence.sources(),
-                    contact.private_policy_operation_id,
-                )
-            }
-            Some(_) => true,
-        })
+        Ok(view
+            .peer(peer)
+            .is_none_or(|row| row.retirement_incarnations.as_slice().is_empty()))
     }
 
     pub(crate) fn retire_ended_best_effort(
@@ -1269,28 +1213,6 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
         Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
     }
-}
-
-/// Whether the account's private policy `policy` is a block that names no relationship
-/// event: only such a block -- one taken against an account nothing stood with -- may end the
-/// pair with a retirement; a block of a former friend keeps the pair.
-fn block_names_no_relationship(
-    sources: &[hub_store::AccountViewSourceChainEvidence],
-    policy: Option<OperationId>,
-) -> bool {
-    sources
-        .iter()
-        .flat_map(|source| &source.operations)
-        .filter(|operation| Some(operation.unsigned.operation_id) == policy)
-        .any(|operation| {
-            decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-                operation.unsigned.id_body.payload.as_slice(),
-            )
-            .is_ok_and(|policy| {
-                policy.policy_kind == PrivateRelationshipPolicyCode::BLOCK
-                    && policy.relationship_parents.is_empty()
-            })
-        })
 }
 
 /// A block names the winning requested node and authorized requests from both directions.

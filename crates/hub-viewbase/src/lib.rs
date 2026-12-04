@@ -29,7 +29,7 @@ mod relationship_private_tests;
 #[cfg(test)]
 mod relationship_projection_tests;
 pub use account::{
-    AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
+    AccountRelationshipView, AccountViewBuildError, BuiltAccountView, PendingRetirement,
     ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
     prepare_account_view_checkpoint_with_intervals, project_account_relationship,
 };

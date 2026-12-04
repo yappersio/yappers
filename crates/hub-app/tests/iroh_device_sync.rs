@@ -1945,7 +1945,7 @@ fn relationship_event(
 
 fn relationship_selector(event: &SignedRelationshipEvent) -> RelationshipLaneSelector {
     let body = &event.unsigned.id_body;
-    RelationshipLaneSelector::of_body(&body)
+    RelationshipLaneSelector::of_body(body)
 }
 
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {

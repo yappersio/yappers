@@ -173,7 +173,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         let (local_account, event_id) = keys::decode_event_key(key.value())?;
         let event = decode_event(local_account, event_id, value.value())?;
         let body = &event.unsigned.id_body;
-        let selector = RelationshipLaneSelector::of_body(&body);
+        let selector = RelationshipLaneSelector::of_body(body);
         let (_, document_id) = relationship_document(local_account, selector)?;
         event_documents.insert((local_account, document_id));
         if document_events

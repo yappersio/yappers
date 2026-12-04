@@ -141,7 +141,7 @@ fn owned_removal_with(
     {
         return Ok(false);
     }
-    let selector = hub_viewbase::RelationshipLaneSelector::of(&target);
+    let selector = hub_viewbase::RelationshipLaneSelector::of(target);
     let Some(lane) = app
         .store()
         .relationships()

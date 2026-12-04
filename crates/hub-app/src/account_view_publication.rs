@@ -1592,7 +1592,7 @@ fn decode_relationship_record(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            DecodedRelationshipRecord::Event(RelationshipLaneSelector::of_body(&body), event)
+            DecodedRelationshipRecord::Event(RelationshipLaneSelector::of_body(body), event)
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,

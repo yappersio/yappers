@@ -58,7 +58,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
                     let (_, event_id) = keys::decode_event_key(key.value())?;
                     let event = decode_event(*account, event_id, value.value())?;
                     let body = &event.unsigned.id_body;
-                    let selector = RelationshipLaneSelector::of_body(&body);
+                    let selector = RelationshipLaneSelector::of_body(body);
                     if relationship_document(*account, selector)?.1 == *document_id {
                         records.push(
                             RelationshipDocumentRecord::relationship_event(&event)
@@ -146,7 +146,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
             let (account, event_id) = keys::decode_event_key(key.value())?;
             let event = decode_event(account, event_id, value.value())?;
             let body = &event.unsigned.id_body;
-            let selector = RelationshipLaneSelector::of_body(&body);
+            let selector = RelationshipLaneSelector::of_body(body);
             let lane = lanes
                 .entry((account, selector, body.lane_epoch()))
                 .or_default();

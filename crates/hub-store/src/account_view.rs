@@ -1424,8 +1424,14 @@ impl<'store> AccountViewRepository<'store> {
         let mut pending_inbound = std::collections::BTreeSet::new();
         let mut live_friend_slots = 0;
         let mut visit = |peer: &AccountId, row: &AccountViewPeerRow| {
-            if !row.retirement_frontier.is_empty() {
-                retirement_frontiers.insert(*peer, row.retirement_frontier.as_slice().to_vec());
+            if !row.retirement_incarnations.is_empty() {
+                retirement_frontiers.insert(
+                    *peer,
+                    hub_viewbase::PendingRetirement {
+                        incarnations: row.retirement_incarnations.as_slice().to_vec(),
+                        heads: row.retirement_frontier.as_slice().to_vec(),
+                    },
+                );
             }
             if row.pending_inbound {
                 pending_inbound.insert(*peer);

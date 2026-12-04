@@ -1558,7 +1558,7 @@ fn validate_admission(
             | RelationshipEventKind::REQUEST_WITHDRAWN
             | RelationshipEventKind::CONTACT_REMOVED
     );
-    let selector = RelationshipLaneSelector::of_body(&body);
+    let selector = RelationshipLaneSelector::of_body(body);
     if selector != verified_lane.selector()
         || !event_kind_matches_packet
         || body.account_id != envelope.from_account
@@ -1784,7 +1784,7 @@ fn validate_staged_lane_binding(
         .find(|event| event.unsigned.event_id == staging.target_event_id)
         .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
     let body = &target.unsigned.id_body;
-    let selector = RelationshipLaneSelector::of_body(&body);
+    let selector = RelationshipLaneSelector::of_body(body);
     if selector != verified_lane.selector()
         || event_map(events) != event_map(verified_lane.verified_events())
         || !verified_lane.accepted().iter().any(|event| event == target)

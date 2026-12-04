@@ -22,11 +22,19 @@ use crate::{
     },
 };
 
+/// L11: a pair's next RETIRE: the incarnations it retires and their part of the pair's
+/// frontier, its relationship parents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingRetirement {
+    pub incarnations: Vec<RelationshipEventId>,
+    pub heads: Vec<RelationshipEventId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
-    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
+    retirement_frontiers: BTreeMap<AccountId, PendingRetirement>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
@@ -51,7 +59,7 @@ pub struct ValidatedAccountViewCheckpoint {
     evidence_token: [u8; 32],
     blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
-    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
+    retirement_frontiers: BTreeMap<AccountId, PendingRetirement>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
     /// P-2: each peer's accepted private-policy identity, so a row publication can tell whether
@@ -101,7 +109,7 @@ impl ValidatedAccountViewCheckpoint {
         evidence_token: [u8; 32],
         blocks: BTreeMap<AccountId, OperationId>,
         block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
-        retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
+        retirement_frontiers: BTreeMap<AccountId, PendingRetirement>,
         live_friend_slots: usize,
         pending_inbound_peers: BTreeSet<AccountId>,
     ) -> Self {
@@ -118,9 +126,18 @@ impl ValidatedAccountViewCheckpoint {
         }
     }
 
-    /// Complete bounded public frontier for a new retirement; absence grants no retirement.
+    /// The relationship parents of `peer`'s next RETIRE; absence grants no retirement.
     pub fn retirement_frontier(&self, peer: AccountId) -> Option<&[RelationshipEventId]> {
-        self.retirement_frontiers.get(&peer).map(Vec::as_slice)
+        self.retirement_frontiers
+            .get(&peer)
+            .map(|pending| pending.heads.as_slice())
+    }
+
+    /// L11: the incarnations `peer`'s next RETIRE retires; absence grants no retirement.
+    pub fn retirement_incarnations(&self, peer: AccountId) -> Option<&[RelationshipEventId]> {
+        self.retirement_frontiers
+            .get(&peer)
+            .map(|pending| pending.incarnations.as_slice())
     }
     pub fn pending_inbound_slots(&self) -> usize {
         self.pending_inbound_peers.len()
@@ -170,6 +187,7 @@ pub struct AccountRelationshipView {
     peer_account: AccountId,
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
     retirement_frontier: Vec<RelationshipEventId>,
+    retirement_incarnations: Vec<RelationshipEventId>,
     contact: Option<ContactView>,
     pending_inbound: bool,
     block_intervals: Vec<BlockInterval>,
@@ -189,10 +207,17 @@ impl AccountRelationshipView {
         &self.relationship_heads
     }
 
-    /// The pair's retirement frontier, as the account snapshot carries it.
+    /// The relationship parents of the pair's next RETIRE: the frontier of the incarnations it
+    /// retires ([`Self::retirement_incarnations`]).
     #[must_use]
     pub fn retirement_frontier(&self) -> &[RelationshipEventId] {
         &self.retirement_frontier
+    }
+
+    /// L11: the incarnations the pair's next RETIRE retires; empty when nothing is to retire.
+    #[must_use]
+    pub fn retirement_incarnations(&self) -> &[RelationshipEventId] {
+        &self.retirement_incarnations
     }
 
     /// Whether an inbound request from the peer waits.
@@ -223,6 +248,23 @@ pub fn project_account_relationship(
         public_pair,
         private_policies,
     })?;
+    // L11: a pair whose contact a RETIRE may end -- none, ignored, or blocked by a block that
+    // names no relationship event -- retires whole; any other retires its ended incarnations
+    // only.
+    let whole_pair = match projection.contact() {
+        None => true,
+        Some(contact) if contact.state == ContactState::IGNORED => true,
+        Some(contact) if contact.state == ContactState::BLOCKED => {
+            private_policies.accepted().iter().any(|policy| {
+                Some(policy.operation_id) == contact.private_policy_operation_id
+                    && policy.kind
+                        == crate::relationship_private::PrivateRelationshipPolicyKind::Block
+                    && policy.relationship_parents.is_empty()
+            })
+        }
+        Some(_) => false,
+    };
+    let (retirement_incarnations, retirement_frontier) = public_pair.next_retirement(whole_pair);
     let ignored_at_ms = projection
         .contact()
         .filter(|contact| contact.state == ContactState::IGNORED)
@@ -238,7 +280,8 @@ pub fn project_account_relationship(
         local_account: public_pair.local_account(),
         peer_account: public_pair.peer_account(),
         relationship_heads: public_pair.relationship_heads().to_vec(),
-        retirement_frontier: public_pair.retirement_frontier(),
+        retirement_frontier,
+        retirement_incarnations,
         contact: projection.contact().cloned(),
         pending_inbound: projection.pending_inbound(),
         block_intervals: private_policies.block_intervals(),
@@ -282,12 +325,13 @@ pub fn build_account_view(
                 relationship.block_intervals.clone(),
             );
         }
-        if !relationship.retirement_frontier.is_empty()
-            && relationship.retirement_frontier.len() <= 32
-        {
+        if !relationship.retirement_incarnations.is_empty() {
             retirement_frontiers.insert(
                 relationship.peer_account,
-                relationship.retirement_frontier.clone(),
+                PendingRetirement {
+                    incarnations: relationship.retirement_incarnations.clone(),
+                    heads: relationship.retirement_frontier.clone(),
+                },
             );
         }
         let next_head_count = relationship_heads
@@ -592,6 +636,7 @@ mod tests {
                 };
                 relationships.push(AccountRelationshipView {
                     retirement_frontier: Vec::new(),
+                    retirement_incarnations: Vec::new(),
                     local_account: account_id,
                     peer_account: peer,
                     relationship_heads: heads,

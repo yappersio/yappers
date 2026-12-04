@@ -227,6 +227,11 @@ impl FriendRequestAuthoring<'_> {
                 delivery.envelope.delivery_id,
             )?;
         }
+        // L11: the pair's incarnations that ended before this one are retired now, so they
+        // never pile up under a live friendship.
+        self.app
+            .friend_private_decisions()
+            .retire_ended_best_effort(device, peer_account, created_at_ms);
         self.app.notify_account_state_changed(local_account);
         // #200: the request's name is the newest display data until the friend's own card
         // arrives, so keep it on this device and ask for that card now instead of on the

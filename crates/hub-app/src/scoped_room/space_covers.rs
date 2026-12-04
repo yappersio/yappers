@@ -822,7 +822,6 @@ const UNREADABLE_SPACE_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
 /// content) inside the wait. A row whose Space cannot be read now, or whose
 /// release fails, stays for a later pass; one of a Space this device left or
 /// cannot read goes [`UNREADABLE_SPACE_GRACE_MS`] past its due time.
-
 pub(crate) fn release_settled_image_uploads(app: &crate::HubApp, now_ms: u64) {
     let next_release = &app.scoped_room_runtime.next_image_release_ms;
     if next_release.load(Ordering::Acquire) > now_ms {

@@ -57,10 +57,10 @@ fn decode_count(bytes: &[u8]) -> Result<u64, RelationshipStoreError> {
 }
 
 impl RelationshipRepository<'_> {
-    /// Prepares a RETIRE this device signs before its source append: the RETIRE names the
-    /// incarnations of `peer`'s pair the view still holds live and their part of the pair's
-    /// retirement frontier, and the pair's contact is one a RETIRE may end (none, ignored, or
-    /// blocked with no relationship parent). The source append folds it in the same write.
+    /// Prepares a RETIRE this device signs before its source append: it names exactly the
+    /// pair's next retirement as the validated view reduced it (every incarnation of an ended
+    /// pair, else its ended incarnations, with their frontier). The source append folds it in
+    /// the same write.
     pub fn prepare_authored_retirement(
         &self,
         candidate: &UntrustedAccountViewEvidence,
@@ -71,7 +71,7 @@ impl RelationshipRepository<'_> {
         use hub_core::{
             codec::decode_canonical_body,
             relationship_policy::{PrivateRelationshipPolicyPayload, RelationshipRetired},
-            wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode},
+            wire::{DeviceOperationKind, PrivateRelationshipPolicyCode},
         };
         let signed = operation;
         let local = validated.checkpoint().account_id;
@@ -104,58 +104,11 @@ impl RelationshipRepository<'_> {
         if body.peer_account != peer {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        // The named heads are the pair's frontier, and all of the named incarnations' part of
-        // it: each named head belongs to a named incarnation, and every frontier head of one
-        // is named.
-        let heads = validated
-            .retirement_frontier(peer)
-            .ok_or(RelationshipStoreError::RetirementCasConflict)?;
-        let named: std::collections::BTreeSet<_> = body.incarnations().iter().copied().collect();
-        for head in heads {
-            let incarnation = self
-                .incarnation_of(local, peer, *head)?
-                .ok_or(RelationshipStoreError::RetirementCasConflict)?;
-            if named.contains(&incarnation) != policy.relationship_parents.as_slice().contains(head)
-            {
-                return Err(RelationshipStoreError::RetirementCasConflict);
-            }
-        }
-        if policy
-            .relationship_parents
-            .as_slice()
-            .iter()
-            .any(|parent| !heads.contains(parent))
+        // The validated reducer is the only source of what a RETIRE may retire: the
+        // incarnations it names and their frontier are exactly the pair's next retirement.
+        if validated.retirement_incarnations(peer) != Some(body.incarnations())
+            || validated.retirement_frontier(peer) != Some(policy.relationship_parents.as_slice())
         {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let contact = validated
-            .checkpoint()
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|contact| contact.peer_account == peer);
-        let eligible = match contact {
-            None => true,
-            Some(contact) if contact.state == ContactState::IGNORED => true,
-            Some(contact) if contact.state == ContactState::BLOCKED => candidate
-                .sources()
-                .iter()
-                .flat_map(|chain| &chain.operations)
-                .filter(|op| Some(op.unsigned.operation_id) == contact.private_policy_operation_id)
-                .any(|op| {
-                    decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-                        op.unsigned.id_body.payload.as_slice(),
-                    )
-                    .is_ok_and(|body| {
-                        body.policy_kind == PrivateRelationshipPolicyCode::BLOCK
-                            && body.relationship_parents.is_empty()
-                    })
-                }),
-            Some(_) => false,
-        };
-        if !eligible {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
         Ok(PreparedRelationshipRetirement {
@@ -752,10 +705,17 @@ pub(crate) fn apply_retirement_in_write(
 ) -> Result<RelationshipRetirementOutcome, RelationshipStoreError> {
     let (local, peer) = (prepared.local_account, prepared.peer_account);
     // Never-brick R3: a hold guards only in-flight publications (the gate count), so it never
-    // keeps a settled pair from retiring.
+    // keeps a settled pair from retiring. An owed friend decision keeps the pair (its routes)
+    // only while the RETIRE would forget it whole; ended incarnations of a live pair retire
+    // beside the decisions of its live one.
     if super::reservation::publication_gate_in_write(write, local, peer)? != 0
-        || crate::outbox::retirement_blocked_in_write(write, local, peer)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?
+        || (super::retired_set::leaves_pair_empty_in_write(
+            write,
+            local,
+            peer,
+            &prepared.incarnations,
+        )? && crate::outbox::retirement_blocked_in_write(write, local, peer)
+            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?)
     {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
     }

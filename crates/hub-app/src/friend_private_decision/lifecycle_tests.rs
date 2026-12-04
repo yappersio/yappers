@@ -573,7 +573,11 @@ fn a_siblings_retirement_folds_here_and_holds_rotation_until_it_does() {
             .unwrap();
     }
     publish_sibling_retirement(&fixture, 3_020);
-    let sources = fixture.app.prepare_rebuilt_account_view(local).unwrap().sources;
+    let sources = fixture
+        .app
+        .prepare_rebuilt_account_view(local)
+        .unwrap()
+        .sources;
     // Rebuilding the view above folds it already, so the rule is checked against a store
     // that has not folded yet by reading the sources before any refresh would.
     let folded = fixture
@@ -591,7 +595,10 @@ fn a_siblings_retirement_folds_here_and_holds_rotation_until_it_does() {
     }
     fixture.app.current_view(local).unwrap();
     let relationships = fixture.app.store().relationships();
-    assert_eq!(relationships.retired_incarnations(local, peer).unwrap(), incarnations);
+    assert_eq!(
+        relationships.retired_incarnations(local, peer).unwrap(),
+        incarnations
+    );
     assert!(relationships.pair_is_retired(local, peer).unwrap());
     assert!(held_incarnations(&fixture.app, local, peer).is_empty());
     assert_eq!(contact_state(&fixture.app, local, peer), None);
@@ -645,12 +652,27 @@ fn a_block_stands_after_its_pair_is_retired_and_deleted() {
     // An account blocked with no relationship row takes no contact entry, only its row of
     // the block index (P-NO-CAPS D2), read from the policy alone.
     assert!(
-        pending.app.store().account_block(local, peer).unwrap().is_some(),
+        pending
+            .app
+            .store()
+            .account_block(local, peer)
+            .unwrap()
+            .is_some(),
         "the block stands without the pair"
     );
     pending.app.rebuild_account_view(local).unwrap();
-    assert!(pending.app.store().account_block(local, peer).unwrap().is_some());
-    assert_ne!(contact_state(&pending.app, local, peer), Some(ContactState::PENDING));
+    assert!(
+        pending
+            .app
+            .store()
+            .account_block(local, peer)
+            .unwrap()
+            .is_some()
+    );
+    assert_ne!(
+        contact_state(&pending.app, local, peer),
+        Some(ContactState::PENDING)
+    );
     assert!(
         pending
             .app

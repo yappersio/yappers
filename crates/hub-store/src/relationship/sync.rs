@@ -690,7 +690,7 @@ fn record_selector(
     >(record.value.as_slice())
     .ok()?;
     let body = &event.unsigned.id_body;
-    Some(hub_viewbase::RelationshipLaneSelector::of_body(&body))
+    Some(hub_viewbase::RelationshipLaneSelector::of_body(body))
 }
 
 /// Whether every record of `inner` is in `outer`, byte for byte.

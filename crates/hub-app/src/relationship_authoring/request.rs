@@ -306,6 +306,11 @@ impl FriendRequestAuthoring<'_> {
                 node: authored.node,
             });
         }
+        // L11: the pair lives again in a new incarnation; the incarnations it ended before are
+        // retired now, so they never pile up under it.
+        self.app
+            .friend_private_decisions()
+            .retire_ended_best_effort(device, peer, created_at_ms);
         self.app.notify_account_state_changed(account);
         self.app.signal_delivery_retry_for_new_work(account, peer);
         let _ = self

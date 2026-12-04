@@ -636,6 +636,10 @@ pub(super) fn reduce_peer(
             view.retirement_frontier().to_vec(),
         )
         .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
+        retirement_incarnations: AccountViewRetirementFrontier::new(
+            view.retirement_incarnations().to_vec(),
+        )
+        .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
         pending_inbound: view.pending_inbound(),
         policy_digest: policy_digest(policies),
         row_hash: [0; 32],

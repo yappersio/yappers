@@ -130,6 +130,31 @@ pub(crate) fn fold_in_write(
     Ok(grew)
 }
 
+/// Whether retiring `incarnations` would leave the pair (`local`, `peer`) with no live
+/// incarnation: every record it holds belongs to them or to one already retired.
+pub(crate) fn leaves_pair_empty_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    incarnations: &[RelationshipEventId],
+) -> Result<bool, RelationshipStoreError> {
+    let descriptor = super::request_nodes::descriptor(local, peer)?;
+    let Some(snapshot) = crate::documents::load_relationship_document_in_write(write, &descriptor)?
+    else {
+        return Ok(true);
+    };
+    let retired = peer_set_in_write(write, local, peer)?;
+    Ok(
+        hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?
+            .records()?
+            .iter()
+            .filter_map(record_incarnation)
+            .all(|incarnation| {
+                incarnations.contains(&incarnation) || retired.contains(&incarnation)
+            }),
+    )
+}
+
 /// What folding a RETIRE did to its pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetiredIncarnationsOutcome {
@@ -153,6 +178,25 @@ pub(crate) fn retire_in_write(
 ) -> Result<RetiredIncarnationsOutcome, RelationshipStoreError> {
     if !fold_in_write(write, local, peer, incarnations)? {
         return Ok(RetiredIncarnationsOutcome::AlreadyRetired);
+    }
+    // Never-brick R3: a hold guards only in-flight publications, so a settled one never keeps
+    // a retired incarnation's records from going.
+    let descriptor = super::request_nodes::descriptor(local, peer)?;
+    let key = super::keys::reservation_key(local, descriptor.document_id);
+    let held = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(key.as_slice())?
+        .map(|row| super::reservation::decode(row.value()))
+        .transpose()?;
+    if let Some(mut reservation) = held
+        && reservation.release_settled_hold()
+    {
+        write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .insert(
+                key.as_slice(),
+                super::reservation::encode(&reservation)?.as_slice(),
+            )?;
     }
     super::prune::prune_pair_in_write(write, local, peer)?;
     if super::stranger_pair::forget_empty_in_write(write, local, peer)? {

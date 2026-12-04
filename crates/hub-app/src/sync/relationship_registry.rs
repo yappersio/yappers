@@ -472,7 +472,7 @@ fn record_lane(record: &RelationshipDocumentRecord) -> Option<RelationshipLaneSe
         let event =
             decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice()).ok()?;
         let body = &event.unsigned.id_body;
-        Some(RelationshipLaneSelector::of_body(&body))
+        Some(RelationshipLaneSelector::of_body(body))
     } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
         let opening =
             decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice()).ok()?;

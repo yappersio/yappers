@@ -708,7 +708,7 @@ fn reconstruct_current_lane(
         .find(|event| event.unsigned.event_id == target_id)
         .ok_or(RelationshipPublicationError::TargetMissing)?;
     let body = &target.unsigned.id_body;
-    let selector = RelationshipLaneSelector::of_body(&body);
+    let selector = RelationshipLaneSelector::of_body(body);
     if body.account_id != peer_account
         || body.peer_account != staging.local_account
         || staging.relationship_descriptor.owner_account != staging.local_account

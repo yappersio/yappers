@@ -124,7 +124,10 @@ pub struct AccountViewPeerRow {
     pub relationship_heads: TrustedRelationshipLaneHeads,
     pub document: Option<AccountDocumentFrontier>,
     pub peer_governance: Option<PeerGovernanceFrontier>,
+    /// The relationship parents of the pair's next RETIRE.
     pub retirement_frontier: AccountViewRetirementFrontier,
+    /// L11: the incarnations the pair's next RETIRE retires; empty when nothing is to retire.
+    pub retirement_incarnations: AccountViewRetirementFrontier,
     pub pending_inbound: bool,
     pub policy_digest: [u8; 32],
     pub row_hash: [u8; 32],
@@ -141,6 +144,7 @@ struct AccountViewPeerRowBody {
     document: Option<AccountDocumentFrontier>,
     peer_governance: Option<PeerGovernanceFrontier>,
     retirement_frontier: AccountViewRetirementFrontier,
+    retirement_incarnations: AccountViewRetirementFrontier,
     pending_inbound: bool,
     policy_digest: [u8; 32],
 }
@@ -157,6 +161,7 @@ impl AccountViewPeerRow {
             document: self.document.clone(),
             peer_governance: self.peer_governance.clone(),
             retirement_frontier: self.retirement_frontier.clone(),
+            retirement_incarnations: self.retirement_incarnations.clone(),
             pending_inbound: self.pending_inbound,
             policy_digest: self.policy_digest,
         }
@@ -616,7 +621,11 @@ impl AccountViewPeerRow {
         {
             return Err(AccountViewError::AccountMismatch);
         }
-        if !strictly_sorted(self.retirement_frontier.as_slice()) {
+        if !strictly_sorted(self.retirement_frontier.as_slice())
+            || !strictly_sorted(self.retirement_incarnations.as_slice())
+            || self.retirement_incarnations.as_slice().len()
+                > crate::limits::RELATIONSHIP_RETIRED_INCARNATIONS
+        {
             return Err(AccountViewError::RelationshipHeadsNotSortedUnique);
         }
         if self.row_hash != self.derive_row_hash() {

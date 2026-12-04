@@ -162,28 +162,87 @@ impl RelationshipPairReduction {
         &self.relationship_heads
     }
 
-    /// Lane heads plus requested nodes not yet covered by an accepted public successor.
-    pub fn retirement_frontier(&self) -> Vec<RelationshipEventId> {
+    /// Lane heads plus requested nodes not yet covered by an accepted public successor, each with
+    /// the incarnation it belongs to (L11).
+    fn frontier_by_incarnation(
+        &self,
+    ) -> BTreeMap<RelationshipEventId, BTreeSet<RelationshipEventId>> {
         let covered = self
             .accepted
             .iter()
             .flat_map(|event| event.causal_parents.iter().copied())
             .collect::<BTreeSet<_>>();
-        let mut frontier = self
-            .relationship_heads
+        let mut frontier = BTreeMap::<RelationshipEventId, BTreeSet<RelationshipEventId>>::new();
+        for head in &self.relationship_heads {
+            frontier
+                .entry(head.incarnation)
+                .or_default()
+                .insert(head.event_id);
+        }
+        for event in self.accepted.iter().filter(|event| {
+            event.kind == PublicRelationshipEventKind::Requested
+                && !covered.contains(&event.event_id)
+        }) {
+            frontier
+                .entry(event.incarnation)
+                .or_default()
+                .insert(event.event_id);
+        }
+        frontier
+    }
+
+    /// L11: the incarnations whose every request node a public closure ended -- withdrawn, or
+    /// accepted and the acceptance removed -- so nothing of them is live, whatever another
+    /// incarnation of the pair holds.
+    #[must_use]
+    pub fn ended_incarnations(&self) -> BTreeSet<RelationshipEventId> {
+        let mut ended = BTreeMap::<RelationshipEventId, bool>::new();
+        for event in self
+            .accepted
             .iter()
-            .map(|head| head.event_id)
-            .collect::<BTreeSet<_>>();
-        frontier.extend(
-            self.accepted
-                .iter()
-                .filter(|event| {
-                    event.kind == PublicRelationshipEventKind::Requested
-                        && !covered.contains(&event.event_id)
-                })
-                .map(|event| event.event_id),
-        );
-        frontier.into_iter().collect()
+            .filter(|event| event.kind == PublicRelationshipEventKind::Requested)
+        {
+            let closed = self.is_request_closed(event.request_id, event.event_account);
+            ended
+                .entry(event.incarnation)
+                .and_modify(|all| *all &= closed)
+                .or_insert(closed);
+        }
+        ended
+            .into_iter()
+            .filter_map(|(incarnation, all)| all.then_some(incarnation))
+            .collect()
+    }
+
+    /// L11: what the pair's next RETIRE names: the incarnations it retires -- every incarnation
+    /// the pair holds when `whole_pair` (the pair ended), else only its ended ones -- at most
+    /// [`hub_core::limits::RELATIONSHIP_RETIRED_INCARNATIONS`] of them and no more than fit 32
+    /// relationship parents, with their part of the pair's frontier, sorted. Empty when there
+    /// is nothing to retire.
+    #[must_use]
+    pub fn next_retirement(
+        &self,
+        whole_pair: bool,
+    ) -> (Vec<RelationshipEventId>, Vec<RelationshipEventId>) {
+        let ended = (!whole_pair).then(|| self.ended_incarnations());
+        let mut incarnations = Vec::new();
+        let mut heads = BTreeSet::new();
+        for (incarnation, part) in self.frontier_by_incarnation() {
+            if ended
+                .as_ref()
+                .is_some_and(|ended| !ended.contains(&incarnation))
+            {
+                continue;
+            }
+            if incarnations.len() == hub_core::limits::RELATIONSHIP_RETIRED_INCARNATIONS
+                || heads.len() + part.len() > hub_core::limits::RELATIONSHIP_CAUSAL_PARENTS
+            {
+                break;
+            }
+            incarnations.push(incarnation);
+            heads.extend(part);
+        }
+        (incarnations, heads.into_iter().collect())
     }
 
     #[must_use]
