@@ -80,6 +80,11 @@ mod backoff;
 mod biometric_unlock;
 mod chat_lock;
 mod clean_image;
+mod link_preview;
+pub use link_preview::{
+    OutgoingLinkPreview, PREVIEW_HOST_TRIES, PreviewHost, fetch_outgoing_link_preview,
+    outgoing_preview, readable_link_preview,
+};
 mod content_blocking;
 mod content_contact;
 mod content_gc;
@@ -453,7 +458,7 @@ pub use dm_attachments::{
     export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
     invalidate_dm_sticker_reuse, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments, stage_direct_message_sticker,
+    stage_direct_message_attachments, stage_direct_message_link_thumbnail, stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,

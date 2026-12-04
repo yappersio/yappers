@@ -4205,9 +4205,20 @@ impl ScopedRoomUseCases {
         text: &str,
         refs: &[TextRef],
         now_ms: u64,
+        link_preview: Option<&hub_core::link_preview::LinkPreview>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(
-            device, room_id, channel_id, text, refs, None, None, now_ms, None, None,
+        self.author_text_previewed(
+            device,
+            room_id,
+            channel_id,
+            text,
+            refs,
+            None,
+            None,
+            now_ms,
+            None,
+            None,
+            link_preview,
         )
     }
 
@@ -4252,8 +4263,9 @@ impl ScopedRoomUseCases {
         refs: &[TextRef],
         target_operation_id: RoomOperationId,
         now_ms: u64,
+        link_preview: Option<&hub_core::link_preview::LinkPreview>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(
+        self.author_text_previewed(
             device,
             room_id,
             channel_id,
@@ -4264,6 +4276,7 @@ impl ScopedRoomUseCases {
             now_ms,
             None,
             None,
+            link_preview,
         )
     }
 
@@ -4297,6 +4310,7 @@ impl ScopedRoomUseCases {
         mentions: &[AccountId],
         request_id: hub_store::SendRequestId,
         now_ms: u64,
+        link_preview: Option<&hub_core::link_preview::LinkPreview>,
     ) -> Result<ScopedRequestSent, ScopedRoomError> {
         let request = hub_store::PendingSendRequest {
             owner: hub_store::PendingSendOwner {
@@ -4317,7 +4331,7 @@ impl ScopedRoomUseCases {
         }
         self.refuse_unsendable_text(room_id, text)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
-        let sent = match self.author_text(
+        let sent = match self.author_text_previewed(
             device,
             room_id,
             channel_id,
@@ -4328,6 +4342,7 @@ impl ScopedRoomUseCases {
             now_ms,
             None,
             thread,
+            link_preview,
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
@@ -4363,6 +4378,32 @@ impl ScopedRoomUseCases {
         poll: Option<&polls::PollDraft>,
         thread: Option<RoomOperationId>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.author_text_previewed(
+            device, room_id, channel_id, text, refs, reply_to, completes, now_ms, poll, thread,
+            None,
+        )
+    }
+
+    /// [`Self::author_text`] carrying `link_preview`, the preview of a link in `text` its sender
+    /// built (`hub_core::link_preview`, the payload's even field 34). A preview with a
+    /// thumbnail needs an attachment ([`Self::send_text_with_link_thumbnail`]); one that no
+    /// longer fits the text as authored (#220 may rewrite it) is left out, and the message
+    /// goes without it.
+    #[allow(clippy::too_many_arguments)]
+    fn author_text_previewed(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[TextRef],
+        reply_to: Option<RoomOperationId>,
+        completes: Option<hub_store::PendingSendRequest>,
+        now_ms: u64,
+        poll: Option<&polls::PollDraft>,
+        thread: Option<RoomOperationId>,
+        link_preview: Option<&hub_core::link_preview::LinkPreview>,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let local_account = self.local_account_authority(room_id)?.account_id();
         let context_state = governance::state(&self.app, room_id)?;
         // #220: before anything is judged or signed, the references this
@@ -4376,6 +4417,13 @@ impl ScopedRoomUseCases {
             });
         }
         payload.ext.thread = thread.map(Some);
+        payload.ext.link_preview = link_preview
+            .filter(|preview| {
+                poll.is_none()
+                    && preview.thumbnail.is_none()
+                    && preview.for_message(&text, &[]).is_ok()
+            })
+            .cloned();
         self.author_message(
             device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, true, poll,
         )

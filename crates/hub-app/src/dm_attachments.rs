@@ -844,6 +844,42 @@ fn release_dm_sticker_ciphertext(app: &HubApp, content_id: ContentId, now_ms: u6
     }
 }
 
+/// Stages one link preview thumbnail (`hub_core::link_preview`), a WebP the sender
+/// re-encoded, from memory as the one file of a DM to `peer_account_id`: it travels as any DM
+/// file does, encrypted under its own key, and the DM's preview names it by index. Released
+/// with [`release_direct_message_attachments`] when the DM does not go out.
+pub async fn stage_direct_message_link_thumbnail(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    bytes: Vec<u8>,
+    now_ms: u64,
+) -> Result<DirectMessageAttachment, DirectMessageAttachmentError> {
+    use hub_core::link_preview::{
+        LINK_PREVIEW_THUMBNAIL_BYTES, LINK_PREVIEW_THUMBNAIL_FILE_NAME,
+        LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE,
+    };
+    if bytes.is_empty() || bytes.len() > LINK_PREVIEW_THUMBNAIL_BYTES {
+        return Err(DirectMessageAttachmentError::InvalidSelection);
+    }
+    require_contact(app, local_account, peer_account_id)?;
+    stage_one(
+        app,
+        blobs,
+        device,
+        DmStagingSource::Memory(Arc::from(bytes)),
+        ContentFileName::new(LINK_PREVIEW_THUMBNAIL_FILE_NAME.to_owned())
+            .map_err(|_| DirectMessageAttachmentError::InvalidSelection)?,
+        ContentType::new(LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE.to_owned())
+            .map_err(|_| DirectMessageAttachmentError::InvalidSelection)?,
+        now_ms,
+        None,
+    )
+    .await
+}
+
 /// Drops the outgoing pins [`stage_direct_message_attachments`] took for
 /// `attachments`, for a DM that was never sent. Best effort: a pin left
 /// behind is only kept longer. A released file is collected with the rest of
