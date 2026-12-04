@@ -324,8 +324,10 @@ pub fn first_previewable_url(text: &str) -> Option<&str> {
         while let Some(rest) =
             candidate.strip_suffix(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\''])
         {
-            // A wiki link's own closing parenthesis stays when it opens one too.
-            if candidate.ends_with(')') && candidate.contains('(') {
+            // A wiki link's own closing parenthesis stays while the link opens as many.
+            if candidate.ends_with(')')
+                && candidate.matches(')').count() <= candidate.matches('(').count()
+            {
                 break;
             }
             candidate = rest;

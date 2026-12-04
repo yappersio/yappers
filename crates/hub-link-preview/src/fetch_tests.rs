@@ -42,7 +42,7 @@ async fn a_production_fetcher_refuses_private_addresses_and_names_resolving_to_t
         "http://0.0.0.0/",
         "http://100.64.0.1/",
         "http://[::ffff:127.0.0.1]/",
-        "http://localhost:9/",
+        "http://localhost/",
     ] {
         assert_eq!(
             fetcher.fetch_page(url).await.unwrap_err(),
