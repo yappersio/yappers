@@ -35,11 +35,11 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
 fn retirement_vectors_pin_body_and_both_direction_parent_envelopes() {
     let vectors = vectors();
     assert_eq!(vectors.len(), 5);
-    let body = RelationshipRetired {
-        version: WireVersion::new(),
-        peer_account: AccountId::from_bytes([2; 32]),
-        ext: Default::default(),
-    };
+    let body = RelationshipRetired::new(
+        AccountId::from_bytes([2; 32]),
+        [RelationshipEventId::from_bytes([0x1c; 32])],
+    )
+    .unwrap();
     let bytes = encode_canonical_body(&body).unwrap();
     assert_eq!(&bytes, &vectors["retire-body"]);
     assert_eq!(

@@ -30,7 +30,8 @@ use redb::ReadableTable;
 use super::{RelationshipStoreError, keys, reduction, repository, request_nodes};
 use crate::{RelationshipDocumentSnapshot, schema};
 
-type Lane = (AccountId, DeviceId, u32);
+/// Event account, device, generation and incarnation (L11): one lane.
+type Lane = (AccountId, DeviceId, u32, RelationshipEventId);
 
 /// Prunes the pair's settled history in `write`, after its records were committed. Returns the
 /// rewritten document when anything was pruned. A pair with a publication in flight or a hold
@@ -59,9 +60,28 @@ pub(crate) fn prune_pair_in_write(
     let mut loaded = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
     let previous_change_count = loaded.metrics().change_count;
     let records = loaded.records()?;
-    // Review MAJOR 2 (548b534fc): the plan reads the held records alone, never local state such
-    // as the retired flag, so every holder of the same records keeps the same ones.
-    let plan = plan(&records)?;
+    // Review MAJOR 2 (548b534fc): the plan reads the held records alone, so every holder of the
+    // same records keeps the same ones; L11: and every record of an incarnation in the account's
+    // retired set goes, whatever the plan keeps, so a retired incarnation's records that come
+    // back with a later commit go again in the same write.
+    let mut plan = plan(&records)?;
+    let retired = super::retired_set::peer_set_in_write(write, local, peer)?;
+    if !retired.is_empty() {
+        for record in &records {
+            if !super::retired_set::record_incarnation(record)
+                .is_some_and(|incarnation| retired.contains(&incarnation))
+            {
+                continue;
+            }
+            if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+                plan.pruned_events.extend(record.event_id);
+            } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+                plan.pruned_nodes.extend(record.event_id);
+            } else {
+                plan.pruned_openings.extend(record.freeze_evidence_id);
+            }
+        }
+    }
     if plan.pruned_events.is_empty()
         && plan.pruned_nodes.is_empty()
         && plan.pruned_openings.is_empty()
@@ -102,12 +122,7 @@ pub(crate) fn prune_pair_in_write(
                 continue;
             }
             let body = &event.unsigned.id_body;
-            let selector = RelationshipLaneSelector {
-                event_account: body.account_id,
-                peer_account: body.peer_account,
-                device_id: body.author_device_id,
-                device_generation: body.author_device_generation,
-            };
+            let selector = RelationshipLaneSelector::of_body(&body);
             let key = keys::event_key(local, *event_id);
             let Some(row) = events.remove(key.as_slice())? else {
                 continue;
@@ -134,15 +149,7 @@ pub(crate) fn prune_pair_in_write(
                 let body = &event.unsigned.id_body;
                 !plan.pruned_events.contains(event_id)
                     && body.lane_epoch() == epoch
-                    && (
-                        body.account_id,
-                        body.author_device_id,
-                        body.author_device_generation,
-                    ) == (
-                        selector.event_account,
-                        selector.device_id,
-                        selector.device_generation,
-                    )
+                    && RelationshipLaneSelector::of_body(body) == selector
             })
             .map(|(event_id, event)| (*event_id, event.clone()))
             .collect();
@@ -182,7 +189,6 @@ pub(crate) fn prune_pair_in_write(
         released_bytes,
     )?;
     request_nodes::replace_usage(
-        write,
         &mut account,
         &mut directory,
         previous_nodes,
@@ -249,7 +255,12 @@ fn plan(records: &[RelationshipDocumentRecord]) -> Result<Plan, RelationshipStor
             freeze_heads.insert(opening.lane_head.event_id);
             let head = &opening.lane_head;
             openings
-                .entry((head.account_id, head.device_id, head.device_generation))
+                .entry((
+                    head.account_id,
+                    head.device_id,
+                    head.device_generation,
+                    head.incarnation,
+                ))
                 .or_default()
                 .extend(record.freeze_evidence_id);
         }
@@ -559,6 +570,7 @@ fn lanes_of(
                 body.account_id,
                 body.author_device_id,
                 body.author_device_generation,
+                body.incarnation(),
             ))
             .or_default()
             .entry(body.lane_epoch())
@@ -741,6 +753,7 @@ mod tests {
                 peer_account: self.peer,
                 device_id: self.device.device_id(),
                 device_generation: self.device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             }
         }
 
@@ -781,7 +794,11 @@ mod tests {
                 )
             };
             let id_body = RelationshipEventIdBody {
-                ext: RelationshipEventIdExtensions::at(epoch, opened_after),
+                ext: RelationshipEventIdExtensions::at(
+                    hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                    epoch,
+                    opened_after,
+                ),
                 version: WireVersion::new(),
                 account_id: self.account,
                 peer_account: self.peer,
@@ -1104,7 +1121,11 @@ mod tests {
         parents.extend(opened_after);
         parents.sort_unstable();
         let id_body = RelationshipEventIdBody {
-            ext: RelationshipEventIdExtensions::at(epoch, opened_after),
+            ext: RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                epoch,
+                opened_after,
+            ),
             version: WireVersion::new(),
             account_id: author.account,
             peer_account: author.peer,
@@ -1245,7 +1266,11 @@ mod tests {
         })
         .unwrap();
         let id_body = RelationshipEventIdBody {
-            ext: RelationshipEventIdExtensions::at(0, None),
+            ext: RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: author.account,
             peer_account: author.peer,
@@ -1274,6 +1299,7 @@ mod tests {
             account_id: author.account,
             device_id: device.device_id(),
             device_generation: device.generation(),
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: author.peer,
             lane_seq: 1,
             event_id: event.unsigned.event_id,
@@ -1344,6 +1370,7 @@ mod tests {
             account_id: removed.account,
             device_id: removed.device.device_id(),
             device_generation: removed.device.generation(),
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: removed.peer,
             lane_seq: 1,
             event_id: accepting.unsigned.event_id,
@@ -1379,6 +1406,7 @@ mod tests {
             account_id: body.account_id,
             device_id: body.author_device_id,
             device_generation: body.author_device_generation,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: body.peer_account,
             lane_seq: body.lane_seq,
             event_id: event.unsigned.event_id,
@@ -1412,7 +1440,11 @@ mod tests {
         })
         .unwrap();
         let id_body = RelationshipEventIdBody {
-            ext: RelationshipEventIdExtensions::at(0, None),
+            ext: RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: author.account,
             peer_account: author.peer,

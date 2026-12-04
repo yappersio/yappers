@@ -183,7 +183,6 @@ fn forgetting_many_stranger_pairs_keeps_the_audit_invariant() {
             usage.materialized_document_count,
             baseline.materialized_document_count
         );
-        assert_eq!(usage.retired_peer_reservation_count, 0);
     }
 }
 
@@ -255,7 +254,6 @@ fn a_strangers_own_lane_event_never_escapes_being_forgotten() {
         usage.peer_reservation_count,
         baseline.peer_reservation_count
     );
-    assert_eq!(usage.retired_peer_reservation_count, 0);
     assert_eq!(
         usage.event_count, baseline.event_count,
         "no lane event stays"

@@ -692,7 +692,6 @@ pub(crate) fn row_set_from_validated(
             )?,
             document: documents.get(&peer_account).cloned(),
             peer_governance: frontiers.get(&peer_account).cloned(),
-            retired: validated.retirements().get(&peer_account).copied(),
             retirement_frontier: AccountViewRetirementFrontier::new(retirement_frontier).map_err(
                 |_| StoreError::Corrupt("account-view retirement frontier exceeds its bound"),
             )?,
@@ -814,7 +813,6 @@ pub(crate) fn row_set_from_checkpoint(
             )?,
             document: documents.get(&peer_account).cloned(),
             peer_governance: frontiers.get(&peer_account).cloned(),
-            retired: None,
             retirement_frontier: AccountViewRetirementFrontier::new(Vec::new())
                 .map_err(|_| StoreError::Corrupt("account-view retirement frontier is invalid"))?,
             pending_inbound: false,

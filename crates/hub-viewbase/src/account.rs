@@ -20,18 +20,15 @@ use crate::{
         RelationshipContactProjectionError, RelationshipContactProjectionInput,
         project_relationship_contact,
     },
-    relationship_retirement::retirement_verdict,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
-    retirements: BTreeMap<AccountId, OperationId>,
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
-    retired_blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
 }
 
@@ -46,12 +43,6 @@ impl BuiltAccountView {
     pub fn snapshot(&self) -> &AccountViewSnapshot {
         &self.snapshot
     }
-
-    /// In-memory retirement evidence; the canonical snapshot layout is unchanged.
-    #[must_use]
-    pub fn retirements(&self) -> &BTreeMap<AccountId, OperationId> {
-        &self.retirements
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +51,6 @@ pub struct ValidatedAccountViewCheckpoint {
     evidence_token: [u8; 32],
     blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
-    retirements: BTreeMap<AccountId, OperationId>,
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
@@ -111,7 +101,6 @@ impl ValidatedAccountViewCheckpoint {
         evidence_token: [u8; 32],
         blocks: BTreeMap<AccountId, OperationId>,
         block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
-        retirements: BTreeMap<AccountId, OperationId>,
         retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
         live_friend_slots: usize,
         pending_inbound_peers: BTreeSet<AccountId>,
@@ -121,7 +110,6 @@ impl ValidatedAccountViewCheckpoint {
             evidence_token,
             blocks,
             block_intervals,
-            retirements,
             retirement_frontiers,
             live_friend_slots,
             pending_inbound_peers,
@@ -174,11 +162,6 @@ impl ValidatedAccountViewCheckpoint {
     pub fn block_intervals(&self) -> &BTreeMap<AccountId, Vec<BlockInterval>> {
         &self.block_intervals
     }
-
-    #[must_use]
-    pub fn retirements(&self) -> &BTreeMap<AccountId, OperationId> {
-        &self.retirements
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,7 +172,6 @@ pub struct AccountRelationshipView {
     retirement_frontier: Vec<RelationshipEventId>,
     contact: Option<ContactView>,
     pending_inbound: bool,
-    retired: Option<OperationId>,
     block_intervals: Vec<BlockInterval>,
     ignored_at_ms: Option<u64>,
 }
@@ -225,11 +207,6 @@ impl AccountRelationshipView {
         self.contact.as_ref()
     }
 
-    #[must_use]
-    pub fn retired(&self) -> Option<OperationId> {
-        self.retired
-    }
-
     /// The pair's blocks of the peer, standing or lifted
     /// ([`PrivateRelationshipPolicyReduction::block_intervals`]).
     #[must_use]
@@ -246,7 +223,6 @@ pub fn project_account_relationship(
         public_pair,
         private_policies,
     })?;
-    let retirement = retirement_verdict(public_pair, projection.contact(), private_policies)?;
     let ignored_at_ms = projection
         .contact()
         .filter(|contact| contact.state == ContactState::IGNORED)
@@ -265,7 +241,6 @@ pub fn project_account_relationship(
         retirement_frontier: public_pair.retirement_frontier(),
         contact: projection.contact().cloned(),
         pending_inbound: projection.pending_inbound(),
-        retired: retirement.retired(),
         block_intervals: private_policies.block_intervals(),
         ignored_at_ms,
     })
@@ -283,16 +258,11 @@ pub fn build_account_view(
     let mut peers = BTreeSet::new();
     let mut relationship_heads = Vec::new();
     let mut contacts = Vec::new();
-    let mut retirements = BTreeMap::new();
     let mut live_friend_slots = 0;
     let mut pending_inbound_peers = BTreeSet::new();
-    let mut retired_blocks = BTreeMap::new();
     let mut retirement_frontiers = BTreeMap::new();
     let mut block_intervals = BTreeMap::new();
-    let live_pairs = relationships
-        .iter()
-        .filter(|pair| pair.retired.is_none())
-        .count();
+    let live_pairs = relationships.len();
     if live_pairs > MAX_RELATIONSHIP_ROWS {
         return Err(AccountViewBuildError::RelationshipPeerLimit {
             actual: live_pairs,
@@ -311,24 +281,6 @@ pub fn build_account_view(
                 relationship.peer_account,
                 relationship.block_intervals.clone(),
             );
-        }
-        if let Some(retired) = relationship.retired {
-            retirements.insert(relationship.peer_account, retired);
-            if let Some(contact) = relationship
-                .contact
-                .as_ref()
-                .filter(|contact| contact.state == ContactState::BLOCKED)
-            {
-                retired_blocks.insert(
-                    relationship.peer_account,
-                    contact
-                        .private_policy_operation_id
-                        .ok_or(AccountViewBuildError::InvalidView)?,
-                );
-            }
-            // All signed evidence remains in the candidate/frontier. Ended
-            // pairs contribute no live contact or live lane-head snapshot.
-            continue;
         }
         if !relationship.retirement_frontier.is_empty()
             && relationship.retirement_frontier.len() <= 32
@@ -370,27 +322,11 @@ pub fn build_account_view(
             contacts.push(contact.clone());
         }
     }
-    relationship_heads.sort_by_key(|head| {
-        (
-            head.event_account,
-            head.peer_account,
-            head.device_id,
-            head.device_generation,
-        )
-    });
-    if relationship_heads.windows(2).any(|pair| {
-        (
-            pair[0].event_account,
-            pair[0].peer_account,
-            pair[0].device_id,
-            pair[0].device_generation,
-        ) == (
-            pair[1].event_account,
-            pair[1].peer_account,
-            pair[1].device_id,
-            pair[1].device_generation,
-        )
-    }) {
+    relationship_heads.sort_by_key(TrustedRelationshipLaneHead::lane_key);
+    if relationship_heads
+        .windows(2)
+        .any(|pair| pair[0].lane_key() == pair[1].lane_key())
+    {
         return Err(AccountViewBuildError::DuplicateRelationshipHead);
     }
     contacts.sort_by_key(|contact| contact.peer_account);
@@ -422,11 +358,9 @@ pub fn build_account_view(
     Ok(BuiltAccountView {
         snapshot,
         evidence_token,
-        retirements,
         retirement_frontiers,
         live_friend_slots,
         pending_inbound_peers,
-        retired_blocks,
         block_intervals,
     })
 }
@@ -465,14 +399,6 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         .validate_integrity()
         .map_err(|_| AccountViewBuildError::InvalidCheckpoint)?;
     let mut blocks = unrelated_blocks;
-    for (peer, operation) in &built.retired_blocks {
-        if blocks
-            .insert(*peer, *operation)
-            .is_some_and(|previous| previous != *operation)
-        {
-            return Err(AccountViewBuildError::DuplicatePeer);
-        }
-    }
     for contact in checkpoint.snapshot.id_body.contacts.as_slice() {
         if contact.state != ContactState::BLOCKED {
             continue;
@@ -504,7 +430,6 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         evidence_token: built.evidence_token,
         blocks,
         block_intervals,
-        retirements: built.retirements.clone(),
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_peers: built.pending_inbound_peers.clone(),
@@ -641,6 +566,7 @@ mod tests {
                             peer_account: if direction == 0 { peer } else { account_id },
                             device_id: DeviceId::from_bytes(device),
                             device_generation: 1,
+                            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
                             lane_seq: 64,
                             event_id: RelationshipEventId::from_bytes(peer_bytes),
                         });
@@ -683,7 +609,6 @@ mod tests {
                         accepted: (!stranger).then(|| provenance(peer)),
                         private_policy_operation_id: None,
                     }),
-                    retired: None,
                     block_intervals: Vec::new(),
                     ignored_at_ms: None,
                 });

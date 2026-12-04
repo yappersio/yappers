@@ -141,12 +141,7 @@ fn owned_removal_with(
     {
         return Ok(false);
     }
-    let selector = hub_viewbase::RelationshipLaneSelector {
-        event_account: account,
-        peer_account: envelope.to_account,
-        device_id: device.device_id(),
-        device_generation: device.generation(),
-    };
+    let selector = hub_viewbase::RelationshipLaneSelector::of(&target);
     let Some(lane) = app
         .store()
         .relationships()

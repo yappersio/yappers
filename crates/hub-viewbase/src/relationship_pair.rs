@@ -60,6 +60,22 @@ pub struct AcceptedPairRelationshipEvent {
     /// (rule 2.1). A request node it names is renewed (one logical request continues); a closure
     /// (withdrawal or removal) it names ended the earlier request, and this one starts anew.
     pub supersedes: Option<RelationshipEventId>,
+    /// L11: the relationship incarnation the event or request node belongs to.
+    pub incarnation: RelationshipEventId,
+}
+
+impl AcceptedPairRelationshipEvent {
+    /// The lane the event's author writes in for its incarnation.
+    #[must_use]
+    pub fn lane_selector(&self) -> crate::relationship_lane::RelationshipLaneSelector {
+        crate::relationship_lane::RelationshipLaneSelector {
+            event_account: self.event_account,
+            peer_account: self.peer_account,
+            device_id: self.author_device_id,
+            device_generation: self.author_device_generation,
+            incarnation: self.incarnation,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,6 +577,7 @@ fn collect_events(
                 provenance: accepted.provenance().clone(),
                 created_at_ms: event.unsigned.id_body.created_at_ms,
                 supersedes: None,
+                incarnation: event.unsigned.id_body.incarnation(),
             },
             body,
             edges,
@@ -1216,27 +1233,11 @@ fn collect_heads(
         .chain(input.peer_direction.heads())
         .cloned()
         .collect();
-    heads.sort_by_key(|head| {
-        (
-            head.event_account,
-            head.peer_account,
-            head.device_id,
-            head.device_generation,
-        )
-    });
-    if !heads.windows(2).all(|pair| {
-        (
-            pair[0].event_account,
-            pair[0].peer_account,
-            pair[0].device_id,
-            pair[0].device_generation,
-        ) < (
-            pair[1].event_account,
-            pair[1].peer_account,
-            pair[1].device_id,
-            pair[1].device_generation,
-        )
-    }) {
+    heads.sort_by_key(TrustedRelationshipLaneHead::lane_key);
+    if !heads
+        .windows(2)
+        .all(|pair| pair[0].lane_key() < pair[1].lane_key())
+    {
         return Err(RelationshipPairReduceError::InvalidHeadSet);
     }
     Ok(heads)

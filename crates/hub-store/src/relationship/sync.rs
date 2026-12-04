@@ -251,10 +251,45 @@ impl RelationshipRepository<'_> {
         // A stranger's pending pair restarts at its latest request on every device, so an older
         // request a sibling still holds, or one arriving late, never comes back.
         candidate.restart_pending_inbound()?;
+        // L11: a retired incarnation's records -- a lagging sibling's copy, a replay, an old
+        // backup -- are dropped before anything of them is stored.
+        let retired = {
+            let read = self.store.database().begin_read()?;
+            super::retired_set::peer_set_in(
+                &read.open_table(schema::RELATIONSHIP_RETIRED_INCARNATIONS)?,
+                descriptor.account_id(),
+                descriptor.id_body.peer_account,
+            )?
+        };
+        let is_retired = |record: &RelationshipDocumentRecord| {
+            super::retired_set::record_incarnation(record)
+                .is_some_and(|incarnation| retired.contains(&incarnation))
+        };
+        if candidate.records()?.iter().any(is_retired) {
+            *candidate = candidate.retain_records(|record| !is_retired(record))?;
+        }
+        let kept_reductions: Vec<RelationshipLaneReduction>;
+        let reductions = if reductions
+            .iter()
+            .any(|reduction| retired.contains(&reduction.selector().incarnation))
+        {
+            kept_reductions = reductions
+                .iter()
+                .filter(|reduction| !retired.contains(&reduction.selector().incarnation))
+                .cloned()
+                .collect();
+            kept_reductions.as_slice()
+        } else {
+            reductions
+        };
         let records = candidate.records()?;
         if records.is_empty() {
             return Err(RelationshipStoreError::SyncedDocumentRejected(
-                "empty relationship document",
+                if retired.is_empty() {
+                    "empty relationship document"
+                } else {
+                    "relationship document of retired incarnations only"
+                },
             ));
         }
         let candidate_metrics = candidate.metrics();
@@ -492,12 +527,10 @@ impl RelationshipRepository<'_> {
         // A stranger's pending pair learned from a sibling takes its own arrival here, so this
         // device's window eviction and 30-day expiry reach it like one it admitted itself: a
         // sibling's forgetting never syncs, and the pair must never outlive it here.
-        if !reservation.is_retired()
-            && let Some(latest) = hub_viewbase::relationship_document::latest_pending_inbound(
-                &records,
-                &descriptor.id_body,
-            )
-        {
+        if let Some(latest) = hub_viewbase::relationship_document::latest_pending_inbound(
+            &records,
+            &descriptor.id_body,
+        ) {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,
             >(latest.value.as_slice())
@@ -657,12 +690,7 @@ fn record_selector(
     >(record.value.as_slice())
     .ok()?;
     let body = &event.unsigned.id_body;
-    Some(hub_viewbase::RelationshipLaneSelector {
-        event_account: body.account_id,
-        peer_account: body.peer_account,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-    })
+    Some(hub_viewbase::RelationshipLaneSelector::of_body(&body))
 }
 
 /// Whether every record of `inner` is in `outer`, byte for byte.
@@ -859,6 +887,9 @@ mod tests {
         authority: PeerCommitAuthority,
         reduction: RelationshipLaneReduction,
         peer_key: PeerSyncKey,
+        device: DeviceKeyBundle,
+        complete: hub_viewbase::CompleteGovernance,
+        manifests: ManifestCatalog,
     }
 
     impl Fixture {
@@ -897,7 +928,11 @@ mod tests {
                 accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
             };
             let id_body = RelationshipEventIdBody {
-                ext: Default::default(),
+                ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                    hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                    0,
+                    None,
+                ),
                 version: WireVersion::new(),
                 account_id: account,
                 peer_account: peer,
@@ -926,6 +961,7 @@ mod tests {
                 peer_account: peer,
                 device_id: device.device_id(),
                 device_generation: device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             };
             let reduction = reduce_relationship_lane(RelationshipLaneInput {
                 selector,
@@ -965,7 +1001,98 @@ mod tests {
                 authority: PeerCommitAuthority::new(frontier).unwrap(),
                 reduction,
                 peer_key,
+                device,
+                complete,
+                manifests,
             }
+        }
+
+        /// L11: publishes one more own removal, the first event of its own lane in
+        /// `incarnation`.
+        fn publish_in(
+            &self,
+            incarnation: [u8; 32],
+        ) -> hub_core::relationship::SignedRelationshipEvent {
+            let account = self.descriptor.account_id();
+            let peer = self.descriptor.id_body.peer_account;
+            let accepted = hub_core::ids::RelationshipEventId::from_bytes([incarnation[0]; 32]);
+            let selected = RelationshipContactRemoved {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                request_id: FriendRequestId::from_bytes([incarnation[0]; 16]),
+                peer_account: peer,
+                accepted_event_id: accepted,
+            };
+            let id_body = RelationshipEventIdBody {
+                ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                    hub_core::ids::RelationshipEventId::from_bytes(incarnation),
+                    0,
+                    None,
+                ),
+                version: WireVersion::new(),
+                account_id: account,
+                peer_account: peer,
+                author_device_id: self.device.device_id(),
+                author_device_generation: self.device.generation(),
+                author_manifest_id: self
+                    .complete
+                    .reduction()
+                    .manifest
+                    .as_ref()
+                    .unwrap()
+                    .manifest_id,
+                lane_seq: 1,
+                previous_event_id: None,
+                causal_parents: RelationshipCausalParents::new(vec![accepted]).unwrap(),
+                created_at_ms: 2,
+                event_kind: RelationshipEventKind::CONTACT_REMOVED,
+                event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+            };
+            let event = self
+                .device
+                .sign_relationship_event(RelationshipEventUnsigned {
+                    version: WireVersion::new(),
+                    event_id: derive_relationship_event_id(&id_body).unwrap(),
+                    id_body,
+                })
+                .unwrap();
+            let reduction = reduce_relationship_lane(RelationshipLaneInput {
+                selector: RelationshipLaneSelector::of(&event),
+                governance: &self.complete,
+                events: std::slice::from_ref(&event),
+                freeze_openings: &[],
+                manifests: &self.manifests,
+            })
+            .unwrap();
+            self.store
+                .relationships()
+                .publish_authored_relationship(
+                    account,
+                    event.unsigned.event_id,
+                    &reduction,
+                    &[RelationshipDocumentRecord::relationship_event(&event).unwrap()],
+                )
+                .unwrap();
+            event
+        }
+
+        /// The incarnations of the records the pair's document holds.
+        fn held(&self) -> std::collections::BTreeSet<hub_core::ids::RelationshipEventId> {
+            let Some(snapshot) = self
+                .store
+                .documents()
+                .get_relationship(&self.descriptor)
+                .unwrap()
+            else {
+                return std::collections::BTreeSet::new();
+            };
+            RelationshipDocument::load(self.descriptor.id_body.clone(), &snapshot.bytes)
+                .unwrap()
+                .records()
+                .unwrap()
+                .iter()
+                .filter_map(super::super::retired_set::record_incarnation)
+                .collect()
         }
 
         fn commit(
@@ -1149,6 +1276,162 @@ mod tests {
         assert_eq!(signed_rows(&reopened), before);
         assert_eq!(records(&reopened, &fixture.descriptor), before_records);
         assert_eq!(reopened.relationship_repair_epoch(), 1);
+    }
+
+    /// L11 tests 3, 6 and 10 (store): retiring one of two live incarnations deletes its records
+    /// and keeps the other; a later copy of the retired one (a lagging sibling, a replay) is
+    /// dropped before anything of it is stored; retiring the last one forgets the pair whole,
+    /// and the retired set only grows.
+    #[test]
+    fn retiring_incarnations_deletes_their_records_and_drops_their_late_copies() {
+        let fixture = Fixture::new();
+        let account = fixture.descriptor.account_id();
+        let peer = fixture.descriptor.id_body.peer_account;
+        let first = hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]);
+        let second = hub_core::ids::RelationshipEventId::from_bytes([0x2d; 32]);
+        fixture.publish_in(second.into_bytes());
+        assert_eq!(fixture.held(), [first, second].into());
+        // A sibling's copy taken while both were live.
+        let lagging = fixture.state().0;
+        let before = fixture.store.relationships().usage(account).unwrap();
+
+        assert_eq!(
+            fixture
+                .store
+                .relationships()
+                .retire_incarnations(account, peer, &[first])
+                .unwrap(),
+            super::super::RetiredIncarnationsOutcome::Retired
+        );
+        assert_eq!(
+            fixture.held(),
+            [second].into(),
+            "the live incarnation stays"
+        );
+        let after = fixture.store.relationships().usage(account).unwrap();
+        assert_eq!(after.event_count + 1, before.event_count);
+        assert!(
+            !fixture
+                .store
+                .relationships()
+                .pair_is_retired(account, peer)
+                .unwrap()
+        );
+        crate::relationship::audit(&fixture.store.database()).unwrap();
+
+        // The lagging sibling's copy brings the retired incarnation back: it is dropped.
+        let current = fixture.state().0;
+        let mut candidate =
+            RelationshipDocument::load(fixture.descriptor.id_body.clone(), &lagging.bytes).unwrap();
+        let evidence = fixture
+            .store
+            .account_views()
+            .load_checkpoint_candidate(account)
+            .unwrap();
+        let reservation = evidence
+            .reservations()
+            .iter()
+            .find(|reservation| reservation.document_id == fixture.descriptor.document_id)
+            .unwrap()
+            .clone();
+        let usage = fixture
+            .store
+            .relationships()
+            .prepare_sync_usage_guard(account)
+            .unwrap();
+        fixture
+            .store
+            .relationships()
+            .commit_synced_document(
+                &fixture.descriptor,
+                Some(current.revision),
+                &fixture.authority,
+                None,
+                Some(&reservation),
+                &usage,
+                &mut candidate,
+                &[],
+                &PeerSyncStateUpdate {
+                    key: fixture.peer_key,
+                    expected_revision: None,
+                    bytes: vec![41],
+                },
+            )
+            .unwrap();
+        assert_eq!(fixture.held(), [second].into(), "the late copy is dropped");
+        crate::relationship::audit(&fixture.store.database()).unwrap();
+
+        // Retiring the last live incarnation forgets the pair whole.
+        assert_eq!(
+            fixture
+                .store
+                .relationships()
+                .retire_incarnations(account, peer, &[second])
+                .unwrap(),
+            super::super::RetiredIncarnationsOutcome::Forgotten
+        );
+        assert!(
+            fixture
+                .store
+                .relationships()
+                .pair_is_retired(account, peer)
+                .unwrap()
+        );
+        assert!(
+            fixture
+                .store
+                .documents()
+                .get_relationship(&fixture.descriptor)
+                .unwrap()
+                .is_none()
+        );
+        let usage = fixture.store.relationships().usage(account).unwrap();
+        assert_eq!((usage.peer_reservation_count, usage.event_count), (0, 0));
+        assert_eq!(
+            fixture
+                .store
+                .relationships()
+                .retired_incarnations(account, peer)
+                .unwrap(),
+            [first, second].into()
+        );
+        assert_eq!(
+            fixture
+                .store
+                .relationships()
+                .retire_incarnations(account, peer, &[first])
+                .unwrap(),
+            super::super::RetiredIncarnationsOutcome::AlreadyRetired
+        );
+        crate::relationship::audit(&fixture.store.database()).unwrap();
+
+        // A copy holding only retired incarnations stores nothing.
+        let mut stale =
+            RelationshipDocument::load(fixture.descriptor.id_body.clone(), &lagging.bytes).unwrap();
+        let usage = fixture
+            .store
+            .relationships()
+            .prepare_sync_usage_guard(account)
+            .unwrap();
+        assert!(matches!(
+            fixture.store.relationships().commit_synced_document(
+                &fixture.descriptor,
+                None,
+                &fixture.authority,
+                None,
+                None,
+                &usage,
+                &mut stale,
+                &[],
+                &PeerSyncStateUpdate {
+                    key: fixture.peer_key,
+                    expected_revision: None,
+                    bytes: vec![42],
+                },
+            ),
+            Err(RelationshipStoreError::SyncedDocumentRejected(_))
+        ));
+        assert!(fixture.held().is_empty());
     }
 
     #[test]

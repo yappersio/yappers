@@ -32,12 +32,59 @@ pub struct RelationshipLaneSelector {
     pub peer_account: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
+    /// L11: the relationship incarnation; each incarnation has its own lanes, which start at
+    /// epoch zero, sequence one, and are never a fork of another incarnation's.
+    pub incarnation: RelationshipEventId,
 }
 
 impl RelationshipLaneSelector {
+    /// The lane `event` belongs to.
+    #[must_use]
+    pub fn of(event: &SignedRelationshipEvent) -> Self {
+        Self::of_body(&event.unsigned.id_body)
+    }
+
+    /// The lane an event with id body `body` belongs to.
+    #[must_use]
+    pub fn of_body(body: &RelationshipEventIdBody) -> Self {
+        Self {
+            event_account: body.account_id,
+            peer_account: body.peer_account,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            incarnation: body.incarnation(),
+        }
+    }
+
+    /// The lane `head` is the head of.
+    #[must_use]
+    pub fn of_head(head: &hub_core::relationship_smt::RelationshipLaneHead) -> Self {
+        Self {
+            event_account: head.account_id,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+            incarnation: head.incarnation,
+        }
+    }
+
+    /// The lane a trusted head of an account view is the head of.
+    #[must_use]
+    pub fn of_trusted_head(head: &hub_core::view::TrustedRelationshipLaneHead) -> Self {
+        Self {
+            event_account: head.event_account,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+            incarnation: head.incarnation,
+        }
+    }
+
     #[must_use]
     pub fn is_valid(self) -> bool {
-        self.event_account != self.peer_account && self.device_generation != 0
+        self.event_account != self.peer_account
+            && self.device_generation != 0
+            && self.incarnation.as_bytes() != &[0; 32]
     }
 }
 
@@ -246,10 +293,7 @@ impl RelationshipLaneReduction {
         removals: &[&FreezeConstraint],
     ) {
         let head = &opening.lane_head;
-        let proven = head.account_id == self.selector.event_account
-            && head.peer_account == self.selector.peer_account
-            && head.device_id == self.selector.device_id
-            && head.device_generation == self.selector.device_generation
+        let proven = RelationshipLaneSelector::of_head(head) == self.selector
             && opening.validate_shape().is_ok()
             && self
                 .verified_events
@@ -627,11 +671,7 @@ fn validate_copy(
         CopyFailure::Rejected(RelationshipLaneRejectionReason::InvalidCanonicalEvent)
     })?;
     let body = &event.unsigned.id_body;
-    if body.account_id != selector.event_account
-        || body.peer_account != selector.peer_account
-        || body.author_device_id != selector.device_id
-        || body.author_device_generation != selector.device_generation
-    {
+    if RelationshipLaneSelector::of(event) != selector {
         return Err(CopyFailure::Rejected(
             RelationshipLaneRejectionReason::WrongSelector,
         ));

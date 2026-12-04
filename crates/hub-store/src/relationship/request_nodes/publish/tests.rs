@@ -26,7 +26,11 @@ fn lane_record(
         wire::{Ed25519Signature, WireVersion},
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -137,5 +141,32 @@ fn only_the_peers_open_requests_count_against_its_share() {
     assert_eq!(
         super::super::open_inbound_count(&records, local).unwrap(),
         1
+    );
+}
+
+/// L11 test 12 (R5): a stranger minting fresh root requests makes each its own incarnation,
+/// but they all count in the one request-node share of the stranger's pair, so incarnations
+/// never multiply what a stranger can make this account hold.
+#[test]
+fn a_strangers_fresh_roots_stay_inside_one_share() {
+    let local = AccountId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    let manifest = hub_core::ids::ManifestId::from_bytes([3; 32]);
+    let roots: Vec<_> = (0..=super::super::MAX_INBOUND_REQUEST_NODES_PER_PEER as u16)
+        .map(|index| {
+            let mut request = canonical::request(peer, local, manifest);
+            request.request_id[..2].copy_from_slice(&(index + 1).to_be_bytes());
+            RelationshipDocumentRecord::mailbox_request(&request).unwrap()
+        })
+        .collect();
+    let incarnations: std::collections::BTreeSet<_> = roots
+        .iter()
+        .filter_map(crate::relationship::retired_set::record_incarnation)
+        .collect();
+    assert_eq!(incarnations.len(), roots.len(), "each root is its own incarnation");
+    assert!(
+        super::super::open_inbound_count(&roots, peer).unwrap()
+            > super::super::MAX_INBOUND_REQUEST_NODES_PER_PEER,
+        "every incarnation's open node counts in the pair's one share"
     );
 }

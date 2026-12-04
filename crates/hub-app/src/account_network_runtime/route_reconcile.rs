@@ -693,7 +693,6 @@ async fn reconcile_inner(
                 contact.state != ContactState::BLOCKED && contact.state != ContactState::IGNORED
             })
             && runtime.route_reconcile.known.contains(&peer)
-            && !projection.retirements().contains_key(&peer)
             && !runtime.route_reconcile.retirement_settled.contains(&peer)
             && retirement_possible(&projection, local, peer, contact)
             && runtime.app.network_route_changes.peer_epoch(local, peer) == epoch

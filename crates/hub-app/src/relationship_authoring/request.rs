@@ -306,10 +306,6 @@ impl FriendRequestAuthoring<'_> {
                 node: authored.node,
             });
         }
-        // A new request supersedes an ended pair's retirement, as an acceptance does.
-        crate::relationship_publication::reconcile_peer_retirement_after_write(
-            self.app, account, peer,
-        );
         self.app.notify_account_state_changed(account);
         self.app.signal_delivery_retry_for_new_work(account, peer);
         let _ = self

@@ -276,6 +276,12 @@ pub const RELATIONSHIP_LANE_PROOF_CARRIER_BYTES: usize = 196_608;
 pub const RELATIONSHIP_DOCUMENT_RECORD_BYTES: usize = 9_728;
 pub const RELATIONSHIP_STAGING_BYTES: usize = 524_288;
 pub const PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES: usize = 512;
+/// L11: the incarnations one RETIRE names, so its list fits the 256-byte extension region
+/// (1 + 6 * 32 bytes plus framing). A pair holding more ended incarnations retires them in more
+/// than one RETIRE.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const RELATIONSHIP_RETIRED_INCARNATIONS: usize = 6;
 pub const TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES: usize = 256;
 pub const RELATIONSHIP_EVENT_PROVENANCE_BYTES: usize = 2_048;
 pub const CONTACT_VIEW_BYTES: usize = 4_096;
@@ -2183,9 +2189,9 @@ pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
 /// bound: object -- events in one lane epoch; a full epoch closes and the lane continues in the next
 /// (ADR 0065), and pruning keeps only the newest two epochs.
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
-/// bound: history-pending:retired-peers -- L2: a revoked generation's lane heads toward every
-/// pair it wrote in; frozen lanes no longer add to it. Pending (L11): a retired pair's document
-/// is not deleted yet, so its heads stay here for life.
+/// bound: live -- L2: a revoked generation's lane heads toward the live incarnations of every
+/// pair it wrote in; frozen lanes no longer add to it, and a retired incarnation's lanes are
+/// deleted with it (L11).
 pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
@@ -2216,13 +2222,6 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// bound: live -- the user's friend slots (accepted friends and own pending requests); a polite
 /// refuse, freed when a friend is removed; strangers' requests have their own window (R1).
 pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
-/// Retained retired evidence has an independent storage bound. Canonical byte
-/// limits still apply; reaching this count is not an encoding guarantee.
-///
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer keeps its
-/// pair row for life, and strangers can drive it. Pending (L11): deleting a retired pair's rows
-/// once its RETIRE is folded into the account's retired-incarnation set.
-pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 /// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
 /// on strangers' requests, never a rate; the oldest of the hottest source is forgotten for a
 /// newcomer, and every one is forgotten when it expires.
@@ -2240,11 +2239,6 @@ pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
 /// bound: live -- live relationship rows (friend slots plus the strangers' request window); freed
 /// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer keeps its
-/// pair row for life, and strangers can drive it. Pending (L11): deleting a retired pair's rows
-/// once its RETIRE is folded into the account's retired-incarnation set.
-pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
-    MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 /// bound: history-pending:unowned -- L10/L8: lane heads are live now (frozen lanes pruned, ADR
 /// 0065), but the snapshot still carries every source selector (L8: removed device generations
 /// are never retired from the source log; overlaps the governance checkpoint).
@@ -2255,11 +2249,10 @@ pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_B
 /// bound: live -- account documents held now (current core generation, notes, activity); a
 /// rotation detaches old core generations (A3/A11).
 pub const ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS: usize = 512;
-/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, which
-/// stay for life. Pending (L11): deleting a retired pair's document once its RETIRE is folded
-/// into the account's retired-incarnation set.
+/// bound: live -- the account's documents and its live relationship rows' documents; a retired
+/// pair's document is deleted with its last live incarnation (L11).
 pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize =
-    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RETAINED_RELATIONSHIP_PEERS;
+    ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS + MAX_RELATIONSHIP_ROWS;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const MANIFEST_PROOF_BYTES: usize = 65_536;

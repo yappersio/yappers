@@ -1107,60 +1107,6 @@ fn pending_card_precedes_a_full_accepted_catalog_prefix() {
 }
 
 #[test]
-fn retain_live_drops_retired_relationship_documents_only() {
-    use hub_core::document::RelationshipDocumentIdBody;
-    use hub_core::governance::{DocumentIdBody, ScopeIdBody, derive_scope_id};
-    use hub_core::wire::DocumentKind;
-
-    let account = AccountId::from_bytes([1; 32]);
-    let live_peer = AccountId::from_bytes([2; 32]);
-    let retired_peer = AccountId::from_bytes([3; 32]);
-    let account_descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
-        version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
-        document_kind: DocumentKind::ACCOUNT_CORE,
-        partition: 0,
-        generation: 1,
-    });
-    let relationship = |peer_account| {
-        SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
-            version: WireVersion::new(),
-            owner_account: account,
-            peer_account,
-            generation: 1,
-        })
-    };
-    let entry = |marker: u8, descriptor| hub_store::DocumentCatalogEntry {
-        document_id: hub_core::ids::DocumentId::from_bytes([marker; 32]),
-        descriptor,
-        revision: 0,
-        heads: Vec::new(),
-    };
-    let entries = vec![
-        entry(1, account_descriptor),
-        entry(2, relationship(live_peer)),
-        entry(3, relationship(retired_peer)),
-    ];
-    let kept = retain_live(entries, &BTreeSet::from([retired_peer]));
-    assert_eq!(kept.len(), 2);
-    assert!(kept.iter().any(|entry| entry.descriptor.account.is_some()));
-    assert!(kept.iter().any(|entry| {
-        entry
-            .descriptor
-            .relationship
-            .as_ref()
-            .is_some_and(|relationship| relationship.peer_account == live_peer)
-    }));
-    assert!(!kept.iter().any(|entry| {
-        entry
-            .descriptor
-            .relationship
-            .as_ref()
-            .is_some_and(|relationship| relationship.peer_account == retired_peer)
-    }));
-}
-
-#[test]
 fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
     use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
 
@@ -1188,7 +1134,7 @@ fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
     assert!(
         app.store()
             .relationships()
-            .peer_is_retired(account, peer)
+            .pair_is_retired(account, peer)
             .unwrap()
     );
     app.rebuild_account_view(account).unwrap();

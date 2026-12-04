@@ -1913,7 +1913,11 @@ fn relationship_event(
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id,
         peer_account,
@@ -1941,12 +1945,7 @@ fn relationship_event(
 
 fn relationship_selector(event: &SignedRelationshipEvent) -> RelationshipLaneSelector {
     let body = &event.unsigned.id_body;
-    RelationshipLaneSelector {
-        event_account: body.account_id,
-        peer_account: body.peer_account,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-    }
+    RelationshipLaneSelector::of_body(&body)
 }
 
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {

@@ -56,12 +56,38 @@ fn anchor_is_exactly_thirty_five_bytes_and_absence_stays_inert() {
         Err(RelationshipPublicationBuildError::MissingMailboxRequestAnchor)
     ));
     let mut critical = value;
-    critical.ext.unknown.push(9, vec![7]);
+    critical.ext.unknown.push(11, vec![7]);
     let raw = postcard::to_allocvec(&critical).unwrap();
     assert!(matches!(
         decode_canonical_body::<RequestPlain>(&raw),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(9)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(11)))
     ));
+}
+/// L11: a renewal names the incarnation it continues (field 9, critical); a root node names
+/// none, so it is its own incarnation, and a node naming one without renewing is refused.
+#[test]
+fn an_incarnation_is_named_by_a_renewal_only() {
+    use crate::relationship_publication::relationship_request_incarnation;
+    let root = request();
+    let root_id = derive_relationship_mailbox_request_id(&root).unwrap();
+    assert_eq!(relationship_request_incarnation(&root, root_id), root_id);
+    let mut renewal = request();
+    renewal.ext.supersedes = Some(root_id.into_bytes());
+    renewal.ext.incarnation = Some([5; 32]);
+    let bytes = encode_canonical_body(&renewal).unwrap();
+    let decoded = decode_canonical_body::<RequestPlain>(&bytes).unwrap();
+    let renewal_id = derive_relationship_mailbox_request_id(&decoded).unwrap();
+    assert_eq!(
+        relationship_request_incarnation(&decoded, renewal_id),
+        crate::ids::RelationshipEventId::from_bytes([5; 32]),
+        "the claim is taken as signed, whatever node it renews"
+    );
+    let mut unchained = request();
+    unchained.ext.incarnation = Some([5; 32]);
+    assert!(encode_canonical_body(&unchained).is_err());
+    let mut zero = renewal;
+    zero.ext.incarnation = Some([0; 32]);
+    assert!(encode_canonical_body(&zero).is_err());
 }
 #[test]
 fn unsigned_request_identity_excludes_only_signature_and_preserves_ext() {

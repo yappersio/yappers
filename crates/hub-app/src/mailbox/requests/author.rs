@@ -137,6 +137,10 @@ pub fn author_request(
             return Err(RequestAuthorError::Closed);
         }
         let request = if let Some(card) = input.direct_card {
+            let link = store
+                .relationships()
+                .request_chain_link(account, input.draft.recipient)
+                .map_err(hub_store::mailbox::MailboxError::from)?;
             device
                 .sign_mailbox_request(hub_core::mailbox::request::RequestPlain {
                     request_id: input.draft.request_id,
@@ -154,10 +158,8 @@ pub fn author_request(
                     signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
                     ext: hub_core::mailbox::request::RequestPlainExtensions {
                         author_manifest_id: Some(card.unsigned.manifest_id.into_bytes()),
-                        supersedes: store
-                            .relationships()
-                            .newest_own_request_node(account, input.draft.recipient)
-                            .map_err(hub_store::mailbox::MailboxError::from)?,
+                        supersedes: link.supersedes,
+                        incarnation: link.incarnation,
                         direct_card: Some(
                             device
                                 .encode_direct_friend_card(card)

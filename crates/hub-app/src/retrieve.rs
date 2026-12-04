@@ -100,12 +100,7 @@ fn select_candidate(
         .iter()
         .filter(|head| head.event_account == peer_account && head.peer_account == local_account)
     {
-        let selector = RelationshipLaneSelector {
-            event_account: head.event_account,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        };
+        let selector = RelationshipLaneSelector::of_trusted_head(head);
         let Some(lane) = app
             .store()
             .relationships()

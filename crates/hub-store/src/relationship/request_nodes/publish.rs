@@ -162,7 +162,6 @@ fn publish(
     let mut account = repository::read_account_usage(write, local)?;
     let mut directory = repository::read_directory_usage(write)?;
     super::replace_usage(
-        write,
         &mut account,
         &mut directory,
         previous_nodes,
@@ -202,7 +201,7 @@ fn publish(
             hub_core::ids::FriendRequestId::from_bytes(request.request_id),
             hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
                 .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
-            reservation.is_retired() || growth.ended_pair,
+            growth.ended_pair,
             request_source(request),
         )?;
     }

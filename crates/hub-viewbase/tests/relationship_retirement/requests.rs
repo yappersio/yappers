@@ -74,6 +74,7 @@ impl Actor {
                 peer_account: peer,
                 device_id: self.device.device_id(),
                 device_generation: 1,
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
             governance: &self.governance,
             events: &events,

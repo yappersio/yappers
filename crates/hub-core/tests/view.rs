@@ -168,6 +168,7 @@ fn relationship_view_bodies_round_trip() {
         peer_account: peer,
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 1,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         lane_seq: 4,
         event_id: RelationshipEventId::from_bytes([4; 32]),
     };

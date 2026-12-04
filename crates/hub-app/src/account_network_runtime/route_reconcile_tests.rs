@@ -258,6 +258,7 @@ impl Fixture {
                     peer_account: peer.root.account_id(),
                     device_id: self.device.device_id(),
                     device_generation: self.device.generation(),
+                    incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
                 },
                 governance: authority.governance(),
                 events: std::slice::from_ref(&accepted),
@@ -379,7 +380,11 @@ fn event(
     parents: Vec<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -857,7 +862,7 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
             .app
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap(),
         "a former-friend block whose removal is in flight is not retirable"
     );
@@ -910,7 +915,7 @@ async fn blocked_peer_reconciliation_keeps_only_its_owned_removal_route_until_se
             .app
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap()
     );
     runtime.shutdown().await.unwrap();
@@ -1194,7 +1199,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             .app
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap()
     );
     assert!(
@@ -1204,8 +1209,13 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             .published(local)
             .unwrap()
             .0
-            .retirements()
-            .contains_key(&peer)
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .all(|contact| contact.peer_account != peer)
     );
     runtime.shutdown().await.unwrap();
     mailbox.close().await;

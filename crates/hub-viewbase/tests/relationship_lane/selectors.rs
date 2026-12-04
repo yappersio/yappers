@@ -53,7 +53,11 @@ fn forty_removed_device_generations_never_deny_the_direction() {
             accepted_event_id: RelationshipEventId::from_bytes([199; 32]),
         };
         let body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: account,
             peer_account: fixture.peer,
@@ -82,6 +86,7 @@ fn forty_removed_device_generations_never_deny_the_direction() {
             account_id: account,
             device_id: device.device_id(),
             device_generation: 1,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: fixture.peer,
             lane_seq: 1,
             event_id: id(&event),
@@ -122,6 +127,7 @@ fn forty_removed_device_generations_never_deny_the_direction() {
                 peer_account: fixture.peer,
                 device_id: *device_id,
                 device_generation: 1,
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
             governance: &governance,
             events: std::slice::from_ref(event),

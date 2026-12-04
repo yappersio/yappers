@@ -314,11 +314,6 @@ impl HubApp {
             .store()
             .account_block(local, peer)
             .is_ok_and(|block| block.is_some())
-            || self
-                .store()
-                .relationships()
-                .retired_peers(local)
-                .is_ok_and(|peers| peers.contains(&peer))
         {
             return true;
         }
@@ -327,7 +322,14 @@ impl HubApp {
                 matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED)
             })
         });
+        // L11: a retired pair is deleted whole; its retired-set entries remain, so a pair
+        // retired and not asked again since is still known ended.
         ignored_or_blocked
+            || self
+                .store()
+                .relationships()
+                .pair_is_retired(local, peer)
+                .unwrap_or(false)
             || crate::relationship_freeze_evidence::pair_ended_by_removal(self, local, peer)
     }
 

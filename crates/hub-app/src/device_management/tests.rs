@@ -559,7 +559,11 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
     };
     let event_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id,
         peer_account,
@@ -589,6 +593,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
             peer_account,
             device_id: target.device_id(),
             device_generation: target.generation(),
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         },
         governance: &updated,
         events: std::slice::from_ref(&event),

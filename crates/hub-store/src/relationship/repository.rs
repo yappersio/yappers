@@ -43,24 +43,20 @@ pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4 * MAX_RELATIONSHIP_PEERS
 /// rotation detaches old core generations (A3/A11).
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
     hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
-/// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
-/// Pending (L11): deleting a retired pair's events with its document.
+/// bound: live -- L15: each pair is bounded by live state (ADR 0065 pruning, frozen lanes
+/// included), and a retired incarnation's events are deleted when it is retired (L11).
 pub const MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
-/// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
-/// Pending (L11): deleting a retired pair's events with its document.
+/// bound: live -- L15: each pair is bounded by live state (ADR 0065 pruning, frozen lanes
+/// included), and a retired incarnation's events are deleted when it is retired (L11).
 pub const MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
-/// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
-/// Pending (L11): deleting a retired pair's events with its document.
+/// bound: live -- L15: each pair is bounded by live state (ADR 0065 pruning, frozen lanes
+/// included), and a retired incarnation's events are deleted when it is retired (L11).
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
-/// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
-/// Pending (L11): deleting a retired pair's events with its document.
+/// bound: live -- L15: each pair is bounded by live state (ADR 0065 pruning, frozen lanes
+/// included), and a retired incarnation's events are deleted when it is retired (L11).
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
 
@@ -79,8 +75,6 @@ pub struct RelationshipUsageSnapshot {
     pub event_count: u64,
     pub event_bytes: u64,
     pub peer_reservation_count: u32,
-    pub retired_peer_reservation_count: u32,
-    pub retained_peer_reservation_count: u32,
     pub materialized_document_count: u32,
     pub record_count: u64,
     pub saved_document_bytes: u64,
@@ -244,20 +238,10 @@ impl<'store> RelationshipRepository<'store> {
                 "relationship usage key mismatches value",
             ));
         }
-        let retired = super::retirement::retired_count_in_read(&read, local_account)?;
-        let live = u64::from(usage.peer_reservation_count)
-            .checked_sub(retired)
-            .ok_or(RelationshipStoreError::Corrupt(
-                "retired count exceeds retained reservations",
-            ))?;
         Ok(RelationshipUsageSnapshot {
             event_count: usage.event_count,
             event_bytes: usage.event_bytes,
-            peer_reservation_count: u32::try_from(live)
-                .map_err(|_| RelationshipStoreError::PeerQuotaExceeded)?,
-            retired_peer_reservation_count: u32::try_from(retired)
-                .map_err(|_| RelationshipStoreError::RetiredStorageQuota)?,
-            retained_peer_reservation_count: usage.peer_reservation_count,
+            peer_reservation_count: usage.peer_reservation_count,
             materialized_document_count: usage.materialized_document_count,
             record_count: usage.record_count,
             saved_document_bytes: usage.saved_document_bytes,
@@ -426,7 +410,6 @@ fn append_verified_lane_in_write_inner(
     }
 
     apply_usage_delta(
-        write,
         &mut account_usage,
         &mut directory_usage,
         u64::try_from(new_ids.len())
@@ -743,7 +726,6 @@ pub(crate) fn read_directory_usage(
 }
 
 pub(super) fn apply_usage_delta(
-    write: &redb::WriteTransaction,
     account: &mut repository_usage::RelationshipUsage,
     directory: &mut repository_usage::RelationshipDirectoryUsage,
     event_count: u64,
@@ -771,20 +753,8 @@ pub(super) fn apply_usage_delta(
         .filter(|bytes| *bytes <= MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY)
         .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
     if new_reservation {
-        let (retired, directory_retired) =
-            super::retirement::retired_counts_in_write(write, account.local_account)?;
-        if u64::from(account.peer_reservation_count)
-            .checked_sub(retired)
-            .ok_or(RelationshipStoreError::Corrupt(
-                "retired count exceeds retained reservations",
-            ))?
-            >= MAX_RELATIONSHIP_PEERS_PER_ACCOUNT
-            || u64::from(directory.peer_reservation_count)
-                .checked_sub(directory_retired)
-                .ok_or(RelationshipStoreError::Corrupt(
-                    "directory retired count exceeds retained reservations",
-                ))?
-                >= MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
+        if u64::from(account.peer_reservation_count) >= MAX_RELATIONSHIP_PEERS_PER_ACCOUNT
+            || u64::from(directory.peer_reservation_count) >= MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
         {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }

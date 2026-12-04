@@ -1512,6 +1512,37 @@ struct GroupedRelationshipRecords {
 }
 
 impl GroupedRelationshipRecords {
+    /// L11: leaves out every record of the `retired` incarnations, so a pair reduces over its
+    /// live incarnations alone, on a holder that still holds a retired one's records as on one
+    /// that deleted them.
+    fn drop_incarnations(
+        &mut self,
+        retired: &BTreeSet<hub_core::ids::RelationshipEventId>,
+    ) -> Result<(), AccountViewPublicationError> {
+        if retired.is_empty() {
+            return Ok(());
+        }
+        self.events
+            .retain(|selector, _| !retired.contains(&selector.incarnation));
+        self.openings
+            .retain(|selector, _| !retired.contains(&selector.incarnation));
+        let mut kept = Vec::with_capacity(self.requests.len());
+        for request in std::mem::take(&mut self.requests) {
+            let node = hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                &request,
+            )?;
+            if !retired.contains(
+                &hub_core::relationship_publication::relationship_request_incarnation(
+                    &request, node,
+                ),
+            ) {
+                kept.push(request);
+            }
+        }
+        self.requests = kept;
+        Ok(())
+    }
+
     fn push(&mut self, record: DecodedRelationshipRecord) {
         match record {
             DecodedRelationshipRecord::Event(selector, event) => {
@@ -1561,15 +1592,7 @@ fn decode_relationship_record(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            DecodedRelationshipRecord::Event(
-                RelationshipLaneSelector {
-                    event_account: body.account_id,
-                    peer_account: body.peer_account,
-                    device_id: body.author_device_id,
-                    device_generation: body.author_device_generation,
-                },
-                event,
-            )
+            DecodedRelationshipRecord::Event(RelationshipLaneSelector::of_body(&body), event)
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,
@@ -1579,15 +1602,7 @@ fn decode_relationship_record(
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
             let head = &opening.lane_head;
-            DecodedRelationshipRecord::Opening(
-                RelationshipLaneSelector {
-                    event_account: head.account_id,
-                    peer_account: head.peer_account,
-                    device_id: head.device_id,
-                    device_generation: head.device_generation,
-                },
-                opening,
-            )
+            DecodedRelationshipRecord::Opening(RelationshipLaneSelector::of_head(head), opening)
         },
     ))
 }

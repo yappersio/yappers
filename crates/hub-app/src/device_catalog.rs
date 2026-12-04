@@ -74,38 +74,14 @@ pub(crate) fn is_account_core(entry: &CatalogEntry) -> bool {
         .is_some_and(|body| body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE)
 }
 
-/// Drops every relationship document whose peer account is in `retired`. Account documents
-/// stay.
-pub(crate) fn retain_live(
-    entries: Vec<hub_store::DocumentCatalogEntry>,
-    retired: &BTreeSet<AccountId>,
-) -> Vec<hub_store::DocumentCatalogEntry> {
-    entries
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .descriptor
-                .relationship
-                .as_ref()
-                .is_none_or(|relationship| !retired.contains(&relationship.peer_account))
-        })
-        .collect()
-}
-
-/// The documents a catalog lists: every account document, and each relationship
-/// document whose reservation is not retired (R-1).
+/// The documents a catalog lists: every account document and relationship document. A
+/// retired pair's document is deleted with its last live incarnation (L11), so none is left
+/// to leave out.
 pub(crate) fn live_catalog_entries(
     app: &HubApp,
     account: AccountId,
 ) -> Result<Vec<hub_store::DocumentCatalogEntry>, DeviceCatalogError> {
-    let entries = app.store().documents().catalog_entries(account)?;
-    let retired: BTreeSet<AccountId> = app
-        .store()
-        .relationships()
-        .retired_peers(account)?
-        .into_iter()
-        .collect();
-    Ok(retain_live(entries, &retired))
+    Ok(app.store().documents().catalog_entries(account)?)
 }
 
 /// The catalog id this device's catalog pages carry, from the same parts a responder builds.

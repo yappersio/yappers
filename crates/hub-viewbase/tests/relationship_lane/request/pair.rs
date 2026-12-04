@@ -79,7 +79,11 @@ fn decision(
             RelationshipEventKind::CONTACT_ACCEPTED
         },
         event_body: BoundedBytes::new(event_body).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
     };
     f.device
         .sign_relationship_event(RelationshipEventUnsigned {

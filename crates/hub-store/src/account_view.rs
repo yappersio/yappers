@@ -232,7 +232,6 @@ pub struct AccountViewPeerGovernanceEvidence {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewRelationshipReservation {
-    pub retired: bool,
     pub document_id: DocumentId,
     pub descriptor: RelationshipDocumentIdBody,
     pub materialized: bool,
@@ -1421,14 +1420,10 @@ impl<'store> AccountViewRepository<'store> {
                 intervals.insert(*peer, peer_intervals);
             }
         }
-        let mut retirements = BTreeMap::new();
         let mut retirement_frontiers = BTreeMap::new();
         let mut pending_inbound = std::collections::BTreeSet::new();
         let mut live_friend_slots = 0;
         let mut visit = |peer: &AccountId, row: &AccountViewPeerRow| {
-            if let Some(retired) = row.retired {
-                retirements.insert(*peer, retired);
-            }
             if !row.retirement_frontier.is_empty() {
                 retirement_frontiers.insert(*peer, row.retirement_frontier.as_slice().to_vec());
             }
@@ -1446,7 +1441,6 @@ impl<'store> AccountViewRepository<'store> {
                 state.view_root,
                 blocks,
                 intervals,
-                retirements,
                 retirement_frontiers,
                 live_friend_slots,
                 pending_inbound,
@@ -2280,7 +2274,6 @@ fn load_peer_evidence_from_read(
         reservation: {
             let materialized = reservation.is_materialized();
             AccountViewRelationshipReservation {
-                retired: reservation.is_retired(),
                 document_id: reservation.document_id,
                 descriptor: reservation.descriptor,
                 materialized,
@@ -2337,7 +2330,6 @@ fn load_evidence_in_read_inner(
         reservation::account_snapshot_in_read(read, account_id)?
             .into_iter()
             .map(|reservation| AccountViewRelationshipReservation {
-                retired: reservation.retired,
                 document_id: reservation.document_id,
                 descriptor: reservation.descriptor,
                 materialized: reservation.materialized,
@@ -2875,10 +2867,7 @@ fn derive_evidence_token(
     for reservation in &evidence.reservations {
         hasher.update(reservation.document_id.as_bytes());
         hash_canonical(&mut hasher, &reservation.descriptor)?;
-        hasher.update(&[
-            u8::from(reservation.materialized),
-            u8::from(reservation.retired),
-        ]);
+        hasher.update(&[u8::from(reservation.materialized)]);
         hasher.update(&reservation.publication_gate_count.to_be_bytes());
         if let Some(hold) = &reservation.hold {
             hasher.update(&[1]);

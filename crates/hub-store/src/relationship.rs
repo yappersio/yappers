@@ -13,12 +13,14 @@ mod repair;
 mod repository;
 pub(crate) mod request_nodes;
 pub(crate) mod reservation;
+pub(crate) mod retired_set;
 pub(crate) mod retirement;
 #[cfg(all(test, windows))]
 mod retirement_tests;
 mod stranger_pair;
 mod sync;
-pub use request_nodes::MIN_RENEWAL_INTERVAL_MS;
+pub use request_nodes::{MIN_RENEWAL_INTERVAL_MS, RequestChainLink};
+pub use retired_set::RetiredIncarnationsOutcome;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::{
@@ -60,8 +62,6 @@ pub use sync::SyncedRelationshipCommit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelationshipStoreError {
-    #[error("retired relationship storage is full; compaction is not available")]
-    RetiredStorageQuota,
     #[error("relationship snapshot growth exceeds the encoded admission budget")]
     SnapshotSizeQuota,
     #[error("relationship retirement or admission evidence changed")]

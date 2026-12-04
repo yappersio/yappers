@@ -349,10 +349,12 @@ pub(crate) const RELATIONSHIP_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_usage");
 pub(crate) const RELATIONSHIP_PEER_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_peer_reservations");
-pub(crate) const RELATIONSHIP_RETIREMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_retirements");
-pub(crate) const RELATIONSHIP_RETIREMENT_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("relationship_retirement_usage");
+pub(crate) const RELATIONSHIP_INBOUND_ORDER_ALLOCATOR: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_inbound_order_allocator");
+/// L11: the account's retired relationship incarnations, keyed by local account, peer and
+/// incarnation, with no value: a grow-only set, 96 bytes of key per retired incarnation.
+pub(crate) const RELATIONSHIP_RETIRED_INCARNATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_retired_incarnations");
 pub(crate) const RELATIONSHIP_INBOUND_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_inbound_order");
 pub(crate) const RELATIONSHIP_INBOUND_ORDER_PEERS: TableDefinition<&[u8], &[u8]> =
@@ -581,8 +583,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     RELATIONSHIP_LANE_REDUCTION,
     RELATIONSHIP_USAGE,
     RELATIONSHIP_PEER_RESERVATIONS,
-    RELATIONSHIP_RETIREMENTS,
-    RELATIONSHIP_RETIREMENT_USAGE,
+    RELATIONSHIP_INBOUND_ORDER_ALLOCATOR,
+    RELATIONSHIP_RETIRED_INCARNATIONS,
     RELATIONSHIP_INBOUND_ORDER,
     RELATIONSHIP_INBOUND_ORDER_PEERS,
     RELATIONSHIP_INBOUND_SOURCES,

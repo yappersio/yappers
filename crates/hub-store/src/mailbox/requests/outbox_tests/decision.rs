@@ -75,6 +75,7 @@ fn queue_kind(
         peer_account: peer,
         device_id: f.local.device.device_id(),
         device_generation: f.local.device.generation(),
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
     };
     let mut events = f
         .store
@@ -123,7 +124,11 @@ fn queue_kind(
             RelationshipEventKind::CONTACT_ACCEPTED
         },
         event_body: BoundedBytes::new(event_body).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
     };
     let event = f
         .local

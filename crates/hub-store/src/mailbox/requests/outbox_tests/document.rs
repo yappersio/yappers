@@ -83,6 +83,7 @@ fn request_document_and_durable_node_are_atomic_with_intent_and_survive_restart(
                     peer_account: r.recipient,
                     device_id: f.local.device.device_id(),
                     device_generation: f.local.device.generation(),
+                    incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
                 }
             )
             .unwrap()

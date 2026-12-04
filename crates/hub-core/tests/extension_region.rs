@@ -18,27 +18,36 @@ const TARGET: [u8; 16] = [0x05; 16];
 
 #[test]
 fn retirement_preserves_even_fields_and_reports_critical_fields() {
-    let body = RelationshipRetired {
-        version: hub_core::wire::WireVersion::new(),
-        peer_account: hub_core::ids::AccountId::from_bytes([2; 32]),
-        ext: Default::default(),
+    let body = RelationshipRetired::new(
+        hub_core::ids::AccountId::from_bytes([2; 32]),
+        [hub_core::ids::RelationshipEventId::from_bytes([7; 32])],
+    )
+    .unwrap();
+    let known = encode_canonical_body(&body).unwrap();
+    // The region: its length, then field 1 (one incarnation: count and 32 bytes).
+    assert_eq!(known.len(), 33 + 1 + 2 + 33);
+    let with_field = |field: u8| {
+        let mut bytes = known[..33].to_vec();
+        bytes.push(35 + 3);
+        bytes.extend(&known[34..]);
+        bytes.extend([field, 1, 0xaa]);
+        bytes
     };
-    let empty = encode_canonical_body(&body).unwrap();
-    assert_eq!(empty.len(), 33);
-    let mut even = empty.clone();
-    even.extend([3, 2, 1, 0xaa]);
+    let even = with_field(2);
     let decoded = decode_canonical_body::<RelationshipRetired>(&even).unwrap();
     assert_eq!(
         decoded.ext.unknown.iter().collect::<Vec<_>>(),
         vec![(2, [0xaa].as_slice())]
     );
     assert_eq!(encode_canonical_body(&decoded).unwrap(), even);
-    let mut critical = empty;
-    critical.extend([3, 3, 1, 0xaa]);
     assert!(matches!(
-        decode_canonical_body::<RelationshipRetired>(&critical),
+        decode_canonical_body::<RelationshipRetired>(&with_field(3)),
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
     ));
+    // L11: a RETIRE names the incarnations it retires; one without is refused.
+    let mut none = body.clone();
+    none.ext.incarnations = None;
+    assert!(encode_canonical_body(&none).is_err());
     assert_eq!(RelationshipRetired::MAX_BODY_BYTES, 512);
     assert_eq!(
         RelationshipRetired::MAX_EXTENSION_BYTES,
@@ -55,8 +64,11 @@ fn retirement_extension_region_keeps_the_small_extension_bound() {
         }
         bytes.push(value as u8);
     }
-    for (length, valid) in [(251, true), (252, false)] {
-        let mut region = vec![2];
+    // Field 1 (one incarnation) takes 35 bytes of the region.
+    for (length, valid) in [(216, true), (217, false)] {
+        let mut region = vec![1, 33, 1];
+        region.extend([7; 32]);
+        region.push(2);
         varint(length, &mut region);
         region.extend(vec![0xaa; length]);
         let mut bytes = vec![1];

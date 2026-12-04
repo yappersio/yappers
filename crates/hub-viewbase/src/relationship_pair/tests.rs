@@ -437,7 +437,11 @@ fn lane_closing_after(
         wire::{Ed25519Signature, RelationshipEventKind},
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -484,7 +488,11 @@ fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
     parents.push(closing);
     parents.sort_unstable();
     body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
-    body.ext = RelationshipEventIdExtensions::at(1, Some(closing));
+    body.ext = RelationshipEventIdExtensions::at(
+        hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+        1,
+        Some(closing),
+    );
     event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
     TestEvent::Lane(event)
 }

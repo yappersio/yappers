@@ -1496,7 +1496,11 @@ mod tests {
             accepted_event_id: parents[0],
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: descriptor.owner_account,
             peer_account: descriptor.peer_account,
@@ -1534,6 +1538,7 @@ mod tests {
             account_id: body.account_id,
             device_id: body.author_device_id,
             device_generation: body.author_device_generation,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: body.peer_account,
             lane_seq: body.lane_seq,
             event_id: event.unsigned.event_id,
@@ -1569,15 +1574,15 @@ mod tests {
                 .actor()
                 .to_bytes(),
             [
-                170, 227, 50, 155, 0, 162, 69, 243, 192, 65, 94, 163, 238, 24, 220, 244, 83, 80,
-                100, 191, 141, 120, 103, 198, 125, 158, 131, 29, 118, 214, 241, 165
+                56, 82, 130, 154, 70, 129, 123, 83, 188, 109, 226, 186, 59, 90, 5, 33, 136, 146,
+                73, 69, 15, 218, 222, 132, 100, 94, 210, 231, 12, 250, 72, 101
             ]
         );
         assert_eq!(
             change.change_hash,
             [
-                209, 239, 246, 4, 120, 135, 153, 254, 174, 77, 196, 116, 78, 173, 57, 121, 83, 16,
-                57, 170, 130, 209, 255, 59, 0, 204, 209, 101, 16, 22, 91, 45
+                137, 75, 103, 202, 155, 206, 120, 148, 179, 24, 218, 46, 5, 20, 43, 0, 213, 137,
+                91, 44, 81, 107, 2, 136, 62, 36, 245, 62, 162, 53, 186, 172
             ]
         );
         assert!(change.key.starts_with(EVENT_KEY_PREFIX));

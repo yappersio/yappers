@@ -173,6 +173,13 @@ crate::codec::extensions! {
         /// new request after it. Concurrent nodes name none of each other and both stay live.
         /// Critical: it changes the consent verdict.
         7 => supersedes: [u8; 32],
+        /// L11: on a renewal (`supersedes` names a request node), the incarnation of the node it
+        /// renews: the id of the fresh request node at the root of its chain. Absent on a root
+        /// node, which is its own incarnation, so each node has one encoding. The claim is taken
+        /// as signed and never checked against the renewed node, held or pruned, so pruned and
+        /// unpruned holders agree; a wrong claim harms only its author. Critical: the node's
+        /// lanes and its retirement are keyed by it.
+        9 => incarnation: [u8; 32],
     }
 }
 mailbox_body! {
@@ -230,6 +237,16 @@ fn validate_request_plain(value: &RequestPlain) -> Result<(), CanonicalShapeErro
     }
     if value.request_id == [0; 16] {
         return Err(CanonicalShapeError::new("zero request identity"));
+    }
+    if value
+        .ext
+        .incarnation
+        .is_some_and(|incarnation| incarnation == [0; 32])
+        || (value.ext.incarnation.is_some() && value.ext.supersedes.is_none())
+    {
+        return Err(CanonicalShapeError::new(
+            "an incarnation is named by a renewal only",
+        ));
     }
     std::str::from_utf8(value.name.as_slice())
         .map_err(|_| CanonicalShapeError::new("invalid name UTF-8"))?;

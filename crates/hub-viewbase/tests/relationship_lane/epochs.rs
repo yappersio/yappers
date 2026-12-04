@@ -45,7 +45,11 @@ impl Fixture {
             )
         };
         let body = RelationshipEventIdBody {
-            ext: RelationshipEventIdExtensions::at(epoch, opened_after),
+            ext: RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                epoch,
+                opened_after,
+            ),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             peer_account: self.peer,
@@ -210,7 +214,11 @@ fn only_a_lanes_own_closing_at_the_end_of_its_epoch_opens_the_next() {
 
     // The next epoch's first event without the closing parent is not canonical.
     let mut unnamed = fixture.epoch_event(1, 1, None, Some(id(&head)), false, 1);
-    unnamed.unsigned.id_body.ext = RelationshipEventIdExtensions::at(1, None);
+    unnamed.unsigned.id_body.ext = RelationshipEventIdExtensions::at(
+        hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+        1,
+        None,
+    );
     let mut input = events.clone();
     input.push(unnamed.clone());
     let refused = fixture.reduce(&input, &[], &fixture.governance);

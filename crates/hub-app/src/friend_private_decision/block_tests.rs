@@ -2103,10 +2103,14 @@ async fn declining_a_request_waits_for_another_publication_in_flight() {
         .remove_ignored(alice.device.as_ref(), carol.account_id, carols, 1_700)
         .unwrap();
     assert_eq!(contact_state(&alice, carol.account_id), None);
-    let (view, _) = alice.app.action_projection(alice.account_id).unwrap();
     assert!(
-        view.retirements().contains_key(&carol.account_id),
-        "the declined request is retired"
+        alice
+            .app
+            .store()
+            .relationships()
+            .pair_is_retired(alice.account_id, carol.account_id)
+            .unwrap(),
+        "the declined request is retired and its pair deleted"
     );
     assert_eq!(
         contact_state(&alice, bob.account_id),
@@ -4039,6 +4043,7 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
                 peer_account: alice.account_id,
                 device_id: bob.device.device_id(),
                 device_generation: bob.device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
         )
         .unwrap()
