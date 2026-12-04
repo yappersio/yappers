@@ -350,9 +350,6 @@ struct SessionCore {
     /// The media settings: how loud each person plays here.
     settings: VoiceMediaSettings,
     links: BTreeMap<VoiceLinkId, SessionLink>,
-    /// The account behind each link, the speaker whose volume its frames
-    /// play at.
-    link_accounts: BTreeMap<VoiceLinkId, AccountId>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
     next_link: u64,
@@ -568,7 +565,6 @@ impl VoiceSession {
                 receive: media.receive_totals(),
                 settings: settings.clone(),
                 links: BTreeMap::new(),
-                link_accounts: BTreeMap::new(),
                 finished: Vec::new(),
                 event_sender,
                 next_link: 1,
@@ -954,7 +950,6 @@ impl SessionCore {
             entry.close();
             return Err(error);
         }
-        self.link_accounts.insert(link, peer.account_id);
         self.links.insert(link, entry);
         tracing::info!(
             call_kind = "voice",
@@ -970,9 +965,10 @@ impl SessionCore {
     /// Plays every speaker at the volume its person has now, as a volume
     /// changed.
     fn apply_volumes(&mut self) {
-        for account_id in self.link_accounts.values() {
+        // Every speaker, those heard only through a forwarder too.
+        for account_id in self.engine.speaker_accounts() {
             self.engine
-                .set_account_volume(*account_id, self.settings.peer_volume(*account_id));
+                .set_account_volume(account_id, self.settings.peer_volume(account_id));
         }
         self.engine
             .set_sound_master_volume(self.settings.soundboard_master());
@@ -1290,6 +1286,7 @@ impl SessionCore {
                         &mut self.forwarding,
                         &mut self.engine,
                         &self.activity,
+                        &self.settings,
                         Arrival {
                             link,
                             peer_join,
@@ -1437,7 +1434,6 @@ impl SessionCore {
         };
         tracing::debug!(?link, ?end, "voice session: a link ended");
         tracing::info!(call_kind = "voice", link = ?link, "media: link down");
-        self.link_accounts.remove(&link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
             Err(error) => {
@@ -1583,6 +1579,7 @@ fn ingest_bundle(
     forwarding: &mut Option<ForwardingState>,
     engine: &mut VoiceEngine,
     activity: &VoiceActivity,
+    settings: &VoiceMediaSettings,
     arrival: Arrival,
     bundle: Vec<VoiceBundleEntry>,
 ) -> Result<(), VoiceMediaError> {
@@ -1596,7 +1593,13 @@ fn ingest_bundle(
         };
         if directed.heard {
             let frame = entry_datagram(&entry, arrival.binding);
-            engine.ingest_forwarded(arrival.link, directed.speaker, frame, arrival.arrival_us)?;
+            let created =
+                engine.ingest_forwarded(arrival.link, directed.speaker, frame, arrival.arrival_us)?;
+            if created {
+                // A speaker heard through a forwarder plays at the volume its person has here.
+                let account_id = directed.speaker.account_id;
+                engine.set_account_volume(account_id, settings.peer_volume(account_id));
+            }
             if entry.flags.contains(VoiceFrameFlags::VOICED) {
                 activity.voiced(directed.speaker, Instant::now());
             }

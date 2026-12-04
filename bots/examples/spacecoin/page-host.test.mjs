@@ -448,3 +448,25 @@ test("the page tells its holder from what it can see", () => {
 test("spacecoin.xdc is what build-yapp.mjs builds from yapp/", () => {
   assert.ok(buildXdc().equals(readFileSync(join(here, "spacecoin.xdc"))), "run node build-yapp.mjs");
 });
+
+test("YA-6: a member cannot read another member's sealed request by re-sending its ciphertext", async () => {
+  const log = new Log();
+  const host = await announced(log);
+  const ada = await member(addr(1));
+  const emre = await member(addr(2));
+  const mallory = await member(addr(3));
+  await send(ada, log, "claim");
+  await send(emre, log, "claim", {}, "Emre");
+  await pass(host, log, T0);
+  const sealed = await send(ada, log, "transfer", { to: walletCode(addr(2)), amount: 7 });
+  await learn(mallory, log);
+  const copy = { ...sealed.payload, id: "f".repeat(24), pk: mallory.keyPair.pk };
+  mallory.sentIds.set(copy.id, "");
+  log.push(mallory.selfAddr, copy);
+  await pass(host, log, T0 + 1);
+  const leaked = (await read(mallory, log)).find((answer) => answer.id === copy.id);
+  assert.ok(
+    !leaked || (leaked.kind === "" && leaked.need === undefined && leaked.to_code === undefined),
+    `Mallory read Ada's request: ${JSON.stringify(leaked)}`
+  );
+});

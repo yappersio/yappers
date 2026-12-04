@@ -213,6 +213,13 @@ impl<K: Ord + Copy, S: Ord + Copy> VoiceMixer<K, S> {
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let mut voices = voices
             .into_iter()
+            // A sender the listener has silenced (muted or at 0 %, and already faded out) takes
+            // no slot: three loud muted peers must not push everyone else out of the top three.
+            .filter(|(sender, _, _)| {
+                self.peers
+                    .get(sender)
+                    .is_none_or(|peer| peer.target > 0.0 || peer.current > 0.0)
+            })
             .map(|(sender, frame, speaking)| (sender, frame, speaking, energy(frame)))
             .collect::<Vec<_>>();
         voices.sort_unstable_by(|first, second| {
@@ -539,5 +546,33 @@ mod tests {
                 .unwrap(),
             Some(expected)
         );
+    }
+
+    /// MEDIA-H1: a voice the listener silenced takes no mix slot.
+    #[test]
+    fn locally_muted_voices_do_not_take_mix_slots() {
+        let level = |value: i16| [value; FRAME_SAMPLES_PER_CHANNEL];
+        let (quiet, loud) = (level(100), level(4_000));
+        let mut mixer = VoiceMixer::<u8, u16>::new_with_sounds();
+        for troll in [2, 3, 4] {
+            mixer.set_volume(
+                troll,
+                PeerVolume {
+                    gain_percent: 100,
+                    muted: true,
+                },
+            );
+        }
+        let voices = [
+            (1, quiet.as_slice(), true),
+            (2, loud.as_slice(), true),
+            (3, loud.as_slice(), true),
+            (4, loud.as_slice(), true),
+        ];
+        let mix = mixer
+            .mix_voices_with_sounds(voices, None, std::iter::empty())
+            .unwrap()
+            .unwrap();
+        assert_eq!(*mix.last().unwrap(), 100, "the only audible voice must be in the mix");
     }
 }

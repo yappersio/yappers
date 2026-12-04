@@ -32,7 +32,6 @@ import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/p
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
-import { isOrphanPreviewThumbnail } from "../messageBody/LinkPreviewCard";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
 import { GifCard } from "../expressions/GifCard";
 import { StickerMessageView } from "./StickerMessageView";
@@ -639,12 +638,10 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const thumbnails = new Set(
     [...(botRich?.embeds ?? []).map((embed) => embed.thumbnail), message.linkPreview?.thumbnail].flatMap(
       (index) => (index === undefined || attachments[index] === undefined
+        || attachments[index].state !== "available"
         ? [] : [attachments[index].originOperationId]),
     ),
   );
-  for (const file of attachments) {
-    if (isOrphanPreviewThumbnail(file, message.linkPreview)) thumbnails.add(file.originOperationId);
-  }
   const bodyWithBot: MessageBodyParts = botRich === null
     ? bodyWithPoll
     : {

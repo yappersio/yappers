@@ -1387,4 +1387,31 @@ fn a_forwarded_speaker_that_rejoins_plays_its_new_joins_frames() {
     core.set_forwarding(Some(plan(0x12)));
     let again = heard(&mut core, &mut Remote::new(1), 40..80);
     assert!(again > 10_000.0, "the new join plays: {again}");
+
+    #[test]
+    fn a_muted_person_heard_through_a_forwarder_is_silent() {
+        let settings = VoiceMediaSettings::new(CancellationToken::new());
+        settings.set_peer_volume(account(7), muted());
+        let mut core = core(settings);
+        // The only link is the forwarder's (account 8); account 7 is heard through it.
+        let (forwarder, _) = link_up(&mut core, 1, account(8));
+        let mut far = Remote::new(2);
+        let speaker = VoiceSpeaker {
+            account_id: account(7),
+            device_id: DeviceId::from_bytes([2; 32]),
+        };
+        let mut heard = 0.0;
+        for tick in 0..30_u64 {
+            core.engine
+                .ingest_forwarded(forwarder, speaker, far.frame(tick), START_US + tick * FRAME_US)
+                .unwrap();
+            if tick == 5 {
+                core.apply_volumes();
+            }
+            if let Some(mix) = core.engine.playout(None, &[]).unwrap().filter(|_| tick >= 10) {
+                heard += tone_amplitude(&mix, far.frequency_hz());
+            }
+        }
+        assert!(heard < 500.0, "a locally muted person must not play: {heard}");
+    }
 }

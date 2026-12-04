@@ -481,26 +481,36 @@ impl VoiceEngine {
     /// Queues one frame of `speaker`'s that a forwarder sent on `link`
     /// (P-VOICE-FORWARDERS), its signature checked by the caller. A speaker
     /// heard here first gets a receiver under the link's binding; its
-    /// reports go to that forwarder. Nothing for a link not in the session.
+    /// reports go to that forwarder. Nothing for a link not in the session. Whether the
+    /// speaker was created by this frame, so the caller sets its local volume.
     pub(super) fn ingest_forwarded(
         &mut self,
         link: VoiceLinkId,
         speaker: VoiceSpeaker,
         mut frame: MediaDatagram,
         arrival_timestamp_us: u64,
-    ) -> Result<(), VoiceMediaError> {
+    ) -> Result<bool, VoiceMediaError> {
         let Some(binding) = self.links.get(&link).map(|state| state.binding) else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut created = false;
         let heard = match self.speakers.entry(speaker) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Speaker::new(link, binding, true)?),
+            Entry::Vacant(entry) => {
+                created = true;
+                entry.insert(Speaker::new(link, binding, true)?)
+            }
         };
         heard.links.insert(link);
         frame.binding = heard.binding;
         heard.idle_ticks = 0;
         drop_refused(heard.receiver.ingest(&frame, arrival_timestamp_us));
-        Ok(())
+        Ok(created)
+    }
+
+    /// The accounts of every speaker in the session, a forwarded one included.
+    pub(super) fn speaker_accounts(&self) -> std::collections::BTreeSet<AccountId> {
+        self.speakers.keys().map(|speaker| speaker.account_id).collect()
     }
 
     /// Whether `speaker` has a receiver in the session.

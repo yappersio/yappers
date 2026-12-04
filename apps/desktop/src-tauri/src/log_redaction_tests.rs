@@ -489,7 +489,10 @@ fn a_big_log_is_redacted_in_one_pass() {
             "WARN staging could not be swept path=/Users/janedoe/Library/Application Support/io.yappers.app/staging",
         ] {
             let out = redact_secrets(line);
-            assert!(!out.contains("Jane Doe") && !out.contains("janedoe"), "{out}");
+            assert!(
+                !out.contains("Jane Doe") && !out.contains("janedoe"),
+                "{out}"
+            );
             assert!(out.contains("[user]"), "{out}");
         }
     }
@@ -503,7 +506,10 @@ fn a_big_log_is_redacted_in_one_pass() {
             "WARN staging could not be swept path=/Users/janedoe/Library/Application Support/io.yappers.app/staging",
         ] {
             let out = redact_secrets(line);
-            assert!(!out.contains("Jane Doe") && !out.contains("janedoe"), "{out}");
+            assert!(
+                !out.contains("Jane Doe") && !out.contains("janedoe"),
+                "{out}"
+            );
             assert!(out.contains("[user]"), "{out}");
         }
     }

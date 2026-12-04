@@ -51,6 +51,10 @@ struct Seen {
 pub struct View {
     primed_at_ms: Option<u64>,
     messages: HashMap<String, Seen>,
+    /// The oldest creation time on the last read when it was a full page: a message not seen
+    /// before that is not newer than it is older history scrolling back into the page (a purge
+    /// or prune removed the newer ones), not an event.
+    floor_ms: Option<u64>,
     /// The most recent threads started here, newest first.
     threads: Vec<String>,
 }
@@ -139,6 +143,7 @@ impl View {
     /// Compares `page` (newest first, as the app reads it) with the last read, at `now_ms`.
     pub fn diff(&mut self, page: &[Value], now_ms: u64) -> Vec<Change> {
         let primed = self.primed_at_ms;
+        let floor = self.floor_ms;
         let mut changes = Vec::new();
         let mut next = HashMap::with_capacity(page.len());
         // Oldest first, so events keep the channel's order.
@@ -151,7 +156,10 @@ impl View {
                 match self.messages.get(id) {
                     None => {
                         let created = message["createdAtMs"].as_u64().unwrap_or(0);
-                        if !now.deleted && created.saturating_add(BACKFILL_MS) >= primed_at {
+                        if !now.deleted
+                            && created.saturating_add(BACKFILL_MS) >= primed_at
+                            && floor.is_none_or(|floor| created > floor)
+                        {
                             changes.push(Change::Created(message.clone()));
                             // Reactions that reached the message before this first read
                             // (rank 66: a member's entry right after the bot's post) are
@@ -236,6 +244,13 @@ impl View {
         }
         self.threads.truncate(THREADS);
         self.messages = next;
+        self.floor_ms = (page.len() >= PAGE)
+            .then(|| {
+                page.iter()
+                    .filter_map(|message| message["createdAtMs"].as_u64())
+                    .min()
+            })
+            .flatten();
         if primed.is_none() {
             self.primed_at_ms = Some(now_ms);
         }
@@ -1093,5 +1108,25 @@ mod tests {
         assert!(matches!(&changes[0], Change::PollClosed { poll, results }
             if poll == "m-a" && results["total_votes"] == 2 && results["question"] == "Lunch?"));
         assert!(view.diff(&[closed], now + 3).is_empty());
+    }
+
+    /// BM-1: a message that scrolls back into the page after newer ones were purged is not new.
+    #[test]
+    fn a_message_that_reenters_the_page_is_not_created_again() {
+        let now = 1_000_000_000;
+        let mut view = View::default();
+        assert!(view.diff(&[dto("old", "hi", now - 5)], now).is_empty());
+        let command = dto("cmd", "/coin transfer @bob 100", now + 1);
+        let first = view.diff(&[command.clone(), dto("old", "hi", now - 5)], now + 2);
+        assert!(matches!(&first[..], [Change::Created(m)] if m["createOperationId"] == "cmd"));
+        // PAGE newer messages of a spammer: the command is outside the page now.
+        let spam: Vec<Value> = (0..PAGE)
+            .rev()
+            .map(|i| dto(&format!("s{i}"), "spam", now + 10 + i as u64))
+            .collect();
+        view.diff(&spam, now + 100);
+        // A moderator purges the spammer: the page shows the command again.
+        let after_purge = view.diff(&[command, dto("old", "hi", now - 5)], now + 200);
+        assert!(after_purge.is_empty(), "replayed: {after_purge:?}");
     }
 }

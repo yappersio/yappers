@@ -98,19 +98,22 @@ pub(crate) fn redact_secrets(text: &str) -> String {
 /// The folder name after `\Users\`, `/Users/` or `/home/` replaced by `[user]`: a data-folder path
 /// in a log line names the operating-system account, which often is a real name.
 fn redact_profile_paths(text: &str) -> String {
-    const ROOTS: [&str; 3] = ["\users\\", "/users/", "/home/"];
+    const ROOTS: [&str; 3] = ["\\users\\", "/users/", "/home/"];
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut index = 0;
     while index < text.len() {
-        let Some(root) = ROOTS.iter().find(|root| lower.as_bytes()[index..].starts_with(root.as_bytes())) else {
+        let Some(root) = ROOTS
+            .iter()
+            .find(|root| lower.as_bytes()[index..].starts_with(root.as_bytes()))
+        else {
             index += 1;
             continue;
         };
         let name_start = index + root.len();
         let name_end = text[name_start..]
-            .find(['\', '/', '\n', '\r', '"', '\''])
+            .find(['\\', '/', '\n', '\r', '"', '\''])
             .map_or(text.len(), |offset| name_start + offset);
         if name_end > name_start {
             out.push_str(&text[copied..name_start]);

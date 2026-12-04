@@ -68,6 +68,11 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
     settings.set_enable_webrtc(false);
     settings.set_enable_media_stream(false);
     settings.set_enable_page_cache(false);
+    // A Yapp's requestFullscreen would otherwise put the whole Yappers window in full screen.
+    settings.set_enable_fullscreen(false);
+    webkit.connect_enter_fullscreen(|_view| true);
+    // And its print command would open the GTK print dialog over the host.
+    webkit.connect_print(|_view, _operation| true);
     // Hostile audit YI-3, as Android does: no engine dialog over the host -- each one is handled
     // here unanswered, so `alert` returns, `confirm` is false and `prompt` is null -- and every
     // permission request (notifications included) is denied.

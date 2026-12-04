@@ -631,14 +631,13 @@ impl Soundboard {
         }
         self.runs
             .retain(|_, (_, heard_ms)| now_ms.saturating_sub(*heard_ms) < RUN_MEMORY_MS);
-        let run = self
-            .runs
-            .entry((account_id, unsigned.run_id))
-            .or_insert((0, now_ms));
-        if unsigned.sequence <= run.0 {
+        let run_key = (account_id, unsigned.run_id);
+        let heard = self.runs.get(&run_key).map_or(0, |(sequence, _)| *sequence);
+        if unsigned.sequence <= heard {
             return self.invalid();
         }
-        *run = (unsigned.sequence, now_ms);
+        // The sender's bucket is charged before the run table learns the run: a refused play
+        // stores nothing, so a flood of fresh run ids cannot grow the table.
         self.listeners.retain(|_, bucket| !bucket.is_full(now_ms));
         if self
             .listeners
@@ -650,6 +649,7 @@ impl Soundboard {
             self.count(|counters| &mut counters.rate_limited);
             return None;
         }
+        self.runs.insert(run_key, (unsigned.sequence, now_ms));
         let Some(clip) = self.source(unsigned.pack, unsigned.sound) else {
             return self.invalid();
         };
@@ -739,5 +739,89 @@ impl Soundboard {
             SoundSender::Speaker(speaker) => Some(speaker),
             SoundSender::LocalSender | SoundSender::LocalPreview => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod run_table_tests {
+    use super::*;
+    use hub_crypto::OsEntropy;
+
+    struct Open(AccountId, DeviceId, u32, Ed25519PublicKey);
+    impl SoundboardAuthority for Open {
+        fn device_key(
+            &self,
+            _: RoomId,
+            account: AccountId,
+            device: DeviceId,
+            generation: u32,
+        ) -> Option<Ed25519PublicKey> {
+            (account == self.0 && device == self.1 && generation == self.2).then_some(self.3)
+        }
+        fn may_play(&self, _: RoomId, _: RoomChannelId, _: AccountId) -> bool {
+            true
+        }
+        fn blocked(&self, _: AccountId) -> bool {
+            false
+        }
+        fn playable_clip(&self, _: RoomId, _: RoomOperationId) -> Option<[u8; 32]> {
+            None
+        }
+    }
+
+    /// MEDIA-L2: a refused play stores no run.
+    #[test]
+    fn refused_plays_do_not_grow_the_run_table() {
+        const T0: u64 = 1_790_000_000_000;
+        let scope = SoundboardScope::space(
+            RoomId::from_bytes([1; 32]),
+            RoomChannelId::from_bytes([2; 32]),
+        );
+        let attacker = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+        let attacker_account = AccountId::from_bytes([7; 32]);
+        let authority = Arc::new(Open(
+            attacker_account,
+            attacker.device_id(),
+            attacker.generation(),
+            attacker.signing_key().public_key(),
+        ));
+        let mut board = Soundboard::new(
+            SoundboardSetup {
+                scope,
+                run_id: SoundboardRunId::from_bytes([9; 16]),
+                account_id: AccountId::from_bytes([8; 32]),
+                device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+                authority,
+                clips: Arc::default(),
+            },
+            Arc::default(),
+            broadcast::channel(1).0,
+            T0,
+        );
+        for index in 0..2_000_u32 {
+            let mut run = [0_u8; 16];
+            run[..4].copy_from_slice(&index.to_le_bytes());
+            let play = attacker
+                .sign_soundboard_play(SoundboardPlayUnsigned {
+                    version: WireVersion::new(),
+                    scope,
+                    sender_account_id: attacker_account,
+                    sender_device_id: attacker.device_id(),
+                    sender_device_generation: attacker.generation(),
+                    run_id: SoundboardRunId::from_bytes(run),
+                    sequence: 1,
+                    created_at_ms: T0,
+                    pack: SoundPackRef::DEFAULT,
+                    sound: SoundRef::default_pack(1),
+                    ext: OpaqueExtensions::default(),
+                })
+                .unwrap();
+            let _ = board.admit(&play, None, T0);
+        }
+        assert!(
+            board.runs.len() <= SOUNDBOARD_BURST as usize,
+            "{} runs for one sender",
+            board.runs.len()
+        );
     }
 }

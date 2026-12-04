@@ -480,6 +480,9 @@ pub(crate) struct BridgeScope {
     /// The chat whose lock covers the app's writes too.
     pub(crate) lock: hub_store::ChatLockTarget,
     pub(crate) can_write: bool,
+    /// The app's bundle hash, whose storage quota the person agreed to binds the map the bridge
+    /// keeps, so what it accepts is always saveable.
+    pub(crate) bundle_hash: [u8; 32],
     pub(crate) key: Arc<WebxdcStorageKey>,
     pub(crate) state: Arc<DesktopState>,
     /// `None` only in the bridge's pure unit tests, which never consult it.
@@ -718,7 +721,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                         .saturating_sub(replaced)
                         .saturating_add(key.len())
                         .saturating_add(value.len());
-                    if next > crate::state::webxdc::WEBXDC_STORAGE_QUOTA_BYTES {
+                    if next as u64 > scope.state.yapp_storage_quota(&scope.bundle_hash) {
                         bridge.drop_message("storage-quota");
                         return Applied::Nothing;
                     }
@@ -2011,6 +2014,7 @@ mod tests {
             instance: hub_app::webxdc::encode_instance_hex(&instance),
             lock: hub_store::ChatLockTarget::dm(peer),
             can_write,
+            bundle_hash: [0x15; 32],
             key,
             state,
             app: None,
@@ -3056,5 +3060,35 @@ mod tests {
         );
         assert!(import_answer_script("x", Err("webxdc_busy")).contains("\"webxdc_busy\""));
         assert!(import_answer_script("x", Ok(&[])).ends_with("[], null);"));
+    }
+
+    /// YA-4: what the bridge accepts into the map must be saveable under the same quota.
+    #[test]
+    fn a_declared_storage_quota_binds_the_bridge_and_the_save_alike() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        // The person agreed to the Yapp's declared 1 KiB (webxdcStore.ts acceptWebxdcQuota).
+        scope
+            .state
+            .answer_yapp_storage_quota(&[0x15; 32], 1024)
+            .unwrap();
+        let applied = apply_at(
+            &scope,
+            BridgeMessage::Storage {
+                op: StorageOperation::Set,
+                key: "k".to_owned(),
+                value: "v".repeat(4096),
+            },
+            Instant::now(),
+        );
+        let held = lock_bridge(&bridge).storage.clone();
+        let saved = scope
+            .state
+            .webxdc_storage_save(scope.account, &scope.instance, &scope.key, &held);
+        assert!(
+            applied == Applied::Nothing || saved.is_ok(),
+            "the bridge kept {} bytes the store refuses to save",
+            held.values().map(String::len).sum::<usize>()
+        );
     }
 }

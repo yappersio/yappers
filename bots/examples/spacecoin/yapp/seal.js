@@ -72,8 +72,16 @@ function padded(text) {
   return out;
 }
 
-/** `value` sealed to the holder of `pk`, padded: `{ epk, iv, ct }`. */
-export async function seal(pk, value) {
+/** The authenticated context a seal is bound to, when there is one. */
+function context(aad) {
+  return aad === undefined ? {} : { additionalData: new TextEncoder().encode(aad) };
+}
+
+/**
+ * `value` sealed to the holder of `pk`, padded: `{ epk, iv, ct }`. `aad` binds the seal to its
+ * sender (a copy of the ciphertext under another sender or answer key does not open).
+ */
+export async function seal(pk, value, aad) {
   const recipient = await subtle().importKey("raw", fromBase64(pk), CURVE, false, []);
   const ephemeral = await subtle().generateKey(CURVE, true, ["deriveKey"]);
   const key = await aesKey(ephemeral.privateKey, recipient);
@@ -82,17 +90,17 @@ export async function seal(pk, value) {
   return {
     epk: toBase64(await subtle().exportKey("raw", ephemeral.publicKey)),
     iv: toBase64(iv),
-    ct: toBase64(await subtle().encrypt({ name: "AES-GCM", iv }, key, plain)),
+    ct: toBase64(await subtle().encrypt({ name: "AES-GCM", iv, ...context(aad) }, key, plain)),
   };
 }
 
 /** The value sealed to `jwk`'s key, or null when it is not for this key. */
-export async function unseal(jwk, sealed) {
+export async function unseal(jwk, sealed, aad) {
   try {
     const own = await subtle().importKey("jwk", jwk, CURVE, false, ["deriveKey"]);
     const sender = await subtle().importKey("raw", fromBase64(sealed.epk), CURVE, false, []);
     const key = await aesKey(own, sender);
-    const plain = await subtle().decrypt({ name: "AES-GCM", iv: fromBase64(sealed.iv) }, key, fromBase64(sealed.ct));
+    const plain = await subtle().decrypt({ name: "AES-GCM", iv: fromBase64(sealed.iv), ...context(aad) }, key, fromBase64(sealed.ct));
     return JSON.parse(new TextDecoder().decode(plain).trimEnd());
   } catch {
     return null;

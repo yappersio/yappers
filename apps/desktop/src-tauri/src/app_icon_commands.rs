@@ -244,8 +244,8 @@ mod windows_icon {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON,
-        ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+        CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL,
+        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
     };
 
     /// The DPI at which one device pixel is one logical pixel (100% scaling).
@@ -277,8 +277,17 @@ mod windows_icon {
         let frame = super::ico_frame(ico, size).ok_or("the icon has no frames")?;
         let side = i32::try_from(size).map_err(|error| error.to_string())?;
         // A PNG frame is a valid icon resource on Vista and later.
-        unsafe { CreateIconFromResourceEx(frame, true, ICON_RESOURCE_VERSION, side, side, LR_DEFAULTCOLOR) }
-            .map_err(|error| error.to_string())
+        unsafe {
+            CreateIconFromResourceEx(
+                frame,
+                true,
+                ICON_RESOURCE_VERSION,
+                side,
+                side,
+                LR_DEFAULTCOLOR,
+            )
+        }
+        .map_err(|error| error.to_string())
     }
 
     pub(super) fn set(hwnd: isize, ico: &[u8], small: u32, big: u32) -> Result<(), String> {
