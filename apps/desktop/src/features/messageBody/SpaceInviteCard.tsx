@@ -8,10 +8,10 @@ import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // The preview (the Space's name, its members and who is online, who invited, when the invitation
 // ends) is a look at the link's device (`invitePreviewCache.ts`). Merely showing the row asks
 // nothing, except for an invite a friend sent in a direct message: with previews allowed, that
-// card loads its preview on its own, as the reader asking (`userAsked`). A friend is already a
-// trusted peer this device talks to directly, and the user-asked look dials only the link's public
-// addresses and relays, never a private address (M-06), so it tells no stranger that the message
-// was read. Any other card offers Load preview beside Join. With previews off or Private mode on
+// card looks on its own, but never as the reader asking (not `userAsked`): the link's relays and
+// addresses are chosen by whoever minted it, so the backend answers needsClick for anything that
+// is not M-06-safe, and the card then offers Load preview (user-asked, on tap) beside Join. Any
+// other card offers Load preview beside Join from the start. With previews off or Private mode on
 // the card asks nothing, says why, and Join still goes to the join screen. The card's history
 // line is the same control the join preview shows (`JoinHistoryField`, S7).
 //
@@ -352,7 +352,7 @@ export function SpaceInviteCard({
     if (!inviteCardAutoLoads({ ownsSession, previews, fromFriend,
       hasAnswer: controller.store.getState().answer !== null })) return;
     autoLoaded.current = controller;
-    void controller.press("load");
+    void controller.autoLoad();
   }, [controller, fromFriend, ownsSession, previews]);
 
   // Every answer in hand (a cached one or the one a look just fetched) is shown as it is.

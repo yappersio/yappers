@@ -9,7 +9,11 @@
 //  - anything else (expired, revoked, not for this account, invalid, nobody answered, the look
 //    itself failed): the card shows the new state and nothing else happens.
 // Merely showing the row dials nothing; the card itself decides when a look is asked for (a
-// press, or an invite a friend sent: `SpaceInviteCard.tsx`). One look at a time: a look press
+// press, or `autoLoad` for an invite a friend sent: `SpaceInviteCard.tsx`). A press is the reader
+// asking (user-asked: it may dial the link's own addresses and relays, never a private address,
+// M-06); `autoLoad` is not (the link's addresses are chosen by whoever minted it), so the backend
+// answers needsClick for anything that is not M-06-safe and the card then offers Load preview.
+// One look at a time: a look press
 // while a look is under way does nothing. Answers, and the action a press leads to, are dropped
 // once the card has left the screen (`watch`'s stop).
 
@@ -68,6 +72,8 @@ export interface InviteCardController {
   /** The card is on screen: presses may act. Returns the stop for when it leaves. */
   watch(): () => void;
   press(action: InviteCardAction): Promise<void>;
+  /** A look nobody asked for (an invite a friend sent): never user-asked, never acts on the answer. */
+  autoLoad(): Promise<void>;
 }
 
 export function createInviteCardController(
@@ -100,6 +106,9 @@ export function createInviteCardController(
         store.setState({ busy: false });
       };
     },
+    async autoLoad() {
+      await look(null);
+    },
     async press(action) {
       if (action === "join") {
         if (!current()) return;
@@ -108,23 +117,27 @@ export function createInviteCardController(
         else if (effect.kind === "prefillJoin") dependencies.prefillJoin();
         return;
       }
-      if (looking || !current()) return;
-      looking = true;
-      const mine = watching;
-      const ticket = ++request;
-      store.setState({ busy: true });
-      // Every look is the reader asking (a press, or a friend's invite the card loads for them):
-      // it may dial the link's public addresses and relays, never a private address (M-06).
-      const answer = await previews.load(link, true, true).then(
-        (preview): InviteAnswer => preview,
-        (): InviteAnswer => "failed",
-      );
-      if (mine !== watching || ticket !== request || !current()) return;
-      looking = false;
-      store.setState({ answer, busy: false });
-      const effect = inviteEffect(action, answer);
-      if (effect.kind === "openSpace") dependencies.openSpace(effect.spaceId);
-      else if (effect.kind === "prefillJoin") dependencies.prefillJoin();
+      await look(action);
     },
   };
+
+  // One look at a time. A press (`action` set) is the reader asking; an auto look (null) is not.
+  async function look(action: Exclude<InviteCardAction, "join"> | null): Promise<void> {
+    if (looking || !current()) return;
+    looking = true;
+    const mine = watching;
+    const ticket = ++request;
+    store.setState({ busy: true });
+    const answer = await previews.load(link, true, action !== null).then(
+      (preview): InviteAnswer => preview,
+      (): InviteAnswer => "failed",
+    );
+    if (mine !== watching || ticket !== request || !current()) return;
+    looking = false;
+    store.setState({ answer, busy: false });
+    if (action === null) return;
+    const effect = inviteEffect(action, answer);
+    if (effect.kind === "openSpace") dependencies.openSpace(effect.spaceId);
+    else if (effect.kind === "prefillJoin") dependencies.prefillJoin();
+  }
 }

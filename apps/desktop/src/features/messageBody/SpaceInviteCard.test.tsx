@@ -353,6 +353,12 @@ describe("an invite a friend sent in a direct message", () => {
     expect(inviteCardAutoLoads({ ...base, ownsSession: false })).toBe(false);
   });
 
+  it("after an automatic look finds needsClick: shows Load preview beside an enabled Join", () => {
+    const html = draw(preview("needsClick", false));
+    expect(byRole(html, "button", "Load preview")).not.toBeNull();
+    expect(joinEnabled(html)).toBe(true);
+  });
+
   it("a stranger's card with previews on offers Load preview beside an enabled Join", () => {
     const html = draw(inviteCardState(true, false, null));
     expect(byRole(html, "button", "Load preview")).not.toBeNull();
