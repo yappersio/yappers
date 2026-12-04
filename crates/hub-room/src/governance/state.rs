@@ -1650,13 +1650,6 @@ impl GovernanceState {
             .unwrap_or(hub_core::giphy::GiphyRating::PG_13)
             .effective()
     }
-    /// The account that created the Space (its genesis's founder), whoever owns it now.
-    #[must_use]
-    pub fn founder_account_id(&self) -> Option<AccountId> {
-        self.genesis
-            .as_ref()
-            .map(|genesis| genesis.founder_account_id)
-    }
     pub fn genesis_operation_id(&self) -> Option<RoomOperationId> {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
     }

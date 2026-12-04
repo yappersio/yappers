@@ -178,6 +178,9 @@ pub(crate) enum ScopedErrorKind {
     /// Never-brick SP-1: this device made as many channels as it may within the last hour;
     /// it creates more later.
     ChannelCreationRate,
+    /// This device's clock is behind what it already signed in the Space by more than the
+    /// allowed skew: a record dated now would be refused.
+    ClockBehind,
     /// A shared invite or join link carries a critical extension field this
     /// build does not know: update to open it.
     LinkNeedsNewerApp,
@@ -294,6 +297,7 @@ impl ScopedErrorKind {
             Self::KeysNeedUpdate => "scoped_keys_need_update",
             Self::OnboardingSelfRoleTooWide => "scoped_onboarding_self_role_too_wide",
             Self::ChannelCreationRate => "scoped_channel_creation_rate",
+            Self::ClockBehind => "scoped_clock_behind",
             Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
             Self::SpaceLockedDown => "scoped_space_locked_down",
@@ -1767,6 +1771,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Rejected(hub_app::ScopedRejectReason::ChannelCreationRate) => {
             ScopedErrorKind::ChannelCreationRate
         }
+        E::Rejected(hub_app::ScopedRejectReason::ClockBeforeParent) => ScopedErrorKind::ClockBehind,
         E::SoundPackFull { .. } => ScopedErrorKind::SoundPackFull,
         E::SoundNotFound { .. } => ScopedErrorKind::SoundNotFound,
         E::SoundClip(error) => sound_clip_error_kind(*error),

@@ -51,6 +51,7 @@ export type ScopedErrorCode =
   | "scoped_keys_need_update"
   | "scoped_onboarding_self_role_too_wide"
   | "scoped_channel_creation_rate"
+  | "scoped_clock_behind"
   | "scoped_link_needs_newer_app"
   | "scoped_send_paced"
   | "scoped_newcomer_probation"

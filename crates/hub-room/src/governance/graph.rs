@@ -1024,7 +1024,7 @@ pub(super) struct Graph {
     pub(super) creation_bucket: BTreeMap<NodeId, CreationBucket>,
     /// Each present channel creation's floor: the newest signed time of its device's own Space
     /// records its anchor holds ([`Graph::own_space_held`]), read once as it arrives.
-    pub(super) creation_floor: BTreeMap<NodeId, u64>,
+    pub(super) creation_floor: BTreeMap<NodeId, (usize, u64)>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
     /// holds are judged without recomputing their own (P-SPACE-CHECKPOINTS).
     pub(super) nested: bool,
@@ -1295,7 +1295,7 @@ impl Graph {
     /// top on that chain, and the newest signed time of that chain's records up to it: the
     /// same on a full holder and one past a checkpoint (review MAJOR 4). Read once per creation
     /// as it arrives ([`Graph::creation_bucket`], [`Graph::creation_floor`]).
-    pub(super) fn own_space_held(&self, node: NodeId) -> Option<(u64, u64)> {
+    pub(super) fn own_space_held(&self, node: NodeId) -> Option<(usize, u64, u64)> {
         let index = self.own_space_chain(node)?;
         let chain_ref = self.chains[index].chain_ref;
         let mut top: Option<(u64, RoomOperationId)> = None;
@@ -1345,7 +1345,68 @@ impl Graph {
             .filter(|own| own.seq() <= top)
             .map(|own| own.body().created_at_ms);
         let stubbed = chain.stub_signed.range(..=top).map(|(_, signed)| *signed);
-        Some((top, present.chain(stubbed).max().unwrap_or(0)))
+        Some((index, top, present.chain(stubbed).max().unwrap_or(0)))
+    }
+
+    /// Re-review of fix/security-fixes (B1.3): the creation bucket a creation whose own
+    /// Space-chain record is `held` on the chain `chain` counts in, as a range of the static
+    /// keys `[start, end)`: `start` is the highest record of that chain at or below `held` that
+    /// `effective` takes (a stub counts: only admitted records are pruned), 0 for none, and
+    /// `end` the next such record above it. A record the chain signed that has no effect -- a
+    /// bucket record a loss stripped -- never opens a bucket.
+    pub(super) fn effective_bucket(
+        &self,
+        chain: usize,
+        held: u64,
+        effective: impl Fn(NodeId) -> bool,
+    ) -> (u64, u64) {
+        let chain = &self.chains[chain];
+        let opening = chain
+            .nodes
+            .iter()
+            .filter(|own| effective(**own))
+            .map(|own| self.nodes[*own].seq())
+            .chain(chain.stub_signed.keys().copied());
+        let mut start = 0;
+        let mut above = Vec::new();
+        for seq in opening {
+            if seq <= held {
+                start = start.max(seq);
+            } else {
+                above.push(seq);
+            }
+        }
+        let end = above
+            .into_iter()
+            .filter(|seq| *seq > start)
+            .min()
+            .unwrap_or(u64::MAX);
+        (start, end)
+    }
+
+    /// The static creation buckets of `device` keyed in `[start, end)`.
+    pub(super) fn creations_in(
+        &self,
+        device: (AccountId, DeviceId, u32),
+        (start, end): (u64, u64),
+    ) -> impl Iterator<Item = &BTreeSet<(u64, RoomOperationId)>> + '_ {
+        let (account, id, generation) = device;
+        self.creation_buckets
+            .range((account, id, generation, start)..(account, id, generation, end))
+            .map(|(_, creations)| creations)
+    }
+
+    /// The effective bucket range of the present creation `node` by the verdicts this graph
+    /// holds now (what a creation's arrival wakes; the rule reads the verdicts itself).
+    fn creation_range(&self, node: NodeId) -> Option<((AccountId, DeviceId, u32), (u64, u64))> {
+        let (account, device, generation, held) = *self.creation_bucket.get(&node)?;
+        let range = match self.creation_floor.get(&node) {
+            Some((chain, _)) => self.effective_bucket(*chain, held, |own| {
+                self.nodes[own].verdict == GovernanceVerdict::Effective
+            }),
+            None => (0, u64::MAX),
+        };
+        Some(((account, device, generation), range))
     }
 
     /// B1.3: the highest sequence of the device chain `chain`, present or stubbed, and the
@@ -2543,10 +2604,10 @@ impl Graph {
                 chain.account,
                 chain.device,
                 chain.generation,
-                held.map_or(0, |(seq, _)| seq),
+                held.map_or(0, |(_, seq, _)| seq),
             );
-            if let Some((_, signed)) = held {
-                self.creation_floor.insert(node, signed);
+            if let Some((chain, _, signed)) = held {
+                self.creation_floor.insert(node, (chain, signed));
             }
             self.creation_bucket.insert(node, bucket);
             self.creation_buckets.entry(bucket).or_default().insert(key);
@@ -3442,18 +3503,25 @@ impl Graph {
                         .map(|(_, id)| Watch::CreationRank(*id)),
                 );
             }
-            // B1.3: and the next burst's worth of its bucket.
-            if let Some(creations) = self
-                .creation_bucket
-                .get(&node)
-                .and_then(|bucket| self.creation_buckets.get(bucket))
-            {
+            // B1.3: and the next burst's worth of its effective bucket, across the static
+            // keys it spans. A bucket record's later verdict change wakes the creations that
+            // read it (`Watch::Id`).
+            if let Some((device, range)) = self.creation_range(node) {
                 let own = (record.body().created_at_ms, record.id());
+                let mut next: Vec<(u64, RoomOperationId)> = self
+                    .creations_in(device, range)
+                    .flat_map(|creations| {
+                        creations
+                            .range((std::ops::Bound::Excluded(own), std::ops::Bound::Unbounded))
+                            .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
+                            .copied()
+                    })
+                    .collect();
+                next.sort_unstable();
                 touched.extend(
-                    creations
-                        .range((std::ops::Bound::Excluded(own), std::ops::Bound::Unbounded))
+                    next.into_iter()
                         .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
-                        .map(|(_, id)| Watch::CreationRank(*id)),
+                        .map(|(_, id)| Watch::CreationRank(id)),
                 );
             }
         }

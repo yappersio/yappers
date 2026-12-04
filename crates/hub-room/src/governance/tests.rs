@@ -13310,6 +13310,138 @@ fn a_concurrent_wide_override_and_onboarding_judge_alike_in_both_orders() {
     );
 }
 
+/// Re-review of fix/security-fixes (B1.3, MAJOR): a bucket record a loss stripped opens no
+/// bucket. A member whose `manage_channels` the owner took away signs, on a view that never
+/// saw the loss, two `CREATION_BUCKET_OPENED` records and a burst of creations under each,
+/// all dated after the loss: the records have no effect, so every creation counts in the one
+/// bucket of the member's last effective record, and at most a burst keep their effect, in
+/// both arrival orders.
+#[test]
+fn a_stripped_bucket_record_opens_no_bucket() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 464, member_bits());
+    let (_, third) = join_both(&mut story);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let spacing = 2 * window / 100;
+    let revoked_at = story.builder.step + window;
+    story.builder.step += 100 * window;
+    let mut opened = Vec::new();
+    let mut created = Vec::new();
+    for _ in 0..2 {
+        let bucket = open_creation_bucket(&mut story, 2);
+        opened.push(bucket);
+        for _ in 0..burst {
+            story.builder.step += spacing;
+            created.push(anchored_creation(&mut story, 2, vec![bucket]));
+        }
+    }
+    // The owner's loss, dated before every record above and seeing none of them.
+    story.builder.step = revoked_at;
+    let reduce = RoomScopedControlAction::space_everyone_permissions_set(
+        &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+            version: WireVersion::new(),
+            permissions: member_bits().difference(RoomPermissions::MANAGE_CHANNELS),
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.space_record(0, &reduce, vec![third]);
+    let mut records = opened.clone();
+    records.extend(created.iter().copied());
+    let verdicts = verdicts_in_both_orders(&story, &records);
+    assert!(
+        verdicts[..opened.len()]
+            .iter()
+            .all(|verdict| !verdict.is_effective()),
+        "the loss strips the bucket records: {:?}",
+        &verdicts[..opened.len()]
+    );
+    let effective = verdicts[opened.len()..]
+        .iter()
+        .filter(|verdict| verdict.is_effective())
+        .count();
+    assert!(
+        effective <= burst,
+        "{effective} creations kept their effect"
+    );
+}
+
+/// Re-review of fix/security-fixes (B1.3): the exemption follows the Space's owner, not its
+/// founder. After the founder hands the Space over, its device is bucketed like any member's
+/// -- a burst over one old anchor -- while the heir's is not, in both arrival orders.
+#[test]
+fn the_owner_after_a_handover_is_exempt_and_the_founder_is_not() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 465, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut founder = Vec::new();
+    let mut heir = Vec::new();
+    for _ in 0..burst + 10 {
+        story.builder.step += 2 * (window + 1);
+        founder.push(anchored_creation(&mut story, 0, vec![transfer]));
+        heir.push(anchored_creation(&mut story, 2, vec![transfer]));
+    }
+    let mut records = founder.clone();
+    records.extend(heir.iter().copied());
+    let verdicts = verdicts_in_both_orders(&story, &records);
+    let (of_founder, of_heir) = verdicts.split_at(founder.len());
+    assert_eq!(
+        of_founder
+            .iter()
+            .filter(|verdict| verdict.is_effective())
+            .count(),
+        burst
+    );
+    assert!(of_heir.iter().all(GovernanceVerdict::is_effective));
+}
+
+/// Re-review of fix/security-fixes (B1.3, review MAJOR 4): the creation floor reads a stubbed
+/// own record's signed time as a full holder reads the record: a device that signed a bucket
+/// record a year ahead, then stepped its clock back, has a creation dated before that record
+/// refused on both, and one dated after it kept on both.
+#[test]
+fn a_stub_holder_reads_the_creation_floor_as_a_full_holder_does() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 466, member_bits());
+    join_both(&mut story);
+    let year = 2 * 365 * 24 * 3_600_000_usize;
+    story.builder.step += year;
+    let ahead = open_creation_bucket(&mut story, 2);
+    story.builder.step -= year;
+    let stepped = open_creation_bucket(&mut story, 2);
+    let backdated = anchored_creation(&mut story, 2, vec![stepped]);
+    story.builder.step += year + 20;
+    let honest = anchored_creation(&mut story, 2, vec![stepped]);
+    let inputs = story.inputs();
+    let now = story.builder.clock() + 1;
+    let mut full = GovernanceEvaluator::new(story.room(), now);
+    let report = full.insert(inputs.clone());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let mut stubs = BTreeMap::new();
+    stubs.insert(ahead, full.stub(ahead).expect("a present bucket record"));
+    let kept: Vec<GovernanceInput> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != ahead)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), now);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for evaluator in [&full, &pruned] {
+        assert_eq!(
+            verdict(evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent,
+            ))
+        );
+        assert_eq!(verdict(evaluator, honest), GovernanceVerdict::Effective);
+    }
+}
+
 /// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device), and hostile audit
 /// review of land/c2 (B1.3): a member's device in a quiet Space -- nobody else signs anything
 /// -- creates 2,100 channels spread over time, opening a new creation bucket with a record of

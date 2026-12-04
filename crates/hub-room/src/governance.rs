@@ -752,7 +752,7 @@ pub struct OwnCreationStanding {
     pub newest_space_signed_ms: Option<u64>,
     /// How many creations of the device count in the bucket its next creation would: at
     /// [`hub_core::limits::ROOM_CHANNEL_CREATION_BURST`] or more, a further one has no effect
-    /// unless the device first opens a new bucket (the Space owner is never bucketed).
+    /// unless the device first opens a new bucket (the Space's owner is never bucketed).
     pub bucket_creations: usize,
     /// Whether the device made a burst of creations within the signed-time window before then:
     /// a creation now would have no effect.
@@ -1550,11 +1550,17 @@ impl GovernanceEvaluator {
         let top = self.graph.chain_top(space_chain);
         let (account, device, generation) = author;
         let held = top.map_or(0, |(seq, _)| seq);
+        let range = match self.graph.chain_index(space_chain) {
+            Some(chain) => self.graph.effective_bucket(chain, held, |own| {
+                self.graph.nodes[own].verdict == GovernanceVerdict::Effective
+            }),
+            None => (0, u64::MAX),
+        };
         let bucket_creations = self
             .graph
-            .creation_buckets
-            .get(&(account, device, generation, held))
-            .map_or(0, BTreeSet::len);
+            .creations_in((account, device, generation), range)
+            .map(BTreeSet::len)
+            .sum();
         let rate_reached = self
             .graph
             .channel_creations

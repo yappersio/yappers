@@ -5152,8 +5152,8 @@ impl<'a> Ctx<'a> {
                 .graph
                 .creation_floor
                 .get(&node)
-                .copied()
-                .or_else(|| self.graph.own_space_held(node).map(|(_, signed)| signed))
+                .map(|(_, signed)| *signed)
+                .or_else(|| self.graph.own_space_held(node).map(|(_, _, signed)| signed))
                 .is_some_and(|signed_at| signed_at > floor)
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
@@ -6138,29 +6138,37 @@ impl<'a> Ctx<'a> {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
             }
             // Hostile audit review of land/c2 (B1.3): at most a burst of creations of one
-            // bucket -- device and the highest own Space-chain record its anchor holds -- by
-            // (signed time, id) have effect, so a spread dated back over one old anchor gains no
-            // more than a burst; an honest device opens a new bucket with a
-            // `CREATION_BUCKET_OPENED` record first. The Space's founder is never bucketed.
-            // Read under the same rank watch; the fold has no anchors and counts the
-            // signed-time rate only.
-            let own = (record.body().created_at_ms, record.id());
-            let founder = self.space()?.1;
-            if chain.account != founder
-                && self
-                    .graph
-                    .creation_bucket
-                    .get(&node)
-                    .and_then(|bucket| self.graph.creation_buckets.get(bucket))
-                    .is_some_and(|creations| {
-                        creations
-                            .range(..own)
-                            .rev()
-                            .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
-                            .is_some()
-                    })
+            // bucket -- the device and the highest record of its own Space chain its anchor
+            // holds that has effect -- by (signed time, id) have effect, so a spread dated back
+            // over one old anchor gains no more than a burst; an honest device opens a new
+            // bucket with an effective `CREATION_BUCKET_OPENED` record first, while one a loss
+            // stripped opens none (re-review). The Space's owner is never bucketed. Read under
+            // the same rank watch and each own record's verdict; the fold has no anchors and
+            // counts the signed-time rate only.
+            if self.owner() != Some(chain.account)
+                && let Some((account, device, generation, held)) =
+                    self.graph.creation_bucket.get(&node).copied()
             {
-                return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
+                let range = match self.graph.creation_floor.get(&node) {
+                    Some((own_chain, _)) => self
+                        .graph
+                        .effective_bucket(*own_chain, held, |own| self.verdict(own).is_effective()),
+                    None => (0, u64::MAX),
+                };
+                let own = (record.body().created_at_ms, record.id());
+                let mut earlier = 0;
+                for creations in self
+                    .graph
+                    .creations_in((account, device, generation), range)
+                {
+                    earlier += creations
+                        .range(..own)
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - earlier)
+                        .count();
+                    if earlier >= hub_core::limits::ROOM_CHANNEL_CREATION_BURST {
+                        return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
+                    }
+                }
             }
         }
         let marks_expressions = matches!(

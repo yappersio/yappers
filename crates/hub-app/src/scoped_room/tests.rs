@@ -1882,15 +1882,24 @@ fn a_member_creating_past_a_burst_keeps_every_channel() {
         .channels()
         .count();
     let count = hub_core::limits::ROOM_CHANNEL_CREATION_BURST + 8;
-    for index in 0..count {
-        // Ten seconds apart: never a burst within the signed-time window.
-        let at = 2_000 + 10_000 * u64::try_from(index).unwrap();
-        member
-            .app
-            .scoped_rooms()
-            .create_channel(member.device(), room_id, &format!("c{index}"), at)
-            .unwrap();
-    }
+    // Two threads at once (re-review): the room's lock serializes this device's creations, so
+    // neither reads a bucket at N-1 while the other fills it.
+    std::thread::scope(|scope| {
+        for lane in 0..2_usize {
+            let member = &member;
+            scope.spawn(move || {
+                for index in (lane..count).step_by(2) {
+                    // Ten seconds apart: never a burst within the signed-time window.
+                    let at = 2_000 + 10_000 * u64::try_from(index).unwrap();
+                    member
+                        .app
+                        .scoped_rooms()
+                        .create_channel(member.device(), room_id, &format!("c{index}"), at)
+                        .unwrap();
+                }
+            });
+        }
+    });
     let state = super::governance::state(&member.app, room_id).unwrap();
     assert_eq!(state.channels().count(), before + count);
     let opened = space_ops(&member.app, room_id)
@@ -1948,6 +1957,41 @@ fn a_creation_past_the_rate_is_refused_before_signing() {
         before + created,
         "every creation accepted here took effect"
     );
+}
+
+/// Re-review of fix/security-fixes: a device whose clock is behind what it already signed in the
+/// Space by more than the allowed skew is refused a creation before anything is signed, never
+/// handed a record every member refuses as dated before its own.
+#[test]
+fn a_creation_with_the_clock_far_behind_is_refused_before_signing() {
+    let owner = TestAccount::create("b13-clock-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 10_000_000)
+        .unwrap()
+        .room_id;
+    let before = space_ops(&owner.app, room_id).len();
+    let behind = 10_000_000 - hub_core::limits::ALLOWED_CLOCK_SKEW_MS - 1_000;
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .create_channel(owner.device(), room_id, "late", behind),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::ClockBeforeParent
+        ))
+    ));
+    assert_eq!(
+        space_ops(&owner.app, room_id).len(),
+        before,
+        "nothing was signed"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "within", 10_000_000 - 1_000)
+        .expect("a clock behind by less than the skew is dated at its own newest record");
 }
 
 #[test]
