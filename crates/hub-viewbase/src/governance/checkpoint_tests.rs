@@ -734,3 +734,60 @@ fn a_checkpoint_is_prunable_once_every_live_generation_saw_it() {
     let pruned = reduce_governance(account, &above(&ops, base_id)).unwrap();
     assert_eq!(pruned.prunable_base, Some(base_id));
 }
+
+/// MAJOR 3: a lying checkpoint -- here one that states a removed generation as never frozen --
+/// never becomes prunable where the truth is held. Every live device holds the covered history,
+/// refuses the lie, and so cannot state it saw it: its checkpoint seen is refused too, and the
+/// covered operations stay. Only a holder handed nothing but the lie (which no live device
+/// signed a seen for, so no honest store ever pruned to it) reduces from it; the root signed it,
+/// and the full holders keep the evidence that refutes it.
+#[test]
+fn a_lying_checkpoint_is_never_seen_so_nothing_is_pruned_to_it() {
+    let root = root();
+    let account = root.account_id();
+    let live = bundle(10, 1);
+    let removed = bundle(14, 1);
+    let mut ops = vec![authorize_at(&root, &live, vec![], &[], false)];
+    ops.push(authorize_at(&root, &removed, heads(&ops), &ops, false));
+    ops.push(revoke_at(&root, &removed, heads(&ops), &ops, 77));
+    let complete = validate_complete_governance(account, &ops).unwrap();
+    let mut lie = governance_checkpoint_payloads(&complete).unwrap().remove(0);
+    let mut devices = lie.devices.clone().into_inner();
+    for device in &mut devices {
+        let mut generations = device.generations.clone().into_inner();
+        for generation in &mut generations {
+            generation.freezes = hub_core::bounded::BoundedVec::new(Vec::new()).unwrap();
+        }
+        device.generations = hub_core::bounded::BoundedVec::new(generations).unwrap();
+    }
+    lie.devices = hub_core::bounded::BoundedVec::new(devices).unwrap();
+    let lying = checkpoint_with(&root, &ops, &lie);
+    let lying_id = lying.unsigned.governance_op_id;
+    let mut held = ops.clone();
+    held.push(lying.clone());
+    let seen = seen_at(&root, &live, lying_id, vec![lying_id], &held);
+    held.push(seen.clone());
+
+    let reduction = reduce_governance(account, &held).unwrap();
+    assert_eq!(
+        rejection(&reduction, lying_id),
+        GovernanceRejectionReason::InvalidCheckpoint
+    );
+    assert!(
+        reduction
+            .rejected
+            .iter()
+            .any(|node| node.governance_op_id == seen.unsigned.governance_op_id),
+        "a seen of a refused checkpoint is refused with it"
+    );
+    assert_eq!(reduction.base_checkpoint, None);
+    assert_eq!(reduction.prunable_base, None);
+    // The removal stays in force on the full holder.
+    let state = reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == removed.device_id())
+        .unwrap();
+    assert!(!state.generations[0].active);
+    assert!(!state.generations[0].freezes.is_empty());
+}
