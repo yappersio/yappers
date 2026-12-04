@@ -23,7 +23,7 @@ import { useMirrorSpaces } from "../../../features/scopedSpaces/mirrorSpacesStor
 import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
-import { HubHoverCard } from "../../../shared/ui/overlay/HubHoverCard";
+import { SpaceHover } from "../SpaceHover";
 import { HubBadge } from "../../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../../shared/ui/primitive/HubSkeleton";
@@ -94,14 +94,14 @@ function SwitcherEntry({ props, index, mirrored }: {
         </button>
       );
       return (
-        <HubHoverCard
+        <SpaceHover item={item}
           label={item.name}
           size="sm"
           placement={props.orientation === "vertical" ? "right-start" : "bottom-start"}
           content={<Peek item={item} anchor={null} />}
         >
           {button}
-        </HubHoverCard>
+        </SpaceHover>
       );
     }
     case "group":

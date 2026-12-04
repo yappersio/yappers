@@ -14,7 +14,7 @@ import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/Folde
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { effects } from "../../../ui/portal/effectsClient";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
@@ -263,9 +263,9 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </button>
       );
       return (
-        <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
+        <SpaceHover item={item} label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
           {button}
-        </HubHoverCard>
+        </SpaceHover>
       );
     }
     case "group":

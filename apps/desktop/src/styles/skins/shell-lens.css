@@ -469,6 +469,10 @@
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
   }
 
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item[data-pending-join]::after {
+    inset: auto auto -1px -1px;
+  }
+
   [data-layout="lens"] .hub-scope-switcher.hub-part-voice {
     position: absolute;
     inset-block-end: -3px;

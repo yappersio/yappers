@@ -10,9 +10,11 @@
 //      syncing under the name the account's backup gave them, or a stand-in,
 //      are never hidden, and are skipped by the Space shortcuts; activating
 //      one opens its status (0.0.1 test #75).
-//   4. The joins this device queued while no member answered (#165): they
-//      show like a syncing Space, under the link's name or a stand-in, and
-//      activating one opens the pending join's status.
+//   4. The joins this device asked for and that are not answered yet (waiting
+//      for an admin, for a member to come online, or declined): they show as
+//      pending Spaces, under the link's name or a stand-in, with their own
+//      status (never a sync state); activating one opens the pending join's
+//      status. They are skipped by the Space shortcuts.
 //   5. The `create` and `join` items.
 // People and devices are reached through Messages, People and Devices.
 // Nothing here claims a fact the stores do not hold: unread totals exist only
@@ -71,12 +73,23 @@ export interface SwitcherSpaceItem extends ItemBase, EntityPlacement {
    * syncing item has its backup's name or a stand-in, and no code or facts.
    */
   syncing: ScopedSyncingState | null;
-  /** #165: this item is a queued join waiting for a member, not a Space here yet. */
+  /** This item is a join request that is not answered yet, not a Space here yet. */
   pendingJoin?: boolean;
+  /** What the pending join waits for (`null` for a Space that is here). */
+  pendingJoinState?: PendingJoinState | null;
   owner: boolean;
   canManage: boolean;
   /** The local account may mirror the Space (`scopedMayMirror`), so its menu offers the mirror switch. */
   canMirror: boolean;
+}
+
+/** How a join request stands: asked and waiting for an admin, waiting for any member to come online, or refused. */
+export type PendingJoinState = "waiting" | "waitingForMember" | "declined";
+
+/** The pending state of one of this device's join requests (pure). */
+export function pendingJoinKind(join: Pick<ScopedPendingJoin, "status" | "waitingForMember">): PendingJoinState {
+  if (join.status === "declined") return "declined";
+  return join.waitingForMember ? "waitingForMember" : "waiting";
 }
 
 export interface SwitcherGroupItem extends ItemBase {
@@ -147,6 +160,7 @@ function spaceItem(summary: ScopedSpaceSummary, placement: EntityPlacement, inpu
     refreshing: facts?.refreshing ?? false,
     syncing: null,
     pendingJoin: false,
+    pendingJoinState: null,
     owner: summary.isOwner,
     canManage: summary.isOwner || summary.isAdmin || summary.permissions.includes("manage_space"),
     canMirror: scopedMayMirror(summary),
@@ -174,13 +188,14 @@ function syncingItem(entry: ScopedSyncingSpace, input: SwitcherInput): SwitcherS
     refreshing: false,
     syncing: entry.state,
     pendingJoin: false,
+    pendingJoinState: null,
     owner: false,
     canManage: false,
     canMirror: false,
   };
 }
 
-/** #165: a join queued while no member answered; it shows like a Space being fetched. */
+/** A join request that is not answered yet: a pending Space with its own status. */
 function pendingJoinItem(entry: ScopedPendingJoin, input: SwitcherInput): SwitcherSpaceItem {
   return {
     kind: "space",
@@ -199,8 +214,9 @@ function pendingJoinItem(entry: ScopedPendingJoin, input: SwitcherInput): Switch
     attention: null,
     voiceLive: null,
     refreshing: false,
-    syncing: "noPeerReachable",
+    syncing: null,
     pendingJoin: true,
+    pendingJoinState: pendingJoinKind(entry),
     owner: false,
     canManage: false,
     canMirror: false,
@@ -272,10 +288,9 @@ export function buildSwitcherItems(input: SwitcherInput): SwitcherItem[] {
     items.push(syncingItem(entry, input));
   }
 
-  // #165: a join queued while nobody answered waits here too, until a member
-  // answers (then the Spaces list shows it as waiting for approval).
+  // A join request waits here until it is answered: the same id turns into the
+  // Space itself (the `shown` check keeps one entry), or the row leaves.
   for (const entry of input.pendingJoins) {
-    if (!entry.waitingForMember || entry.status !== "waiting") continue;
     const key = entityRefKey({ kind: "space", spaceId: entry.spaceId });
     if (shown.has(key)) continue;
     shown.add(key);
@@ -288,12 +303,12 @@ export function buildSwitcherItems(input: SwitcherInput): SwitcherItem[] {
 
 /**
  * Every Space item that is here, groups flattened, in switcher order: the
- * order Ctrl+1 to 9 and Ctrl+Alt+Up/Down follow (syncing Spaces are skipped).
+ * order Ctrl+1 to 9 and Ctrl+Alt+Up/Down follow (syncing Spaces and pending joins are skipped).
  */
 export function switcherSpaceOrder(items: readonly SwitcherItem[]): SwitcherSpaceItem[] {
   const spaces: SwitcherSpaceItem[] = [];
   for (const item of items) {
-    if (item.kind === "space" && item.syncing === null) spaces.push(item);
+    if (item.kind === "space" && item.syncing === null && !item.pendingJoin) spaces.push(item);
     else if (item.kind === "group") spaces.push(...item.children);
   }
   return spaces;

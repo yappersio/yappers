@@ -20,6 +20,7 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 const cancelledHere = new Set<string>();
 const removedHere = new Set<string>();
 let mutationGeneration = 0, ownerGeneration = 0;
+const SETTLE_LIMIT_MS = 10_000;
 let refreshJoins: () => void = () => undefined;
 
 /** Reads both lists again now (a request just sent, a request just answered here). */
@@ -75,6 +76,7 @@ export function useScopedJoinsOwner(accountId: string): void {
     let again = false;
     // Answered requests whose Space is not in the list yet: told once it is.
     const answered = new Map<string, { spaceName: string | null; requestedAtMs: number }>();
+    const settleTimers = new Map<string, number>();
 
     const tell = (change: ScopedJoinsChange, requestedAtMs: number) => {
       if (change.kind === "requests") return;
@@ -110,7 +112,15 @@ export function useScopedJoinsOwner(accountId: string): void {
             removedHere.delete(id);
           }
           scopedJoinsStore.getState().apply(next);
-          for (const change of changes) tell(change, before?.pending.find(join => join.spaceId === change.spaceId)?.requestedAtMs ?? 0);
+          for (const change of changes) {
+            const was = before?.pending.find(join => join.spaceId === change.spaceId);
+            // The switcher's pending tile stays until the admitted Space is in the list (never past 10 s).
+            if (change.kind === "answered" && was !== undefined && !inList(change.spaceId)) {
+              scopedJoinsStore.getState().settle(was);
+              settleTimers.set(change.spaceId, window.setTimeout(() => scopedJoinsStore.getState().unsettle(change.spaceId), SETTLE_LIMIT_MS));
+            }
+            tell(change, was?.requestedAtMs ?? 0);
+          }
         } while (again && alive);
       } catch (error) {
         if (alive && scopedJoinsStore.getState().accountId === accountId) {
@@ -136,6 +146,7 @@ export function useScopedJoinsOwner(accountId: string): void {
       for (const [spaceId, { spaceName, requestedAtMs }] of answered) {
         if (!inList(spaceId)) continue;
         answered.delete(spaceId);
+        scopedJoinsStore.getState().unsettle(spaceId);
         tell({ kind: "answered", spaceId, spaceName }, requestedAtMs);
       }
     });
@@ -143,6 +154,7 @@ export function useScopedJoinsOwner(accountId: string): void {
     return () => {
       alive = false;
       ownerGeneration++;
+      for (const timer of settleTimers.values()) window.clearTimeout(timer);
       unlisten?.();
       stopList();
       refreshJoins = () => undefined;

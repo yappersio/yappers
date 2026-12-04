@@ -13,7 +13,7 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
@@ -114,9 +114,9 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </button>
       );
       return (
-        <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
+        <SpaceHover item={item} label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
           {button}
-        </HubHoverCard>
+        </SpaceHover>
       );
     }
     case "group":

@@ -33,7 +33,7 @@ import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/Folde
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPolicy";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { TEXTURE_BUDGET_BYTES, textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { HubButton } from "../../../ui/primitive/HubButton";
@@ -113,9 +113,9 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
         </button>
       );
       return (
-        <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={null} />}>
+        <SpaceHover item={item} label={item.name} size="sm" content={<Peek item={item} anchor={null} />}>
           {button}
-        </HubHoverCard>
+        </SpaceHover>
       );
     }
     case "group":

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseScopedJoinRequestCounts, parseScopedPendingJoins } from "../../bridge/scopedJoinBridge";
 
-import { diffScopedJoins, scopedJoinKey, type ScopedJoinsRead } from "./scopedJoins";
+import { diffScopedJoins, scopedJoinKey, scopedJoinsStore, type ScopedJoinsRead } from "./scopedJoins";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -59,4 +59,23 @@ it("cancellation suppression belongs to one request, not to its Space", () => {
   const cancelled = new Set([scopedJoinKey(old.pending[0]!)]);
   expect(next.pending.filter(join => !cancelled.has(scopedJoinKey(join)))).toHaveLength(1);
   expect(diffScopedJoins(next, read([]), cancelled)).toEqual([{ kind: "answered", spaceId: A, spaceName: "Space a" }]);
+});
+
+describe("settling answered requests (the pending tile stays until the Space is listed)", () => {
+  const join = { spaceId: A, spaceName: "Space a", requestedAtMs: 1, status: "waiting" as const, waitingForMember: false };
+
+  it("keeps an answered request once, drops it when its Space arrives, and clears on a new account", () => {
+    const store = scopedJoinsStore.getState();
+    store.activate("acct");
+    store.settle(join);
+    store.settle({ ...join, requestedAtMs: 2 });
+    expect(scopedJoinsStore.getState().settling).toHaveLength(1);
+    store.unsettle(B);
+    expect(scopedJoinsStore.getState().settling).toHaveLength(1);
+    store.unsettle(A);
+    expect(scopedJoinsStore.getState().settling).toEqual([]);
+    store.settle(join);
+    store.activate("other");
+    expect(scopedJoinsStore.getState().settling).toEqual([]);
+  });
 });

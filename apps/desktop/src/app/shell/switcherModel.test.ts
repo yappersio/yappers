@@ -6,6 +6,7 @@ import type { DockLayout } from "../../state/layout/schema";
 import {
   adjacentSpace,
   buildSwitcherItems,
+  pendingJoinKind,
   spaceUnread,
   switcherSpaceOrder,
   type SpaceFacts,
@@ -111,7 +112,7 @@ describe("switcher model", () => {
     expect(items.map((item) => item.id)).toEqual(["space:tokyo", "create", "join"]);
   });
 
-  it("shows a join queued while nobody answered as a pending Space, once, before the actions (#165)", () => {
+  it("shows every unanswered join as a pending Space with its own status, once, before the actions", () => {
     const joined = (spaceId: string) => ({
       spaceId, spaceName: "Book club", requestedAtMs: 10,
       status: "waiting" as const, waitingForMember: true,
@@ -121,14 +122,43 @@ describe("switcher model", () => {
       pendingJoins: [
         joined("book"),
         joined("tokyo"),
-        { ...joined("approval"), waitingForMember: false },
+        { ...joined("approval"), spaceName: null, waitingForMember: false },
+        { ...joined("refused"), status: "declined" as const, waitingForMember: false },
       ],
     }));
-    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "space:book", "create", "join"]);
+    expect(items.map((item) => item.id)).toEqual([
+      "space:tokyo", "space:book", "space:approval", "space:refused", "create", "join",
+    ]);
     expect(items.find((item) => item.id === "space:book")).toMatchObject({
-      name: "Book club", syncing: "noPeerReachable", pendingJoin: true,
+      name: "Book club", syncing: null, pendingJoin: true, pendingJoinState: "waitingForMember",
     });
+    expect(items.find((item) => item.id === "space:approval")).toMatchObject({
+      name: "A Space", syncing: null, pendingJoin: true, pendingJoinState: "waiting",
+    });
+    expect(items.find((item) => item.id === "space:refused")).toMatchObject({ pendingJoinState: "declined" });
+    expect(items.find((item) => item.id === "space:tokyo")).toMatchObject({ pendingJoin: false, pendingJoinState: null });
     expect(switcherSpaceOrder(items).map((item) => item.spaceId)).toEqual(["tokyo"]);
+  });
+
+  it("turns an approved join into the Space under the same id, and drops a cancelled one", () => {
+    const join = { spaceId: "book", spaceName: "Book club", requestedAtMs: 10, status: "waiting" as const, waitingForMember: false };
+    const before = buildSwitcherItems(input({ pendingJoins: [join] }));
+    const approved = buildSwitcherItems(input({ spaces: [space("book", "Book club")], pendingJoins: [join] }));
+    const after = buildSwitcherItems(input({ spaces: [space("book", "Book club")] }));
+    const cancelled = buildSwitcherItems(input({ pendingJoins: [] }));
+    expect(before[0]).toMatchObject({ id: "space:book", pendingJoin: true });
+    // The join may linger one read after the Space lands: still one entry, already the Space.
+    expect(approved.filter((item) => item.id === "space:book")).toHaveLength(1);
+    expect(approved.find((item) => item.id === "space:book")).toMatchObject({ pendingJoin: false, pendingJoinState: null });
+    expect(after.find((item) => item.id === "space:book")).toMatchObject({ pendingJoin: false });
+    expect(switcherSpaceOrder(after).map((item) => item.spaceId)).toEqual(["book"]);
+    expect(cancelled.map((item) => item.id)).toEqual(["create", "join"]);
+  });
+
+  it("names a join request's state", () => {
+    expect(pendingJoinKind({ status: "waiting", waitingForMember: false })).toBe("waiting");
+    expect(pendingJoinKind({ status: "waiting", waitingForMember: true })).toBe("waitingForMember");
+    expect(pendingJoinKind({ status: "declined", waitingForMember: true })).toBe("declined");
   });
 
   it("reports unread totals only for cached channel lists, counting text channels", () => {

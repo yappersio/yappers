@@ -39,8 +39,9 @@ import {
   useScopedSpaceQuery,
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SpaceMenuLayer } from "../../features/scopedSpaces/spaceContextMenu";
+import { pendingJoinHoverText } from "./SpaceHover";
 import { openPendingJoinStatus, PendingJoinStatusHost } from "../../features/scopedSpaces/ScopedPendingJoinsList";
-import { useScopedPendingJoins } from "../../features/scopedSpaces/scopedJoins";
+import { useSwitcherPendingJoins } from "../../features/scopedSpaces/scopedJoins";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -98,7 +99,7 @@ export function useSwitcherItems({
   const syncingName = messages.shell.switcher.syncingSpace;
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const syncing = listEntry?.kind === "spaceList" ? listEntry.syncing : NO_SYNCING;
-  const pendingJoins = useScopedPendingJoins();
+  const pendingJoins = useSwitcherPendingJoins();
   const pendingJoinName = messages.scopedSpaces.pendingJoinUnnamed;
   const errorCode = listEntry?.kind === "spaceList" ? listEntry.errorCode : null;
   const dock = useUiLayoutStore((state) => state.document?.dock ?? null);
@@ -476,6 +477,8 @@ export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
     const facts: string[] = [];
     if (item.kind === "space") {
       if (item.syncing !== null) facts.push(text.syncing[item.syncing]);
+      const pending = item.pendingJoin ? pendingJoinHoverText(messages.scopedSpaces, item.pendingJoinState) : null;
+      if (pending !== null) facts.push(pending);
       if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
       if (item.voiceLive === true) facts.push(text.voiceLive);
       if (item.refreshing) facts.push(text.refreshing);
@@ -535,6 +538,7 @@ export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
       "data-switcher-item": item.id,
       // #36: join requests wait here for the reader; a dot on the Space in every look.
       "data-join-requests": item.kind === "space" && (joinRequestCounts.get(item.spaceId) ?? 0) > 0 ? "" : undefined,
+      "data-pending-join": item.kind === "space" && item.pendingJoin ? (item.pendingJoinState ?? "waiting") : undefined,
       "data-kind": item.kind,
       "data-current": item.id === currentId ? "" : undefined,
       "data-focus-target": item.kind === "group" ? `dock-folder:${item.folderId}` : undefined,
@@ -617,6 +621,7 @@ export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
       if (item.kind === "space" && item.syncing === null && !item.pendingJoin) prepareSpace(item.spaceId, origin);
     },
     onContextMenu: (item, at) => {
+      if (item.kind === "space" && item.pendingJoin) return;
       if (item.kind !== "space" && menuEntries(item).length === 0) return;
       setMenu(
         at instanceof HTMLElement
@@ -665,7 +670,8 @@ export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
         returnFocus={() => !addSpaceFlow.current}
       />
       <SyncingSpaceDialog accountId={accountId} />
-      <PendingJoinStatusHost />      {artTarget !== null && artTarget.accountId === accountId && (
+      <PendingJoinStatusHost />
+      {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
           onClose={() => setArtTarget(null)} />
       )}

@@ -36,7 +36,7 @@ function DockItem({ props, index, mirrored }: { props: SwitcherProps; index: num
       tabIndex={bindings.tabIndex} aria-label={bindings["aria-label"]} aria-current={bindings["aria-current"]}
       aria-expanded={bindings["aria-expanded"]} aria-describedby={bindings["aria-describedby"]} id={bindings.id}
       data-switcher-item={item.id} data-folder-frame={bindings["data-folder-frame"]} data-kind={item.kind}
-      data-current={bindings["data-current"]} data-focus-target={bindings["data-focus-target"]} data-join-requests={bindings["data-join-requests"]}
+      data-current={bindings["data-current"]} data-focus-target={bindings["data-focus-target"]} data-join-requests={bindings["data-join-requests"]} data-pending-join={bindings["data-pending-join"]}
       onFocus={bindings.onFocus} onKeyDown={bindings.onKeyDown} onContextMenu={bindings.onContextMenu}
       onPointerDown={down} onPointerMove={event => { if (start.current && Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) > 10) cancel(); }}
       onPointerUp={cancel} onPointerCancel={cancel} onPointerLeave={cancel}
@@ -46,7 +46,7 @@ function DockItem({ props, index, mirrored }: { props: SwitcherProps; index: num
         : item.kind === "create" ? <Plus size={24} aria-hidden="true" /> : <LogIn size={24} aria-hidden="true" />}
       <SpaceMirrorBadge mirrored={mirrored} />
       {(item.kind === "space" || item.kind === "group") && item.unread !== null && item.unread > 0 && <span className="mobile-dock-badge" aria-hidden="true">{item.unread > 99 ? "99+" : item.unread}</span>}
-      {item.kind === "space" && (item.syncing !== null || item.refreshing) && <span className="mobile-dock-state" aria-hidden="true">…</span>}
+      {item.kind === "space" && (item.syncing !== null || item.refreshing || item.pendingJoin === true) && <span className="mobile-dock-state" aria-hidden="true">…</span>}
       {item.kind === "space" && item.voiceLive && <span className="mobile-dock-state" aria-hidden="true">◉</span>}
       {item.kind === "group" && <span className="mobile-dock-folder-count" aria-hidden="true"><Folder size={10} />{item.children.length}</span>}
     </button>

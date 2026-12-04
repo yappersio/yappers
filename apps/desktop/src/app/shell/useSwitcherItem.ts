@@ -42,6 +42,8 @@ export interface SwitcherItemBindings {
   "data-current"?: "";
   /** #36: join requests wait in this Space for the reader. */
   "data-join-requests"?: "";
+  /** A join request not answered yet (`waiting`, `waitingForMember`, `declined`): the dimmed tile with its clock. */
+  "data-pending-join"?: string;
   "data-dragging"?: "";
   /** A group item's focus-return target (`dock-folder:<id>`): the rename dialog returns focus to it. */
   "data-focus-target"?: string;

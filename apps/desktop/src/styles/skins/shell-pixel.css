@@ -482,6 +482,12 @@
     opacity: 0.72;
   }
 
+  .hub-scope-switcher.hub-part-item[data-pending-join]::after {
+    inset-block-end: auto;
+    inset-block-start: var(--hub-space-1);
+    inset-inline-start: var(--hub-space-1);
+  }
+
   /* The sign (`.lm-lbl`): condensed caps on the ground; the current one a cream plate. */
   .hub-scope-switcher.hub-part-label {
     position: absolute;
