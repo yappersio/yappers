@@ -18,9 +18,9 @@ impl FriendRequestAuthoring<'_> {
     ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
         let local_account = local.manifest.id_body.account_id;
         let peer_account = draft.peer_account;
-        // Hostile audit of land/c2 (B2.4): a re-sync acceptance carries the requester's older
-        // events; it replaces the one pending to that friend.
-        let resync_answer = draft.history.is_some();
+        // Hostile audit of land/c2 (B2.4): a re-sync acceptance, with or without the requester's
+        // older events, replaces the one pending to that friend.
+        let resync_answer = draft.resync;
         let growth = self.prepare_growth(local_account, peer_account)?;
         let selector = RelationshipLaneSelector {
             event_account: local_account,

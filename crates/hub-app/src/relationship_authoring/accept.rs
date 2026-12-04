@@ -205,6 +205,7 @@ impl FriendRequestAuthoring<'_> {
                 })?,
                 causal_parent: requested_event_id,
                 history,
+                resync: resyncing,
                 acceptance: Some(&acceptance),
             },
             created_at_ms,

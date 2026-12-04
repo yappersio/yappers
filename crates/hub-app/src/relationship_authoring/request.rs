@@ -151,6 +151,7 @@ impl FriendRequestAuthoring<'_> {
                         })?,
                         causal_parent: node.event_id,
                         history: None,
+                        resync: false,
                         acceptance: None,
                     },
                     created_at_ms,
