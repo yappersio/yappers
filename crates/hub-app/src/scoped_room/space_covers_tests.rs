@@ -784,6 +784,16 @@ async fn a_member_keeps_no_copy_of_a_replaced_image() {
         }
     }
     assert!(kept.is_empty(), "replaced images {kept:?} kept a copy");
+    // 4a8cd40b7: a fetched copy is no upload of this device, so nothing waits to release it.
+    assert!(
+        member
+            .app
+            .store()
+            .space_image_releases()
+            .unwrap()
+            .is_empty(),
+        "a member's fetched copy got a release row"
+    );
     // The owner keeps none of its replaced uploads either.
     for (_, hash, _) in &fetched {
         let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());

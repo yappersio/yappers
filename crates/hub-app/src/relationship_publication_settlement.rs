@@ -306,3 +306,41 @@ impl RebuildAccountViewError {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_store::AccountViewCheckpointStoreError;
+
+    /// Review minor 4 (bdb89f4e4): only a view another write moved, or a publication in flight,
+    /// is contention the read after a write may fold over; any other refusal is the caller's.
+    #[test]
+    fn only_contention_counts_as_a_moved_view() {
+        for (error, moved) in [
+            (AccountViewCheckpointStoreError::CandidateChanged, true),
+            (AccountViewCheckpointStoreError::CandidateMismatch, true),
+            (AccountViewCheckpointStoreError::InvalidCheckpoint, false),
+            (AccountViewCheckpointStoreError::UsageMismatch, false),
+        ] {
+            let error = RebuildAccountViewError::Store(error);
+            assert_eq!(error.view_moved(), moved, "{error:?}");
+            assert!(!error.publication_in_flight(), "{error:?}");
+        }
+    }
+
+    /// An uncontended write reads the published view with a point read and folds nothing.
+    #[test]
+    fn a_write_without_contention_reads_the_published_view_without_a_fold() {
+        let account = crate::friend_test_support::account::Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            31,
+        );
+        account.app.current_view(account.id).unwrap();
+        let _ = crate::account_view_publication::take_whole_account_folds_for_test();
+        account.app.account_view_after_write(account.id).unwrap();
+        assert_eq!(
+            crate::account_view_publication::take_whole_account_folds_for_test(),
+            0
+        );
+    }
+}
