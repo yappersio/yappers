@@ -1002,7 +1002,7 @@ impl Intensive {
     /// The end checks, after convergence: cross-device digests and the
     /// governance Space's end state.
     pub async fn end_check(self: &Arc<Self>, exec: &Arc<Exec>) {
-        self.progress("end checks: digests, governance, restarts");
+        self.progress("end checks: digests and governance");
         let mut findings = self.space_digests(exec).await;
         findings.extend(self.governance_end(exec).await);
         let dumps = self.load_dumps();

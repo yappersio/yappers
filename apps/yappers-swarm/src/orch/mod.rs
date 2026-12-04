@@ -1329,6 +1329,15 @@ async fn run(args: SwarmArgs) -> ExitCode {
     {
         env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
+    if config.intensive.enabled && std::env::var_os("HUB_SWARM_DATA_KEY_PASSWORD").is_none() {
+        // The coverage rotation creates accounts every few seconds for two hours: sealed with
+        // a password (the headless vault), not hundreds of entries in the OS keyring, whose
+        // service starts refusing (`platform_vault_unavailable`) under that churn.
+        env.push((
+            "HUB_SWARM_DATA_KEY_PASSWORD".to_owned(),
+            format!("swarm-intensive-{}", config.seed),
+        ));
+    }
     env.extend(profiled_bot_env());
     if config.local_only() {
         env.push(("HUB_NETWORK_LOCAL_ONLY".to_owned(), "1".to_owned()));
