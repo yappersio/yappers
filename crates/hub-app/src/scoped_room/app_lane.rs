@@ -376,6 +376,7 @@ impl ScopedRoomUseCases {
         }
         if requeue {
             index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
+            webxdc.author_purges_requeued(record.account, &record.instance, fingerprint)?;
         }
         Ok(())
     }

@@ -711,6 +711,10 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
             .follow_author_purges(key(), ACCOUNT, &instance, &[], &purge, [1; 32])
             .unwrap()
     );
+    // The app queued the log again.
+    state
+        .author_purges_requeued(ACCOUNT, &instance, [1; 32])
+        .unwrap();
     assert_eq!(
         held(&store, &instance),
         vec![
@@ -813,6 +817,22 @@ fn purge_markers_and_their_fingerprint_change_in_one_write() {
             .unwrap(),
         "a lifted marker requeues"
     );
+    // Review: the requeue stays owed until it is done, so a crash or error between the
+    // markers' write and the requeue requeues on the next pass, whose markers changed nothing.
+    assert!(
+        !state
+            .author_purges_follow(ACCOUNT, &instance, &[10; 32])
+            .unwrap()
+    );
+    assert!(
+        state
+            .follow_author_purges(key(), ACCOUNT, &instance, &[], &[], [10; 32])
+            .unwrap(),
+        "an owed requeue is asked for again"
+    );
+    state
+        .author_purges_requeued(ACCOUNT, &instance, [10; 32])
+        .unwrap();
     assert!(
         state
             .author_purges_follow(ACCOUNT, &instance, &[10; 32])

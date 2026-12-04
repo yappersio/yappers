@@ -1931,7 +1931,9 @@ impl<'store> WebxdcStateRepository<'store> {
     /// rebuilt meanwhile is never taken as following purges it holds no marker of. Nothing is
     /// written for an instance this device does not hold. Returns whether the instance's log
     /// must be judged again: a marker was lifted, or a purge removed an update (freeing its
-    /// author's share); a purge that touched nothing requeues nothing.
+    /// author's share); a purge that touched nothing requeues nothing. A requeue is owed in the
+    /// same write (the fingerprint row carries it) until [`Self::author_purges_requeued`] clears
+    /// it, so a crash or error before the requeue finished requeues on the next pass.
     #[allow(clippy::type_complexity)]
     pub fn follow_author_purges(
         &self,
@@ -1946,7 +1948,11 @@ impl<'store> WebxdcStateRepository<'store> {
         if instance_in_write(&write, account, instance)?.is_none() {
             return Ok(false);
         }
-        let mut requeue = false;
+        let fingerprint_key = update_prefix(account, instance);
+        let mut requeue = write
+            .open_table(schema::WEBXDC_AUTHOR_PURGES)?
+            .get(fingerprint_key.as_slice())?
+            .is_some_and(|row| row.value().len() == REQUEUE_OWED_BYTES);
         for (author, purge) in lifted {
             requeue |= lift_author_purge_in_write(&write, account, instance, *author, *purge)?;
         }
@@ -1956,12 +1962,39 @@ impl<'store> WebxdcStateRepository<'store> {
             )?;
             requeue |= removed.is_some_and(|removed| removed > 0);
         }
-        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
-            update_prefix(account, instance).as_slice(),
-            fingerprint.as_slice(),
-        )?;
+        let mut row = fingerprint.to_vec();
+        if requeue {
+            row.push(1);
+        }
+        write
+            .open_table(schema::WEBXDC_AUTHOR_PURGES)?
+            .insert(fingerprint_key.as_slice(), row.as_slice())?;
         write.commit()?;
         Ok(requeue)
+    }
+
+    /// Clears the requeue [`Self::follow_author_purges`] owed for `fingerprint`, once the
+    /// instance's log was queued again; a row changed since stays as it is.
+    pub fn author_purges_requeued(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        fingerprint: [u8; 32],
+    ) -> Result<(), WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+            let key = update_prefix(account, instance);
+            let owed = table.get(key.as_slice())?.is_some_and(|row| {
+                let row = row.value();
+                row.len() == REQUEUE_OWED_BYTES && row[..32] == fingerprint
+            });
+            if owed {
+                table.insert(key.as_slice(), fingerprint.as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
     }
 }
 
@@ -2075,6 +2108,10 @@ fn purge_author_updates_in_write(
     }
     Ok(Some(removed))
 }
+
+/// An instance's fingerprint row while the requeue its purges' change owes is not done yet:
+/// the fingerprint and one flag byte. A row of only the fingerprint owes nothing.
+const REQUEUE_OWED_BYTES: usize = 33;
 
 /// The removal of a purge marker (the purge was voided), for [`WebxdcStateRepository::follow_author_purges`].
 fn lift_author_purge_in_write(
