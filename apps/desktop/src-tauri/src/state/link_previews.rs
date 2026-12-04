@@ -1,8 +1,18 @@
-//! Whether link previews (embedded images, player metadata, direct media) may
-//! fetch at all: a device choice the host keeps and enforces, so a renderer
-//! cannot make the host fetch what the user turned off (M10). Private mode
-//! refuses every fetch, since a preview tells the site this device's address.
+//! Link previews (`hub_core::link_preview`): the device choice the host keeps and enforces,
+//! so a renderer cannot make the host fetch what the user turned off (M10), and the previews
+//! this account attaches to the links it sends.
+//!
+//! The choice in effect (`previews`) is two things: whether this device builds a preview for a
+//! link it sends, and whether it shows the previews other people embedded in theirs. Building
+//! one asks a mailbox host's link preview service over its own iroh ALPN
+//! (`hub_app::fetch_outgoing_link_preview`); this device never fetches the site itself, and a
+//! reader never fetches anything for a preview. Private mode builds none at all (`allowed`).
 //! An unreadable file means previews off.
+//!
+//! A composer asks for a link's preview as the user types it ([`DesktopState::link_preview_prepare`]),
+//! so the send finds it ready; a send waits at most [`SEND_WAIT`] for one still on its way and
+//! otherwise goes without it. Prepared previews are kept per account, at most
+//! [`PREPARED_PREVIEWS`] of them, for [`PREPARED_FOR`].
 use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
@@ -10,11 +20,22 @@ use super::{
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const FILE: &str = "link-previews.json";
+/// The most prepared previews one account keeps.
+const PREPARED_PREVIEWS: usize = 32;
+/// How long a prepared preview is kept for a send.
+const PREPARED_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long a send waits for a preview still on its way before it goes without one.
+const SEND_WAIT: Duration = Duration::from_secs(5);
+
+/// One link's preview, fetched once and shared by the composer's prepare and the send.
+type PreparedPreview = Arc<tokio::sync::OnceCell<Option<hub_app::OutgoingLinkPreview>>>;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +47,8 @@ pub(super) struct DesktopLinkPreviews {
     path: PathBuf,
     /// The user's explicit choice; `None` follows the connection privacy.
     choice: Mutex<Option<bool>>,
+    /// Previews prepared for links this account is about to send, newest last.
+    prepared: Mutex<VecDeque<(String, Instant, PreparedPreview)>>,
 }
 
 impl DesktopLinkPreviews {
@@ -41,7 +64,28 @@ impl DesktopLinkPreviews {
         Self {
             path,
             choice: Mutex::new(choice),
+            prepared: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The prepared preview of `url`, a new empty one when none is kept or it is stale.
+    fn prepared(&self, url: &str, now: Instant) -> PreparedPreview {
+        let mut prepared = self.prepared.lock_unpoisoned();
+        prepared.retain(|(_, at, _)| now.saturating_duration_since(*at) < PREPARED_FOR);
+        if let Some((_, _, cell)) = prepared.iter().find(|(held, _, _)| held == url) {
+            return Arc::clone(cell);
+        }
+        let cell = PreparedPreview::default();
+        prepared.push_back((url.to_owned(), now, Arc::clone(&cell)));
+        while prepared.len() > PREPARED_PREVIEWS {
+            prepared.pop_front();
+        }
+        cell
+    }
+
+    /// Forgets every prepared preview (previews turned off, or Private mode on).
+    pub(super) fn forget_prepared(&self) {
+        self.prepared.lock_unpoisoned().clear();
     }
 
     fn choice(&self) -> Option<bool> {
@@ -58,6 +102,42 @@ impl DesktopLinkPreviews {
         .map_err(|_| DesktopStateError::LinkPreviewsUnavailable)?;
         *self.choice.lock_unpoisoned() = Some(enabled);
         Ok(())
+    }
+}
+
+/// A message's embedded link preview as the timeline draws it: sender-written text, already
+/// checked by `hub_app::readable_link_preview` (its url one written in the message, every text
+/// clean). `thumbnail` names one of the message's attachments by index, which the row shows in
+/// the card and not as a file. Sent only for a message that has one.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkPreviewSnapshot {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<u8>,
+}
+
+impl From<&hub_core::link_preview::LinkPreview> for LinkPreviewSnapshot {
+    fn from(preview: &hub_core::link_preview::LinkPreview) -> Self {
+        Self {
+            url: preview.url.as_str().to_owned(),
+            title: preview.title.as_ref().map(|value| value.as_str().to_owned()),
+            description: preview
+                .description
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            site_name: preview
+                .site_name
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            thumbnail: preview.thumbnail,
+        }
     }
 }
 
@@ -89,12 +169,68 @@ impl DesktopState {
         enabled: bool,
     ) -> Result<LinkPreviewsResponse, DesktopStateError> {
         self.link_previews.save(enabled)?;
+        if !enabled {
+            self.link_previews.forget_prepared();
+        }
         Ok(self.link_previews_get())
     }
 
-    /// Whether a link preview fetch may go out now.
+    /// Whether a link preview may be built now: previews on and Private mode off.
     pub fn link_previews_allowed(&self) -> bool {
         self.link_previews_get().allowed
+    }
+
+    /// Prepares the preview of `url`, a link the user is typing, so a send finds it ready.
+    /// Nothing happens while previews may not be built, or for a url no preview names.
+    pub async fn link_preview_prepare(&self, url: String) {
+        if !self.link_previews_allowed()
+            || !hub_core::link_preview::preview_url_is_valid(&url)
+        {
+            return;
+        }
+        let cell = self.link_previews.prepared(&url, Instant::now());
+        cell.get_or_init(|| self.fetch_outgoing_link_preview(url))
+            .await;
+    }
+
+    /// The preview to attach to a message saying `text`: its first previewable link's, once
+    /// prepared or fetched within [`SEND_WAIT`]. `None` while previews may not be built, for a
+    /// text without such a link, and whenever the preview service did not answer in time.
+    pub(super) async fn outgoing_link_preview(
+        &self,
+        text: &str,
+    ) -> Option<hub_app::OutgoingLinkPreview> {
+        if !self.link_previews_allowed() {
+            return None;
+        }
+        let url = hub_core::link_preview::first_previewable_url(text)?.to_owned();
+        let cell = self.link_previews.prepared(&url, Instant::now());
+        tokio::time::timeout(
+            SEND_WAIT,
+            cell.get_or_init(|| self.fetch_outgoing_link_preview(url)),
+        )
+        .await
+        .ok()
+        .and_then(Option::clone)
+    }
+
+    /// Asks this account's mailbox hosts for `url`'s preview, never the site.
+    async fn fetch_outgoing_link_preview(&self, url: String) -> Option<hub_app::OutgoingLinkPreview> {
+        if !self.link_previews_allowed() {
+            return None;
+        }
+        let endpoint = {
+            self.open_network_content().await;
+            let mut network = self.network.lock().await;
+            network
+                .account_endpoint(Arc::clone(&self.app))
+                .await
+                .ok()?
+        };
+        let hosts = self.app.link_preview_hosts();
+        #[cfg(feature = "runtime-e2e")]
+        crate::runtime_e2e::capture_outbound("link-preview", &url);
+        hub_app::fetch_outgoing_link_preview(&endpoint, &hosts, &url).await
     }
 }
 

@@ -856,6 +856,9 @@ pub(super) struct ScopedMessageDto {
     /// The author forwarded this message from another chat; omitted when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     forwarded: bool,
+    /// The link preview its author embedded, when it passed every reader check; omitted then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_preview: Option<super::LinkPreviewSnapshot>,
 }
 
 /// Polls: one option of a poll card.
@@ -1290,6 +1293,10 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .bot_rich
             .map(|rich| super::scoped_bot_interactions::scoped_bot_rich_dto(&rich)),
         forwarded: view.forwarded,
+        link_preview: view
+            .link_preview
+            .as_deref()
+            .map(super::LinkPreviewSnapshot::from),
     }
 }
 
@@ -1338,6 +1345,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         bot_command: None,
         bot_rich: None,
         forwarded: false,
+        link_preview: None,
     }
 }
 
@@ -2545,6 +2553,32 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let mentions = parse_scoped_mentions(&mentions)?;
+        // A link preview (`state/link_previews.rs`), built through a mailbox host, never the
+        // site. One with a thumbnail goes as a message with that one file.
+        let preview = self.outgoing_link_preview(&text).await;
+        if let Some(hub_app::OutgoingLinkPreview {
+            preview,
+            thumbnail: Some(thumbnail),
+        }) = &preview
+            && let Some(sent) = self
+                .scoped_send_text_with_link_thumbnail(
+                    room_id,
+                    channel_id,
+                    &text,
+                    &refs,
+                    reply_to,
+                    thread,
+                    &mentions,
+                    request_id,
+                    preview,
+                    thumbnail.clone(),
+                )
+                .await
+        {
+            return sent;
+        }
+        let preview = preview.map(|outgoing| outgoing.preview);
+        let preview = preview.as_ref();
         let now = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -2568,7 +2602,7 @@ impl DesktopState {
                 return scoped
                     .send_text_completing_send(
                         signing, room_id, channel_id, &text, &refs, reply_to, thread, &mentions,
-                        request_id, now,
+                        request_id, now, preview,
                     )
                     .map(|done| (done.sent, true));
             }
@@ -2578,15 +2612,18 @@ impl DesktopState {
                 return scoped
                     .send_thread_text(
                         signing, room_id, channel_id, &text, &refs, reply_to, thread, now,
+                        preview,
                     )
                     .map(|sent| (sent, false));
             }
             match reply_to {
                 Some(target) => scoped
-                    .send_reply_with_refs(signing, room_id, channel_id, &text, &refs, target, now)
+                    .send_reply_with_refs(
+                        signing, room_id, channel_id, &text, &refs, target, now, preview,
+                    )
                     .map(|sent| (sent, false)),
                 None => scoped
-                    .send_text_with_refs(signing, room_id, channel_id, &text, &refs, now)
+                    .send_text_with_refs(signing, room_id, channel_id, &text, &refs, now, preview)
                     .map(|sent| (sent, false)),
             }
         });
@@ -2606,6 +2643,64 @@ impl DesktopState {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),
         })
+    }
+
+    /// Sends `text` with its link preview, the preview's thumbnail the message's one file
+    /// (`hub_app::ScopedRoomUseCases::send_text_with_link_thumbnail`), completing the send
+    /// request `request_id` when given. `None` when the file could not be staged or the message
+    /// committed (no content storage, no attach right, a full Space...): the caller then sends
+    /// the text with the preview's text alone, as nothing was committed.
+    #[allow(clippy::too_many_arguments)]
+    async fn scoped_send_text_with_link_thumbnail(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[hub_core::channel_message_payload::TextRef],
+        reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
+        mentions: &[AccountId],
+        request_id: Option<hub_store::SendRequestId>,
+        preview: &hub_core::link_preview::LinkPreview,
+        thumbnail: Vec<u8>,
+    ) -> Option<Result<ScopedMessageSentResponse, DesktopStateError>> {
+        let _content_operation = self.app.begin_content_operation().ok()?;
+        let blobs = self.content_blobs.lock().await.as_ref().cloned()?;
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .ok()?;
+        let result = self
+            .app
+            .scoped_rooms()
+            .send_text_with_link_thumbnail(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                text,
+                refs,
+                reply_to,
+                thread,
+                request_id,
+                preview,
+                thumbnail,
+                now_ms(),
+            )
+            .await;
+        device.lock();
+        let done = result.ok()?;
+        let _ = self
+            .app
+            .scoped_rooms()
+            .set_typing(room_id, channel_id, false);
+        if done.authored {
+            self.notify_scoped_mentions(room_id, channel_id, done.sent.operation_id, mentions);
+        }
+        Some(Ok(ScopedMessageSentResponse {
+            message_id: encode_id(done.sent.message_id.as_bytes()),
+            operation_id: encode_id(done.sent.operation_id.as_bytes()),
+        }))
     }
 
     /// Sends `text` forwarded from another chat as a new message of this account in
@@ -4267,6 +4362,7 @@ mod tests {
                 bot_command: None,
                 bot_rich: None,
                 forwarded: false,
+                link_preview: None,
             }
         }
 
@@ -4317,6 +4413,7 @@ mod tests {
             bot_command: None,
             bot_rich: None,
             forwarded: false,
+            link_preview: None,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -4404,6 +4501,7 @@ mod tests {
             bot_command: None,
             bot_rich: None,
             forwarded: false,
+            link_preview: None,
         };
         let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
@@ -4456,6 +4554,7 @@ mod tests {
             bot_command: None,
             bot_rich: None,
             forwarded: false,
+            link_preview: None,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -4523,6 +4622,7 @@ mod tests {
             bot_command: None,
             bot_rich: None,
             forwarded: false,
+            link_preview: None,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

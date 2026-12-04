@@ -18,7 +18,6 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::account_slots::{AccountSlots, AccountSlotsError, SlotId, WhileInactive};
 use crate::command_error::CommandError;
-use crate::link_image::{LinkImageError, LinkImageFetcher};
 use crate::startup_recovery::DesktopStartup;
 use crate::state::{DesktopStartupFailure, DesktopState};
 
@@ -123,8 +122,6 @@ pub(crate) struct AccountRuntime {
     state: Arc<DesktopState>,
     tasks: Mutex<Vec<(&'static str, tauri::async_runtime::JoinHandle<()>)>>,
     services_started: AtomicBool,
-    /// One pooled HTTP client per account: the next account builds its own.
-    link_fetcher: Mutex<Option<Arc<LinkImageFetcher>>>,
 }
 
 impl AccountRuntime {
@@ -134,7 +131,6 @@ impl AccountRuntime {
             state,
             tasks: Mutex::new(Vec::new()),
             services_started: AtomicBool::new(false),
-            link_fetcher: Mutex::new(None),
         }
     }
 
@@ -146,17 +142,6 @@ impl AccountRuntime {
     /// The slot this runtime serves.
     pub(crate) fn slot(&self) -> &SlotId {
         &self.slot
-    }
-
-    /// The account's own link-image client, built on first use.
-    pub(crate) fn link_image_fetcher(&self) -> Result<Arc<LinkImageFetcher>, LinkImageError> {
-        let mut held = self.link_fetcher.lock_unpoisoned();
-        if let Some(fetcher) = &*held {
-            return Ok(Arc::clone(fetcher));
-        }
-        let fetcher = Arc::new(crate::link_image::new_fetcher()?);
-        *held = Some(Arc::clone(&fetcher));
-        Ok(fetcher)
     }
 
     /// Starts this runtime's services once, whichever path installed the account.
@@ -4062,25 +4047,6 @@ mod tests {
         assert!(host.another_slot_has_push(&a));
         drop(held);
         tauri::async_runtime::block_on(running).unwrap().unwrap();
-    }
-
-    #[test]
-    fn each_account_gets_its_own_link_image_client() {
-        let (_root, host, _a, b) = two_slots();
-        let first = host
-            .current_runtime()
-            .unwrap()
-            .link_image_fetcher()
-            .unwrap();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let platform = TestPlatform::new(log);
-        swap(&host, &b, &platform);
-        let second = host
-            .current_runtime()
-            .unwrap()
-            .link_image_fetcher()
-            .unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
     }
 
     /// P13: a fresh start on the same root opens A before the registry write and B after it.

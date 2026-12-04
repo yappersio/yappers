@@ -67,6 +67,8 @@ hub-audio.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
+# The public-address-only resolver the sticker pack links use (`sticker_pack_link.rs`).
+hub-link-preview.workspace = true
 hub-store.workspace = true
 # The owner's side of bot control (`bot_commands.rs`), on every platform; the host itself is
 # desktop only (below).

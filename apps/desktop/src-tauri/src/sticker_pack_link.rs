@@ -304,7 +304,7 @@ impl HttpsPackSource {
             hub_net::endpoint::web_tls_client_config().map_err(|_| PackLinkError::Unavailable)?;
         let client = Client::builder()
             .tls_backend_preconfigured(tls)
-            .dns_resolver(Arc::new(crate::link_image::AllowedAddressResolver {
+            .dns_resolver(Arc::new(hub_link_preview::AllowedAddressResolver {
                 allowed: hub_net::is_public_address as fn(IpAddr) -> bool,
             }))
             .redirect(redirect::Policy::none())

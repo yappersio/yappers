@@ -185,6 +185,9 @@ struct ConversationMessageSnapshot {
     /// The author forwarded this DM from another chat; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     forwarded: bool,
+    /// The link preview its sender embedded, when it passed every reader check; sent only then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_preview: Option<super::LinkPreviewSnapshot>,
 }
 
 /// #142: one page of a conversation's shared pinned list, newest change
@@ -619,6 +622,30 @@ impl DesktopState {
             .as_deref()
             .map(super::pending_sends::parse_send_request_id)
             .transpose()?;
+        // A link preview (`state/link_previews.rs`): built through a mailbox host, never the
+        // site; a forwarded DM carries none. One with a thumbnail goes as a DM with that file.
+        let preview = if forwarded {
+            None
+        } else {
+            self.outgoing_link_preview(&text).await
+        };
+        if let Some(hub_app::OutgoingLinkPreview {
+            preview,
+            thumbnail: Some(thumbnail),
+        }) = &preview
+            && let Some(sent) = self
+                .send_direct_message_with_link_thumbnail(
+                    peer_account,
+                    &text,
+                    reply_to,
+                    request_id,
+                    preview,
+                    thumbnail.clone(),
+                )
+                .await
+        {
+            return sent;
+        }
         let draft = {
             let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
@@ -642,8 +669,99 @@ impl DesktopState {
         } else {
             draft
         };
+        // A text DM's preview has no thumbnail; one that does not fit goes without it.
+        let draft = match preview {
+            Some(outgoing) => {
+                let text_only = hub_core::link_preview::LinkPreview {
+                    thumbnail: None,
+                    ..outgoing.preview
+                };
+                match draft.clone().with_link_preview(text_only) {
+                    Ok(previewed) => previewed,
+                    Err(_) => draft,
+                }
+            }
+            None => draft,
+        };
         self.send_packet_for_request(peer_account, draft, request_id)
             .await
+    }
+
+    /// Sends `text` with its link preview, the preview's thumbnail the DM's one file. `None`
+    /// when the thumbnail could not be staged or the DM framed: the caller then sends the text
+    /// with the preview's text alone. A failed send releases the staged file.
+    async fn send_direct_message_with_link_thumbnail(
+        &self,
+        peer_account: hub_core::ids::AccountId,
+        text: &str,
+        reply_to: Option<hub_core::ids::DeliveryId>,
+        request_id: Option<hub_store::SendRequestId>,
+        preview: &hub_core::link_preview::LinkPreview,
+        thumbnail: Vec<u8>,
+    ) -> Option<Result<PacketDeliveryResponse, DesktopStateError>> {
+        let now = super::now_ms();
+        let _content_operation = self.app.begin_content_operation().ok()?;
+        let blobs = self.content_blobs.lock().await.as_ref().cloned()?;
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .ok()?;
+        let local_account = device.identity().account_id();
+        let staged = hub_app::stage_direct_message_link_thumbnail(
+            &self.app,
+            &blobs,
+            device.signing_device(),
+            local_account,
+            peer_account,
+            thumbnail,
+            now,
+        )
+        .await;
+        device.lock();
+        let staged = staged.ok()?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            match self.ready_account() {
+                Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
+                    self.app
+                        .message_history()
+                        .direct_message_with_attachments(
+                            local_account,
+                            peer_account,
+                            text,
+                            reply_to,
+                            vec![staged.clone()],
+                        )
+                        .and_then(|draft| {
+                            draft.with_link_preview(hub_core::link_preview::LinkPreview {
+                                thumbnail: Some(0),
+                                ..preview.clone()
+                            })
+                        })
+                        .ok()
+                }
+                _ => None,
+            }
+        };
+        let Some(draft) = draft else {
+            hub_app::release_direct_message_attachments(
+                &self.app,
+                std::slice::from_ref(&staged),
+                super::now_ms(),
+            );
+            return None;
+        };
+        let sent = self
+            .send_packet_for_request(peer_account, draft, request_id)
+            .await;
+        if sent.is_err() {
+            hub_app::release_direct_message_attachments(
+                &self.app,
+                std::slice::from_ref(&staged),
+                super::now_ms(),
+            );
+        }
+        Some(sent)
     }
 
     /// Sends one GIPHY GIF reference to `peer_account_id`, answering the DM
@@ -1395,6 +1513,7 @@ impl ConversationMessageSnapshot {
                 gif_invalid: false,
                 sticker: None,
                 forwarded: false,
+                link_preview: None,
             };
         }
         Self {
@@ -1434,6 +1553,10 @@ impl ConversationMessageSnapshot {
             gif_invalid: message.gif_invalid,
             sticker: message.sticker.map(ConversationStickerSnapshot::from),
             forwarded: message.forwarded,
+            link_preview: message
+                .link_preview
+                .as_ref()
+                .map(super::LinkPreviewSnapshot::from),
         }
     }
 }
@@ -1529,6 +1652,7 @@ mod tests {
             pinned_by_me: false,
             friend_copy: false,
             forwarded: false,
+            link_preview: None,
         }
     }
 
