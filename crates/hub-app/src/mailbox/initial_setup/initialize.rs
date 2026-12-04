@@ -217,28 +217,44 @@ pub(in crate::mailbox) async fn admit(
         // A store's turn bounds its round trips; work its signup must solve moves the turn
         // (`SignupTurn`), so a slow device is not cut off mid-solve and its proof not lost.
         let mut turn = super::SignupTurn::new(until);
-        let result = async {
-            let session = turn
-                .within(async {
-                    client
-                        .connect(endpoint, destination)
-                        .await
-                        .map_err(|error| Box::new(FetchError::from(error)))
-                })
-                .await?;
-            signup_on_session(
-                app,
-                root,
-                configured,
-                &session,
-                opportunity,
-                &mut turn,
-                now_ms.saturating_add(began.elapsed().as_millis() as u64),
-                &mut hub_crypto::OsEntropy,
-            )
-            .await
-        }
-        .await;
+        let result = loop {
+            let attempt = async {
+                let session = turn
+                    .within(async {
+                        client
+                            .connect(endpoint, destination.clone())
+                            .await
+                            .map_err(|error| Box::new(FetchError::from(error)))
+                    })
+                    .await?;
+                signup_on_session(
+                    app,
+                    root,
+                    configured,
+                    &session,
+                    opportunity,
+                    &mut turn,
+                    now_ms.saturating_add(began.elapsed().as_millis() as u64),
+                    &mut hub_crypto::OsEntropy,
+                )
+                .await
+            }
+            .await;
+            // A store that is busy right now (RETRY_LATER: e.g. another stranger signup from
+            // this network is in flight) is asked again after the wait it named, within this
+            // store's turn, so a fresh install is not left pending for the next setup pass.
+            match busy_retry_after(&attempt) {
+                Some(wait) if Instant::now() + wait < turn.until() => {
+                    tracing::info!(
+                        store = ?configured.pin().store_id(),
+                        wait_ms = wait.as_millis() as u64,
+                        "mailbox: store busy at signup; asking again"
+                    );
+                    tokio::time::sleep(wait).await;
+                }
+                _ => break attempt,
+            }
+        };
         match result {
             Ok(admitted) => {
                 tracing::info!(store = ?configured.pin().store_id(), "mailbox: signed up with a store");
@@ -255,3 +271,29 @@ pub(in crate::mailbox) async fn admit(
     }
     Err(last.unwrap_or_else(|| FetchError::Deadline.into()))
 }
+
+/// How long to wait before asking a store again after it answered a signup with RETRY_LATER:
+/// the wait it named, at least [`SIGNUP_BUSY_MIN_WAIT`] and at most [`SIGNUP_BUSY_MAX_WAIT`].
+/// Any other outcome is final for this store's turn.
+fn busy_retry_after<T>(result: &Result<T, InitialSetupError>) -> Option<std::time::Duration> {
+    let Err(InitialSetupError::Fetch(error)) = result else {
+        return None;
+    };
+    let FetchError::Client(hub_net::protocols::mailbox::ClientError::Refused {
+        code,
+        retry_after_ms,
+        ..
+    }) = error.as_ref()
+    else {
+        return None;
+    };
+    (*code == hub_core::mailbox::error::ErrorCode::RETRY_LATER).then(|| {
+        std::time::Duration::from_millis(u64::from(*retry_after_ms))
+            .clamp(SIGNUP_BUSY_MIN_WAIT, SIGNUP_BUSY_MAX_WAIT)
+    })
+}
+
+/// The shortest wait before asking a busy store again.
+const SIGNUP_BUSY_MIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// The longest wait a busy store's answer can ask of one signup turn.
+const SIGNUP_BUSY_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(5);

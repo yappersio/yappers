@@ -208,6 +208,12 @@ impl SignupTurn {
         Self { until }
     }
 
+    /// When this turn's network steps must end (moved later by time spent solving work).
+    #[must_use]
+    pub const fn until(&self) -> tokio::time::Instant {
+        self.until
+    }
+
     /// Runs one network step of this turn, refused once the turn's deadline passed.
     pub async fn within<T, E: Into<InitialSetupError>>(
         &self,

@@ -272,6 +272,8 @@ async fn split(app: &HubApp, node: &LocalDeviceNode) {
 
 mod concurrent;
 
+mod concurrent_signup;
+
 mod crash;
 mod scripted;
 
