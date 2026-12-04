@@ -25,7 +25,7 @@ function creditLine(html: string): string {
 describe("the icons credit in About", () => {
   it("credits the artists, the site and the licence the way CC BY 3.0 asks", () => {
     const line = creditLine(credit("en"));
-    expect(line.startsWith("Icons by Lorc, Delapouite, Skoll,")).toBe(true);
+    expect(line.startsWith("Icons by Delapouite, Lorc, Skoll,")).toBe(true);
     expect(line).toContain(`from ${GAME_ICONS_CREDIT.site} (${GAME_ICONS_CREDIT.license})`);
     expect(line).toBe(
       `Icons by ${new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(
@@ -54,7 +54,7 @@ describe("the icons credit in About", () => {
 
   it("speaks Turkish, with the same artists, site and licence", () => {
     const line = creditLine(credit("tr"));
-    expect(line.startsWith("Simgeler: Lorc, Delapouite, Skoll,")).toBe(true);
+    expect(line.startsWith("Simgeler: Delapouite, Lorc, Skoll,")).toBe(true);
     expect(line).toContain(`${GAME_ICONS_CREDIT.site} (${GAME_ICONS_CREDIT.license})`);
     expect(line).toContain(" ve Zajkonur");
     expect(byRole(credit("tr"), "region", "Simgeler")).not.toBeNull();
