@@ -1458,11 +1458,21 @@ impl SessionCore {
                     final_fec: encoder.fec,
                     ..entry.finish(end, receive)
                 };
-                log_link_report(link, &report, encoder);
+                log_link_report(link, &report, encoder, self.engine.redundancy_on());
                 Ok(report)
             }
             Err(error) => {
-                entry.close();
+                // A failed link (the peer hung up first, the transport broke) still logs its
+                // totals: those are the calls a report must explain.
+                let encoder = self.engine.encoder_settings();
+                let report = LiveAudioSessionReport {
+                    final_bitrate_bps: encoder.bitrate_bps,
+                    min_bitrate_bps: self.engine.min_bitrate_bps(),
+                    final_fec: encoder.fec,
+                    ..entry.finish(LiveAudioSessionEnd::Failed, receive)
+                };
+                tracing::info!(link = ?link, %error, "media: link failed");
+                log_link_report(link, &report, encoder, self.engine.redundancy_on());
                 Err(error)
             }
         };
@@ -1493,6 +1503,7 @@ fn log_link_report(
     link: VoiceLinkId,
     report: &LiveAudioSessionReport,
     encoder: hub_audio::EncoderSettings,
+    red: bool,
 ) {
     tracing::info!(
         link = ?link,
@@ -1520,6 +1531,7 @@ fn log_link_report(
         max_target_ms = report.max_target_ms,
         bitrate_bps = encoder.bitrate_bps,
         fec = encoder.fec,
+        red,
         loss_hint_percent = encoder.packet_loss_percent,
         "media: link report"
     );

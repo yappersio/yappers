@@ -231,6 +231,12 @@ impl VoiceSender {
         Ok(adaptation)
     }
 
+    /// Whether frames carry redundancy (RED) now, for the end-of-call report.
+    #[must_use]
+    pub fn redundancy_on(&self) -> bool {
+        self.carries_redundancy()
+    }
+
     /// Whether this frame carries redundancy: asked for, and no link still
     /// sending has shed it.
     fn carries_redundancy(&self) -> bool {
