@@ -81,6 +81,8 @@ export const screenShareMessages = {
   screenDescription: "Tout ce qui est sur un de tes écrans",
   window: "Fenêtre",
   windowDescription: "Juste la fenêtre d'une appli",
+  screenOrWindow: "Écran ou fenêtre",
+  screenOrWindowDescription: "Ensuite, ton système demande lequel",
   windowTipLead: "Partager une fenêtre",
   windowTipLabel: "Partager une fenêtre",
   windowTip:
@@ -128,6 +130,8 @@ export const screenShareMessages = {
   onlyThisCall: "Seules les personnes de cet appel peuvent regarder.",
   pickerNextDevice: "Le flux démarre avec l'appareil que tu as choisi.",
   pickerNextSystem: "Ensuite, ton système demande quel écran ou quelle fenêtre partager.",
+  pickerNextScreen: "Ensuite, ton système demande quel écran partager.",
+  pickerNextWindow: "Ensuite, ton système demande quelle fenêtre partager.",
   includeSound: "Inclure le son",
   includeSoundHint: "Tout l'audio de l'ordinateur sauf Yappers",
   goLive: "Go Live",

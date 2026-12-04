@@ -378,7 +378,7 @@ describe("the loader", () => {
     presets: presets(),
     cameraEncodings: [],
     camera: false,
-    ownPicker: false,
+    picker: "system",
     nativeCapture: null,
   });
 

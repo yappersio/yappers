@@ -73,6 +73,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   screenDescription: "Ekranlarından birinin tamamı",
   window: "Pencere",
   windowDescription: "Yalnızca bir uygulamanın penceresi",
+  screenOrWindow: "Ekran ya da pencere",
+  screenOrWindowDescription: "Sonra sistem hangisi olduğunu sorar",
   windowTipLead: "Pencere paylaşımı",
   windowTipLabel: "Pencere paylaşımı",
   windowTip:
@@ -118,6 +120,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
   pickerNextDevice: "Yayın seçtiğin cihazla başlar.",
   pickerNextSystem: "Sonra sistem hangi ekranı ya da pencereyi paylaşacağını sorar.",
+  pickerNextScreen: "Sonra sistem hangi ekranı paylaşacağını sorar.",
+  pickerNextWindow: "Sonra sistem hangi pencereyi paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
   includeSoundHint: "Yappers dışındaki tüm bilgisayar sesleri",
   goLive: "Go Live",
