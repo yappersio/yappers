@@ -315,21 +315,56 @@ impl ManifestCatalog {
                 continue;
             };
             let body = &operation.unsigned.id_body;
-            if body.action_kind != hub_core::wire::GovernanceActionKind::AUTHORIZE {
-                continue;
-            }
-            if let Ok(payload) = hub_core::codec::decode_canonical_body::<
-                hub_core::governance::DeviceAuthorizedPayload,
-            >(body.action_payload.as_slice())
-            {
-                authorized.insert(
-                    (payload.device_id, payload.device_generation),
-                    (
-                        payload.signing_public_key,
-                        payload.encryption_public_key,
-                        payload.iroh_endpoint_id,
-                    ),
+            // A held AUTHORIZE wins over a checkpoint's statement of the same generation.
+            let mut grant = |payload: hub_core::governance::DeviceAuthorizedPayload, held: bool| {
+                let key = (payload.device_id, payload.device_generation);
+                let value = (
+                    payload.signing_public_key,
+                    payload.encryption_public_key,
+                    payload.iroh_endpoint_id,
                 );
+                if held {
+                    authorized.insert(key, value);
+                } else {
+                    authorized.entry(key).or_insert(value);
+                }
+            };
+            match body.action_kind {
+                hub_core::wire::GovernanceActionKind::AUTHORIZE => {
+                    if let Ok(payload) = hub_core::codec::decode_canonical_body::<
+                        hub_core::governance::DeviceAuthorizedPayload,
+                    >(body.action_payload.as_slice())
+                    {
+                        grant(payload, true);
+                    }
+                }
+                // A pruned governance no longer holds the authorizations below its base: the
+                // checkpoint states each generation's selected authorization payload, exactly as
+                // the reduction reads it (option C), so a manifest at or above the base listing
+                // such a device is checked against that.
+                hub_core::wire::GovernanceActionKind::CHECKPOINT => {
+                    let Ok(checkpoint) = hub_core::codec::decode_canonical_body::<
+                        hub_core::governance::GovernanceCheckpointPayload,
+                    >(body.action_payload.as_slice()) else {
+                        continue;
+                    };
+                    for device in checkpoint.devices.as_slice() {
+                        for generation in device.generations.as_slice() {
+                            if let Some(payload) =
+                                generation.authorization.as_ref().and_then(|bytes| {
+                                    hub_core::codec::decode_canonical_body::<
+                                        hub_core::governance::DeviceAuthorizedPayload,
+                                    >(bytes.as_slice())
+                                    .ok()
+                                })
+                                && payload.device_id == device.device_id
+                            {
+                                grant(payload, false);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         // A governance pruned below its base checkpoint no longer holds the heads of a manifest
