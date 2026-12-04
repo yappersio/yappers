@@ -97,7 +97,7 @@
           "scheme": ["https"],
           "host": "yapp.contact",
           "appLink": true,
-          "path": ["/", "/tr/", "/es/", "/pt-br/", "/de/", "/fr/"]
+          "path": ["/", "/space", "/space/", "/tr/", "/es/", "/pt-br/", "/de/", "/fr/"]
         }
       ]
     }
