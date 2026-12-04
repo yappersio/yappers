@@ -48,8 +48,8 @@ describe("the sticker picker's layout (owner 2026-12-04)", () => {
     expect(tabs[0]).toBe("true");
     expect(tabs.slice(1).every((selected) => selected === "false")).toBe(true);
     expect(html).toContain('role="tabpanel"');
-    expect(html).toContain('aria-colcount="3"');
-    expect(html).not.toContain('aria-colcount="4"');
+    expect(html).toContain('role="list"');
+    expect(html).not.toContain("aria-colcount");
     expect(html).toContain('aria-label="Add your pack"');
   });
 

@@ -484,10 +484,8 @@ function StickerSections({
 function StickerGrid({ label, tiles }: { label: string; tiles: readonly StickerTileDef[] }) {
   return (
     <div
-      role="grid"
+      role="list"
       aria-label={label}
-      aria-rowcount={Math.max(1, Math.ceil(tiles.length / STICKER_COLUMNS))}
-      aria-colcount={STICKER_COLUMNS}
       className="hub-expression-sticker-grid"
     >
       {tiles.map((tile) => (
@@ -511,7 +509,7 @@ function StickerGrid({ label, tiles }: { label: string; tiles: readonly StickerT
 function moveInGrid(event: KeyboardEvent<HTMLDivElement>) {
   const from = event.target instanceof HTMLElement ? event.target : null;
   if (from === null || !from.matches(".hub-expression-sticker-pick")) return;
-  const grids = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="grid"]'));
+  const grids = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".hub-expression-sticker-grid"));
   const cellsOf = (grid: HTMLElement) =>
     Array.from(grid.querySelectorAll<HTMLButtonElement>(".hub-expression-sticker-pick"));
   const gridAt = grids.findIndex((grid) => grid.contains(from));
@@ -619,11 +617,10 @@ function StickerTile({
   const text = messages.expressions;
   const { picture, sentinel } = useStickerSource(source);
   return (
-    <div className="hub-expression-sticker-tile">
+    <div role="listitem" className="hub-expression-sticker-tile">
       <span ref={sentinel} aria-hidden="true" />
       <button
         type="button"
-        role="gridcell"
         aria-label={`${title === "" ? text.sticker.replyExcerpt : title}, ${text.sticker.replyExcerpt}`}
         className="hub-expression-sticker-pick"
         onClick={onPick}
