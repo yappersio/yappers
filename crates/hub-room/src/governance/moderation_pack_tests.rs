@@ -381,14 +381,15 @@ fn backdated_invites_cost_linear_guard_checks() {
 }
 
 /// Forward compatibility: a build that does not know a moderation pack kind
-/// -- here the next odd code, as an older build reads 69 or 71 -- stores
+/// -- here the next free odd code (77 is `CREATION_BUCKET_OPENED`), as an
+/// older build reads 69 or 71 -- stores
 /// the record without effect and keeps every member's standing.
 #[test]
 fn an_older_build_stores_a_moderation_pack_record_without_effect() {
     let cast = cast();
     let mut story = Story::new(&cast, 464, member_bits());
     let (member, third) = join_both(&mut story);
-    let (unknown, input) = unknown_record(&mut story, 77, vec![member, third]);
+    let (unknown, input) = unknown_record(&mut story, 79, vec![member, third]);
     let mut inputs = story.inputs();
     inputs.push(input);
     let evaluator = evaluate(&inputs);
