@@ -1497,4 +1497,32 @@ mod tests {
         drop((source, friend));
         (target, account_id, dirs)
     }
+
+    /// m5: a reconcile that finds no checkpoint seen due records the frontier it checked; the
+    /// next one over the same frontier skips the governance load, and a changed frontier loads
+    /// again.
+    #[test]
+    fn a_checkpoint_seen_check_over_an_unchanged_frontier_loads_nothing() {
+        use crate::governance_checkpoint_writer::{SEEN_DUE_LOADS, sign_checkpoint_seen_if_due};
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let account_id = seeded(&app).account().identity().account_id();
+        let device = app
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
+            .unwrap()
+            .into_shared_signing_device();
+        let loads = || SEEN_DUE_LOADS.with(std::cell::Cell::get);
+        let start = loads();
+        assert!(!sign_checkpoint_seen_if_due(app.store(), &device, account_id).unwrap());
+        assert_eq!(loads(), start + 1);
+        for _ in 0..3 {
+            assert!(!sign_checkpoint_seen_if_due(app.store(), &device, account_id).unwrap());
+        }
+        assert_eq!(loads(), start + 1, "an unchanged frontier loads nothing");
+        let mut operations = governance_of(&app, account_id);
+        operations.extend(device_cycles(&app, account_id, 1));
+        commit_governance(&app, account_id, &operations);
+        assert!(!sign_checkpoint_seen_if_due(app.store(), &device, account_id).unwrap());
+        assert_eq!(loads(), start + 2, "a changed frontier is checked again");
+    }
 }

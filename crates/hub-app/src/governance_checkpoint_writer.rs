@@ -145,14 +145,47 @@ pub(crate) fn write_checkpoint_if_due(
 /// (over the newest only, when several arrived together). `Ok(true)` when one was appended.
 /// Idempotent: a generation with a checkpoint seen, or an authorization, above the newest
 /// checkpoint signs nothing.
+/// The frontier each (account, device generation) last found owing no checkpoint seen at: a
+/// reconcile over the same frontier owes none again, so it skips the governance load and
+/// reduction (m5). A frontier is content-addressed, so the verdict depends on it alone.
+type SeenVerdicts = std::collections::BTreeMap<
+    (AccountId, hub_core::ids::DeviceId, u32),
+    Vec<hub_core::ids::GovernanceOpId>,
+>;
+static NOT_DUE_AT: std::sync::Mutex<SeenVerdicts> = std::sync::Mutex::new(SeenVerdicts::new());
+
+#[cfg(test)]
+thread_local! {
+    /// Test counter: governance loads [`sign_checkpoint_seen_if_due`] ran on this thread.
+    pub(crate) static SEEN_DUE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn sign_checkpoint_seen_if_due(
     store: &Store,
     device: &DeviceKeyBundle,
     account_id: AccountId,
 ) -> Result<bool, GovernanceCheckpointWriteError> {
+    let key = (account_id, device.device_id(), device.generation());
+    let frontier = store
+        .governance()
+        .frontier(account_id)
+        .map_err(|_| GovernanceCheckpointWriteError::FrontierMismatch)?;
+    let verdicts = || {
+        NOT_DUE_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if verdicts().get(&key) == Some(&frontier) {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    SEEN_DUE_LOADS.with(|loads| loads.set(loads.get() + 1));
     let snapshot = load_current_governance(store, account_id)
         .map_err(|_| GovernanceCheckpointWriteError::FrontierMismatch)?;
     let Some(seen) = checkpoint_seen_due(device, &snapshot)? else {
+        let mut verdicts = verdicts();
+        // Bounded by the devices this process runs: one entry per account device generation.
+        verdicts.insert(key, snapshot.frontier().to_vec());
         return Ok(false);
     };
     let mut candidate = snapshot.operations().to_vec();
