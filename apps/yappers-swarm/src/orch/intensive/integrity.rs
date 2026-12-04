@@ -206,6 +206,8 @@ pub struct RestartRecord {
     pub quit_ms: Option<u64>,
     pub ready_ms: Option<u64>,
     pub account_kept: bool,
+    /// The error codes of the conversations the last read could not open.
+    pub dump_errors: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -249,8 +251,9 @@ impl Intensive {
                 Some(device),
                 record.missing.first().map(String::as_str),
                 format!(
-                    "after its {phase} {} restart at {} the device no longer shows {} of the {} \
-                     items it showed before ({}); look at intensive/restarts and the bot log",
+                    "a minute after its {phase} {} restart at {} the device still does not \
+                     show {} of the {} items it showed before ({}; conversations it could not \
+                     read: {:?}); look at intensive-ledger.json restarts and the bot log",
                     record.mode,
                     super::analysis::at(start, record.at),
                     record.missing.len(),
@@ -261,7 +264,8 @@ impl Intensive {
                         .take(5)
                         .cloned()
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    record.dump_errors
                 ),
             ));
         } else if !record.account_kept {
@@ -339,16 +343,32 @@ impl Intensive {
             super::sleep(1_000).await;
         }
         record.ready_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-        let after = call(fleet, device, "dump", json!({ "peers": peers }), 300).await?;
-        record.account_kept = dump_account(&after) == account;
-        let now_shown = markers(&after.to_string());
-        record.items_after = now_shown.len();
+        // The views fill in as the reopened app starts its services; what is
+        // still missing a minute later (six reads, ten seconds apart) is lost.
         let deleted = self.deleted_since(exec, before_at.saturating_sub(5_000));
-        record.missing = shown
-            .difference(&now_shown)
-            .filter(|nonce| !deleted.contains(*nonce))
-            .cloned()
-            .collect();
+        for attempt in 0..6 {
+            if attempt > 0 {
+                super::sleep(10_000).await;
+            }
+            let after = call(fleet, device, "dump", json!({ "peers": peers }), 300).await?;
+            record.account_kept = dump_account(&after) == account;
+            let now_shown = markers(&after.to_string());
+            record.items_after = now_shown.len();
+            record.missing = shown
+                .difference(&now_shown)
+                .filter(|nonce| !deleted.contains(*nonce))
+                .cloned()
+                .collect();
+            record.dump_errors = after["dms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|conversation| conversation["error"].as_str().map(str::to_owned))
+                .collect();
+            if record.missing.is_empty() && record.account_kept {
+                break;
+            }
+        }
         Ok(())
     }
 

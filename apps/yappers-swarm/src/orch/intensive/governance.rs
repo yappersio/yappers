@@ -231,12 +231,48 @@ impl Intensive {
             )
             .await
             {
-                Ok(_) => return Ok(()),
+                Ok(_) => return self.wait_member(fleet, owner, member, space).await,
                 Err(error) => last = error,
             }
             sleep(5_000).await;
         }
         Err(format!("{member} could not join: {last}"))
+    }
+
+    /// Until the owner and the member both list the member in the Space: a join the
+    /// member's own device and the owner agree on, before the member may go away.
+    async fn wait_member(
+        &self,
+        fleet: &crate::orch::procs::Fleet,
+        owner: &str,
+        member: &str,
+        space: &str,
+    ) -> Result<(), String> {
+        let account = call(fleet, member, "info", json!({}), 30).await?["accountId"]
+            .as_str()
+            .ok_or("member has no account id")?
+            .to_owned();
+        let deadline = now_ms() + 120_000;
+        loop {
+            let mut listed = true;
+            for device in [owner, member] {
+                let members = call(fleet, device, "members", json!({"spaceId": space}), 30)
+                    .await
+                    .unwrap_or_default();
+                listed &= members["members"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|row| row["accountId"] == account.as_str())
+                });
+            }
+            if listed {
+                return Ok(());
+            }
+            if now_ms() >= deadline {
+                return Err(format!(
+                    "{member} joined but {owner} and {member} did not both list it within 120 s"
+                ));
+            }
+            sleep(1_000).await;
+        }
     }
 
     async fn role(
@@ -280,6 +316,10 @@ impl Intensive {
         let Some(record) = self.records().governance.clone() else {
             return Vec::new();
         };
+        // A step that failed is already the finding; its members never all joined.
+        if record.error.is_some() {
+            return Vec::new();
+        }
         let (Some(space), Some(checkpoint)) = (record.space_id.clone(), record.checkpoint_id)
         else {
             return Vec::new();
