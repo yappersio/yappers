@@ -143,8 +143,15 @@ describe("mini app bridge", () => {
     });
     expect(status).toEqual({
       available: true, reasonCode: null, open: true, visible: false, instance: "a".repeat(32),
-      manifestName: "Checklist", storageBytes: 12, storageError: false,
+      manifestName: "Checklist", storageBytes: 12, storageError: false, failureDetail: null,
     });
+    // Owner bug 2026-12-04: what the engine said when the last open could not start the view.
+    const failed = parseWebxdcStatus({
+      available: true, reasonCode: null, open: false, visible: false, instance: null, manifestName: null,
+      storageBytes: 0, storageError: false, failureDetail: "the self-test page did not report in time",
+    });
+    expect(failed.failureDetail).toBe("the self-test page did not report in time");
+    expect(() => parseWebxdcStatus({ ...failed, failureDetail: 7 })).toThrow();
     const outdated = parseWebxdcStatus({
       available: false, reasonCode: "webview_outdated", open: false, visible: false, instance: null,
       manifestName: null, storageBytes: 0, storageError: false,

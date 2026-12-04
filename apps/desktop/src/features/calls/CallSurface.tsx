@@ -12,8 +12,9 @@ import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { setCallLarge, useCallLarge } from "./callPresentation";
 import {
-  CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_STRIP_TWO_ROW_MIN_PLACE, CALL_TILE_ASPECT, callGridFit, callStageLayout,
-  callStageTiles, callStripFit, stripColumnCount, tileFlipKey, tileHasPicture,
+  CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_STRIP_TWO_ROW_MIN_PLACE, CALL_TILE_ASPECT, callGridFit,
+  callGridTileSize, callStageLayout, callStageTiles, callStripFit, stripColumnCount, tileFlipKey,
+  tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
@@ -204,6 +205,11 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
   const stripRows = placeBox.height > 0 && placeBox.height < CALL_STRIP_TWO_ROW_MIN_PLACE ? 1 : 2;
   const stripFit = useMemo(() => callStripFit(layout.grid.length, gridBox.width, stripTile, 8,
     stripRows), [layout.grid.length, gridBox.width, stripTile, stripRows]);
+  // Every grid tile gets its measured box in px: a flex item's height is never left to
+  // `aspect-ratio`, which WebKit (the macOS app) collapsed to a thin strip of clipped tiles.
+  const tileSize = useMemo(() => voiceStrip ? null : callGridTileSize(fit, gridBox.width,
+    gridBox.height, 8, audioOnly ? CALL_AUDIO_TILE_ASPECT : CALL_TILE_ASPECT),
+  [voiceStrip, fit, gridBox.width, gridBox.height, audioOnly]);
   // An enlarged picture keeps the others beside it on a wide stage and in any desktop strip,
   // whose height is the scarce side.
   const surfaceBox = useBoxSize(surfaceNode);
@@ -337,9 +343,14 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
         "--call-cols": voiceStrip ? stripFit.columns : fit.columns,
         "--call-strip-tile": `${stripTile}px`,
         "--call-strip-rows": stripFit.rows,
+        ...(tileSize === null ? {} : {
+          "--call-tile-w": `${tileSize.width}px`,
+          "--call-tile-h": `${tileSize.height}px`,
+        }),
       } as CSSProperties}>
       {layout.grid.length > 0 && <ul ref={setGridNode} data-call-roster="" className="call-grid"
         data-audio-only={audioOnly || undefined}
+        data-sized={tileSize !== null || undefined}
         data-voice-strip={voiceStrip ? stripFit.scroll ? "scroll" : "wrap" : undefined}
         data-scroll={(!voiceStrip && fit.scroll) || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>

@@ -14,4 +14,15 @@ class AppLinkPolicyTest {
         assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact.evil/#ABCDEFGHJK"))
         assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact/download"))
     }
+
+    /** A Space code's share link opens the app too; the bare Space page stays in the browser. */
+    @Test fun aSpaceShareLinkWithACodeOpensTheApp() {
+        assertTrue(AppLinkPolicy.opensInApp("https://yapp.contact/space#ABCDEFGHJK"))
+        assertTrue(AppLinkPolicy.opensInApp("https://yapp.contact/space/#ABCDEFGHJK"))
+        assertTrue(AppLinkPolicy.opensInApp("HTTPS://YAPP.CONTACT/SPACE#ABCDEFGHJK"))
+        assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact/space"))
+        assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact/space#"))
+        assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact/tr/space#ABCDEFGHJK"))
+        assertFalse(AppLinkPolicy.opensInApp("https://yapp.contact/spaces#ABCDEFGHJK"))
+    }
 }

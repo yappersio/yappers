@@ -437,13 +437,26 @@ fn webview_builder<'a>(
 
 fn view_data_directory(app: &AppHandle) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let root = std::env::var_os("HUB_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| app.path().app_data_dir().ok())
-        .unwrap_or_else(std::env::temp_dir);
+    let root = view_data_root(
+        std::env::var_os(hub_store::HUB_DATA_DIR_ENV).map(PathBuf::from),
+        app.path().app_data_dir().ok(),
+    );
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     root.join("webxdc-view")
         .join(format!("run-{}-{sequence}", std::process::id()))
+}
+
+/// Where the views' profiles live: under `HUB_DATA_DIR` when set, else the
+/// app's data folder. Always absolute (owner bug 2026-12-04, a bare exe run
+/// with `HUB_DATA_DIR`): hub-store resolves a relative one against the working
+/// directory, and the engine must get that same folder for the profile this
+/// process creates and removes, never its own reading of a relative path.
+fn view_data_root(data_dir_env: Option<PathBuf>, app_data: Option<PathBuf>) -> PathBuf {
+    let root = data_dir_env
+        .filter(|path| !path.as_os_str().is_empty())
+        .or(app_data)
+        .unwrap_or_else(std::env::temp_dir);
+    std::path::absolute(&root).unwrap_or(root)
 }
 
 /// Drop the view's private data directory. The engine releases its profile
@@ -524,6 +537,17 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn the_view_profile_root_is_always_absolute() {
+        let relative = view_data_root(Some(PathBuf::from("bare-exe-data")), None);
+        assert!(relative.is_absolute(), "{relative:?}");
+        assert!(relative.ends_with("bare-exe-data"));
+        let empty = view_data_root(Some(PathBuf::new()), Some(std::env::temp_dir()));
+        assert_eq!(empty, std::env::temp_dir());
+        let installed = view_data_root(None, Some(std::env::temp_dir().join("io.yappers.app")));
+        assert_eq!(installed, std::env::temp_dir().join("io.yappers.app"));
     }
 
     #[test]

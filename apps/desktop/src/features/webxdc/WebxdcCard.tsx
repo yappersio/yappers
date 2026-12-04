@@ -18,7 +18,7 @@ import { useLinkOpener } from "../messageBody/linkOpen";
 import { PendingReminderOpen } from "./PendingReminderOpen";
 import { shownYappName } from "./yappName";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { ANDROID_OUTDATED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
+import { ANDROID_OUTDATED, ENGINE_CHECK_FAILED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
 /** The update button for an Android System WebView too old to run mini apps. */
 export function WebviewUpdateButton() {
@@ -70,6 +70,7 @@ export function WebxdcCard({
   const unavailable = available === false;
   const outdated = useWebxdcStore((state) => unavailable && state.unavailableCode === WEBVIEW_OUTDATED);
   const oldAndroid = useWebxdcStore((state) => unavailable && state.unavailableCode === ANDROID_OUTDATED);
+  const engineCheck = useWebxdcStore((state) => unavailable && state.unavailableCode === ENGINE_CHECK_FAILED);
   const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
   // Forward behaviour: a Yapp a newer Yappers wrote never opens here, in any mode.
   const newer = instance.needsNewer;
@@ -94,7 +95,7 @@ export function WebxdcCard({
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-meta"
         >
           {newer ? text.catalogNeedsNewer : outdated ? text.webviewOutdated : oldAndroid ? text.androidOutdated
-            : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
+            : engineCheck ? text.engineCheckFailedLine : unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
         </span>
       </div>
       <div data-scope="webxdc-card" data-part="action" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-action">

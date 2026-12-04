@@ -20,7 +20,7 @@ const NOW = 1_700_000_000_000;
 const DAY = 86_400_000;
 
 function code(value: string, expiresAtMs: number | null, inviteOperationId: string | null = null): SpaceShortCode {
-  return { code: value, spaceId: SPACE_ID, inviteOperationId, expiresAtMs };
+  return { code: value, spaceId: SPACE_ID, inviteOperationId, expiresAtMs, shortCode: null, shortCodeLifetime: null, shortCodeExpiresAtMs: null };
 }
 
 describe("pickJoinCode: the join-link code the invite dialog shows", () => {
@@ -105,7 +105,7 @@ describe("InviteCodeView: the code to share yourself", () => {
     const made: LinkState = { phase: "ready", text: "yapjoin1:ABCDEF" };
     const open = view({ linkOpen: true, link: made });
     expect(byRole(open, "button", "Hide full link")?.attrs["aria-expanded"]).toBe("true");
-    expect(open).toContain("https://yapp.contact/#yapjoin1:ABCDEF");
+    expect(open).toContain("https://yapp.contact/space#yapjoin1:ABCDEF");
     expect(open).not.toContain(">yapjoin1:ABCDEF<");
     const making = view({ linkOpen: true, link: { phase: "loading" } });
     expect(making).toContain("Making the link");

@@ -37,13 +37,15 @@ export interface MessageBodyParts {
 
 /**
  * `text` is the message's text (null for a message that has none); `accountId` is the reader's;
- * `plain` draws the text with no markup (see the module doc).
+ * `plain` draws the text with no markup (see the module doc). `inviteSender` is who sent a direct
+ * message the reader received: a friend's Space invitation loads its preview by itself.
  */
 export function useMessageBody(
   text: string | null,
   accountId: string,
   plain = false,
   references: readonly MessageTextReference[] = [],
+  inviteSender: string | null = null,
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
   const { directory, selfNames, memberName, openMember, roleName } = useMentionEnvironment();
@@ -103,14 +105,14 @@ export function useMessageBody(
       invites.length + plans.length === 0 ? undefined : (
         <>
           {invites.map((invite) => (
-            <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} />
+            <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} sender={inviteSender} />
           ))}
           {plans.map((plan) => (
             <LinkEmbed key={plan.href} plan={plan} onOpenLink={(href) => void openLink(href)} />
           ))}
         </>
       ),
-    [accountId, invites, openLink, plans],
+    [accountId, invites, inviteSender, openLink, plans],
   );
 
   return { text: alone ? null : text, body, embeds, mentionsReader };

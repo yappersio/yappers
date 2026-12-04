@@ -298,12 +298,25 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "rotate_permanent_code" => Ok(to_json(&bot.state.rotate_permanent_friend_code().await?)?),
         "space_code" => Ok(to_json(
             &bot.state
-                .create_space_short_code(a.str("spaceId")?, a.opt_str("targetAccountId"))
+                .create_space_short_code(
+                    a.str("spaceId")?,
+                    a.opt_str("targetAccountId"),
+                    a.opt_str("shortLifetime"),
+                )
                 .await?,
         )?),
         "space_link_code" => Ok(to_json(
             &bot.state
-                .space_join_link_code(a.str("spaceId")?, a.str("linkOperationId")?)
+                .space_join_link_code(
+                    a.str("spaceId")?,
+                    a.str("linkOperationId")?,
+                    a.opt_str("shortLifetime"),
+                )
+                .await?,
+        )?),
+        "rotate_space_code" => Ok(to_json(
+            &bot.state
+                .rotate_space_short_code(a.str("code")?, a.opt_str("shortLifetime"))
                 .await?,
         )?),
         "join_space_by_code" => {

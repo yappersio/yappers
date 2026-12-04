@@ -60,9 +60,10 @@ describe("join preview facts", () => {
       expect(html.includes("<button")).toBe(status === "unreachable");
     });
   it("shows retry for a failed lookup and an honest wait while loading", () => {
-    expect(render({ input: "code", phase: "failed", answer: null })).toContain(enCatalog.messageBody.invite.retry);
+    expect(render({ input: "code", phase: "failed", answer: null })).toContain(enCatalog.scopedSpaces.joinPreviewNotice.retry);
     const loading = render({ input: "code", phase: "loading", answer: null });
-    expect(loading).toContain('aria-busy="true"'); expect(loading).toContain(enCatalog.messageBody.invite.waiting);
+    expect(loading).toContain('aria-busy="true"');
+    expect(loading).toContain(enCatalog.scopedSpaces.joinPreviewNotice.loading);
   });
   it("explains invite-only policy and preserves zero online as a known count", () => {
     const html = render({ input: "code", phase: "ready", answer: { ...answer,

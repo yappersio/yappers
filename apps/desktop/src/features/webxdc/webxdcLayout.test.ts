@@ -56,6 +56,10 @@ describe("a Yapp's layout", () => {
     expect(layoutActions("chat")).toEqual({ focus: "focus", full: "full" });
     expect(layoutActions("focus")).toEqual({ focus: "chat", full: "full" });
     expect(layoutActions("full")).toEqual({ focus: "focus", full: "focus" });
+    // Owner bug 2026-12-04: leaving full screen goes back to the layout it was entered from.
+    expect(layoutActions("full", "chat")).toEqual({ focus: "focus", full: "chat" });
+    expect(layoutActions("full", "focus")).toEqual({ focus: "focus", full: "focus" });
+    expect(layoutActions("chat", "chat")).toEqual({ focus: "focus", full: "full" });
   });
 });
 

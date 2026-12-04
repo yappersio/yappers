@@ -387,6 +387,30 @@ export function callGridFit(count: number, width: number, height: number, gap = 
   return { ...chosen, scroll: fitting === null };
 }
 
+export interface CallGridTileSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * The grid tile's own box in whole px for a `callGridFit` answer: the largest `aspect` box that
+ * fits one column and, unless the grid scrolls, one row's share of the height; a scrolling grid
+ * keeps a tile no taller than the box. The stage sets it on every tile, so no engine has to
+ * derive a flex item's height from `aspect-ratio` (WebKit collapsed the tiles to a thin strip).
+ * `null` before the first measure, when the CSS fallback lays the grid out.
+ */
+export function callGridTileSize(fit: CallGridFit, width: number, height: number, gap = 8,
+  aspect = CALL_TILE_ASPECT): CallGridTileSize | null {
+  if (width <= 0 || height <= 0 || fit.rows <= 0) return null;
+  const tileAspect = aspect > 0 ? aspect : CALL_TILE_ASPECT;
+  const columns = Math.max(1, fit.columns);
+  const columnWidth = (width - gap * (columns - 1)) / columns;
+  const rowHeight = fit.scroll ? height : (height - gap * (fit.rows - 1)) / fit.rows;
+  const tileWidth = Math.floor(Math.min(columnWidth, rowHeight * tileAspect));
+  if (tileWidth <= 0) return null;
+  return { width: tileWidth, height: Math.floor(tileWidth / tileAspect) };
+}
+
 /** A voice-only strip's square tile, in px: one comfortable size, smaller on a phone. */
 export const CALL_STRIP_TILE = { desktop: 104, phone: 84 } as const;
 
@@ -449,4 +473,22 @@ export function screenTileName(
   text: { screenOf(name: string): string },
 ): string {
   return tile.kind === "screen" ? text.screenOf(tile.name) : tile.name;
+}
+
+/** A box on screen, as `getBoundingClientRect` gives it. */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Whether a press at `x`, `y` lands on a watched screen's control bar (volume, stats, Draw, Full
+ * screen, Stop watching): the tile's whole-picture Watch press under it must then do nothing,
+ * whatever order an engine stacked the two in. No bar (`null`) never matches.
+ */
+export function pressOnTileBar(x: number, y: number, bar: ScreenBox | null): boolean {
+  if (bar === null) return false;
+  return x >= bar.left && x <= bar.right && y >= bar.top && y <= bar.bottom;
 }

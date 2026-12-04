@@ -22,6 +22,7 @@ import {
   WEBXDC_STORAGE_FULL_EVENT,
   WEBXDC_UNRESPONSIVE_EVENT,
   webxdcImportAnswer,
+  webxdcPlatformStatus,
   webxdcSetBounds,
   webxdcSetVisible,
   type WebxdcImportRequest,
@@ -33,7 +34,17 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
-import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
+import { accountStorage } from "../../shared/storage/scopedStorage";
+import {
+  clampDockedWidth,
+  dockedWidthBounds,
+  keyedDockedWidth,
+  paneLayout,
+  readDockedWidth,
+  setWebxdcPaneInset,
+  writeDockedWidth,
+  type PaneLayout,
+} from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
 import { trackViewBox } from "./viewTracker";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
@@ -79,13 +90,17 @@ function boxOf(element: Element | null): ViewBox | null {
  * The pane's place, read again whenever the stage or the window changes size, in the Yapp's
  * layout (`webxdcLayout`): `chatShown` is whether the chat strip beside a focused Yapp shows.
  */
-function usePaneLayout(yappLayout: YappLayout, chatShown: boolean): { layout: PaneLayout; stage: HTMLElement | null } {
+function usePaneLayout(
+  yappLayout: YappLayout,
+  chatShown: boolean,
+  dockedWidth: number | null,
+): { layout: PaneLayout; stage: HTMLElement | null } {
   const read = useCallback((): { layout: PaneLayout; stage: HTMLElement | null } => {
     const stage = document.querySelector<HTMLElement>(STAGE);
     const width = stage === null ? null : stage.getBoundingClientRect().width;
     const chat = chatShown && width !== null ? chatStripWidth(width) : 0;
-    return { layout: paneLayout(width, window.innerWidth, yappLayout, chat), stage };
-  }, [yappLayout, chatShown]);
+    return { layout: paneLayout(width, window.innerWidth, yappLayout, chat, dockedWidth), stage };
+  }, [yappLayout, chatShown, dockedWidth]);
   const [state, setState] = useState(read);
   useLayoutEffect(() => {
     const update = () => setState((current) => {
@@ -133,6 +148,81 @@ function usePaneLayout(yappLayout: YappLayout, chatShown: boolean): { layout: Pa
   return state;
 }
 
+// The layout each Yapp entered full screen from, for this run of the app: a Yapp reopened in full
+// screen leaves it to where it came from, and one that never had another layout to focus.
+const beforeFullLayouts = new Map<string, Exclude<YappLayout, "full">>();
+
+function layoutBeforeFull(instance: string): Exclude<YappLayout, "full"> {
+  return beforeFullLayouts.get(instance) ?? "focus";
+}
+
+function rememberLayoutBeforeFull(instance: string, layout: Exclude<YappLayout, "full">): void {
+  beforeFullLayouts.set(instance, layout);
+}
+
+/**
+ * The docked pane's start edge (owner bug 2026-12-04: the side panel could not be resized). Drag
+ * it, or focus it and use the arrow keys (Shift for bigger steps, Home and End for the bounds);
+ * a double click goes back to the default width. The width is kept for every Yapp on this device.
+ */
+function PaneResizeHandle({ stage, width, label, onWidth }: {
+  stage: HTMLElement;
+  width: number;
+  label: string;
+  onWidth(width: number | null): void;
+}) {
+  const stageWidth = stage.getBoundingClientRect().width;
+  const { min, max } = dockedWidthBounds(stageWidth);
+  const drag = useRef<{ pointer: number; startX: number; startWidth: number } | null>(null);
+  const commit = (next: number | null) => {
+    writeDockedWidth(accountStorage, next);
+    onWidth(next);
+  };
+  return (
+    <div data-scope="webxdc-pane" data-part="resize" role="separator" aria-orientation="vertical"
+      aria-label={label} aria-valuenow={width} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
+      className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-resize"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.currentTarget.setAttribute("data-dragging", "");
+        drag.current = { pointer: event.pointerId, startX: event.clientX, startWidth: width };
+      }}
+      onPointerMove={(event) => {
+        const held = drag.current;
+        if (held === null || held.pointer !== event.pointerId) return;
+        // The handle is the pane's start edge: toward the start widens it.
+        const moved = (event.clientX - held.startX) * (document.documentElement.dir === "rtl" ? 1 : -1);
+        onWidth(clampDockedWidth(held.startWidth + moved, stage.getBoundingClientRect().width));
+      }}
+      onPointerUp={(event) => {
+        const held = drag.current;
+        if (held === null || held.pointer !== event.pointerId) return;
+        drag.current = null;
+        event.currentTarget.removeAttribute("data-dragging");
+        const moved = (event.clientX - held.startX) * (document.documentElement.dir === "rtl" ? 1 : -1);
+        commit(clampDockedWidth(held.startWidth + moved, stage.getBoundingClientRect().width));
+      }}
+      onPointerCancel={(event) => {
+        if (drag.current === null) return;
+        drag.current = null;
+        event.currentTarget.removeAttribute("data-dragging");
+        onWidth(readDockedWidth(accountStorage));
+      }}
+      onDoubleClick={() => commit(null)}
+      onKeyDown={(event) => {
+        const next = keyedDockedWidth(
+          event.key, width, stage.getBoundingClientRect().width, event.shiftKey, document.documentElement.dir === "rtl",
+        );
+        if (next === null) return;
+        event.preventDefault();
+        commit(next);
+      }}
+    />
+  );
+}
+
 export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   runner: WebxdcRunner;
   accountId: string;
@@ -148,29 +238,37 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const roomHasChat = useSyncExternalStore(subscribeAppRoomChat, () => appRoomHasChat(chatKey), () => false);
   // An app room's chat is its channel's own (#214), and may be off: then there is only the Yapp.
   const hasChat = runner.chat.kind !== "room" || roomHasChat;
-  const { layout, stage } = usePaneLayout(yappLayout, chatShown && hasChat);
+  // The docked width the person dragged the pane to (`null`: its default share of the stage).
+  const [dockedWidth, setDockedWidth] = useState(() => readDockedWidth(accountStorage));
+  const { layout, stage } = usePaneLayout(yappLayout, chatShown && hasChat, dockedWidth);
   const wide = layout.mode !== "sheet";
+  // The layout full screen was entered from: leaving it goes back there, exactly.
+  const [beforeFull, setBeforeFull] = useState(() => layoutBeforeFull(runner.instance.instance));
   const pickLayout = useCallback((next: YappLayout) => {
+    if (next === "full" && yappLayout !== "full") {
+      setBeforeFull(yappLayout);
+      rememberLayoutBeforeFull(runner.instance.instance, yappLayout);
+    }
     setYappLayout(next);
     writeYappLayout(runner.instance.instance, next);
-  }, [runner.instance.instance]);
+  }, [runner.instance.instance, yappLayout]);
   const showChat = useCallback((shown: boolean) => {
     setChatShown(shown);
     writeChatShown(chatKey, shown);
   }, [chatKey]);
   // Focused or full screen, the Space's channel list folds away for the Yapp.
   useCollapseNavColumn(layout.mode === "focus" || layout.mode === "full");
-  // Esc leaves full screen, back to the focused Yapp.
+  // Esc leaves full screen, back to the layout it was entered from.
   useEffect(() => {
     if (layout.mode !== "full") return undefined;
     const leave = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented && layerStack.layers().length === 0) {
-        pickLayout("focus");
+        pickLayout(beforeFull);
       }
     };
     window.addEventListener("keydown", leave);
     return () => window.removeEventListener("keydown", leave);
-  }, [layout.mode, pickLayout]);
+  }, [layout.mode, pickLayout, beforeFull]);
   const view = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState<ViewBox | null>(null);
   const opened = useRef<string | null>(null);
@@ -183,6 +281,10 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   // without resizing it, and the view must follow (review H5). Only a moved box re-renders.
   useLayoutEffect(() => trackViewBox(() => boxOf(view.current), setBox), []);
 
+  // What the engine answered when the view could not start, shown under the error (owner bug
+  // 2026-12-04: a failed start said only "not available on this platform").
+  const [failureDetail, setFailureDetail] = useState<string | null>(null);
+
   // Open once the box is known; a Try again bumps `attempt` and runs it again.
   const measured = box !== null;
   useEffect(() => {
@@ -190,6 +292,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     const rect = viewRect(view.current.getBoundingClientRect());
     if (rect === null) return undefined;
     let current = true;
+    setFailureDetail(null);
     void openRunner(latest.current, rect).then(
       () => {
         // The pane went away while the view was building: take the view down with it.
@@ -207,7 +310,17 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           void handleWebxdcBundleChanged();
           return;
         }
-        if (current) setWebxdcRunnerPhase(instance.instance, "failed", code);
+        if (!current) return;
+        setWebxdcRunnerPhase(instance.instance, "failed", code);
+        // Read after the phase changed (which ends this attempt's effect): kept while the pane
+        // still shows this instance and no new attempt started.
+        void webxdcPlatformStatus().then(
+          (status) => {
+            const now = latest.current;
+            if (now.instance.instance === instance.instance && now.phase === "failed") setFailureDetail(status.failureDetail);
+          },
+          () => undefined,
+        );
       },
     );
     return () => {
@@ -367,7 +480,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   }, []);
 
   const chatLabel = text.paneChat(runner.chat.name);
-  const actions = layoutActions(yappLayout);
+  const actions = layoutActions(yappLayout, beforeFull);
   // Beside the chat, the chat button opens the conversation; focused, full screen or on a phone,
   // it shows or hides the chat beside the Yapp. Full screen, showing it returns to focus.
   const chatToggle = layout.mode !== "docked" && hasChat;
@@ -385,6 +498,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       aria-label={text.paneLabel(name)}
       className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-root"
     >
+      {layout.mode === "docked" && stage !== null && (
+        <PaneResizeHandle stage={stage} width={layout.width} label={text.paneResize} onWidth={setDockedWidth} />
+      )}
       <header data-scope="webxdc-pane" data-part="chrome" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-chrome">
         <WebxdcAppIcon />
         <div data-scope="webxdc-pane" data-part="titles" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-titles">
@@ -519,6 +635,13 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             <WebxdcAppIcon />
             <p data-type="row-title">{text.paneFailed}</p>
             <p data-type="caption">{commandErrorMessage(locale, runner.errorCode)}</p>
+            {failureDetail !== null && (
+              <p data-scope="webxdc-pane" data-part="failed-detail" data-type="caption" dir="auto"
+                className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-failed-detail"
+              >
+                {text.paneFailedDetail(failureDetail)}
+              </p>
+            )}
             {runner.errorCode === WEBVIEW_OUTDATED_ERROR ? (
               <WebviewUpdateButton />
             ) : runner.errorCode === NEEDS_NEWER_APP_ERROR ? (

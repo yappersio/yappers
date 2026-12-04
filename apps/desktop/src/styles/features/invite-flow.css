@@ -536,6 +536,83 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* A Space code's forms (item 6): short code, YAPPERS code, link, lifetime, Rotate code          */
+
+.hub-scope-space-code-forms.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-space-code-forms.hub-part-row {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-scope-space-code-forms.hub-part-caption {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-code-forms:is(.hub-part-controls, .hub-part-ended) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-space-code-forms.hub-part-lifetime {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-scope-space-code-forms.hub-part-warning {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-space-code-forms:is(.hub-part-warning-text, .hub-part-hint) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin: 0;
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-code-forms.hub-part-warning-text {
+  display: block;
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-space-code-forms.hub-part-warning-text .hub-scope-info-tip.hub-part-trigger {
+  vertical-align: middle;
+}
+
+.hub-scope-space-code-forms.hub-part-hint {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-space-code-forms.hub-part-message {
+  min-block-size: 1lh;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-space-code-forms.hub-part-message:empty {
+  min-block-size: 0;
+}
+
+.hub-scope-space-code-forms.hub-part-message[role="alert"] {
+  color: var(--hub-danger-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Invites you sent                                                                            */
 
 .hub-scope-invite-sent.hub-part-root {

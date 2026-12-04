@@ -178,6 +178,35 @@ export const inviteFlowMessages = {
     revoked: "Code widerrufen.",
     newCode: "Neuer Code",
     expiredNotice: "Dieser Code ist abgelaufen.",
+    shortCodeLabel: "Kurzcode",
+    lookupCodeLabel: "YAPPERS-Code",
+    shareLinkLabel: "Link",
+    lifetimeLabel: "Kurzcode gilt",
+    lifetime: (lifetime: "day" | "week" | "month" | "never"): string => {
+      switch (lifetime) {
+        case "day":
+          return "1 Tag";
+        case "week":
+          return "7 Tage";
+        case "month":
+          return "30 Tage";
+        case "never":
+          return "Läuft nie ab";
+      }
+    },
+    neverWarning: "Ein Code, der nie abläuft, kann mit der Zeit erraten oder weitergegeben werden.",
+    neverTipLabel: "Warum ein Code ohne Ablauf riskanter ist",
+    neverTip: "Ein Code, der nie abläuft, kann mit der Zeit erraten oder weitergegeben werden und so Spam-Beitrittsanfragen bringen. Du kannst ihn jederzeit erneuern, und mit Beitrittsfreigabe bleiben Fremde draußen.",
+    approvalHint: "Schalte in den Space-Einstellungen die Beitrittsfreigabe ein, damit Fremde draußen bleiben.",
+    rotate: "Code erneuern",
+    rotateTitle: "Kurzcode erneuern?",
+    rotateDetail: "Du bekommst einen neuen Kurzcode, und der alte funktioniert für neue Abfragen nicht mehr. Wer ihn schon benutzt hat, wird nur ausgeschlossen, wenn du den Code widerrufst (Code widerrufen). Der YAPPERS-Code und der vollständige Link funktionieren weiter.",
+    rotateConfirm: "Code erneuern",
+    lifetimeTitle: "Gültigkeit des Kurzcodes ändern?",
+    lifetimeDetail: "Dadurch entsteht ein neuer Kurzcode, und der aktuelle funktioniert nicht mehr. Der YAPPERS-Code und der vollständige Link funktionieren weiter.",
+    lifetimeConfirm: "Neuen Code erstellen",
+    shortEnded: "Der Kurzcode ist abgelaufen. Der YAPPERS-Code und der Link funktionieren weiter.",
+    newShortCode: "Neuer Kurzcode",
   },
 
   // Invites you sent, under the Friends tab.

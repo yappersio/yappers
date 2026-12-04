@@ -160,6 +160,35 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     revoked: "Kod iptal edildi.",
     newCode: "Yeni kod",
     expiredNotice: "Bu kodun süresi dolmuş.",
+    shortCodeLabel: "Kısa kod",
+    lookupCodeLabel: "YAPPERS kodu",
+    shareLinkLabel: "Bağlantı",
+    lifetimeLabel: "Kısa kodun geçerlilik süresi",
+    lifetime: (lifetime: "day" | "week" | "month" | "never"): string => {
+      switch (lifetime) {
+        case "day":
+          return "1 gün";
+        case "week":
+          return "7 gün";
+        case "month":
+          return "30 gün";
+        case "never":
+          return "Süresiz";
+      }
+    },
+    neverWarning: "Süresi dolmayan bir kod zamanla tahmin edilebilir ya da yayılabilir.",
+    neverTipLabel: "Süresiz kod neden daha riskli",
+    neverTip: "Süresi dolmayan bir kod zamanla tahmin edilebilir ya da yayılabilir; bu da spam katılma istekleri getirebilir. Kodu istediğin zaman yenileyebilirsin, katılma onayını açmak da yabancıları dışarıda tutar.",
+    approvalHint: "Yabancıları dışarıda tutmak için Space ayarlarından katılma onayını aç.",
+    rotate: "Kodu yenile",
+    rotateTitle: "Kısa kod yenilensin mi?",
+    rotateDetail: "Yeni bir kısa kod alırsın ve eski kod yeni aramalar için çalışmayı bırakır. Eski kodu daha önce kullanmış kişilerin erişimi yalnızca kodu iptal ederek (Kodu iptal et) kesilir. YAPPERS kodu ve tam bağlantı çalışmaya devam eder.",
+    rotateConfirm: "Kodu yenile",
+    lifetimeTitle: "Kısa kodun süresi değişsin mi?",
+    lifetimeDetail: "Bu yeni bir kısa kod oluşturur ve şimdiki çalışmayı bırakır. YAPPERS kodu ve tam bağlantı çalışmaya devam eder.",
+    lifetimeConfirm: "Yeni kod oluştur",
+    shortEnded: "Kısa kodun süresi doldu. YAPPERS kodu ve bağlantı hâlâ çalışıyor.",
+    newShortCode: "Yeni kısa kod",
   },
 
   sent: {

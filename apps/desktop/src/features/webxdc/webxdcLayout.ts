@@ -69,11 +69,19 @@ export function chatStripWidth(stageWidth: number): number {
   return Math.round(Math.min(CHAT_MAX_PX, Math.max(CHAT_MIN_PX, stageWidth * CHAT_SHARE)));
 }
 
-/** The layouts the header's buttons lead to from `layout`. */
-export function layoutActions(layout: YappLayout): { focus: YappLayout; full: YappLayout } {
+/**
+ * The layouts the header's buttons lead to from `layout`. Leaving full screen (its button or Esc)
+ * goes back to `beforeFull`, the layout full screen was entered from (owner bug 2026-12-04: it
+ * always went to focus, so the Space's channel list stayed folded after the round trip); a Yapp
+ * that opened in full screen has none and leaves to focus.
+ */
+export function layoutActions(
+  layout: YappLayout,
+  beforeFull: Exclude<YappLayout, "full"> = "focus",
+): { focus: YappLayout; full: YappLayout } {
   return {
     focus: layout === "focus" ? "chat" : "focus",
-    full: layout === "full" ? "focus" : "full",
+    full: layout === "full" ? beforeFull : "full",
   };
 }
 

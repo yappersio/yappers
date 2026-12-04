@@ -4,6 +4,7 @@
 // instead of reporting a failure per link. The host is the only owner: no preview choice is kept
 // in this device's browser storage.
 
+import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
@@ -13,6 +14,8 @@ import {
   type LinkPreviewsSetting,
 } from "../../bridge/linkPreviewBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
+import type { ConnectionPrivacySettings } from "../../bridge/connectionPrivacyBridge";
+import { connectionPrivacyStore } from "../connectionPrivacy/connectionPrivacyStore";
 
 export interface LinkPreviewsState {
   setting: LinkPreviewsSetting | null;
@@ -66,4 +69,32 @@ export function useLinkPreviewsSetting(): LinkPreviewsState {
  */
 export function usePreviewsEnabled(): boolean {
   return useStore(linkPreviewsStore, (state) => state.setting?.allowed ?? false);
+}
+
+/** Whether this device may load a preview now: the host's link preview setting and Private mode. */
+export type JoinPreviewAccess = "allowed" | "off" | "private";
+
+/**
+ * The access the host's settings give (pure): Private mode refuses every preview, previews turned
+ * off refuse them too. Unknown settings count as allowed; a refusal then still reads as previews
+ * off (`link_previews_off`).
+ */
+export function previewAccessFor(
+  setting: LinkPreviewsSetting | null,
+  privacy: ConnectionPrivacySettings | null,
+): JoinPreviewAccess {
+  if (privacy?.connectionPrivacy === "private") return "private";
+  if (setting === null || setting.allowed) return "allowed";
+  // `previews` on but not allowed: only Private mode does that.
+  return setting.previews ? "private" : "off";
+}
+
+/** The join screen's preview access, read from the host's link preview setting and Private mode. */
+export function usePreviewAccess(): JoinPreviewAccess {
+  const setting = useStore(linkPreviewsStore, (state) => state.setting);
+  const privacy = useStore(connectionPrivacyStore, (state) => state.settings);
+  useEffect(() => {
+    if (linkPreviewsStore.getState().setting === null) void linkPreviewsStore.getState().load();
+  }, []);
+  return previewAccessFor(setting, privacy);
 }

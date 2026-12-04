@@ -12,6 +12,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Les Yapps tournent dans une vue scellée sans accès à Internet. Cet appareil ne peut pas encore créer cette vue ; ouvre l'appli sur un autre appareil ou mets Yappers à jour.",
   androidOutdated: "Les Yapps nécessitent Android 11 ou une version plus récente.",
+  engineCheckFailedLine: "Désactivée jusqu'au redémarrage de Yappers : le contrôle de sécurité a échoué",
   webviewOutdated: "Les Yapps nécessitent un Android System WebView plus récent. Mets-le à jour depuis Google Play.",
   webviewUpdate: "Mettre à jour",
   paneLabel: (name: string) => `${name}, Yapp`,
@@ -53,6 +54,7 @@ export const webxdcMessages = {
   storageQuotaOpen: "D’accord, ouvrir",
   paneOpening: "Démarrage de l'appli",
   paneFailed: "L'appli n'a pas démarré",
+  paneFailedDetail: (detail: string) => `Détails : ${detail}`,
   paneRetry: "Réessayer",
   yappsButton: "Yapps",
   pickerTitle: "Choisir dans le catalogue",
@@ -90,6 +92,7 @@ export const webxdcMessages = {
   paneFocus: "Se concentrer sur la Yapp",
   paneInChat: "Afficher à côté de la discussion",
   paneFullScreen: "Plein écran",
+  paneResize: "Redimensionner le panneau de la Yapp",
   paneExitFullScreen: "Quitter le plein écran",
   paneChatShow: "Afficher la discussion",
   paneChatHide: "Masquer la discussion",

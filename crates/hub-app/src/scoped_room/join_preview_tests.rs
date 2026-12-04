@@ -356,7 +356,7 @@ async fn a_hidden_space_previews_as_one_never_held() {
     let short_codes = owner.app.short_codes();
     for text in [&link_text, &kept_text] {
         short_codes
-            .create_space_code(&registry, text, Some(expires_at_ms), now + 30)
+            .create_space_code(&registry, text, Some(expires_at_ms), None, now + 30)
             .await
             .expect("share a Space code");
     }
@@ -684,7 +684,7 @@ async fn a_space_code_previews_as_its_link() {
     let expires_at_ms = now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
     let short_codes = owner.app.short_codes();
     let shared = short_codes
-        .create_space_code(&registry, &link_text, Some(expires_at_ms), now)
+        .create_space_code(&registry, &link_text, Some(expires_at_ms), None, now)
         .await
         .expect("share a Space code");
     let code = shared.code.encode();
@@ -1035,7 +1035,7 @@ async fn a_join_link_code_ends_when_its_link_is_revoked() {
     let registry = MemoryShortCodeRegistry::default();
     let short_codes = owner.app.short_codes();
     let shared = short_codes
-        .create_space_code(&registry, &link_text, None, now + 20)
+        .create_space_code(&registry, &link_text, None, None, now + 20)
         .await
         .expect("share the link's code");
     assert_eq!(shared.expires_at_ms, None);

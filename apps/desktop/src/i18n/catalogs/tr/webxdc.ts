@@ -11,6 +11,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Yapp'ler internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir cihazda aç ya da Yappers'ı güncelle.",
   androidOutdated: "Yapp'ler Android 11 veya daha yenisini gerektiriyor.",
+  engineCheckFailedLine: "Yappers yeniden başlayana kadar kapalı: güvenlik kontrolü başarısız oldu",
   webviewOutdated: "Yapp'ler daha yeni bir Android System WebView gerektiriyor. Google Play'den güncelle.",
   webviewUpdate: "Güncelle",
   paneLabel: (name: string) => `${name}, Yapp`,
@@ -52,6 +53,7 @@ export const webxdcMessages = {
   storageQuotaOpen: "Tamam, aç",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",
+  paneFailedDetail: (detail: string) => `Ayrıntılar: ${detail}`,
   paneRetry: "Tekrar dene",
   yappsButton: "Yapp'ler",
   pickerTitle: "Katalogdan seç",
@@ -89,6 +91,7 @@ export const webxdcMessages = {
   paneFocus: "Yapp'e odaklan",
   paneInChat: "Sohbetin yanında göster",
   paneFullScreen: "Tam ekran",
+  paneResize: "Yapp panelini yeniden boyutlandır",
   paneExitFullScreen: "Tam ekrandan çık",
   paneChatShow: "Sohbeti göster",
   paneChatHide: "Sohbeti gizle",

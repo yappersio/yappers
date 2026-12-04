@@ -5,6 +5,7 @@ import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 import {
   createInviteCardController,
   inviteEffect,
+  joinEffect,
   type InviteAnswer,
 } from "./inviteCardController";
 
@@ -54,23 +55,16 @@ function setup(cached: ScopedJoinPreview | null = null) {
   return { controller, previews, loads, openSpace, prefillJoin };
 }
 
-describe("what a press does once a fresh look has answered", () => {
-  const cases: [InviteAnswer, "join" | "open" | "retry" | "load", string][] = [
-    [preview("open"), "join", "prefillJoin"],
+describe("what a look press does once a fresh look has answered", () => {
+  const cases: [InviteAnswer, "open" | "retry" | "load", string][] = [
     [preview("open"), "open", "stay"],
     [preview("open"), "retry", "stay"],
     [preview("open"), "load", "stay"],
     [preview("needsClick"), "load", "stay"],
     [preview("alreadyMember"), "load", "stay"],
-    [preview("alreadyMember"), "join", "openSpace"],
     [preview("alreadyMember"), "open", "openSpace"],
     [preview("alreadyMember"), "retry", "stay"],
-    [preview("expired"), "join", "stay"],
-    [preview("revoked"), "join", "stay"],
-    [preview("notForYou"), "join", "stay"],
-    [preview("invalid", null), "join", "stay"],
     [preview("unreachable"), "retry", "stay"],
-    ["failed", "join", "stay"],
     ["failed", "retry", "stay"],
   ];
   it.each(cases)("%j with %s -> %s", (answer, action, kind) => {
@@ -83,6 +77,18 @@ describe("what a press does once a fresh look has answered", () => {
       spaceId: SPACE,
     });
     expect(inviteEffect("open", preview("alreadyMember", null)).kind).toBe("stay");
+  });
+});
+
+describe("what Join does with the answer in hand", () => {
+  it("opens the join screen with no answer, a failed look, or any answer but membership", () => {
+    for (const answer of [null, "failed", preview("open"), preview("unreachable"), preview("needsClick"),
+      preview("expired")] as const) {
+      expect(joinEffect(answer).kind).toBe("prefillJoin");
+    }
+  });
+  it("opens a Space the reader is known to be in", () => {
+    expect(joinEffect(preview("alreadyMember"))).toEqual({ kind: "openSpace", spaceId: SPACE });
   });
 });
 
@@ -111,9 +117,80 @@ describe("a card that is on screen", () => {
   });
 });
 
-describe("pressing the button", () => {
+describe("pressing Join", () => {
+  it("opens the join screen at once, with no preview and no look", async () => {
+    const { controller, previews, prefillJoin, openSpace } = setup();
+    controller.watch();
+    await controller.press("join");
+    expect(previews.load).not.toHaveBeenCalled();
+    expect(prefillJoin).toHaveBeenCalledTimes(1);
+    expect(openSpace).not.toHaveBeenCalled();
+  });
+
+  it("does not wait for a look under way", async () => {
+    const { controller, previews, prefillJoin } = setup();
+    controller.watch();
+    void controller.press("load");
+    expect(controller.store.getState().busy).toBe(true);
+    await controller.press("join");
+    expect(prefillJoin).toHaveBeenCalledTimes(1);
+    expect(previews.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Space when the answer in hand says the reader is in it", async () => {
+    const { controller, prefillJoin, openSpace } = setup(preview("alreadyMember"));
+    controller.watch();
+    await controller.press("join");
+    expect(openSpace).toHaveBeenCalledWith(SPACE);
+    expect(prefillJoin).not.toHaveBeenCalled();
+  });
+
+  it("cannot be pressed before the card is on screen, or for another session", async () => {
+    const { controller, prefillJoin } = setup();
+    await controller.press("join");
+    expect(prefillJoin).not.toHaveBeenCalled();
+    const other = vi.fn();
+    const ended = createInviteCardController({ link: LINK, previews: { peek: () => null, load: vi.fn() },
+      current: () => false, openSpace: vi.fn(), prefillJoin: other });
+    ended.watch();
+    await ended.press("join");
+    expect(other).not.toHaveBeenCalled();
+  });
+});
+
+describe("an automatic look", () => {
+  it("is never user-asked, shows what it finds, and acts on nothing", async () => {
+    const world = setup();
+    world.controller.watch();
+    const look = world.controller.autoLoad();
+    expect(world.loads).toHaveLength(1);
+    expect(world.loads[0]!.fresh).toBe(true);
+    expect(world.loads[0]!.userAsked).toBe(false);
+    world.loads[0]!.pending.resolve(preview("alreadyMember"));
+    await look;
+    expect(world.controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
+    expect(world.openSpace).not.toHaveBeenCalled();
+    expect(world.prefillJoin).not.toHaveBeenCalled();
+  });
+
+  it("leaves needsClick on show, and Load preview then looks as the reader asking", async () => {
+    const world = setup();
+    world.controller.watch();
+    const auto = world.controller.autoLoad();
+    world.loads[0]!.pending.resolve(preview("needsClick"));
+    await auto;
+    expect(world.controller.store.getState().answer).toMatchObject({ status: "needsClick" });
+    const press = world.controller.press("load");
+    expect(world.loads[1]!.userAsked).toBe(true);
+    world.loads[1]!.pending.resolve(preview("open"));
+    await press;
+    expect(world.controller.store.getState().answer).toMatchObject({ status: "open" });
+  });
+});
+
+describe("pressing a look button", () => {
   async function pressed(
-    action: "join" | "open" | "retry" | "load",
+    action: "open" | "retry" | "load",
     fresh: ScopedJoinPreview | "reject",
     cached = preview("open"),
   ) {
@@ -122,99 +199,68 @@ describe("pressing the button", () => {
     const press = world.controller.press(action);
     const look = world.loads.at(-1)!;
     expect(look.fresh).toBe(true);
+    expect(look.userAsked).toBe(true);
     if (fresh === "reject") look.pending.reject({ code: "scoped_network_unavailable" });
     else look.pending.resolve(fresh);
     await press;
     return world;
   }
 
-  it("looks afresh first, then opens the join screen for a link that still stands", async () => {
-    const { prefillJoin, openSpace, controller } = await pressed("join", preview("open"));
-    expect(prefillJoin).toHaveBeenCalledTimes(1);
-    expect(openSpace).not.toHaveBeenCalled();
-    expect(controller.store.getState()).toMatchObject({ busy: false, answer: { status: "open" } });
-  });
-
-  it("opens the Space instead of joining when the reader joined meanwhile, here or elsewhere", async () => {
-    const { prefillJoin, openSpace } = await pressed("join", preview("alreadyMember"));
-    expect(openSpace).toHaveBeenCalledWith(SPACE);
-    expect(prefillJoin).not.toHaveBeenCalled();
-  });
-
-  it("shows the new state and goes nowhere when the invitation ran out or was withdrawn", async () => {
-    for (const status of ["expired", "revoked", "notForYou"] as const) {
-      const { prefillJoin, openSpace, controller } = await pressed("join", preview(status));
-      expect(prefillJoin).not.toHaveBeenCalled();
-      expect(openSpace).not.toHaveBeenCalled();
-      expect(controller.store.getState().answer).toMatchObject({ status });
-    }
-  });
-
   it("joins nothing by itself when Open finds the invitation still standing", async () => {
     const world = await pressed("open", preview("open"), preview("alreadyMember"));
-    const { prefillJoin, openSpace, controller } = world;
-    expect(openSpace).not.toHaveBeenCalled();
-    expect(prefillJoin).not.toHaveBeenCalled();
-    expect(controller.store.getState().answer).toMatchObject({ status: "open" });
+    expect(world.openSpace).not.toHaveBeenCalled();
+    expect(world.prefillJoin).not.toHaveBeenCalled();
+    expect(world.controller.store.getState().answer).toMatchObject({ status: "open" });
+  });
+
+  it("Open looks afresh and opens the Space the reader is in", async () => {
+    const world = await pressed("open", preview("alreadyMember"), preview("alreadyMember"));
+    expect(world.openSpace).toHaveBeenCalledWith(SPACE);
   });
 
   it("only looks again for Try again", async () => {
     const world = await pressed("retry", preview("alreadyMember"), preview("unreachable"));
-    const { prefillJoin, openSpace, controller } = world;
-    expect(openSpace).not.toHaveBeenCalled();
-    expect(prefillJoin).not.toHaveBeenCalled();
-    expect(controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
+    expect(world.openSpace).not.toHaveBeenCalled();
+    expect(world.prefillJoin).not.toHaveBeenCalled();
+    expect(world.controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
   });
 
   it("Load preview looks afresh, shows what it found, and joins or opens nothing", async () => {
     const standing = await pressed("load", preview("open"), preview("needsClick"));
-    expect(standing.loads.at(-1)?.userAsked).toBe(true);
     expect(standing.prefillJoin).not.toHaveBeenCalled();
     expect(standing.openSpace).not.toHaveBeenCalled();
     expect(standing.controller.store.getState()).toMatchObject({ busy: false, answer: { status: "open" } });
-
-    const member = await pressed("load", preview("alreadyMember"), preview("needsClick"));
-    expect(member.openSpace).not.toHaveBeenCalled();
-    expect(member.controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
   });
 
-  it("goes nowhere when the look fails, and says the card could not check", async () => {
-    const { prefillJoin, openSpace, controller } = await pressed("join", "reject");
+  it("says the card could not check when the look fails", async () => {
+    const { prefillJoin, openSpace, controller } = await pressed("load", "reject");
     expect(prefillJoin).not.toHaveBeenCalled();
     expect(openSpace).not.toHaveBeenCalled();
     expect(controller.store.getState()).toMatchObject({ answer: "failed", busy: false });
   });
 
-  it("is busy while the look is under way, and ignores a second press then", async () => {
-    const { controller, loads, previews, prefillJoin } = setup(preview("open"));
+  it("is busy while the look is under way, and ignores a second look press then", async () => {
+    const { controller, loads, previews } = setup();
     controller.watch();
-    const first = controller.press("join");
+    const first = controller.press("load");
     expect(controller.store.getState().busy).toBe(true);
-    const second = controller.press("join");
-    await second;
+    await controller.press("retry");
     expect(previews.load).toHaveBeenCalledTimes(1);
     loads[0]!.pending.resolve(preview("open"));
     await first;
-    expect(prefillJoin).toHaveBeenCalledTimes(1);
     expect(controller.store.getState().busy).toBe(false);
   });
 
   it("acts on nothing when the card left the screen while the look was under way", async () => {
     const { controller, loads, prefillJoin, openSpace } = setup(preview("open"));
     const stop = controller.watch();
-    const press = controller.press("join");
+    const press = controller.press("open");
     stop();
     loads[0]!.pending.resolve(preview("alreadyMember"));
     await press;
     expect(prefillJoin).not.toHaveBeenCalled();
     expect(openSpace).not.toHaveBeenCalled();
     expect(controller.store.getState().busy).toBe(false);
-  });
-
-  it("cannot be pressed before the card is on screen", async () => {
-    const { controller, previews } = setup(preview("open"));
-    await controller.press("join");
-    expect(previews.load).not.toHaveBeenCalled();
   });
 
   it("checks session ownership before acting on an answer", async () => {
@@ -224,7 +270,7 @@ describe("pressing the button", () => {
     const controller = createInviteCardController({ link: LINK,
       previews: { peek: () => preview("open"), load: () => new Promise((done) => { resolve = done; }) },
       current: () => current, openSpace, prefillJoin });
-    controller.watch(); const press = controller.press("join");
+    controller.watch(); const press = controller.press("open");
     current = false; resolve(preview("alreadyMember")); await press;
     expect(openSpace).not.toHaveBeenCalled(); expect(prefillJoin).not.toHaveBeenCalled();
   });

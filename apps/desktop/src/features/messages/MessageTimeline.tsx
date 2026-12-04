@@ -717,6 +717,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     accountId,
     false,
     message.references,
+    own ? null : message.peerAccountId,
   );
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(

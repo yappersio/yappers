@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  callGridFit, callStageLayout, callStageTiles, callStripFit, screenTileState, stageHoldKey,
+  CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, pressOnTileBar, callStripFit, screenTileState, stageHoldKey,
   stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
@@ -195,6 +195,46 @@ describe("the grid's 16:9 fit", () => {
   });
 });
 
+describe("a direct call with a screen share on the desktop stage", () => {
+  // The grid box the stage measures in the preview harness (screen-share-dm, Sky): the strip
+  // over the chat at 1024 x 700 and 1440 x 900, a tall 900 x 1400 window, and the large stage.
+  const BOXES: [string, number, number][] = [
+    ["1024 x 700", 702, 221], ["1440 x 900", 824, 325], ["900 x 1400", 602, 585],
+    ["large 1440 x 900", 824, 700],
+  ];
+  const key = "1:d:screen";
+  const source = input({ streams: [screen(AIKO)], watchedScreen: key,
+    media: new Map([[key, media(key, "screen")]]) });
+  const tiles = callStageTiles(source);
+  const layout = callStageLayout(source, tiles);
+
+  it("lays out both people and the screen as a grid with a picture, not a voice strip", () => {
+    expect(layout.mode).toBe("grid");
+    expect(layout.grid.map(tile => tile.state)).toEqual(["camera-off", "camera-off",
+      "screen-watched"]);
+    expect(layout.grid.some(tileHasPicture)).toBe(true);
+  });
+
+  it.each(BOXES)("gives every tile a real 16:9 box that fits the stage at %s", (_, w, h) => {
+    const fit = callGridFit(layout.grid.length, w, h);
+    expect(fit.scroll).toBe(false);
+    const size = callGridTileSize(fit, w, h);
+    expect(size).not.toBeNull();
+    expect(size!.height).toBeGreaterThanOrEqual(120);
+    expect(Math.abs(size!.width / size!.height - CALL_TILE_ASPECT)).toBeLessThan(0.02);
+    expect(fit.columns * size!.width + (fit.columns - 1) * 8).toBeLessThanOrEqual(w);
+    expect(fit.rows * size!.height + (fit.rows - 1) * 8).toBeLessThanOrEqual(h);
+  });
+
+  it("keeps a scrolling grid's tile no taller than the box and waits for the first measure", () => {
+    const fit = callGridFit(3, 1500, 60);
+    const size = callGridTileSize(fit, 1500, 60)!;
+    expect(size.height).toBeLessThanOrEqual(60);
+    expect(callGridTileSize(callGridFit(3, 0, 0), 0, 0)).toBeNull();
+    expect(callGridTileSize(callGridFit(0, 800, 600), 800, 600)).toBeNull();
+  });
+});
+
 describe("the voice-only square fit", () => {
   it("gives two people equal squares side by side in a landscape stage", () => {
     expect(callGridFit(2, 660, 620, 8, 1)).toEqual({ columns: 2, rows: 1, scroll: false });
@@ -304,4 +344,66 @@ it("reports a media entry's state through the same shape the registry has", () =
   };
   const view: StageMedia = entry;
   expect(view.session).toBe(3);
+});
+
+describe("a watched screen's control bar over the picture", () => {
+  const bar = { left: 600, top: 500, right: 900, bottom: 540 };
+
+  it("keeps a press on the bar from reaching the whole-picture Watch press", () => {
+    expect(pressOnTileBar(750, 520, bar)).toBe(true);
+    expect(pressOnTileBar(600, 500, bar)).toBe(true);
+    expect(pressOnTileBar(900, 540, bar)).toBe(true);
+  });
+
+  it("lets a press elsewhere on the picture, or on a tile without a bar, through", () => {
+    expect(pressOnTileBar(300, 300, bar)).toBe(false);
+    expect(pressOnTileBar(750, 541, bar)).toBe(false);
+    expect(pressOnTileBar(750, 520, null)).toBe(false);
+  });
+
+  it("stacks the bar above the Watch press, the pen and the remote-control layer", async () => {
+    const { readFileSync } = await vi.importActual<{
+      readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync(new URL("./call-media.css", import.meta.url), "utf8");
+    const LAYERS = ["behind", "base", "raised", "overlay", "tooltip"];
+    const layerOf = (selector: string) => {
+      const start = css.indexOf(`
+  ${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf("}", start));
+      const token = /z-index:var\(--hub-layer-local-(\w+)\)/.exec(rule)?.[1];
+      expect(token, selector).toBeDefined();
+      return LAYERS.indexOf(token!);
+    };
+    const bar = layerOf(".call-tile-bar");
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-pin"));
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-draw[data-pen]"));
+    expect(bar).toBeGreaterThan(layerOf(".call-tile-control"));
+  });
+});
+
+describe("the avatar of a camera-off tile beside a focused picture", () => {
+  it("is sized to its 16:9 strip tile, never the fixed 120 px stage avatar", async () => {
+    const { readFileSync } = await vi.importActual<{
+      readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync(new URL("../../styles/skins/voice.css", import.meta.url), "utf8");
+    const sizeOf = (selector: string) => {
+      const start = css.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      const rule = css.slice(start, css.indexOf("}", start));
+      const match = /inline-size: clamp\((\d+)px, (\d+)cqi, (\d+)px\)/.exec(rule);
+      expect(match, selector).not.toBeNull();
+      return { min: Number(match![1]), scale: Number(match![2]), max: Number(match![3]) };
+    };
+    const strip = sizeOf(".call-strip-list > .call-tile .call-tile-avatar > " +
+      ".hub-scope-avatar.hub-part-root");
+    // The smallest strip tile (`stripColumnCount`: 110 px wide, 62 px tall) still holds it.
+    expect(strip.min).toBeLessThanOrEqual(110 * 9 / 16 - 24);
+    // The avatar scales with the tile below the tile's height (56.25cqi) with room for the name.
+    expect(strip.scale).toBeLessThan(56.25 - 16);
+    expect(strip.max).toBeLessThan(120);
+    const focus = sizeOf(".call-focus-frame > .call-tile .call-tile-avatar > " +
+      ".hub-scope-avatar.hub-part-root");
+    expect(focus.scale).toBeLessThan(56.25 - 16);
+  });
 });

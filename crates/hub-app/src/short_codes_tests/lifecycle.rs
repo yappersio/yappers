@@ -177,7 +177,7 @@ async fn a_space_code_revoked_while_it_is_made_is_not_kept() {
         let registry = Arc::clone(&registry);
         async move {
             app.short_codes()
-                .create_space_code(registry.as_ref(), &join_link_text(0x51), None, NOW_MS)
+                .create_space_code(registry.as_ref(), &join_link_text(0x51), None, None, NOW_MS)
                 .await
         }
     });
@@ -208,7 +208,7 @@ async fn a_revoked_space_code_reads_as_no_record_at_once() {
     let codes = alice.app.short_codes();
     let link = join_link_text(0x52);
     let shared = codes
-        .create_space_code(&registry, &link, None, NOW_MS)
+        .create_space_code(&registry, &link, None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(
@@ -219,7 +219,8 @@ async fn a_revoked_space_code_reads_as_no_record_at_once() {
         Ok(ResolvedShortCode::SpaceJoin { link_text: link })
     );
     assert_eq!(codes.revoke_space_code(&shared.code), Ok(true));
-    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(1));
+    // The lookup code and its short code.
+    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(2));
     assert_eq!(
         bob.app
             .short_codes()
@@ -229,7 +230,7 @@ async fn a_revoked_space_code_reads_as_no_record_at_once() {
     );
 
     let other = codes
-        .create_space_code(&registry, &join_link_text(0x53), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x53), None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(
@@ -258,7 +259,7 @@ async fn a_pass_reseals_only_a_stale_or_overwritten_space_code() {
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
     let shared = codes
-        .create_space_code(&registry, &join_link_text(0x54), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x54), None, None, NOW_MS)
         .await
         .unwrap();
     let held = u64::try_from(crate::short_codes::SHORT_CODE_REPUBLISH_EVERY.as_millis()).unwrap();
@@ -309,7 +310,7 @@ async fn a_fast_publisher_clock_keeps_its_codes_resolvable() {
         .await
         .unwrap();
     let space = codes
-        .create_space_code(&registry, &join_link_text(0x55), None, fast)
+        .create_space_code(&registry, &join_link_text(0x55), None, None, fast)
         .await
         .unwrap();
     for code in [permanent, space.code] {
@@ -341,7 +342,7 @@ async fn a_pending_retirement_survives_a_restart() {
     let shared = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &join_link_text(0x56), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x56), None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(
@@ -353,7 +354,8 @@ async fn a_pending_retirement_survives_a_restart() {
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     let codes = reopened.short_codes();
     assert!(codes.has_codes().unwrap());
-    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(1));
+    // The lookup code and its short code, both kept in the book across the restart.
+    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(2));
     assert_eq!(
         codes
             .resolve(&registry, &shared.code.encode(), NOW_MS + 2)
@@ -372,7 +374,7 @@ async fn two_racing_creates_at_the_limit_keep_the_book_readable() {
     let codes = alice.app.short_codes();
     for room in 0..u8::try_from(super::super::MAX_SPACE_CODES - 1).unwrap() {
         codes
-            .create_space_code(registry.as_ref(), &join_link_text(room), None, NOW_MS)
+            .create_space_code(registry.as_ref(), &join_link_text(room), None, None, NOW_MS)
             .await
             .unwrap();
     }
@@ -382,7 +384,7 @@ async fn two_racing_creates_at_the_limit_keep_the_book_readable() {
         let registry = Arc::clone(&registry);
         tokio::spawn(async move {
             app.short_codes()
-                .create_space_code(registry.as_ref(), &join_link_text(room), None, NOW_MS)
+                .create_space_code(registry.as_ref(), &join_link_text(room), None, None, NOW_MS)
                 .await
         })
     };
@@ -413,7 +415,7 @@ async fn a_damaged_book_keeps_its_publisher_seed_and_works_again() {
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
     codes
-        .create_space_code(&registry, &join_link_text(0x57), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x57), None, None, NOW_MS)
         .await
         .unwrap();
     let seed = codes
@@ -453,7 +455,7 @@ async fn a_damaged_book_keeps_its_publisher_seed_and_works_again() {
     assert_eq!(*salvaged, *seed, "the publisher seed is kept");
     assert!(path.with_file_name("short-codes.v1.damaged").is_file());
     codes
-        .create_space_code(&registry, &join_link_text(0x58), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x58), None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(
@@ -475,7 +477,7 @@ async fn a_book_that_does_not_open_is_kept_aside_and_codes_work_again() {
     std::fs::write(&path, b"not a sealed book").unwrap();
     let codes = alice.app.short_codes();
     codes
-        .create_space_code(&registry, &join_link_text(0x59), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x59), None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(

@@ -20,7 +20,7 @@ use hub_net::short_code_registry::ShortCodeRegistry;
 
 use crate::{
     AccountFriendControlError, AccountNetworkSupervisor, AccountNetworkSupervisorError, HubApp,
-    ResolvedShortCode, ScopedRoomError, ShortCodeUseError, SpaceShortCode,
+    ResolvedShortCode, ScopedRoomError, ShortCodeUseError, SpaceShortCode, SpaceShortCodeLifetime,
     scoped_room::{ScopedMemberInviteError, ScopedRoomSessionClient},
     short_codes::FriendCodeForm,
 };
@@ -273,17 +273,41 @@ impl AccountShortCodeClient {
     }
 
     /// A Space code standing for `link_text`, an invite or join link, until
-    /// `expires_at_ms` (`None`: until revoked).
+    /// `expires_at_ms` (`None`: until revoked), with a short code living
+    /// `short_lifetime` when one is made (see
+    /// [`crate::ShortCodes::create_space_code`]).
     pub async fn create_space_code(
         &self,
         link_text: &str,
         expires_at_ms: Option<u64>,
+        short_lifetime: Option<SpaceShortCodeLifetime>,
         now_ms: u64,
     ) -> Result<SpaceShortCode, AccountShortCodeError> {
         Ok(self
             .app
             .short_codes()
-            .create_space_code(self.registry.as_ref(), link_text, expires_at_ms, now_ms)
+            .create_space_code(
+                self.registry.as_ref(),
+                link_text,
+                expires_at_ms,
+                short_lifetime,
+                now_ms,
+            )
+            .await?)
+    }
+
+    /// A new short code for the Space code `code`, living `lifetime` (`None`:
+    /// as the old one did); the old one is retired.
+    pub async fn rotate_space_short_code(
+        &self,
+        code: &PermanentCode,
+        lifetime: Option<SpaceShortCodeLifetime>,
+        now_ms: u64,
+    ) -> Result<SpaceShortCode, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .rotate_space_short_code(self.registry.as_ref(), code, lifetime, now_ms)
             .await?)
     }
 

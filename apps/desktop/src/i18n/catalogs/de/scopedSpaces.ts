@@ -649,6 +649,17 @@ export const scopedSpacesMessages = {
   joinWithLink: "Mit Code oder Link beitreten",
   joinWithLinkTitle: "Einem Space beitreten",
   joinPreviewInviteOnly: "Dieser Space verlangt eine persönliche Einladung.",
+  // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
+  joinPreviewNotice: {
+    notLoaded: "Lade die Vorschau, um Namen und Mitglieder des Space zu sehen, oder tritt direkt bei.",
+    loading: "Die Vorschau wird geladen. Du kannst beitreten, ohne zu warten.",
+    failed: "Die Vorschau konnte nicht geladen werden. Du kannst trotzdem beitreten.",
+    previewsOff: "Linkvorschauen sind in den Einstellungen aus, daher werden die Details des Space nicht geladen. Du kannst trotzdem beitreten.",
+    privateMode: "Der private Modus ist an, daher wird keine Vorschau geladen. Du kannst trotzdem beitreten.",
+    stillJoin: "Du kannst trotzdem beitreten.",
+    load: "Vorschau laden",
+    retry: "Erneut versuchen",
+  },
   spaceFull: "Dieser Space ist voll",
   joinLinkRequired: "Gib einen Einladungscode ein oder füge einen Link ein.",
   joinDisplayNameLabel: "Name für den Eigentümer",

@@ -53,8 +53,10 @@ export async function redeemScopedLinkAction(
   displayName: string | null,
   note: string | null,
   current: () => boolean = () => true,
+  /** For a Space code: the Space its lookup or preview named (R-FRIEND-1). */
+  expectedSpaceId: string | null = null,
 ): Promise<ScopedLinkRedemptionResult> {
-  const result = await redeemScopedLinkText(linkText, displayName, note);
+  const result = await redeemScopedLinkText(linkText, displayName, note, expectedSpaceId);
   if (result.outcome === "joined" && current()) {
     await fetchScopedSpaceList(store);
   }

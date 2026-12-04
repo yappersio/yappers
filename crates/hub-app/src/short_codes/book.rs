@@ -86,9 +86,11 @@ pub(super) fn encode_ticket(bytes: &mut Vec<u8>, ticket: &[u8]) {
 /// The kept-codes file: the magic; the publisher's seed, if any; the friend
 /// entry, if any -- its ticket, label, permanent secret and short code; the
 /// Space entries, each its kind, code secret, expiry, Space, invite or join
-/// link and ticket; the retirements waiting, each its code secret and the
-/// time past which it is no longer needed; and, on a bot that showed them,
-/// its add codes' ticket, permanent secret and short code.
+/// link, ticket and short code, if any (its lifetime, text, secret and end);
+/// the retirements waiting, each its code (a lookup code, or a short code's
+/// text and end), subject, secret and the time past which it is no longer
+/// needed; and, on a bot that showed them, its add codes' ticket, permanent
+/// secret and short code.
 pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(BOOK_MAGIC.to_vec());
     match &book.publisher {
@@ -144,6 +146,16 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
         bytes.extend_from_slice(kept.room_id.as_bytes());
         bytes.extend_from_slice(kept.operation_id.as_bytes());
         encode_ticket(&mut bytes, &kept.ticket);
+        match &kept.short {
+            Some(short) => {
+                bytes.push(1);
+                bytes.push(short.lifetime.code());
+                bytes.extend_from_slice(&short.chars());
+                bytes.extend_from_slice(&short.secret);
+                encode_end(&mut bytes, short.ends_at_ms);
+            }
+            None => bytes.push(0),
+        }
     }
     bytes.extend_from_slice(
         &u16::try_from(book.retirements.len())
@@ -151,6 +163,14 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
             .to_be_bytes(),
     );
     for retirement in &book.retirements {
+        match retirement.code {
+            RetiredCode::Lookup(_) => bytes.push(RETIRED_LOOKUP),
+            RetiredCode::Short { chars, ends_at_ms } => {
+                bytes.push(RETIRED_SHORT);
+                bytes.extend_from_slice(&chars);
+                encode_end(&mut bytes, ends_at_ms);
+            }
+        }
         bytes.extend_from_slice(&retirement.subject.to_bytes());
         bytes.extend_from_slice(&retirement.secret);
         bytes.extend_from_slice(&retirement.until_ms.to_be_bytes());
@@ -175,6 +195,25 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
         }
     }
     bytes
+}
+
+/// The characters a short code's normalized text is made of (Crockford base32, as
+/// `hub_crypto::short_code` writes it).
+const SHORT_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// A retirement's form byte: a lookup code's, or a Space short code's.
+const RETIRED_LOOKUP: u8 = 2;
+const RETIRED_SHORT: u8 = 1;
+
+/// An end that may be never: a flag, then the time.
+fn encode_end(bytes: &mut Vec<u8>, ends_at_ms: Option<u64>) {
+    match ends_at_ms {
+        Some(ends) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&ends.to_be_bytes());
+        }
+        None => bytes.push(0),
+    }
 }
 
 pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
@@ -261,6 +300,23 @@ fn decode_into(bytes: &[u8], book: &mut ShortCodeBook) -> Option<()> {
         let room_id = RoomId::from_bytes(reader.array::<32>()?);
         let operation_id = RoomOperationId::from_bytes(reader.array::<32>()?);
         let ticket = reader.ticket()?;
+        let short = if reader.flag()? {
+            let lifetime = SpaceShortCodeLifetime::from_code(reader.byte()?)?;
+            // Checked as code text only: its memory-hard record root waits for a publish,
+            // off the async workers, never this read under the book's lock.
+            let chars = reader.array::<SHORT_CODE_CHARS>()?;
+            if !chars.iter().all(|byte| SHORT_CODE_ALPHABET.contains(byte)) {
+                return None;
+            }
+            Some(KeptSpaceShort {
+                chars,
+                secret: reader.array::<SHORT_CODE_SECRET_BYTES>()?,
+                lifetime,
+                ends_at_ms: reader.end()?,
+            })
+        } else {
+            None
+        };
         let publisher = book.publisher.as_ref()?.public_key();
         book.space.push(KeptSpaceCode {
             code: PermanentCode::bind(&publisher, &secret, CodeSubject::Room(room_id)),
@@ -270,6 +326,7 @@ fn decode_into(bytes: &[u8], book: &mut ShortCodeBook) -> Option<()> {
             ticket,
             room_id,
             operation_id,
+            short,
         });
     }
     let count = usize::from(u16::from_be_bytes(reader.array::<2>()?));
@@ -277,12 +334,29 @@ fn decode_into(bytes: &[u8], book: &mut ShortCodeBook) -> Option<()> {
         return None;
     }
     for _ in 0..count {
+        let short = match reader.byte()? {
+            RETIRED_LOOKUP => None,
+            RETIRED_SHORT => Some((reader.array::<SHORT_CODE_CHARS>()?, reader.end()?)),
+            _ => return None,
+        };
         let subject = CodeSubject::from_bytes(reader.take(CodeSubject::BYTES)?)?;
         let secret = reader.array::<SHORT_CODE_SECRET_BYTES>()?;
         let until_ms = u64::from_be_bytes(reader.array::<8>()?);
         let publisher = book.publisher.as_ref()?.public_key();
+        let code = match short {
+            None => RetiredCode::Lookup(PermanentCode::bind(&publisher, &secret, subject)),
+            Some((chars, ends_at_ms)) => {
+                // Only a Space short code is retired by its text.
+                if !matches!(subject, CodeSubject::Room(_))
+                    || !ShortCode::is_code_text(std::str::from_utf8(&chars).ok()?)
+                {
+                    return None;
+                }
+                RetiredCode::Short { chars, ends_at_ms }
+            }
+        };
         book.retirements.push(Retirement {
-            code: PermanentCode::bind(&publisher, &secret, subject),
+            code,
             secret,
             subject,
             until_ms,
@@ -341,6 +415,15 @@ impl<'a> Reader<'a> {
             1 => Some(true),
             _ => None,
         }
+    }
+
+    /// An end that may be never, as [`encode_end`] wrote it.
+    fn end(&mut self) -> Option<Option<u64>> {
+        Some(if self.flag()? {
+            Some(u64::from_be_bytes(self.array::<8>()?))
+        } else {
+            None
+        })
     }
 
     fn short(&mut self) -> Option<KeptShort> {

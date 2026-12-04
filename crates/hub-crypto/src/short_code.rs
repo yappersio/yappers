@@ -50,6 +50,24 @@
 //! future code: a table built for one day serves only the codes that expire
 //! on it, and only in the week before.
 //!
+//! ### A Space short code that outlives its ticket
+//!
+//! A Space short code may live a day, a week, a month or until revoked, as
+//! the person sharing it chose ([`seal_space_short_ticket`]). Its text then
+//! cannot follow the ticket's expiry, so it is bound to the code's own end
+//! instead ([`ShortCode::bind_space`]: the end's day salts the binding, day 0
+//! for a code that never ends), and the ticket's signed extension region
+//! carries that end (`space_code_ends_at_ms`, a critical field). The ticket
+//! itself still expires at most [`LOOKUP_TICKET_LIFETIME_MS`] after it is
+//! sealed, as a lookup code's does, and is resealed while the code lives, so
+//! a replayed ticket of a rotated or revoked code stops opening within that
+//! window; a retirement ([`seal_space_short_retirement`]) ends it at once. Only
+//! a code bound to a Space may carry the field. The trade-off the person
+//! accepts by choosing a long life: a table built against one Space's codes
+//! of one end day (day 0 for every never-ending code of that Space) serves
+//! as long as such codes are shared, and a holder can spread the code for as
+//! long as it lives; rotating it ends both.
+//!
 //! ## The lookup code
 //!
 //! [`PermanentCode`]: `YAPPERS:` and 26 uppercase base32 characters (34 in
@@ -279,6 +297,8 @@ impl CodeSubject {
 }
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+/// The end a never-ending Space short code is bound to and carries: day 0.
+const SPACE_CODE_NEVER_ENDS: u64 = 0;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v1.sign";
 const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v1.seal";
@@ -475,6 +495,23 @@ impl ShortCode {
         Ok(Self { chars, record_root })
     }
 
+    /// The code `publisher` makes with `secret` for a Space short code of
+    /// `room_id` that ends at `ends_at_ms` (`None`: when it is revoked), as
+    /// the module doc's "A Space short code that outlives its ticket" binds it.
+    pub fn bind_space(
+        publisher: &Ed25519PublicKey,
+        secret: &ShortCodeSecret,
+        ends_at_ms: Option<u64>,
+        room_id: RoomId,
+    ) -> Result<Self, ShortCodeError> {
+        Self::bind(
+            publisher,
+            secret,
+            ends_at_ms.unwrap_or(SPACE_CODE_NEVER_ENDS),
+            CodeSubject::Room(room_id),
+        )
+    }
+
     /// Whether `input` reads as a short code, without computing its record
     /// root: the syntax check [`Self::parse`] makes before the memory-hard
     /// step.
@@ -624,6 +661,94 @@ pub fn seal_short_ticket(
         publisher,
         subject,
         ticket,
+        None,
+        entropy,
+    )
+}
+
+/// Seals `ticket`, a Space invite or join link (or a retirement), under the
+/// Space short code `code` of `room_id`, which [`ShortCode::bind_space`] made
+/// of `publisher`'s key, `secret` and `ends_at_ms` (`None`: the code lives
+/// until revoked), and splits it into its chunks, record 0's first. The
+/// ticket must expire after `now_ms` and at most [`LOOKUP_TICKET_LIFETIME_MS`]
+/// after it, and not after the code's end. Refused [`ShortCodeError::Unbound`]
+/// when `publisher`, `secret` and `ends_at_ms` do not make `code`,
+/// [`ShortCodeError::Expired`] once the code has ended, else as
+/// [`seal_short_ticket`].
+#[allow(clippy::too_many_arguments)]
+pub fn seal_space_short_ticket(
+    code: &ShortCode,
+    secret: &ShortCodeSecret,
+    publisher: &ShortCodePublisher,
+    room_id: RoomId,
+    ends_at_ms: Option<u64>,
+    ticket: &ShortTicket<'_>,
+    now_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<Vec<Vec<u8>>, ShortCodeError> {
+    if !matches!(
+        ticket.kind,
+        ShortTicketKind::SpaceInvite | ShortTicketKind::SpaceJoin | ShortTicketKind::Retired
+    ) || ends_at_ms == Some(SPACE_CODE_NEVER_ENDS)
+    {
+        return Err(ShortCodeError::Malformed);
+    }
+    if ShortCode::bind_space(&publisher.public_key(), secret, ends_at_ms, room_id)? != *code {
+        return Err(ShortCodeError::Unbound);
+    }
+    if ends_at_ms.is_some_and(|ends| ends <= now_ms) {
+        return Err(ShortCodeError::Expired);
+    }
+    let latest = now_ms
+        .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
+        .min(ends_at_ms.unwrap_or(u64::MAX));
+    if ticket
+        .expires_at_ms
+        .is_none_or(|expiry| expiry <= now_ms || expiry > latest)
+    {
+        return Err(ShortCodeError::Malformed);
+    }
+    seal(
+        CodeForm::Short,
+        &code.seal_key(),
+        secret,
+        publisher,
+        CodeSubject::Room(room_id),
+        ticket,
+        Some(ends_at_ms.unwrap_or(SPACE_CODE_NEVER_ENDS)),
+        entropy,
+    )
+}
+
+/// Seals the retirement of the Space short code `code` (see the module doc):
+/// a [`ShortTicketKind::Retired`] ticket `publisher` signs as of `now_ms`, to
+/// write over the code's record 0. Refused as [`seal_space_short_ticket`] is.
+pub fn seal_space_short_retirement(
+    code: &ShortCode,
+    secret: &ShortCodeSecret,
+    publisher: &ShortCodePublisher,
+    room_id: RoomId,
+    ends_at_ms: Option<u64>,
+    now_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<Vec<Vec<u8>>, ShortCodeError> {
+    let expiry = now_ms
+        .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
+        .min(ends_at_ms.unwrap_or(u64::MAX));
+    seal_space_short_ticket(
+        code,
+        secret,
+        publisher,
+        room_id,
+        ends_at_ms,
+        &ShortTicket {
+            kind: ShortTicketKind::Retired,
+            ticket: RETIRED_TICKET,
+            label: None,
+            expires_at_ms: Some(expiry),
+            friend_request_work_bits: 0,
+        },
+        now_ms,
         entropy,
     )
 }
@@ -659,10 +784,12 @@ pub fn seal_permanent_ticket(
         publisher,
         subject,
         ticket,
+        None,
         entropy,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seal(
     form: CodeForm,
     seal_key: &[u8; 32],
@@ -670,6 +797,7 @@ fn seal(
     publisher: &ShortCodePublisher,
     subject: CodeSubject,
     ticket: &ShortTicket<'_>,
+    space_code_ends_at_ms: Option<u64>,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
     let label = ticket.label.unwrap_or_default();
@@ -686,6 +814,7 @@ fn seal(
     }
     let ext = ShortTicketExt {
         friend_request_work_bits: Some(work_bits).filter(|bits| *bits != 0),
+        space_code_ends_at_ms,
         ..ShortTicketExt::default()
     }
     .encode()
@@ -768,17 +897,27 @@ pub fn open_short_ticket(
     let latest = now_ms
         .saturating_add(SHORT_CODE_MAX_LIFETIME_MS)
         .saturating_add(ALLOWED_CLOCK_SKEW_MS);
+    // A Space short code that outlives its ticket is bound to its own end, which
+    // only a code bound to a Space may carry; any other is bound to the ticket's.
+    let bound_to = match opened.space_code_ends_at_ms {
+        Some(ends) if matches!(opened.ticket.subject, CodeSubject::Room(_)) => ends,
+        Some(_) => return Err(ShortCodeError::Unbound),
+        None => expires_at_ms,
+    };
     if expires_at_ms > latest
         || ShortCode::bind(
             &opened.publisher,
             &opened.secret,
-            expires_at_ms,
+            bound_to,
             opened.ticket.subject,
         )? != *code
     {
         return Err(ShortCodeError::Unbound);
     }
-    if now_ms >= expires_at_ms {
+    let code_ended = opened
+        .space_code_ends_at_ms
+        .is_some_and(|ends| ends != SPACE_CODE_NEVER_ENDS && now_ms >= ends);
+    if now_ms >= expires_at_ms || code_ended {
         return Err(ShortCodeError::Expired);
     }
     Ok(opened.ticket)
@@ -795,7 +934,9 @@ pub fn open_permanent_ticket(
     now_ms: u64,
 ) -> Result<OpenedShortTicket, ShortCodeError> {
     let opened = open(CodeForm::Permanent, &code.seal_key(), chunks)?;
-    if PermanentCode::bind(&opened.publisher, &opened.secret, opened.ticket.subject) != *code {
+    if opened.space_code_ends_at_ms.is_some()
+        || PermanentCode::bind(&opened.publisher, &opened.secret, opened.ticket.subject) != *code
+    {
         return Err(ShortCodeError::Unbound);
     }
     let expiry = opened.ticket.expires_at_ms.ok_or(ShortCodeError::Unbound)?;
@@ -884,6 +1025,8 @@ struct OpenedBody {
     ticket: OpenedShortTicket,
     publisher: Ed25519PublicKey,
     secret: ShortCodeSecret,
+    /// The end a Space short code is bound to, as the signed region carries it.
+    space_code_ends_at_ms: Option<u64>,
 }
 
 fn open(
@@ -991,6 +1134,7 @@ fn open(
         },
         publisher: body.publisher,
         secret,
+        space_code_ends_at_ms: ext.space_code_ends_at_ms,
     })
 }
 

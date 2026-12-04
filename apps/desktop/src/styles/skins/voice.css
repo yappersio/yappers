@@ -3104,6 +3104,19 @@
   block-size: clamp(96px, 40cqi, 220px);
 }
 
+/* The others beside or under a focused picture (the focus strip) and the focused tile itself own
+   their avatar's size too: a 16:9 strip tile is 56cqi tall, so the avatar keeps clear of its name
+   instead of the primitive's fixed 120 px stage avatar, clipped in a 150 x 84 tile. */
+.call-strip-list > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(32px, 30cqi, 96px);
+  block-size: clamp(32px, 30cqi, 96px);
+}
+
+.call-focus-frame > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root {
+  inline-size: clamp(64px, 26cqi, 220px);
+  block-size: clamp(64px, 26cqi, 220px);
+}
+
 .call-one-grid > .call-tile[data-size="big"] .call-tile-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: clamp(120px, 38cqi, 240px);
   block-size: clamp(120px, 38cqi, 240px);

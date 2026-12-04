@@ -127,6 +127,38 @@
   animation: hub-webxdc-pane-in var(--hub-motion-enter, 200ms) var(--hub-ease-standard) both;
 }
 
+/* The docked pane's start edge: drag it, or focus it and use the arrow keys. It reaches past the
+   border onto the stage, since the app's native view covers the pane's own box. */
+.hub-scope-webxdc-pane.hub-part-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -6px;
+  inline-size: 9px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.hub-scope-webxdc-pane.hub-part-resize::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 5px;
+  inline-size: 2px;
+  background: transparent;
+  transition: background-color var(--hub-motion-quick, 120ms) var(--hub-ease-standard);
+}
+
+.hub-scope-webxdc-pane.hub-part-resize:hover::after,
+.hub-scope-webxdc-pane.hub-part-resize[data-dragging]::after {
+  background: var(--hub-border-accent-muted);
+}
+
+.hub-scope-webxdc-pane.hub-part-resize:focus-visible::after {
+  background: var(--hub-focus-ring);
+}
+
 /* A phone-sized window: a full-height sheet with the same chrome. */
 .hub-scope-webxdc-pane.hub-part-root[data-mode="sheet"] {
   position: fixed;
@@ -321,6 +353,13 @@
 
 .hub-scope-webxdc-pane.hub-part-failed > p[data-type="caption"] {
   color: var(--hub-text-muted);
+}
+
+/* The engine's own words, for a report: selectable, and wrapped anywhere (paths, long codes). */
+.hub-scope-webxdc-pane.hub-part-failed-detail {
+  font-family: var(--hub-font-mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* ------------------------------------------------------------------------

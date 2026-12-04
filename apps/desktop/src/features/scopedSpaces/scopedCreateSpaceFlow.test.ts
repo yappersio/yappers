@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
+import { encodePhoto, type PhotoEncoder } from "../../shared/ui/photo/photoEncoding";
+import { edgeCanvasJpeg, edgeCanvasJpegStripped, jpegPassesAllowList } from "../../test/roomImageFixtures";
+
 import { setScopedSpaceAvatarAction } from "./scopedAvatarActions";
 import {
   attemptCreateSpace,
@@ -19,6 +22,7 @@ import {
 import { createScopedSpaceAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
+import { spaceIconSpec } from "./spaceIconPhoto";
 
 vi.mock("./scopedSpaceActions", () => ({ createScopedSpaceAction: vi.fn() }));
 vi.mock("./scopedSpaceSettingsActions", () => ({ setScopedJoinPolicyAction: vi.fn() }));
@@ -303,5 +307,26 @@ describe("spaceIconChoice", () => {
     expect(
       spaceIconChoice({ bytes: new Uint8Array(512 * 1024 + 1), mediaType: "image/jpeg", side: 512 }),
     ).toBeNull();
+  });
+});
+
+describe("a Space icon the webview's canvas encoded (owner bug 2026-12-04)", () => {
+  it("creates the Space with the icon in bytes the backend's allow-list takes", async () => {
+    const raw = edgeCanvasJpeg("a");
+    const encoder: PhotoEncoder = { encode: async (_side, type) => new Blob([raw], { type }) };
+    const encoded = await encodePhoto(encoder, spaceIconSpec(false), 32);
+    expect(encoded.kind).toBe("encoded");
+    if (encoded.kind !== "encoded") return;
+    const icon = spaceIconChoice(encoded.photo);
+    expect(icon).not.toBeNull();
+
+    const attempt = await attemptCreateSpace(filled({ icon }), enCatalog);
+
+    expect(attempt).toMatchObject({ kind: "created", iconError: null, progress: { iconSet: true } });
+    expect(setAvatar).toHaveBeenCalledTimes(1);
+    const sent = Uint8Array.from(atob(setAvatar.mock.calls[0]![2]), (c) => c.charCodeAt(0));
+    expect(jpegPassesAllowList(raw)).toBe(false);
+    expect(jpegPassesAllowList(sent)).toBe(true);
+    expect(sent).toEqual(edgeCanvasJpegStripped("a"));
   });
 });

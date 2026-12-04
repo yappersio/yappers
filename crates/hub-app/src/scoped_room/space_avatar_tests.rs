@@ -683,3 +683,86 @@ async fn setting_the_current_avatar_again_changes_nothing() {
     assert_eq!(operations[0], operations[1]);
     assert_eq!(held_avatar(&owner, room_id).await, avatar_png(6));
 }
+
+/// Owner bug 2026-12-04: the icon the webview's canvas encodes. Edge's JPEG
+/// carries an ICC_PROFILE APP2 segment, which the image allow-list refuses;
+/// the crop strips it (`apps/desktop/src/shared/ui/photo/imageMetadata.ts`),
+/// and those stripped bytes create the Space's icon, read back, and replace
+/// it, all on the real canvas output.
+#[tokio::test]
+async fn the_webview_canvas_icon_sets_reads_back_and_is_replaced() {
+    const RAW: &[u8] = include_bytes!("../../../../testdata/images/edge-canvas-a.jpg");
+    const FIRST: &[u8] = include_bytes!("../../../../testdata/images/edge-canvas-a-stripped.jpg");
+    const SECOND: &[u8] = include_bytes!("../../../../testdata/images/edge-canvas-b-stripped.jpg");
+    let owner = TestAccount::create("s24b-owner-canvas").await;
+    let room_id = setup_space(&owner, 1_000);
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            RAW.to_vec(),
+            owner.staging_dir(),
+            1_050,
+        )
+        .await
+        .expect_err("the canvas JPEG's ICC profile is outside the allow-list");
+
+    let first_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            FIRST.to_vec(),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("the stripped canvas icon is set");
+    let image = owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap()
+        .expect("avatar image present");
+    assert_eq!(image.encoded, FIRST);
+    assert_eq!(image.media_type, "image/jpeg");
+    assert_eq!((image.pixel_width, image.pixel_height), (32, 32));
+
+    let second_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            SECOND.to_vec(),
+            owner.staging_dir(),
+            1_200,
+        )
+        .await
+        .expect("the icon is replaced from the settings");
+    assert_ne!(first_operation_id, second_operation_id);
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let avatar = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .and_then(|summary| summary.avatar.as_ref())
+        .expect("avatar summary present");
+    assert_eq!(avatar.operation_id, second_operation_id);
+    assert!(avatar.available);
+    let image = owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap()
+        .expect("avatar image present");
+    assert_eq!(image.encoded, SECOND);
+}

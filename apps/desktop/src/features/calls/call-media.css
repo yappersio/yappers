@@ -320,6 +320,23 @@
   .call-grid[data-audio-only] > .call-tile {
     aspect-ratio:1;
   }
+  /* Once measured, every tile takes its box in px (`callGridTileSize`, the same 16:9 or square
+   * shape): WebKit did not derive a wrapped flex item's height from `aspect-ratio` and collapsed
+   * the tiles to a thin, clipped strip in the middle of the stage. The padding keeps a row to
+   * `--call-cols` tiles, centred, when a short box makes the tiles narrower than a column. */
+  .call-grid[data-sized] {
+    box-sizing:border-box;
+    padding-inline:max(0px,calc((100% - var(--call-cols) * var(--call-tile-w) -
+      (var(--call-cols) - 1) * var(--hub-space-2)) / 2));
+  }
+  .call-grid[data-sized] > .call-tile {
+    box-sizing:border-box;
+    flex:0 0 var(--call-tile-w);
+    inline-size:var(--call-tile-w);
+    block-size:var(--call-tile-h);
+    max-block-size:none;
+    aspect-ratio:auto;
+  }
   /* The voice-only strip: one fixed square per person (`callStripFit`), one row or two balanced
    * rows centred over the chat (the padding centres a row of `--call-cols` squares, so the grid
    * keeps its measured width), past two full rows a two-row strip that scrolls sideways. */
@@ -837,6 +854,12 @@
     background:var(--hub-surface-overlay);
     box-shadow:var(--hub-shadow-float);
   }
+  /* A watched screen's bar sits above every layer over the picture: the whole-tile Watch press
+   * (its zoom cursor), the pen and the remote-control layer, so each of its keys takes the
+   * pointer in every look and engine. */
+  .call-tile-bar {
+    z-index:var(--hub-layer-local-tooltip);
+  }
   .call-tile-controls {
     inset-inline-start:50%;
     inset-inline-end:auto;
@@ -875,9 +898,6 @@
     pointer-events:auto;
     cursor:crosshair;
   }
-  .call-tile[data-drawing] .call-tile-bar {
-    z-index:var(--hub-layer-local-tooltip);
-  }
   /* Remote control: the layer takes the pointer and keyboard only while this device controls, with
    * the bar above it so Stop is always one click away. */
   .call-tile-control {
@@ -902,9 +922,6 @@
     block-size:1px;
     opacity:0;
     pointer-events:none;
-  }
-  .call-tile[data-controlling] .call-tile-bar {
-    z-index:var(--hub-layer-local-tooltip);
   }
   .call-tile-control-banner {
     position:absolute;

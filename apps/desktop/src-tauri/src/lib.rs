@@ -1383,6 +1383,7 @@ pub fn run() {
             short_code_commands::space_join_link_code,
             short_code_commands::space_short_codes,
             short_code_commands::revoke_space_short_code,
+            short_code_commands::rotate_space_short_code,
             short_code_commands::resolve_short_code,
             friend_request_settings_commands::friend_request_sources,
             friend_request_settings_commands::set_friend_request_sources,
