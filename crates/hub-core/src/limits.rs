@@ -2042,15 +2042,17 @@ pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;
 pub const AUDIO_MIN_BITRATE_BPS: u32 = 16_000;
 /// bound: object -- the size of one item; nothing accumulates.
-pub const AUDIO_MAX_BITRATE_BPS: u32 = 48_000;
+pub const AUDIO_MAX_BITRATE_BPS: u32 = 96_000;
 pub const AUDIO_SESSION_BODY_BYTES: usize = 8_192;
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MIN_MS: u16 = 500;
 /// bound: object -- one time window or age; nothing accumulates.
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MAX_MS: u16 = 500;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const AUDIO_RECEIVER_REPORT_FRAMES: u16 = 25;
+/// The most frames a receiver report says its playout holds: NetEq's 500 ms delay ceiling.
+///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
-pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
+pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 25;
 pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
 /// bound: live -- live members or devices; freed when one leaves or is removed.

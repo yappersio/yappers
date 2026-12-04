@@ -163,6 +163,139 @@ async fn a_skipped_frame_is_reported_as_send_pressure_once() {
     assert_eq!(space.sent_frames(), 1);
 }
 
+/// Review M1 (and `spawn_voice_session`): a session on its own audio thread that ends closes
+/// each Space link `DONE` on the app's runtime, which outlives the session's own runtime, and
+/// its report names every link it held.
+#[tokio::test]
+async fn a_spawned_session_that_ends_closes_its_space_links_done() {
+    use super::super::live_audio_media_channel;
+    use hub_core::ids::{ManifestId, RoomChannelId, RoomId};
+    use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy};
+    use hub_net::voice_link::{
+        MemoryVoiceNetwork, VoiceLinkCapacity, VoiceLinkParticipant, accept_voice_link,
+        dial_voice_link,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let room = RoomId::from_bytes([61; 32]);
+    let channel = RoomChannelId::from_bytes([62; 32]);
+    let participant = |marker: u8| VoiceLinkParticipant {
+        room_id: room,
+        channel_id: channel,
+        account_id: account(marker),
+        manifest_id: ManifestId::from_bytes([marker; 32]),
+        join_id: VoiceJoinId::from_bytes([marker; 16]),
+        device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+    };
+    let local = participant(1);
+    let remote = participant(2);
+    let endpoints: Vec<_> = (1..=2u8)
+        .map(|marker| IrohEndpointSecret::from_bytes([marker; 32]).endpoint_id())
+        .collect();
+    let network = MemoryVoiceNetwork::new();
+    let incoming = network.listen(endpoints[0]);
+    let capacity = VoiceLinkCapacity::new();
+    let remote_capacity = VoiceLinkCapacity::new();
+    let dialer = network.dialer(endpoints[1]);
+    let local_authority = FairnessAuthority {
+        local: local.clone(),
+        peer: remote.clone(),
+        peer_endpoint: endpoints[1],
+    };
+    let remote_authority = FairnessAuthority {
+        local: remote.clone(),
+        peer: local.clone(),
+        peer_endpoint: endpoints[0],
+    };
+    let (dialed, accepted) = tokio::join!(
+        dial_voice_link(
+            dialer.as_ref(),
+            hub_net::endpoint_addr_from_id(endpoints[0]).unwrap(),
+            &remote_capacity,
+            &remote,
+            &remote_authority,
+        ),
+        async {
+            let inbound = capacity
+                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .unwrap();
+            accept_voice_link(inbound, &local_authority).await
+        }
+    );
+    let remote_link = dialed.unwrap();
+    // Fresh isolated evidence profile, retained after the test; never a user's profile.
+    let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/evidence/neteq-m1")
+        .join(format!(
+            "session-end-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    std::fs::create_dir_all(&data).unwrap();
+    let app = HubApp::open(Some(&data)).unwrap();
+    let (handle, media) = live_audio_media_channel();
+    let (mut session, links) = start_voice_session(
+        &app,
+        local.device.device_id(),
+        media,
+        test_soundboard(Arc::clone(&local.device)),
+    )
+    .unwrap();
+    let (forward_inbox, _forward_receiver) = super::super::forward_control::forward_control_inbox();
+    let (ended, mut ended_links) = mpsc::unbounded_channel();
+    let link = session
+        .core
+        .add_space_link(SpaceLinkSetup {
+            link: Arc::new(accepted.unwrap()),
+            local_device: Arc::clone(&local.device),
+            peer_encryption_public_key: remote.device.encryption_key().public_key(),
+            peer_heard: Arc::new(AtomicBool::new(true)),
+            ended,
+            stream_inbox: None,
+            forward_inbox,
+        })
+        .unwrap();
+    let running = spawn_voice_session(session);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!running.is_finished(), "the session runs until stopped");
+
+    handle.stop();
+    let report = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("a stopped session ends")
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.links.len(), 1);
+    assert_eq!(report.links[0].0, link);
+    assert_eq!(
+        report.links[0].1.as_ref().unwrap().end,
+        LiveAudioSessionEnd::LocalStop
+    );
+    assert_eq!(ended_links.recv().await.map(|ended| ended.link), Some(link));
+    drop(links);
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match remote_link.recv_control().await {
+                Ok(_) => continue,
+                Err(error) => break error,
+            }
+        }
+    })
+    .await
+    .expect("the peer sees the link close");
+    assert!(
+        matches!(
+            closed,
+            hub_net::voice_link::VoiceLinkError::ClosedByPeer { reason, .. }
+                if reason == hub_core::voice_link::VoiceLinkCloseReason::DONE
+        ),
+        "the link closed DONE, not {closed}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_soundboard_control_flood_closes_only_the_space_link() {
     use hub_core::{
@@ -769,7 +902,12 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
     );
     let mut least_capacity = events.capacity();
     let started = Instant::now();
-    let actor = tokio::spawn(session.run());
+    // The session's future holds NetEq, which is Send but not Sync: the app runs it on its
+    // own thread (`spawn_voice_session`); here it runs on this test's paused clock.
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+    let actor = tokio::task::spawn_local(session.run());
     for _ in 0..600 {
         tokio::time::advance(Duration::from_millis(1)).await;
         for _ in 0..8 {
@@ -848,6 +986,8 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
     for task in [consumer, observer, speaker_controls, flood, command_flood] {
         task.await.unwrap();
     }
+        })
+        .await;
 }
 
 const EPOCH: u32 = 7;
@@ -915,7 +1055,12 @@ impl Remote {
             sender,
             binding: binding(marker),
             marker,
-            speech: tone(u32::from(marker) * 50 + 300),
+            // A third of `tone`'s level: each receiver's AGC adds 6 dB of makeup, and three
+            // speakers must still mix under the limiter for volumes to scale linearly.
+            speech: tone(u32::from(marker) * 50 + 300)
+                .into_iter()
+                .map(|sample| sample / 3)
+                .collect(),
         }
     }
 
@@ -983,7 +1128,25 @@ pub(super) fn core_with(settings: VoiceMediaSettings, soundboard: Soundboard) ->
         forwarding: None,
         started: tokio::time::Instant::now(),
         soundboard,
+        main: test_runtime(),
     }
+}
+
+/// The app runtime a core takes its store work to: the calling test's, or one of its own
+/// for a test that runs without one.
+fn test_runtime() -> tokio::runtime::Handle {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
+        RUNTIME
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a test runtime")
+            })
+            .handle()
+            .clone()
+    })
 }
 
 /// Brings a link of `account`'s device `link` up in the core the way a
@@ -1103,8 +1266,38 @@ fn a_volume_changed_while_linked_reaches_every_link_of_that_person_and_no_other(
     );
 }
 
-/// Code review P5 #7: only a change that may move a DM call's authority wakes a recheck, and
-/// the recheck waits for the earlier of that wake and the next link deadline.
+/// Review N3: an unmute while a recheck runs waits for the recheck that follows it, not the
+/// one that started before the unmute.
+#[test]
+fn an_unmute_waits_for_a_recheck_started_after_it() {
+    let mut gate = UnmuteGate::default();
+    assert!(!gate.holds());
+    // Recheck 1 runs; the unmute asks for the one after it.
+    gate.await_recheck(Some(2));
+    gate.answered(1, true);
+    assert!(
+        gate.holds(),
+        "the recheck from before the unmute releases nothing"
+    );
+    gate.answered(2, false);
+    assert!(!gate.holds());
+
+    // Started by the unmute itself: its own answer releases.
+    gate.await_recheck(Some(3));
+    gate.answered(3, false);
+    assert!(!gate.holds());
+
+    // The follow-up found nothing to recheck: nothing is left to wait on.
+    gate.await_recheck(Some(5));
+    gate.answered(4, false);
+    assert!(!gate.holds());
+
+    // Nothing to recheck at all.
+    gate.await_recheck(None);
+    assert!(!gate.holds());
+}
+
+/// Code review P5 #7: only a change that may move a DM call's authority wakes a recheck.
 #[test]
 fn authority_rechecks_wake_on_account_and_route_changes_only() {
     let change = |scope| crate::StateInvalidation {
@@ -1120,12 +1313,6 @@ fn authority_rechecks_wake_on_account_and_route_changes_only() {
     )));
     assert!(!moves_authority(&change(StateInvalidationScope::Activity)));
     assert!(!moves_authority(&change(StateInvalidationScope::SpaceList)));
-
-    let now = Instant::now();
-    let later = now + Duration::from_secs(3);
-    assert_eq!(earliest(Some(later), Some(now)), Some(now));
-    assert_eq!(earliest(None, Some(later)), Some(later));
-    assert_eq!(earliest(None, None), None);
 }
 
 /// Code review pass 3 D3-02: a speaker heard through a forwarder that rejoins

@@ -3140,11 +3140,13 @@ version = "0.1.0"
 dependencies = [
  "audioadapter-buffers",
  "data-encoding",
+ "neteq",
  "nnnoiseless",
  "ropus",
  "rubato",
  "sonora",
  "thiserror 2.0.18",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3162,6 +3164,7 @@ dependencies = [
  "objc2-foundation",
  "rubato",
  "thiserror 2.0.18",
+ "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -4989,6 +4992,19 @@ dependencies = [
  "once_cell",
  "plist",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "neteq"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad466397939162761da9c525e3805dd65017d8d560e2992ca23adaf441c64d30"
+dependencies = [
+ "log",
+ "ropus",
+ "serde",
+ "thiserror 1.0.69",
+ "web-time",
 ]
 
 [[package]]

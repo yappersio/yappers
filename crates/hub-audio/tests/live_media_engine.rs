@@ -49,21 +49,15 @@ fn media_engine_encodes_reorders_plays_and_reports_without_storage() {
         .map(|index| encode(&mut sender, index, 1))
         .collect::<Vec<_>>();
     let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
-    receiver.ingest(frames[1].clone(), 1_022_000).unwrap();
-    receiver.ingest(frames[0].clone(), 1_000_000).unwrap();
-    receiver.ingest(frames[2].clone(), 1_046_000).unwrap();
+    receiver.ingest(&frames[1], 1_022_000).unwrap();
+    receiver.ingest(&frames[0], 1_000_000).unwrap();
+    receiver.ingest(&frames[2], 1_046_000).unwrap();
 
-    for expected in 1..=3 {
-        let DecodedPlayout::Frame {
-            sequence,
-            pcm,
-            source,
-        } = receiver.playout().unwrap()
-        else {
+    for _ in 1..=3 {
+        let DecodedPlayout::Frame { pcm, source } = receiver.playout().unwrap() else {
             panic!("expected decoded playout")
         };
-        assert_eq!(sequence, expected);
-        assert_eq!(source, PlayoutSource::Packet);
+        assert_ne!(source, PlayoutSource::Concealed, "nothing was lost");
         assert_eq!(pcm.len(), FRAME_SAMPLES_PER_CHANNEL);
     }
     let report = receiver.take_receiver_report().unwrap();
@@ -131,16 +125,8 @@ fn delayed_report_tick_stays_inside_wire_count_bound() {
     for index in 0..30 {
         let frame = encode(&mut sender, index, 3);
         receiver
-            .ingest(frame, 1_001_000 + index as u64 * 20_000)
+            .ingest(&frame, 1_001_000 + index as u64 * 20_000)
             .unwrap();
-        if index >= 2 {
-            assert!(matches!(
-                receiver.playout().unwrap(),
-                DecodedPlayout::Frame { .. }
-            ));
-        }
-    }
-    for _ in 0..2 {
         assert!(matches!(
             receiver.playout().unwrap(),
             DecodedPlayout::Frame { .. }

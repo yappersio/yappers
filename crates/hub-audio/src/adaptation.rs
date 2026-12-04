@@ -1,30 +1,46 @@
 use thiserror::Error;
 
-use crate::MAX_JITTER_BUFFER_FRAMES;
-
 pub const RECEIVER_REPORT_INTERVAL_MS: u16 = 500;
 pub const MIN_BITRATE_BPS: u32 = 16_000;
-pub const INITIAL_BITRATE_BPS: u32 = 24_000;
-/// A direct (1:1) call's start: fullband speech's sweet spot (RFC 7587: 28-40 kbps), where a
-/// Space's larger, forwarded calls keep [`INITIAL_BITRATE_BPS`] for the forwarders' egress.
-/// It is the accept's signed `selected_bitrate_bps`, which both ends recompute: changing it
-/// changes the accepted ring terms on the wire (ADR 0030, amendment 2026-12-03), so both ends
-/// must run the same build.
-pub const DIRECT_INITIAL_BITRATE_BPS: u32 = 40_000;
-/// A direct call's local floor: congestion never takes it below this, so a 1:1 call never drops
-/// to the narrowband sound of 16 kbps. Applied locally inside the negotiated range; the floor
-/// itself is not sent.
-pub const DIRECT_MIN_BITRATE_BPS: u32 = 32_000;
-pub const MAX_BITRATE_BPS: u32 = 48_000;
+/// A Space call's start: 32 kbit/s keeps Opus fullband even with FEC on (at 24 kbit/s FEC
+/// narrows it to super-wideband), within what a large call's forwarders can carry.
+pub const INITIAL_BITRATE_BPS: u32 = 32_000;
+/// A Space call's ceiling, the forwarders' egress budget (ADR 0058).
+pub const SPACE_MAX_BITRATE_BPS: u32 = 48_000;
+/// A direct (1:1) call's start and ceiling: Discord's default voice rate, fullband with room
+/// for in-band FEC, and the previous frame again as redundancy (RED).
+pub const DIRECT_INITIAL_BITRATE_BPS: u32 = 64_000;
+pub const DIRECT_MAX_BITRATE_BPS: u32 = 64_000;
+/// A direct call's floor while it carries redundancy (RED).
+pub const DIRECT_MIN_BITRATE_BPS: u32 = 48_000;
+/// A direct call's robust floor (the plan's robust mode, as Signal's 32 kbit/s): the floor a 1:1
+/// call that stays congested at [`DIRECT_MIN_BITRATE_BPS`] with its redundancy already shed
+/// falls back to. Opus stays fullband here even with FEC on.
+pub const DIRECT_ROBUST_MIN_BITRATE_BPS: u32 = 32_000;
+/// The most any call may run at (`hub_core::limits::AUDIO_MAX_BITRATE_BPS`).
+pub const MAX_BITRATE_BPS: u32 = 96_000;
 pub const RECEIVER_REPORT_MAX_FRAMES: u16 = 25;
 pub const RECEIVER_REPORT_MAX_JITTER_MS: u16 = 1_000;
 pub const RECEIVER_REPORT_MAX_RTT_MS: u16 = 10_000;
+/// The most frames a receiver report says the receiver's playout holds, 500 ms: above a voice
+/// NetEq's 300 ms delay cap, so a burst's backlog is still reported as it is.
+pub const RECEIVER_REPORT_MAX_QUEUE_FRAMES: u8 = 25;
+/// Loss at or above this share of a report's frames is congestion.
+const CONGESTION_LOSS_PERCENT: u8 = 8;
 const CONGESTED_REPORTS: u8 = 2;
-const RECOVERY_REPORTS: u8 = 6;
+/// Clean reports (no congestion) before each step back up: one second.
+const RECOVERY_REPORTS: u8 = 2;
+/// One step of the bitrate, down or up.
+const BITRATE_STEP_BPS: u32 = 4_000;
+/// Reports in-band FEC stays on after the last lost frame: five seconds.
+const FEC_HOLD_REPORTS: u8 = 10;
 /// Consecutive congested reports after which a receiver whose bitrate already
-/// sits at the floor counts as exhausted: three more than the three it takes to
-/// step from the 24 kbps default down to the 16 kbps floor.
+/// sits at the floor counts as exhausted, or, on a call that sheds load, sheds
+/// its next step.
 const EXHAUSTED_REPORTS: u8 = 6;
+/// Clean reports in a row, with the bitrate back above the robust floor, before
+/// a call that shed its redundancy carries it again: five seconds.
+const REDUNDANCY_RESTORE_REPORTS: u8 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReceiverReport {
@@ -59,7 +75,7 @@ impl ReceiverReport {
         {
             return Err(AdaptationError::UnboundedCounts);
         }
-        if self.queue_frames as usize > MAX_JITTER_BUFFER_FRAMES
+        if self.queue_frames > RECEIVER_REPORT_MAX_QUEUE_FRAMES
             || self.jitter_ms > RECEIVER_REPORT_MAX_JITTER_MS
             || self.rtt_ms > RECEIVER_REPORT_MAX_RTT_MS
         {
@@ -98,6 +114,23 @@ pub enum AdaptationError {
     StaleReport,
 }
 
+/// One receiver's bitrate and FEC, from its reports.
+///
+/// Only what the network loses lowers the bitrate: loss of
+/// `CONGESTION_LOSS_PERCENT` or more, or the sender's own send pressure, two
+/// reports running, steps it down `BITRATE_STEP_BPS`. Jitter, late frames and a
+/// growing round trip never do: NetEq at the receiver widens its delay for
+/// them, and a lower bitrate would only make the voice worse. Every second
+/// without congestion steps the bitrate back up. Any real loss turns in-band
+/// FEC on with the measured loss as Opus's hint, and FEC stays on
+/// `FEC_HOLD_REPORTS` after the last loss; with no loss it is off.
+///
+/// A direct call that carries every frame twice (RED) can shed load beyond its
+/// floor ([`Self::set_shedding`]): congested at the floor for
+/// `EXHAUSTED_REPORTS`, it first stops carrying redundancy, which halves its
+/// audio payload, and, still congested at the floor as long again, lowers its
+/// floor to the robust one. Climbing back to the normal floor restores it, and
+/// `REDUNDANCY_RESTORE_REPORTS` clean reports in a row bring redundancy back.
 #[derive(Debug)]
 pub struct Adaptation {
     transport_epoch: u32,
@@ -106,8 +139,20 @@ pub struct Adaptation {
     settings: EncoderSettings,
     congested_reports: u8,
     clean_reports: u8,
+    reports_since_loss: u8,
     last_highest_sequence: Option<u64>,
-    previous_rtt_ms: Option<u16>,
+    shedding: Option<Shedding>,
+}
+
+/// Where a call that sheds load stands (see [`Adaptation`]).
+#[derive(Clone, Copy, Debug)]
+struct Shedding {
+    robust_min_bitrate_bps: u32,
+    /// Whether the call may carry redundancy now.
+    redundancy: bool,
+    /// Whether the floor is the robust one now.
+    robust: bool,
+    clean_streak: u8,
 }
 
 impl Adaptation {
@@ -116,7 +161,7 @@ impl Adaptation {
             transport_epoch,
             INITIAL_BITRATE_BPS,
             MIN_BITRATE_BPS,
-            MAX_BITRATE_BPS,
+            SPACE_MAX_BITRATE_BPS,
         )
         .expect("default live-audio adaptation profile is valid")
     }
@@ -146,21 +191,64 @@ impl Adaptation {
             },
             congested_reports: 0,
             clean_reports: 0,
+            reports_since_loss: FEC_HOLD_REPORTS,
             last_highest_sequence: None,
-            previous_rtt_ms: None,
+            shedding: None,
         })
+    }
+
+    /// Lets this receiver's call shed load beyond its floor, as a direct call
+    /// carrying redundancy does: first the redundancy, then the floor down to
+    /// `robust_min_bitrate_bps` (see [`Adaptation`]). `None` sheds nothing.
+    pub fn set_shedding(
+        &mut self,
+        robust_min_bitrate_bps: Option<u32>,
+    ) -> Result<(), AdaptationError> {
+        self.shedding = match robust_min_bitrate_bps {
+            None => None,
+            Some(robust) if (MIN_BITRATE_BPS..=self.min_bitrate_bps).contains(&robust) => {
+                Some(Shedding {
+                    robust_min_bitrate_bps: robust,
+                    redundancy: true,
+                    robust: false,
+                    clean_streak: 0,
+                })
+            }
+            Some(_) => return Err(AdaptationError::InvalidProfile),
+        };
+        Ok(())
+    }
+
+    /// Whether this receiver lets the call carry redundancy now: `false` once
+    /// it shed it.
+    #[must_use]
+    pub fn allows_redundancy(&self) -> bool {
+        self.shedding.is_none_or(|shedding| shedding.redundancy)
+    }
+
+    /// The lowest the bitrate may go now: the floor, or the robust floor once
+    /// the call shed down to it.
+    #[must_use]
+    pub fn floor_bps(&self) -> u32 {
+        match self.shedding {
+            Some(shedding) if shedding.robust => shedding.robust_min_bitrate_bps,
+            _ => self.min_bitrate_bps,
+        }
     }
 
     pub fn settings(&self) -> EncoderSettings {
         self.settings
     }
 
-    /// Whether congestion persists with the bitrate already at its floor, so
-    /// lowering it further cannot help this receiver.
+    /// Whether congestion persists with the bitrate already at its floor and
+    /// nothing left to shed, so lowering it further cannot help this receiver.
     #[must_use]
     pub fn is_exhausted(&self) -> bool {
-        self.settings.bitrate_bps == self.min_bitrate_bps
+        self.settings.bitrate_bps == self.floor_bps()
             && self.congested_reports >= EXHAUSTED_REPORTS
+            && self
+                .shedding
+                .is_none_or(|shedding| !shedding.redundancy && shedding.robust)
     }
 
     pub fn update(
@@ -175,57 +263,78 @@ impl Adaptation {
             return Err(AdaptationError::StaleReport);
         }
         self.last_highest_sequence = Some(report.highest_sequence);
+        let previous = self.settings;
         let observed = u32::from(report.received_frames + report.lost_frames);
         let loss_percent = (u32::from(report.lost_frames) * 100).div_ceil(observed) as u8;
-        let rtt_growth = self
-            .previous_rtt_ms
-            .map(|previous| report.rtt_ms.saturating_sub(previous))
-            .unwrap_or(0);
-        self.previous_rtt_ms = Some(report.rtt_ms);
 
-        let congested = loss_percent >= 8
-            || report.late_frames >= 2
-            || report.send_pressure_drops > 0
-            || report.jitter_ms >= 80
-            || rtt_growth >= 50;
+        // In-band FEC follows real loss alone, with the loss as Opus's hint.
+        if report.lost_frames > 0 {
+            self.reports_since_loss = 0;
+            self.settings.fec = true;
+            // A burst raises the hint at once; it falls back a point a report.
+            self.settings.packet_loss_percent = loss_percent
+                .max(self.settings.packet_loss_percent.saturating_sub(1))
+                .clamp(1, 30);
+        } else {
+            self.reports_since_loss = self.reports_since_loss.saturating_add(1);
+            if self.reports_since_loss >= FEC_HOLD_REPORTS {
+                self.settings.fec = false;
+                self.settings.packet_loss_percent = 0;
+            } else if self.settings.fec {
+                self.settings.packet_loss_percent =
+                    self.settings.packet_loss_percent.saturating_sub(1).max(1);
+            }
+        }
+
+        let congested = loss_percent >= CONGESTION_LOSS_PERCENT || report.send_pressure_drops > 0;
         if congested {
             self.clean_reports = 0;
             self.congested_reports = self.congested_reports.saturating_add(1);
-            if self.congested_reports < CONGESTED_REPORTS {
-                return Ok(AdaptationDecision::Hold(self.settings));
+            let floor = self.floor_bps();
+            if self.congested_reports >= CONGESTED_REPORTS {
+                self.settings.bitrate_bps = self
+                    .settings
+                    .bitrate_bps
+                    .saturating_sub(BITRATE_STEP_BPS)
+                    .max(floor);
             }
-            let previous = self.settings;
-            self.settings.bitrate_bps = self
-                .settings
-                .bitrate_bps
-                .saturating_sub(4_000)
-                .max(self.min_bitrate_bps);
-            self.settings.packet_loss_percent = loss_percent.clamp(5, 30);
-            self.settings.fec = true;
+            if let Some(shedding) = &mut self.shedding {
+                shedding.clean_streak = 0;
+                if self.settings.bitrate_bps == floor && self.congested_reports >= EXHAUSTED_REPORTS
+                {
+                    if shedding.redundancy {
+                        shedding.redundancy = false;
+                        self.congested_reports = 0;
+                    } else if !shedding.robust {
+                        shedding.robust = true;
+                        self.congested_reports = 0;
+                    }
+                }
+            }
             return Ok(decision(previous, self.settings));
-        }
-
-        let clean = loss_percent == 0
-            && report.late_frames == 0
-            && report.send_pressure_drops == 0
-            && report.jitter_ms < 40;
-        if !clean {
-            self.congested_reports = 0;
-            self.clean_reports = 0;
-            return Ok(AdaptationDecision::Hold(self.settings));
         }
 
         self.congested_reports = 0;
         self.clean_reports = self.clean_reports.saturating_add(1);
-        if self.clean_reports < RECOVERY_REPORTS {
-            return Ok(AdaptationDecision::Hold(self.settings));
+        if self.clean_reports >= RECOVERY_REPORTS {
+            self.clean_reports = 0;
+            self.settings.bitrate_bps = self
+                .settings
+                .bitrate_bps
+                .saturating_add(BITRATE_STEP_BPS)
+                .min(self.max_bitrate_bps);
         }
-        self.clean_reports = 0;
-        let previous = self.settings;
-        self.settings.bitrate_bps = (self.settings.bitrate_bps + 1_000).min(self.max_bitrate_bps);
-        self.settings.packet_loss_percent = self.settings.packet_loss_percent.saturating_sub(1);
-        if self.settings.packet_loss_percent == 0 {
-            self.settings.fec = false;
+        if let Some(shedding) = &mut self.shedding {
+            shedding.clean_streak = shedding.clean_streak.saturating_add(1);
+            if shedding.robust && self.settings.bitrate_bps >= self.min_bitrate_bps {
+                shedding.robust = false;
+            }
+            if !shedding.redundancy
+                && !shedding.robust
+                && shedding.clean_streak >= REDUNDANCY_RESTORE_REPORTS
+            {
+                shedding.redundancy = true;
+            }
         }
         Ok(decision(previous, self.settings))
     }

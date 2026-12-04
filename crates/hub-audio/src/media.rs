@@ -12,7 +12,11 @@ pub const MAX_MEDIA_PAYLOAD_BYTES: usize = 1_000;
 pub const FRAME_TIMESTAMP_STEP_US: u64 = 20_000;
 pub const FLAG_FEC: u16 = 1 << 0;
 pub const FLAG_DISCONTINUOUS: u16 = 1 << 1;
-pub const KNOWN_MEDIA_FLAGS: u16 = FLAG_FEC | FLAG_DISCONTINUOUS;
+/// The payload is RFC 2198 redundant audio: the previous frame's Opus packet,
+/// then this frame's ([`crate::red_payload`]). Bit 2 stays free: a large
+/// call's bundles use it for `VoiceFrameFlags::VOICED`.
+pub const FLAG_RED: u16 = 1 << 3;
+pub const KNOWN_MEDIA_FLAGS: u16 = FLAG_FEC | FLAG_DISCONTINUOUS | FLAG_RED;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaBinding {

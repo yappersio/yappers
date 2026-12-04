@@ -1,6 +1,6 @@
 use hub_audio::{
-    FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_TIMESTAMP_STEP_US, JitterBuffer, MAX_MEDIA_PAYLOAD_BYTES,
-    MEDIA_HEADER_BYTES, MediaBinding, MediaDatagram, MediaDatagramError, Playout,
+    FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_TIMESTAMP_STEP_US, MAX_MEDIA_PAYLOAD_BYTES,
+    MEDIA_HEADER_BYTES, MediaBinding, MediaDatagram, MediaDatagramError, NetEqPlayout, PlayoutPush,
     decode_media_datagram, encode_media_datagram,
 };
 
@@ -83,25 +83,8 @@ fn an_unknown_flag_bit_is_kept_and_plays() {
     let decoded = decode_media_datagram(&encoded, binding()).unwrap();
     assert_eq!(decoded.flags, FLAG_FEC | (1 << 2));
 
-    let mut jitter = JitterBuffer::new(binding());
-    jitter.push(decoded).unwrap();
-    jitter
-        .push(MediaDatagram {
-            sequence: 43,
-            ..frame()
-        })
-        .unwrap();
-    jitter
-        .push(MediaDatagram {
-            sequence: 44,
-            ..frame()
-        })
-        .unwrap();
-    let Playout::Frame(played) = jitter.pop() else {
-        panic!("the first frame should be ready");
-    };
-    assert_eq!(played.sequence, 42);
-    assert_eq!(played.flags, FLAG_FEC | (1 << 2));
+    let mut playout = NetEqPlayout::voice(binding()).unwrap();
+    assert_eq!(playout.push_at(&decoded, 1_000), Ok(PlayoutPush::Queued));
 }
 
 #[test]

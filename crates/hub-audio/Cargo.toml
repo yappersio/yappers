@@ -8,11 +8,16 @@ rust-version.workspace = true
 
 [dependencies]
 audioadapter-buffers.workspace = true
+neteq.workspace = true
 nnnoiseless.workspace = true
 ropus.workspace = true
 rubato.workspace = true
 sonora.workspace = true
 thiserror.workspace = true
+
+# The audio threads' MMCSS registration (`realtime.rs`), from the locked `windows` crate.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 data-encoding.workspace = true

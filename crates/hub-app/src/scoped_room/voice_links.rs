@@ -191,7 +191,8 @@ use crate::{
         ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
         LocalSpeech, ModeTracker, RemoteControl, ScreenShareState, ShareScope, ShareScopeKey,
         SpaceLinkEnded, SpaceLinkSetup, VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap,
-        relayed_slots, reported_capacity, start_voice_session, voice_reserve, voice_upload_bps,
+        relayed_slots, reported_capacity, spawn_voice_session, start_voice_session, voice_reserve,
+        voice_upload_bps,
     },
 };
 
@@ -507,7 +508,7 @@ impl ScopedRoomUseCases {
         let soundboard = space_soundboard(&self.app, &local);
         let (session, links) =
             start_voice_session(&self.app, local.device.device_id(), media, soundboard)?;
-        let session = tokio::spawn(session.run());
+        let session = spawn_voice_session(session);
         let (inbound, inbound_rx) = mpsc::unbounded_channel();
         let (forward_events, forward_events_rx) = mpsc::unbounded_channel();
         state.attached = state.attached.saturating_add(1);

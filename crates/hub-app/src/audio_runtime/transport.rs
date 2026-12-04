@@ -58,15 +58,35 @@ pub struct LiveAudioSessionReport {
     pub path: HubTransportPath,
     pub duration_ms: u64,
     pub sent_frames: u64,
+    /// Ticks that played the remote sender's audio, concealment included.
     pub playout_frames: u64,
+    /// Ticks of decoded audio, stretched or not.
     pub packet_frames: u64,
+    /// Frames NetEq recovered from in-band FEC.
     pub fec_frames: u64,
+    /// Ticks NetEq concealed or merged out of a concealment.
     pub plc_frames: u64,
+    /// Ticks NetEq time-stretched (accelerate or pre-emptive expand), and of those the
+    /// accelerated ones.
+    pub stretched_frames: u64,
+    pub accelerated_frames: u64,
+    /// Audio NetEq concealed, in ms.
+    pub concealed_ms: u64,
+    /// NetEq's playout delay, averaged over the ticks that played audio, and its most, in ms.
+    pub mean_delay_ms: u16,
+    pub max_delay_ms: u16,
     pub received_frames: u64,
     pub lost_frames: u64,
     pub late_frames: u64,
     pub max_jitter_ms: u16,
     pub max_queue_frames: u16,
+    /// The highest delay target NetEq set.
+    pub max_target_ms: u16,
+    /// The shared encoder's bitrate as the link ended and the lowest it went during the
+    /// call, and whether in-band FEC was on at the end.
+    pub final_bitrate_bps: u32,
+    pub min_bitrate_bps: u32,
+    pub final_fec: bool,
     pub send_pressure_drops: u64,
     pub final_rtt_ms: u16,
 }
@@ -87,8 +107,12 @@ pub async fn run_live_audio_session(
     let device = authority.local_device();
     let local_device = device.device_id();
     let app = Arc::clone(&authority.app);
-    // The direct call's own floor sits inside the negotiated range (a narrower one is kept).
-    let max_bps = parameters.context.max_bitrate_bps;
+    // The direct call's own range, 48-64 kbit/s, sits inside the negotiated one (a narrower one
+    // is kept).
+    let max_bps = parameters
+        .context
+        .max_bitrate_bps
+        .min(hub_audio::DIRECT_MAX_BITRATE_BPS);
     let min_bps = parameters
         .context
         .min_bitrate_bps
@@ -110,8 +134,14 @@ pub async fn run_live_audio_session(
         app.soundboard_clips(),
     );
     let mut voice = VoiceSession::new(&app, local_device, media, bitrate, soundboard, None)?;
+    // A 1:1 call carries each frame again with the next (RED): one lost frame is recovered
+    // whole, for twice the audio payload. A path that cannot carry it at the 48 kbit/s floor
+    // sheds RED first, then falls to the 32 kbit/s robust floor (`hub_audio::Adaptation`).
+    voice.set_redundancy(true)?;
     let link = voice.add_direct_link(session)?;
-    let report = voice.run().await?;
+    let report = super::voice_session::spawn_voice_session(voice)
+        .await
+        .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)??;
     report
         .links
         .into_iter()
@@ -431,18 +461,12 @@ impl DirectLink {
         self.parameters.absolute_deadline_ms
     }
 
-    /// Rechecks the call's authority and deadline: `Some` when the link ends.
-    pub(super) fn recheck(
-        &self,
-        now_ms: u64,
-    ) -> Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError> {
-        match self.session.authorization().revalidate() {
-            Ok(()) if now_ms >= self.parameters.absolute_deadline_ms => {
-                Ok(Some(LiveAudioSessionEnd::Deadline))
-            }
-            Ok(()) => Ok(None),
-            Err(AudioAuthorityError::Changed) => Ok(Some(LiveAudioSessionEnd::AuthorityChanged)),
-            Err(error) => Err(error.into()),
+    /// What rechecking the call's authority and deadline needs, to run where
+    /// reading the store blocks no audio.
+    pub(super) fn rechecker(&self) -> DirectRecheck {
+        DirectRecheck {
+            authority: self.session.authorization().clone(),
+            absolute_deadline_ms: self.parameters.absolute_deadline_ms,
         }
     }
 
@@ -461,11 +485,20 @@ impl DirectLink {
             packet_frames: receive.packet_frames,
             fec_frames: receive.fec_frames,
             plc_frames: receive.plc_frames,
+            stretched_frames: receive.stretched_frames,
+            accelerated_frames: receive.accelerated_frames,
+            concealed_ms: receive.concealed_ms,
+            mean_delay_ms: receive.mean_delay_ms,
+            max_delay_ms: receive.max_delay_ms,
             received_frames: receive.received_frames,
             lost_frames: receive.lost_frames,
             late_frames: receive.late_frames,
             max_jitter_ms: receive.max_jitter_ms,
             max_queue_frames: receive.max_queue_frames,
+            max_target_ms: receive.max_target_ms,
+            final_bitrate_bps: 0,
+            min_bitrate_bps: 0,
+            final_fec: false,
             send_pressure_drops: self.send_pressure_total,
             final_rtt_ms: selected_rtt_ms(self.session.connection().selected_rtt()),
         };
@@ -775,6 +808,28 @@ impl Drop for LinkTasks {
     fn drop(&mut self) {
         for task in &self.0 {
             task.abort();
+        }
+    }
+}
+
+/// A DIRECT call's authority and deadline, rechecked off the audio thread.
+pub(super) struct DirectRecheck {
+    authority: HubAudioAuthority,
+    absolute_deadline_ms: u64,
+}
+
+impl DirectRecheck {
+    /// Rechecks the call's authority and deadline, reading the store: `Some`
+    /// when the link ends.
+    pub(super) fn recheck(&self) -> Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError> {
+        let now_ms = runtime_time_ms()?;
+        match self.authority.revalidate() {
+            Ok(()) if now_ms >= self.absolute_deadline_ms => {
+                Ok(Some(LiveAudioSessionEnd::Deadline))
+            }
+            Ok(()) => Ok(None),
+            Err(AudioAuthorityError::Changed) => Ok(Some(LiveAudioSessionEnd::AuthorityChanged)),
+            Err(error) => Err(error.into()),
         }
     }
 }

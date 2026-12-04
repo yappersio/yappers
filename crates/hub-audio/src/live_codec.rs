@@ -1,6 +1,4 @@
-use ropus::{
-    Application, Bitrate, Channels, DecodeMode, Decoder, Encoder, FrameDuration, InbandFec, Signal,
-};
+use ropus::{Application, Bitrate, Channels, Encoder, FrameDuration, InbandFec, Signal};
 
 use crate::{
     EncoderSettings, FRAME_SAMPLES_PER_CHANNEL, MAX_BITRATE_BPS, MAX_MEDIA_PAYLOAD_BYTES,
@@ -80,62 +78,6 @@ impl LiveEncoder {
     }
 }
 
-/// Opus decoder of one live sender: mono for a voice, stereo for a screen
-/// share's sound, whose 20 ms frames decode to interleaved left and right
-/// samples.
-pub struct LiveDecoder {
-    decoder: Decoder,
-    channels: Channels,
-}
-
-impl LiveDecoder {
-    pub fn new() -> Result<Self, LiveCodecError> {
-        Self::with_channels(Channels::Mono)
-    }
-
-    pub fn stereo() -> Result<Self, LiveCodecError> {
-        Self::with_channels(Channels::Stereo)
-    }
-
-    fn with_channels(channels: Channels) -> Result<Self, LiveCodecError> {
-        Decoder::new(SAMPLE_RATE_HZ, channels)
-            .map(|decoder| Self { decoder, channels })
-            .map_err(|_| LiveCodecError::Setup)
-    }
-
-    pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<i16>, LiveCodecError> {
-        self.decode_packet(packet, DecodeMode::Normal, false)
-    }
-
-    pub fn recover_fec(&mut self, next_packet: &[u8]) -> Result<Vec<i16>, LiveCodecError> {
-        self.decode_packet(next_packet, DecodeMode::Fec, false)
-    }
-
-    pub fn conceal_loss(&mut self) -> Result<Vec<i16>, LiveCodecError> {
-        self.decode_packet(&[], DecodeMode::Normal, true)
-    }
-
-    fn decode_packet(
-        &mut self,
-        packet: &[u8],
-        mode: DecodeMode,
-        allow_empty: bool,
-    ) -> Result<Vec<i16>, LiveCodecError> {
-        if (!allow_empty && packet.is_empty()) || packet.len() > MAX_MEDIA_PAYLOAD_BYTES {
-            return Err(LiveCodecError::PacketSize);
-        }
-        let mut pcm = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL * self.channels.count()];
-        let decoded = self
-            .decoder
-            .decode(packet, &mut pcm, mode)
-            .map_err(|_| LiveCodecError::Decode)?;
-        if decoded != FRAME_SAMPLES_PER_CHANNEL {
-            return Err(LiveCodecError::DecodedFrameSize);
-        }
-        Ok(pcm)
-    }
-}
-
 fn validate_settings(settings: EncoderSettings) -> Result<(), LiveCodecError> {
     if !(MIN_BITRATE_BPS..=MAX_BITRATE_BPS).contains(&settings.bitrate_bps)
         || settings.packet_loss_percent > 30
@@ -163,10 +105,6 @@ pub enum LiveCodecError {
     PcmFrameSize,
     #[error("live Opus encode failed")]
     Encode,
-    #[error("live Opus decode failed")]
-    Decode,
     #[error("live Opus packet size is invalid")]
     PacketSize,
-    #[error("live Opus packet did not decode to one 20 ms frame")]
-    DecodedFrameSize,
 }

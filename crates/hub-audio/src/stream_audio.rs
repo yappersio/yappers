@@ -74,7 +74,7 @@ pub fn downmix_to_mono(pcm: &[i16]) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DecodedPlayout, LivePlayoutEngine, MediaBinding, MediaDatagram};
+    use crate::{DecodedPlayout, MediaBinding, MediaDatagram, NetEqPlayout};
 
     /// 20 ms of a tone in the left channel and silence in the right.
     fn left_tone(frame: usize) -> Vec<i16> {
@@ -97,27 +97,26 @@ mod tests {
     #[test]
     fn a_stereo_frame_encodes_within_the_bound_and_plays_back_as_mono() {
         let mut encoder = StreamAudioEncoder::new().unwrap();
-        let mut playout = LivePlayoutEngine::stereo_stream(binding()).unwrap();
+        let mut playout = NetEqPlayout::stereo_stream(binding()).unwrap();
         for frame in 0..10_u64 {
             let packet = encoder
                 .encode(&left_tone(usize::try_from(frame).unwrap()))
                 .unwrap();
             assert!(!packet.is_empty() && packet.len() <= MAX_MEDIA_PAYLOAD_BYTES);
-            playout
-                .push(MediaDatagram {
-                    binding: binding(),
-                    flags: 0,
-                    sequence: frame,
-                    capture_timestamp_us: 1 + frame * 20_000,
-                    payload: packet,
-                })
-                .unwrap();
+            let datagram = MediaDatagram {
+                binding: binding(),
+                flags: 0,
+                sequence: frame,
+                capture_timestamp_us: 1 + frame * 20_000,
+                payload: packet,
+            };
+            playout.push_at(&datagram, 1 + frame * 20_000).unwrap();
         }
         let mut loudest = 0_i32;
         for _ in 0..10 {
             if let DecodedPlayout::Frame { pcm, .. } = playout.pop().unwrap() {
                 assert_eq!(pcm.len(), STREAM_AUDIO_FRAME_SAMPLES);
-                let mono = downmix_to_mono(&pcm);
+                let mono = downmix_to_mono(pcm);
                 assert_eq!(mono.len(), FRAME_SAMPLES_PER_CHANNEL);
                 loudest = loudest.max(mono.iter().map(|s| i32::from(*s).abs()).max().unwrap());
             }

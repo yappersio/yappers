@@ -14,6 +14,15 @@ use hub_core::{
 
 use super::*;
 
+/// Review N4: what a receiver report may say NetEq holds is the wire's own bound.
+#[test]
+fn the_reported_queue_bound_is_the_wire_bound() {
+    assert_eq!(
+        u16::from(hub_audio::RECEIVER_REPORT_MAX_QUEUE_FRAMES),
+        hub_core::limits::AUDIO_JITTER_BUFFER_FRAMES
+    );
+}
+
 #[test]
 fn receiver_report_bridge_keeps_wire_observations_and_local_sender_feedback_separate() {
     let parameters = parameters();

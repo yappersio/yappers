@@ -24,7 +24,7 @@ use hub_net::{
     EndpointMode, HubProtocol, HubRouterBuilder, HubTransportPath,
     live_audio::{AudioSessionInitiatorAuth, LiveAudioClient, LiveAudioProtocolHandler},
 };
-use tokio::time::{advance, pause, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 #[path = "dm_call_authority_tests.rs"]
 mod dm_call_authority_tests;
@@ -630,16 +630,13 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
         assert!(report.playout_frames > 0);
         assert_eq!(
             report.playout_frames,
-            report.packet_frames + report.fec_frames + report.plc_frames
+            report.packet_frames + report.plc_frames
         );
-        assert_eq!(
-            report.playout_frames,
-            report.received_frames + report.lost_frames
-        );
-        assert_eq!(report.received_frames, report.packet_frames);
-        assert_eq!(report.lost_frames, report.fec_frames + report.plc_frames);
-        assert!(report.late_frames <= report.playout_frames);
-        assert!(usize::from(report.max_queue_frames) <= hub_audio::MAX_JITTER_BUFFER_FRAMES);
+        assert!(report.stretched_frames <= report.packet_frames);
+        assert!((1..=5).contains(&report.received_frames));
+        assert_eq!(report.lost_frames, 0);
+        assert!(report.late_frames <= report.received_frames);
+        assert!(report.max_queue_frames <= u16::from(hub_audio::RECEIVER_REPORT_MAX_QUEUE_FRAMES));
         assert!(report.final_rtt_ms <= hub_audio::RECEIVER_REPORT_MAX_RTT_MS);
     }
 
@@ -776,14 +773,12 @@ async fn authenticated_silent_live_audio_keeps_running_until_stopped() {
     let (sender_media, sender_io) = live_audio_media_channel();
     let (receiver_media, receiver_io) = live_audio_media_channel();
 
-    pause();
     let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
     let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
-    tokio::task::yield_now().await;
     // Past the 10 s after which a silent call used to end: silence never
-    // ends a voice session.
-    advance(Duration::from_secs(10) + Duration::from_millis(AUDIO_FRAME_DURATION_MS.into())).await;
-    tokio::task::yield_now().await;
+    // ends a voice session. Real time: each session runs on its own audio
+    // thread and clock, which a paused test clock does not move.
+    sleep(Duration::from_secs(10) + Duration::from_millis(AUDIO_FRAME_DURATION_MS.into())).await;
     assert!(!sender_task.is_finished());
     assert!(!receiver_task.is_finished());
 
@@ -808,6 +803,118 @@ async fn authenticated_silent_live_audio_keeps_running_until_stopped() {
             "{side} played frames while silent"
         );
     }
+
+    sender_endpoint.close().await;
+    receiver_router.shutdown().await.unwrap();
+    receiver_endpoint.close().await;
+}
+
+/// Review B1: once a call's deadline passes, its link ends at once as `Deadline` on the audio
+/// thread, with no store read, and the session ends with it instead of spinning on the
+/// elapsed deadline.
+#[tokio::test]
+async fn a_live_audio_call_ends_at_its_deadline() {
+    const CALL_MS: u64 = 5_000;
+    let pair = accepted_pair().await;
+    let mut context = context(&pair);
+    context.max_duration_ms = CALL_MS;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // The accept is stamped a second before now: the deadline is now + 4 s.
+    establish_audio_controls(&pair, context, now_ms);
+    let deadline_ms = now_ms - 1_000 + CALL_MS;
+
+    drop(pair.sender_live);
+    drop(pair.receiver_live);
+    tokio::task::yield_now().await;
+
+    let receiver_endpoint = hub_net::EndpointConfig::new(
+        pair.receiver_endpoint_secret.clone(),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let (responder, mut incoming) =
+        incoming_audio_responder(AudioSessionResponderAuthService::new(
+            Arc::clone(&pair.receiver_app),
+            pair.receiver_account,
+            Arc::clone(&pair.receiver_device),
+        ));
+    let receiver_router = HubRouterBuilder::new(receiver_endpoint.clone())
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                pair.receiver_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
+                responder,
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let sender_endpoint =
+        hub_net::EndpointConfig::new(pair.sender_endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let prepared = prepare_audio_session(
+        Arc::clone(&pair.sender_app),
+        pair.sender_account,
+        Arc::clone(&pair.sender_device),
+        context.session_id,
+    )
+    .unwrap();
+    let client = LiveAudioClient::new(
+        pair.sender_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
+        Arc::new(prepared.authorization),
+    );
+    let sender_session = client
+        .connect(
+            &sender_endpoint,
+            receiver_router.endpoint().addr(),
+            prepared.hello,
+        )
+        .await
+        .unwrap();
+    let receiver_session = timeout(Duration::from_secs(5), incoming.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .into_session();
+    let (sender_media, sender_io) = live_audio_media_channel();
+    let (receiver_media, receiver_io) = live_audio_media_channel();
+    let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
+    let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
+
+    // Real time: each session runs on its own audio thread and clock. Both must end on their
+    // own within a second of the deadline; the media handles are never stopped.
+    let left_ms = deadline_ms.saturating_sub(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64,
+    );
+    let ended = timeout(Duration::from_millis(left_ms + 1_000), async {
+        tokio::join!(sender_task, receiver_task)
+    })
+    .await
+    .expect("both sessions end within a second of the deadline");
+    let ended_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(ended_ms >= deadline_ms, "ended before the deadline");
+    for (side, result) in [("sender", ended.0), ("receiver", ended.1)] {
+        let report = result.unwrap().unwrap();
+        assert_eq!(
+            report.end,
+            LiveAudioSessionEnd::Deadline,
+            "{side} session end"
+        );
+    }
+    drop((sender_media, receiver_media));
 
     sender_endpoint.close().await;
     receiver_router.shutdown().await.unwrap();

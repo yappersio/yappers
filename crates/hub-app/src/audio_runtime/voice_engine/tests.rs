@@ -81,7 +81,12 @@ impl Remote {
         Self {
             sender,
             binding: binding(marker),
-            speech: tone(300 + u32::from(marker) * 50),
+            // A third of `tone`'s level: each receiver's AGC adds 6 dB of makeup, and three
+            // speakers must still mix under the limiter for volumes to scale linearly.
+            speech: tone(300 + u32::from(marker) * 50)
+                .into_iter()
+                .map(|sample| sample / 3)
+                .collect(),
         }
     }
 
@@ -216,7 +221,7 @@ fn session_metrics_include_partial_reports_and_saturate() {
         ..LinkReceiveMetrics::default()
     };
     metrics.observe_playout(PlayoutSource::Packet);
-    metrics.observe_playout(PlayoutSource::PacketLossConcealment);
+    metrics.observe_playout(PlayoutSource::Concealed);
     metrics.observe_report(ReceiverReport {
         transport_epoch: 2,
         highest_sequence: 3,
@@ -273,7 +278,7 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
                 .remove_link(links[1])
                 .unwrap()
                 .expect("link was in the session");
-            assert_eq!(removed.playout_frames, 18);
+            assert_eq!(removed.playout_frames, 20);
         }
         for (link, remote) in links.iter().zip(&mut remotes) {
             // The removed link's frames still in flight are dropped.
@@ -282,7 +287,8 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
                 .unwrap();
         }
         let mix = engine.playout(None, &[]).unwrap();
-        assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
+        // NetEq plays a frame the tick it arrives.
+        assert!(mix.is_some(), "playback at tick {tick}");
         for (link, frame) in engine
             .encode_capture(&speech, timestamp(tick), false)
             .unwrap()
@@ -301,8 +307,8 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
             assert_eq!(pair[1].flags & FLAG_DISCONTINUOUS, 0);
         }
         let metrics = engine.remove_link(link).unwrap().unwrap();
-        assert_eq!(metrics.playout_frames, 38);
-        assert_eq!(metrics.packet_frames, 38);
+        assert_eq!(metrics.playout_frames, 40);
+        assert_eq!(metrics.packet_frames, 40);
         assert_eq!(metrics.lost_frames, 0);
     }
 }
@@ -325,7 +331,8 @@ fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
         let mix = engine.playout(None, &[]).unwrap();
-        assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
+        // NetEq plays a frame the tick it arrives.
+        assert!(mix.is_some(), "playback at tick {tick}");
         let outgoing = engine
             .encode_capture(&speech, timestamp(tick), false)
             .unwrap();
@@ -358,11 +365,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
         let mix = engine.playout(None, &[]).unwrap();
-        assert_eq!(
-            mix.is_some(),
-            tick >= 2 && !deafened,
-            "playback at tick {tick}"
-        );
+        assert_eq!(mix.is_some(), !deafened, "playback at tick {tick}");
         let outgoing = engine
             .encode_capture(&speech, timestamp(tick), false)
             .unwrap();
@@ -383,8 +386,8 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
     );
 
     let metrics = engine.remove_link(link).unwrap().unwrap();
-    assert_eq!(metrics.playout_frames, 29);
-    assert_eq!(metrics.packet_frames, 29);
+    assert_eq!(metrics.playout_frames, 31);
+    assert_eq!(metrics.packet_frames, 31);
     assert_eq!(metrics.lost_frames, 0);
 }
 
@@ -827,8 +830,8 @@ fn receivers_are_keyed_by_speaker_across_a_mesh_link_and_a_forwarder_link() {
         if tick == 30 {
             // The mesh link, the speaker's home, leaves.
             let metrics = engine.remove_link(mesh).unwrap().unwrap();
-            assert_eq!(metrics.playout_frames, 28, "one frame per tick, never two");
-            assert_eq!(metrics.packet_frames, 28);
+            assert_eq!(metrics.playout_frames, 30, "one frame per tick, never two");
+            assert_eq!(metrics.packet_frames, 30);
             assert_eq!(metrics.lost_frames, 0);
         }
         if let Some(mix) = engine.playout(None, &[]).unwrap() {
@@ -839,7 +842,7 @@ fn receivers_are_keyed_by_speaker_across_a_mesh_link_and_a_forwarder_link() {
             );
         }
     }
-    assert_eq!(heard, 58, "the speaker plays on over the other link");
+    assert_eq!(heard, 60, "the speaker plays on over the other link");
 
     // Its reports now go back on the link that still names it.
     let reports = engine.take_receiver_reports();
@@ -873,8 +876,8 @@ fn a_duplicate_sequence_from_the_other_path_is_dropped() {
     assert_eq!(reports.len(), 1, "one speaker, one report");
     assert_eq!(reports[0].0, first, "on its home link");
     let metrics = engine.remove_link(second).unwrap().unwrap();
-    assert_eq!(metrics.playout_frames, 38);
-    assert_eq!(metrics.packet_frames, 38);
+    assert_eq!(metrics.playout_frames, 40);
+    assert_eq!(metrics.packet_frames, 40);
     assert_eq!(metrics.lost_frames, 0);
 }
 

@@ -24,8 +24,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hub_audio::{
-    DecodedPlayout, FLAG_DISCONTINUOUS, FRAME_TIMESTAMP_STEP_US, LivePlayoutEngine, MediaBinding,
-    MediaDatagram, PeerVolume, STREAM_AUDIO_FRAME_SAMPLES, StreamAudioEncoder, downmix_to_mono,
+    DecodedPlayout, FLAG_DISCONTINUOUS, FRAME_TIMESTAMP_STEP_US, MediaBinding, MediaDatagram,
+    NetEqPlayout, PeerVolume, STREAM_AUDIO_FRAME_SAMPLES, StreamAudioEncoder, downmix_to_mono,
     is_digital_silence,
 };
 use hub_core::{
@@ -114,9 +114,9 @@ impl ShareAudio {
 /// Where the sound of the stream this device watches plays: the runtime's
 /// hubs put its frames in, and the voice session's mix takes one out every
 /// 20 ms ([`Self::next_frame`]). It holds one stream at a time, the watch of
-/// the newest hub, in a stream's jitter buffer -- half a second at most, its
-/// delay rising after a stall up to 400 ms (`hub_audio::JitterProfile`) --
-/// and the stream volume, which outlasts every watch.
+/// the newest hub, in a stream's NetEq -- at least 80 ms and at most a second
+/// of delay (`hub_audio::PlayoutProfile::STREAM`) -- and the stream volume,
+/// which outlasts every watch.
 pub(crate) struct StreamAudioOutput {
     state: Mutex<OutputState>,
 }
@@ -131,7 +131,7 @@ struct OutputSource {
     hub: u64,
     sharer: StreamPeer,
     generation: u64,
-    playout: LivePlayoutEngine,
+    playout: NetEqPlayout,
     started: Instant,
     /// The newest frame queued, and its capture time.
     newest: Option<(u64, u64)>,
@@ -177,7 +177,7 @@ impl StreamAudioOutput {
                 if held == Some((hub, sharer, generation)) {
                     return;
                 }
-                state.source = match LivePlayoutEngine::stereo_stream(binding_of(generation)) {
+                state.source = match NetEqPlayout::stereo_stream(binding_of(generation)) {
                     Ok(playout) => Some(OutputSource {
                         hub,
                         sharer,
@@ -239,9 +239,9 @@ impl StreamAudioOutput {
             capture_timestamp_us,
             payload: frame.payload().to_vec(),
         };
-        // A frame the buffer refuses -- too late, a duplicate, a time out of
-        // line -- is dropped, as a lost one is.
-        let _ = source.playout.push_at(datagram, arrival_us);
+        // A frame the playout refuses -- too late, a duplicate -- is dropped,
+        // as a lost one is.
+        let _ = source.playout.push_at(&datagram, arrival_us);
     }
 
     /// The stream's next 20 ms, folded to one channel for the voice mix;
@@ -250,7 +250,7 @@ impl StreamAudioOutput {
         let mut state = self.state();
         let source = state.source.as_mut()?;
         match source.playout.pop() {
-            Ok(DecodedPlayout::Frame { pcm, .. }) => Some(downmix_to_mono(&pcm)),
+            Ok(DecodedPlayout::Frame { pcm, .. }) => Some(downmix_to_mono(pcm)),
             Ok(DecodedPlayout::Waiting) => None,
             Err(error) => {
                 tracing::debug!(?error, "screen share: the stream's sound did not play");
@@ -259,15 +259,13 @@ impl StreamAudioOutput {
         }
     }
 
-    /// The stream's next 20 ms as [`Self::next_frame`] takes it, told as the
-    /// frame that played and how; `None` while nothing plays.
+    /// The stream's next 20 ms as [`Self::next_frame`] takes it, told as how
+    /// it played; `None` while nothing plays.
     #[cfg(test)]
-    pub(super) fn next_played(&self) -> Option<(u64, hub_audio::PlayoutSource)> {
+    pub(super) fn next_played(&self) -> Option<hub_audio::PlayoutSource> {
         let mut state = self.state();
         match state.source.as_mut()?.playout.pop() {
-            Ok(DecodedPlayout::Frame {
-                sequence, source, ..
-            }) => Some((sequence, source)),
+            Ok(DecodedPlayout::Frame { source, .. }) => Some(source),
             Ok(DecodedPlayout::Waiting) | Err(_) => None,
         }
     }

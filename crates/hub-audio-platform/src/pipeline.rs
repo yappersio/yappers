@@ -5,21 +5,22 @@ use hub_audio::FRAME_SAMPLES_PER_CHANNEL;
 use crate::{MonoResampler, ResamplerError};
 
 const MAX_CAPTURE_FRAMES: usize = 8;
-const DEVICE_BUFFER_MILLIS: u32 = 200;
+const DEVICE_BUFFER_MILLIS: u32 = 300;
 /// What playback queues for the output device before it starts, and again
-/// after its queue ran dry: two 20 ms frames, so it starts a frame ahead of
-/// the worker's tick, the device's callback period and the session timer's
-/// jitter.
-const PLAYBACK_PREROLL_MILLIS: u32 = 40;
-/// The average the output device's queue is steered to: the preroll less
-/// half a frame, since the queue saw-tooths by one frame per session tick.
-const PLAYBACK_TARGET_MILLIS: u32 = 30;
+/// after its queue ran dry: four 20 ms frames, so it starts with room for a
+/// late session tick and the device callback's own period.
+const PLAYBACK_PREROLL_MILLIS: u32 = 80;
+/// The average the output device's queue is steered to: 60 ms, so a session
+/// tick the scheduler holds up by a frame or two never runs the device dry.
+/// The network's own jitter is NetEq's to absorb; this only covers the
+/// local timer and the device.
+const PLAYBACK_TARGET_MILLIS: u32 = 60;
 /// Most the output device's queue is handed; the rest waits here, where an
 /// excess can be cut with a crossfade.
-const PLAYBACK_CEILING_MILLIS: u32 = 60;
+const PLAYBACK_CEILING_MILLIS: u32 = 120;
 /// Queued playback beyond this is cut back to the target at once rather
 /// than steered down: only a stalled output device or session gets there.
-const PLAYBACK_TRIM_MILLIS: u32 = 120;
+const PLAYBACK_TRIM_MILLIS: u32 = 200;
 /// How far the playback rate bends per unit of relative queue error, and at
 /// most: 0.5 %, about 9 cents of pitch, which no listener notices in speech,
 /// and far more than the drift between two devices' clocks (0.01 % to

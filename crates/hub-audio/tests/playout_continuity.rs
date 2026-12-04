@@ -1,15 +1,15 @@
 //! A known signal through encode, a simulated network with jitter, isolated
-//! loss, a burst loss and a stall, then the live playout engine: the output
-//! must never step at a frame edge, lost frames must be concealed, late
-//! frames must still play, and the queued delay must come back to its
-//! target.
+//! loss, a burst loss and a stall, then NetEq: the output must never step at
+//! a frame edge, lost frames must be concealed or recovered from FEC, the
+//! stall's frames must still play, the buffered delay must come back to
+//! NetEq's target, and a heavy-tailed network stays inside a concealment
+//! budget.
 
 use std::ops::Range;
 
 use hub_audio::{
-    DecodedPlayout, EncoderSettings, FLAG_FEC, FRAME_SAMPLES_PER_CHANNEL,
-    INITIAL_PLAYOUT_TARGET_MS, JitterPush, LiveEncoder, LivePlayoutEngine, MAX_PLAYOUT_TARGET_MS,
-    MediaBinding, MediaDatagram, PlayoutSource,
+    DecodedPlayout, EncoderSettings, FLAG_FEC, FRAME_SAMPLES_PER_CHANNEL, LiveEncoder,
+    MediaBinding, MediaDatagram, NetEqPlayout, PlayoutPush, PlayoutSource, PlayoutStats,
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -27,9 +27,9 @@ const BURST_LOSS: Range<u64> = 180..185;
 /// Frame indexes a stall holds back and then delivers at once, with the
 /// last of them: the first is 120 ms late.
 const STALL: Range<u64> = 250..257;
-/// Ticks after the stall's frames arrive within which the queued delay must
-/// be back at its target, 1.2 s.
-const RECOVERY_TICKS: usize = 60;
+/// Ticks after the stall's frames arrive within which the buffered delay must
+/// be back near NetEq's target, 2 s.
+const RECOVERY_TICKS: usize = 100;
 /// A step at a frame edge may be at most this many times the largest step
 /// within 1 ms on either side of it, plus [`STEP_FLOOR`]. A hard cut or an
 /// unfaded splice jumps by a large part of the amplitude (thousands) while
@@ -121,62 +121,60 @@ fn network(signal: &[i16]) -> Vec<(u64, MediaDatagram)> {
 }
 
 struct Tick {
-    queued: usize,
+    buffered_ms: usize,
     target_ms: u16,
-    played: Option<(u64, PlayoutSource)>,
+    played: Option<PlayoutSource>,
 }
 
 struct Run {
     output: Vec<i16>,
     ticks: Vec<Tick>,
-    stall_pushes: Vec<JitterPush>,
+    stall_pushes: Vec<PlayoutPush>,
     stall_arrival_tick: usize,
+    stats: PlayoutStats,
 }
 
 /// Plays the signal through the network, one 20 ms tick at a time; a
 /// silent tick is 20 ms of zeros, as a device plays it.
 fn play(signal: &[i16]) -> Run {
-    let mut engine = LivePlayoutEngine::new(binding()).unwrap();
+    let mut playout = NetEqPlayout::voice(binding()).unwrap();
     let mut pending = network(signal).into_iter().peekable();
     let mut run = Run {
         output: Vec::new(),
         ticks: Vec::new(),
         stall_pushes: Vec::new(),
         stall_arrival_tick: 0,
+        stats: PlayoutStats::default(),
     };
     for tick in 0..FRAMES + 20 {
         let now_us = tick_us(tick);
         while let Some((arrival_us, frame)) = pending.next_if(|(arrival, _)| *arrival <= now_us) {
             let stalled = STALL.contains(&(frame.sequence - 1));
-            let push = engine.push_at(frame, arrival_us).unwrap();
+            let push = playout.push_at(&frame, arrival_us).unwrap();
             if stalled {
                 run.stall_pushes.push(push);
                 run.stall_arrival_tick = tick as usize;
             }
         }
-        let queued = engine.queued_frames();
-        let played = match engine.pop().unwrap() {
+        let played = match playout.pop().unwrap() {
             DecodedPlayout::Waiting => {
                 run.output
                     .extend(std::iter::repeat_n(0, FRAME_SAMPLES_PER_CHANNEL));
                 None
             }
-            DecodedPlayout::Frame {
-                sequence,
-                pcm,
-                source,
-            } => {
+            DecodedPlayout::Frame { pcm, source } => {
                 assert_eq!(pcm.len(), FRAME_SAMPLES_PER_CHANNEL);
-                run.output.extend(pcm);
-                Some((sequence, source))
+                run.output.extend_from_slice(pcm);
+                Some(source)
             }
         };
         run.ticks.push(Tick {
-            queued,
-            target_ms: engine.playout_target_ms(),
+            buffered_ms: playout.queued_frames() * 20,
+            target_ms: playout.target_delay_ms(),
             played,
         });
     }
+    run.stats = playout.stats();
     run
 }
 
@@ -206,97 +204,127 @@ fn check(name: &str, signal: &[i16]) {
         "{name}: a frame edge steps (tick, step, allowed)"
     );
 
-    let played = |sequence: u64| {
-        run.ticks
-            .iter()
-            .filter_map(|tick| tick.played)
-            .filter(move |(played, _)| *played == sequence)
-            .map(|(_, source)| source)
-    };
-    for index in ISOLATED_LOSSES.into_iter().chain(BURST_LOSS) {
-        let concealed = played(index + 1).any(|source| {
-            matches!(
-                source,
-                PlayoutSource::PacketLossConcealment | PlayoutSource::ForwardErrorCorrection
-            )
-        });
-        assert!(concealed, "{name}: lost frame {index} was not concealed");
-    }
     let count = |wanted: PlayoutSource| {
         run.ticks
             .iter()
-            .filter(|tick| tick.played.is_some_and(|(_, source)| source == wanted))
+            .filter(|tick| tick.played == Some(wanted))
             .count()
     };
-    assert!(count(PlayoutSource::PacketLossConcealment) >= 4, "{name}");
-    assert!(count(PlayoutSource::ForwardErrorCorrection) >= 1, "{name}");
-    assert!(count(PlayoutSource::UnderrunConcealment) >= 1, "{name}");
+    // Nine frames are lost: FEC recovers the isolated ones, NetEq conceals the burst.
     assert!(
-        count(PlayoutSource::Merged) >= 1,
-        "{name}: the delay never shrank"
+        run.stats.fec_packets_received >= 1,
+        "{name}: no FEC recovery"
+    );
+    assert!(
+        count(PlayoutSource::Concealed) >= 2,
+        "{name}: the burst loss was not concealed"
+    );
+    // 16 frames go missing or stall; a 20 ms tick counts as concealed when either of its
+    // two 10 ms blocks is, and NetEq ramps in and out of each concealment.
+    assert!(
+        count(PlayoutSource::Concealed) <= 40,
+        "{name}: {} ticks concealed",
+        count(PlayoutSource::Concealed)
     );
 
     assert_eq!(run.stall_pushes.len(), STALL.count());
     assert!(
         run.stall_pushes
             .iter()
-            .all(|push| *push == JitterPush::Queued),
+            .all(|push| *push == PlayoutPush::Queued),
         "{name}: the stall's frames were not all queued: {:?}",
         run.stall_pushes
     );
-    // An underrun tick reports the frame it waits for, so the stall's first
-    // frame appears as concealment first, then as itself.
-    let awaited = played(STALL.start + 1).collect::<Vec<_>>();
-    assert!(
-        awaited.contains(&PlayoutSource::UnderrunConcealment)
-            && awaited.contains(&PlayoutSource::Packet),
-        "{name}: the stall's first frame played as {awaited:?}"
-    );
-    for index in STALL {
-        let lost = played(index + 1).any(|source| {
-            matches!(
-                source,
-                PlayoutSource::PacketLossConcealment | PlayoutSource::ForwardErrorCorrection
-            )
-        });
-        assert!(!lost, "{name}: late frame {index} was concealed as lost");
-    }
+    assert_eq!(run.stats.late_packets, 0, "{name}: a frame came too late");
 
     let first_played = run
         .ticks
         .iter()
         .position(|tick| tick.played.is_some())
         .unwrap();
-    let last_frame_tick = run
+    let last_played = run
         .ticks
         .iter()
         .rposition(|tick| {
             tick.played
-                .is_some_and(|(_, source)| source != PlayoutSource::UnderrunConcealment)
+                .is_some_and(|source| source != PlayoutSource::Concealed)
         })
         .unwrap();
     assert!(
-        run.ticks[first_played..=last_frame_tick]
+        run.ticks[first_played..=last_played]
             .iter()
             .all(|tick| tick.played.is_some()),
         "{name}: playout fell silent while the sender spoke"
     );
 
+    // NetEq raises its target for the stall, then plays the backlog off: the buffered delay
+    // comes back near its target.
     let recovered = run.stall_arrival_tick + RECOVERY_TICKS;
-    for (offset, tick) in run.ticks[recovered..last_frame_tick - 2].iter().enumerate() {
-        let target_frames = usize::from(tick.target_ms / 20);
+    for (offset, tick) in run.ticks[recovered..last_played - 2].iter().enumerate() {
         assert!(
-            tick.queued <= target_frames + 1,
-            "{name}: tick {} queues {} frames over a {} ms target",
+            tick.buffered_ms <= usize::from(tick.target_ms) + 60,
+            "{name}: tick {} buffers {} ms over a {} ms target",
             recovered + offset,
-            tick.queued,
+            tick.buffered_ms,
             tick.target_ms
         );
     }
-    let final_target = run.ticks[last_frame_tick].target_ms;
+}
+
+/// A heavy-tailed network: one frame in ten held back a further 100-150 ms,
+/// the pattern that left the old buffer underrunning and merging every few
+/// seconds. NetEq adapts its target to the tail and keeps concealment rare.
+#[test]
+fn a_heavy_tailed_network_stays_inside_the_concealment_budget() {
+    const TICKS: u64 = 1_500;
+    let signal = chirp(TICKS as usize * FRAME_SAMPLES_PER_CHANNEL);
+    let mut encoder = LiveEncoder::new(EncoderSettings {
+        bitrate_bps: 40_000,
+        fec: false,
+        packet_loss_percent: 0,
+    })
+    .unwrap();
+    let mut deliveries = Vec::new();
+    for (index, pcm) in (0..TICKS).zip(signal.chunks_exact(FRAME_SAMPLES_PER_CHANNEL)) {
+        // A fixed pseudo-random draw per frame: 10 % of frames get 100-150 ms more.
+        let draw = index.wrapping_mul(2_654_435_761) % 1_000;
+        let tail_us = if draw < 100 { 100_000 + draw * 500 } else { 0 };
+        let jitter_us = index * 7_919 % 11 * 1_000;
+        let frame = MediaDatagram {
+            binding: binding(),
+            flags: 0,
+            sequence: index + 1,
+            capture_timestamp_us: capture_us(index),
+            payload: encoder.encode(pcm).unwrap(),
+        };
+        deliveries.push((
+            capture_us(index) + BASE_DELAY_US + jitter_us + tail_us,
+            frame,
+        ));
+    }
+    deliveries.sort_by_key(|(arrival_us, frame)| (*arrival_us, frame.sequence));
+    let mut pending = deliveries.into_iter().peekable();
+    let mut playout = NetEqPlayout::voice(binding()).unwrap();
+    let mut concealed = 0;
+    for tick in 0..TICKS + 20 {
+        let now_us = tick_us(tick);
+        while let Some((arrival_us, frame)) = pending.next_if(|(arrival, _)| *arrival <= now_us) {
+            playout.push_at(&frame, arrival_us).unwrap();
+        }
+        if let DecodedPlayout::Frame {
+            source: PlayoutSource::Concealed | PlayoutSource::Merge,
+            ..
+        } = playout.pop().unwrap()
+            && tick > 250
+        {
+            concealed += 1;
+        }
+    }
+    // After NetEq has learnt the tail (5 s), under 1 % of ticks are concealed.
     assert!(
-        final_target > INITIAL_PLAYOUT_TARGET_MS && final_target <= MAX_PLAYOUT_TARGET_MS,
-        "{name}: the stall left the target at {final_target} ms"
+        concealed * 100 < TICKS - 250,
+        "{concealed} of {} ticks concealed",
+        TICKS - 250
     );
 }
 

@@ -1,7 +1,8 @@
 use hub_audio::{
-    EncoderSettings, FRAME_SAMPLES_PER_CHANNEL, LiveCodecError, LiveDecoder, LiveEncoder,
+    EncoderSettings, FRAME_SAMPLES_PER_CHANNEL, LiveCodecError, LiveEncoder,
     MAX_MEDIA_PAYLOAD_BYTES,
 };
+use ropus::{Channels, DecodeMode, Decoder};
 
 fn settings() -> EncoderSettings {
     EncoderSettings {
@@ -28,8 +29,12 @@ fn live_opus_round_trip_is_one_bounded_twenty_ms_frame() {
     assert!(!packet.is_empty());
     assert!(packet.len() <= MAX_MEDIA_PAYLOAD_BYTES);
 
-    let decoded = LiveDecoder::new().unwrap().decode(&packet).unwrap();
-    assert_eq!(decoded.len(), FRAME_SAMPLES_PER_CHANNEL);
+    let mut decoded = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL];
+    let samples = Decoder::new(48_000, Channels::Mono)
+        .unwrap()
+        .decode(&packet, &mut decoded, DecodeMode::Normal)
+        .unwrap();
+    assert_eq!(samples, FRAME_SAMPLES_PER_CHANNEL);
     assert!(decoded.iter().any(|sample| *sample != 0));
 }
 
@@ -51,7 +56,7 @@ fn runtime_adaptation_preserves_encoder_state_and_bounds() {
             ..settings()
         },
         EncoderSettings {
-            bitrate_bps: 48_001,
+            bitrate_bps: 96_001,
             ..settings()
         },
         EncoderSettings {
@@ -67,41 +72,10 @@ fn runtime_adaptation_preserves_encoder_state_and_bounds() {
 }
 
 #[test]
-fn decoder_exposes_fec_and_classical_plc_without_empty_packet_ambiguity() {
-    let fec = EncoderSettings {
-        bitrate_bps: 24_000,
-        fec: true,
-        packet_loss_percent: 20,
-    };
-    let mut encoder = LiveEncoder::new(fec).unwrap();
-    let first = encoder.encode(&voice_frame(0)).unwrap();
-    let next = encoder
-        .encode(&voice_frame(FRAME_SAMPLES_PER_CHANNEL))
-        .unwrap();
-    let mut decoder = LiveDecoder::new().unwrap();
-    decoder.decode(&first).unwrap();
-    assert_eq!(
-        decoder.recover_fec(&next).unwrap().len(),
-        FRAME_SAMPLES_PER_CHANNEL
-    );
-    assert_eq!(
-        decoder.conceal_loss().unwrap().len(),
-        FRAME_SAMPLES_PER_CHANNEL
-    );
-    assert_eq!(decoder.decode(&[]), Err(LiveCodecError::PacketSize));
-    assert_eq!(
-        decoder.recover_fec(&vec![0; MAX_MEDIA_PAYLOAD_BYTES + 1]),
-        Err(LiveCodecError::PacketSize)
-    );
-}
-
-#[test]
-fn malformed_pcm_and_packet_fail_closed() {
+fn malformed_pcm_fails_closed() {
     let mut encoder = LiveEncoder::new(settings()).unwrap();
     assert_eq!(
         encoder.encode(&vec![0; FRAME_SAMPLES_PER_CHANNEL - 1]),
         Err(LiveCodecError::PcmFrameSize)
     );
-    let mut decoder = LiveDecoder::new().unwrap();
-    assert_eq!(decoder.decode(&[0xff]), Err(LiveCodecError::Decode));
 }

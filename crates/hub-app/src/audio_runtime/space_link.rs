@@ -132,12 +132,17 @@ pub(super) struct SpaceLink {
     sent_frames: u64,
     send_pressure_drops: u16,
     send_pressure_total: u64,
+    /// The app's runtime the link started on: its tasks and its closing run
+    /// there, never on the voice session's own runtime, which ends with the
+    /// session.
+    runtime: tokio::runtime::Handle,
 }
 
 impl SpaceLink {
     /// Checks that the link is `local_device`'s, mints its first media key
     /// grant under the link's media session, room and voice channel, and
-    /// starts its tasks, which report to `events` under `id`.
+    /// starts its tasks, which report to `events` under `id`. Runs on the app's
+    /// runtime (a voice session enters it), where the tasks and the closing run.
     pub(super) fn start(
         setup: SpaceLinkSetup,
         local_device: DeviceId,
@@ -214,6 +219,7 @@ impl SpaceLink {
             sent_frames: 0,
             send_pressure_drops: 0,
             send_pressure_total: 0,
+            runtime: tokio::runtime::Handle::current(),
         })
     }
 
@@ -423,11 +429,20 @@ impl SpaceLink {
             packet_frames: receive.packet_frames,
             fec_frames: receive.fec_frames,
             plc_frames: receive.plc_frames,
+            stretched_frames: receive.stretched_frames,
+            accelerated_frames: receive.accelerated_frames,
+            concealed_ms: receive.concealed_ms,
+            mean_delay_ms: receive.mean_delay_ms,
+            max_delay_ms: receive.max_delay_ms,
             received_frames: receive.received_frames,
             lost_frames: receive.lost_frames,
             late_frames: receive.late_frames,
             max_jitter_ms: receive.max_jitter_ms,
             max_queue_frames: receive.max_queue_frames,
+            max_target_ms: receive.max_target_ms,
+            final_bitrate_bps: 0,
+            min_bitrate_bps: 0,
+            final_fec: false,
             send_pressure_drops: self.send_pressure_total,
             final_rtt_ms: 0,
         };
@@ -440,7 +455,7 @@ impl SpaceLink {
     pub(super) fn close(self) {
         self.tasks.abort();
         let link = self.link;
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             link.close(VoiceLinkCloseReason::DONE).await;
         });
         let _ = self.ended.send(SpaceLinkEnded { link: self.id });

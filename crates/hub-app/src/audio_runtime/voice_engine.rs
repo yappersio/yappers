@@ -13,8 +13,7 @@
 //! only a way its frames arrive. A mesh link carries its peer's voice;
 //! P-VOICE-FORWARDERS adds forwarder links that carry several speakers, and
 //! while a call switches between the two, one speaker's frames may arrive on
-//! both. Its receiver's jitter buffer drops the second copy of a frame by
-//! sequence, so the switch is never heard. A speaker's receiver takes the
+//! both. Its receiver drops the second copy of a frame by sequence, so the switch is never heard. A speaker's receiver takes the
 //! binding of the link it was first heard on, its home link, and its
 //! receiver reports go back on that link; a speaker stays while any link
 //! still names it.
@@ -23,8 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use hub_audio::{
     DecodedPlayout, FRAME_SAMPLES_PER_CHANNEL, MediaBinding, MediaDatagram, MeterReading,
-    PeerVolume, PlayoutSource, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError,
-    VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender, VoiceTuning,
+    PeerVolume, PlayoutSource, PlayoutStats, ReceiverReport, VoiceBitrate, VoiceLinkId,
+    VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender, VoiceTuning,
 };
 use hub_core::ids::{AccountId, DeviceId};
 
@@ -75,30 +74,67 @@ pub enum VoiceLinkKind {
 /// Playout and receiver-report totals of one link's remote sender.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct LinkReceiveMetrics {
+    /// Ticks that played the sender's audio, concealment included.
     pub(super) playout_frames: u64,
+    /// Ticks of decoded audio, stretched or not.
     pub(super) packet_frames: u64,
+    /// Frames NetEq recovered from the next packet's in-band FEC.
     pub(super) fec_frames: u64,
+    /// Ticks NetEq concealed (expand) or joined a concealment to the packet
+    /// that arrived (merge).
     pub(super) plc_frames: u64,
+    /// Ticks NetEq stretched decoded audio to follow the network's delay:
+    /// accelerated to play a backlog off, or slowed before running dry.
+    pub(super) stretched_frames: u64,
+    /// Of those, the ticks that played a backlog off (accelerate).
+    pub(super) accelerated_frames: u64,
+    /// Audio NetEq concealed, in ms.
+    pub(super) concealed_ms: u64,
+    /// NetEq's playout delay, averaged over the ticks that played audio, and its most.
+    pub(super) mean_delay_ms: u16,
+    pub(super) max_delay_ms: u16,
     pub(super) received_frames: u64,
     pub(super) lost_frames: u64,
     pub(super) late_frames: u64,
     pub(super) max_jitter_ms: u16,
     pub(super) max_queue_frames: u16,
+    /// The highest delay target NetEq set.
+    pub(super) max_target_ms: u16,
 }
 
 impl LinkReceiveMetrics {
-    /// Counts the remote sender's frames one tick played: two for a merged
-    /// tick, none for a concealed underrun, which only stretched time.
+    /// Counts one tick that played the remote sender's audio.
     fn observe_playout(&mut self, source: PlayoutSource) {
-        let (frames, source_frames) = match source {
-            PlayoutSource::Packet => (1, &mut self.packet_frames),
-            PlayoutSource::Merged => (2, &mut self.packet_frames),
-            PlayoutSource::ForwardErrorCorrection => (1, &mut self.fec_frames),
-            PlayoutSource::PacketLossConcealment => (1, &mut self.plc_frames),
-            PlayoutSource::UnderrunConcealment => return,
+        let counter = match source {
+            PlayoutSource::Packet | PlayoutSource::ComfortNoise => &mut self.packet_frames,
+            PlayoutSource::Accelerated | PlayoutSource::Decelerated => {
+                self.packet_frames = self.packet_frames.saturating_add(1);
+                if source == PlayoutSource::Accelerated {
+                    self.accelerated_frames = self.accelerated_frames.saturating_add(1);
+                }
+                &mut self.stretched_frames
+            }
+            PlayoutSource::Concealed | PlayoutSource::Merge => &mut self.plc_frames,
         };
-        *source_frames = source_frames.saturating_add(frames);
-        self.playout_frames = self.playout_frames.saturating_add(frames);
+        *counter = counter.saturating_add(1);
+        self.playout_frames = self.playout_frames.saturating_add(1);
+    }
+
+    /// Takes NetEq's own totals: its FEC recoveries and highest target.
+    fn observe_stats(&mut self, stats: PlayoutStats) {
+        self.fec_frames = stats.fec_packets_received;
+        self.max_target_ms = self.max_target_ms.max(stats.max_target_delay_ms);
+        self.concealed_ms = stats.concealed_samples / 48;
+        let audio_ticks = stats
+            .packet_ticks
+            .saturating_add(stats.accelerated_ticks)
+            .saturating_add(stats.decelerated_ticks)
+            .saturating_add(stats.comfort_noise_ticks)
+            .saturating_add(stats.merge_ticks)
+            .saturating_add(stats.concealed_ticks);
+        self.mean_delay_ms =
+            u16::try_from(stats.delay_ms_total / audio_ticks.max(1)).unwrap_or(u16::MAX);
+        self.max_delay_ms = stats.max_delay_ms;
     }
 
     fn observe_report(&mut self, report: ReceiverReport) {
@@ -159,11 +195,12 @@ impl Speaker {
         })
     }
 
-    /// Counts the receiver's last report into the totals.
+    /// Counts the receiver's last report and NetEq's totals into the metrics.
     fn finish_report(&mut self) {
         if let Some(report) = self.receiver.take_receiver_report() {
             self.metrics.observe_report(report);
         }
+        self.metrics.observe_stats(self.receiver.stats());
     }
 }
 
@@ -189,6 +226,8 @@ pub(super) struct VoiceEngine {
     /// The last capture frame encoded to a packet, for a large call's signed
     /// frame; `None` when the last one was not.
     own: Option<OwnFrame>,
+    /// The lowest bitrate the shared encoder ran at, for the end-of-call report.
+    min_bitrate_bps: u32,
 }
 
 impl VoiceEngine {
@@ -207,6 +246,7 @@ impl VoiceEngine {
             last_packet: None,
             capture: None,
             own: None,
+            min_bitrate_bps: bitrate.initial_bps,
         })
     }
 
@@ -363,19 +403,12 @@ impl VoiceEngine {
         let Some(frame) = encoded else {
             return Ok(Vec::new());
         };
-        self.voiced = self
-            .last_packet
-            .is_some_and(|last| frame.sequence == last.wrapping_add(1));
+        self.voiced = !frame.silence
+            && self
+                .last_packet
+                .is_some_and(|last| frame.sequence == last.wrapping_add(1));
         self.last_packet = Some(frame.sequence);
-        self.own = Some(OwnFrame {
-            sequence: frame.sequence,
-            capture_timestamp_us: frame.capture_timestamp_us,
-            flags: frame.flags,
-            level: frame.level,
-            voiced: self.voiced,
-            payload: frame.payload.clone(),
-        });
-        Ok(frame
+        let outgoing = frame
             .recipients
             .iter()
             .filter_map(|recipient| {
@@ -383,7 +416,17 @@ impl VoiceEngine {
                     .get(&recipient.link)
                     .map(|state| (recipient.link, frame.datagram(*recipient, state.binding)))
             })
-            .collect())
+            .collect();
+        // The frame's own payload moves into the copy a large call signs: one copy fewer.
+        self.own = Some(OwnFrame {
+            sequence: frame.sequence,
+            capture_timestamp_us: frame.capture_timestamp_us,
+            flags: frame.flags,
+            level: frame.level,
+            voiced: self.voiced,
+            payload: frame.payload,
+        });
+        Ok(outgoing)
     }
 
     /// Whether the last capture frame [`Self::encode_capture`] took was
@@ -431,7 +474,7 @@ impl VoiceEngine {
         // receiver may hold another link's.
         frame.binding = speaker.binding;
         speaker.idle_ticks = 0;
-        drop_refused(speaker.receiver.ingest(frame, arrival_timestamp_us));
+        drop_refused(speaker.receiver.ingest(&frame, arrival_timestamp_us));
         Ok(())
     }
 
@@ -456,7 +499,7 @@ impl VoiceEngine {
         heard.links.insert(link);
         frame.binding = heard.binding;
         heard.idle_ticks = 0;
-        drop_refused(heard.receiver.ingest(frame, arrival_timestamp_us));
+        drop_refused(heard.receiver.ingest(&frame, arrival_timestamp_us));
         Ok(())
     }
 
@@ -508,11 +551,22 @@ impl VoiceEngine {
         let mut frames = Vec::with_capacity(self.speakers.len());
         for (key, speaker) in &mut self.speakers {
             speaker.idle_ticks = speaker.idle_ticks.saturating_add(1);
-            if let DecodedPlayout::Frame { pcm, source, .. } = speaker.receiver.playout()? {
+            if let DecodedPlayout::Frame { pcm, source } = speaker.receiver.playout()? {
                 speaker.metrics.observe_playout(source);
-                frames.push((*key, pcm));
+                frames.push((*key, pcm, source != PlayoutSource::ComfortNoise));
             }
         }
+        let mix = if self.deafened {
+            None
+        } else {
+            let played = frames
+                .iter()
+                .map(|(key, pcm, speaking)| (*key, *pcm, *speaking));
+            let sounds = sounds.iter().map(|(sender, pcm)| (*sender, pcm.as_slice()));
+            // At most the three loudest speakers, as WebRTC mixes (`hub_audio::MAX_MIXED_VOICES`).
+            self.mixer.mix_voices_with_sounds(played, stream, sounds)?
+        };
+        drop(frames);
         let idle: Vec<VoiceSpeaker> = self
             .speakers
             .iter()
@@ -523,16 +577,10 @@ impl VoiceEngine {
             self.speakers.remove(&key);
             self.mixer.forget(key);
         }
-        if self.deafened {
-            return Ok(None);
+        if let Some(mix) = &mix {
+            self.sender.feed_render(mix);
         }
-        let played = frames.iter().map(|(key, pcm)| (*key, pcm.as_slice()));
-        let sounds = sounds.iter().map(|(sender, pcm)| (*sender, pcm.as_slice()));
-        let Some(mix) = self.mixer.mix_with_sounds(played, stream, sounds)? else {
-            return Ok(None);
-        };
-        self.sender.feed_render(&mix);
-        Ok(Some(mix))
+        Ok(mix)
     }
 
     /// Every speaker's receiver report for the frames played since the last
@@ -550,13 +598,33 @@ impl VoiceEngine {
             .collect()
     }
 
+    /// Carries each frame again with the next (RFC 2198 RED), shedding it
+    /// first when the call's floor is not enough.
+    pub(super) fn set_redundancy(&mut self, redundancy: bool) -> Result<(), VoiceMediaError> {
+        self.sender.set_redundancy(redundancy)
+    }
+
+    /// The shared encoder's settings now.
+    pub(super) const fn encoder_settings(&self) -> hub_audio::EncoderSettings {
+        self.sender.encoder_settings()
+    }
+
     /// Applies a report the link's remote receiver sent about our frames.
     pub(super) fn apply_receiver_report(
         &mut self,
         link: VoiceLinkId,
         report: ReceiverReport,
     ) -> Result<(), VoiceMediaError> {
-        self.sender.apply_receiver_report(link, report)
+        self.sender.apply_receiver_report(link, report)?;
+        self.min_bitrate_bps = self
+            .min_bitrate_bps
+            .min(self.sender.encoder_settings().bitrate_bps);
+        Ok(())
+    }
+
+    /// The lowest bitrate the shared encoder ran at so far.
+    pub(super) const fn min_bitrate_bps(&self) -> u32 {
+        self.min_bitrate_bps
     }
 }
 

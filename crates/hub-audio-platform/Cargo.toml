@@ -11,6 +11,7 @@ audioadapter-buffers.workspace = true
 hub-audio.workspace = true
 rubato.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 cpal.workspace = true

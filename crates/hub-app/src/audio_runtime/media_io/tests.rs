@@ -176,36 +176,19 @@ async fn the_handle_tells_who_speaks_and_wakes_its_reader_when_someone_starts() 
 
 #[test]
 fn call_capture_clock_survives_a_worker_restart_and_a_lost_discontinuity() {
-    use hub_audio::{JitterBuffer, JitterPush, MediaBinding, MediaDatagram};
     let (handle, _io) = live_audio_media_channel();
-    let binding = MediaBinding {
-        session_id: [1; 16],
-        transport_epoch: 1,
-    };
-    let mut receiver = JitterBuffer::new(binding);
-    let packet = |sequence, timestamp| MediaDatagram {
-        binding,
-        sequence,
-        capture_timestamp_us: timestamp,
-        flags: 0,
-        payload: vec![1],
-    };
     // The first worker runs long enough that resetting its clock would go backwards.
+    let mut last = 0;
     for _ in 0..500 {
-        handle.next_capture_timestamp_us();
+        last = handle.next_capture_timestamp_us();
     }
-    assert_eq!(
-        receiver.push(packet(0, handle.next_capture_timestamp_us())),
-        Ok(JitterPush::Queued)
-    );
-    // The replacement worker's first (discontinuous) frame is lost on the network.
+    // A replacement worker's frames, its first (discontinuous) one lost on the network, go on
+    // stepping 20 ms from where the first worker left the call's clock.
     handle.next_capture_timestamp_us();
-    assert_eq!(
-        receiver.push(packet(2, handle.next_capture_timestamp_us())),
-        Ok(JitterPush::Queued)
-    );
-    assert_eq!(
-        receiver.push(packet(3, handle.next_capture_timestamp_us())),
-        Ok(JitterPush::Queued)
-    );
+    for step in 2..4 {
+        assert_eq!(
+            handle.next_capture_timestamp_us(),
+            last + step * hub_audio::FRAME_TIMESTAMP_STEP_US
+        );
+    }
 }

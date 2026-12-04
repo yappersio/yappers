@@ -137,6 +137,8 @@ impl DesktopAudioWorker {
         let task = thread::Builder::new()
             .name("hub-audio-worker".to_owned())
             .spawn(move || {
+                // The device worker feeds the output device every 5 ms: an MMCSS audio thread.
+                let _priority = hub_audio::AudioThreadPriority::enter();
                 let mut bridge = bridge;
                 let result = run_worker(streams, &mut bridge, worker_stop);
                 if let Err(error) = &result {
@@ -190,6 +192,38 @@ fn run_worker(
     let max_capture_drain = usize::try_from(input_rate_hz / 1_000 * CAPTURE_DRAIN_MILLIS)
         .map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
+    let result = pump(
+        &streams,
+        bridge,
+        &stop,
+        &mut pipeline,
+        max_capture_drain,
+        started,
+    );
+    // Logged however the worker ends: a failed device path is where the report matters most.
+    log_pipeline_report(
+        started.elapsed(),
+        pipeline.report(),
+        streams.callback_report(),
+    );
+    match result {
+        Ok(()) => Ok(streams.pause()?),
+        Err(error) => {
+            let _ = streams.pause();
+            Err(error)
+        }
+    }
+}
+
+/// Moves audio between the devices and the bridge until the worker stops or fails.
+fn pump(
+    streams: &impl AudioWorkerStreams,
+    bridge: &mut impl DesktopAudioBridge,
+    stop: &AtomicBool,
+    pipeline: &mut DesktopAudioPipeline,
+    max_capture_drain: usize,
+    started: Instant,
+) -> Result<(), DesktopAudioWorkerError> {
     let mut next_timestamp_us = None;
     let mut last_timestamp_us = 0_u64;
     // A worker opened mid-call (a device switch) restarts the capture clock while the voice
@@ -200,11 +234,9 @@ fn run_worker(
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {
         if let Some(fault) = bridge.platform_fault() {
-            let _ = streams.pause();
             return Err(DesktopAudioWorkerError::StreamFault(fault));
         }
         if let Some(fault) = streams.fault() {
-            let _ = streams.pause();
             return Err(DesktopAudioWorkerError::StreamFault(fault));
         }
         let callback = streams.callback_report();
@@ -255,8 +287,27 @@ fn run_worker(
         let _ = streams.queue_playback(&playback);
         thread::park_timeout(WORKER_TICK);
     }
-    streams.pause()?;
     Ok(())
+}
+
+/// Logs what the device path lost while the worker ran: samples the bounded queues dropped,
+/// queued playback trimmed after a stall, and what the device callbacks dropped or missed.
+/// Nonzero values tell a local stall from a network one when a call sounded broken.
+fn log_pipeline_report(
+    elapsed: Duration,
+    pipeline: crate::AudioPipelineReport,
+    callback: AudioCallbackReport,
+) {
+    tracing::info!(
+        duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        capture_samples_dropped = pipeline.capture_samples_dropped,
+        playback_samples_dropped = pipeline.playback_samples_dropped,
+        playback_samples_trimmed = pipeline.playback_samples_trimmed,
+        callback_capture_dropped = callback.capture_samples_dropped,
+        callback_playback_dropped = callback.playback_samples_dropped,
+        callback_playback_missing = callback.playback_samples_missing,
+        "media: audio pipeline report"
+    );
 }
 
 #[derive(Debug, thiserror::Error)]

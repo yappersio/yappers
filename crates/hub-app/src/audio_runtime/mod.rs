@@ -83,8 +83,8 @@ pub(crate) use voice_forwarding::{
     plan::{Directed, ForwardEvent, ForwardingPlan, LinkRole, LocalSpeech},
 };
 pub(crate) use voice_session::VoiceDeviceClaims;
-pub(crate) use voice_session::start_voice_session;
 pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport};
+pub(crate) use voice_session::{spawn_voice_session, start_voice_session};
 
 use std::sync::Arc;
 

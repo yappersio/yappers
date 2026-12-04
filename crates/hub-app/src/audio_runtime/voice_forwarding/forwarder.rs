@@ -21,7 +21,15 @@
 
 use std::collections::BTreeMap;
 
-use hub_audio::{KNOWN_MEDIA_FLAGS, MediaBinding, MediaDatagram, ReceiverReport, VoiceLinkId};
+use hub_audio::{
+    FLAG_DISCONTINUOUS, FLAG_FEC, MediaBinding, MediaDatagram, ReceiverReport, VoiceLinkId,
+};
+
+/// The media flags a bundle's frame carries: FEC and the discontinuity. Never RED: a frame
+/// in a bundle is one plain Opus packet (redundancy is a direct call's, whose one link carries
+/// no bundles), so a speaker's signed bit 3 (`hub_audio::FLAG_RED`) is kept as signed but
+/// never makes a receiver parse the payload as RFC 2198.
+const BUNDLE_MEDIA_FLAGS: u16 = FLAG_FEC | FLAG_DISCONTINUOUS;
 use hub_core::{
     voice_bundle::{
         VOICE_BUNDLE_MAX_BYTES, VOICE_BUNDLE_MAX_ENTRIES, VoiceBundleEntry, VoiceFrameFlags,
@@ -179,7 +187,7 @@ impl ForwardingState {
     /// This device's own frame, signed once.
     pub(crate) fn sign_own(&self, own: &OwnFrame) -> Result<VoiceBundleEntry, CryptoError> {
         let local = &self.plan.local;
-        let mut flags = VoiceFrameFlags::from_bits((own.flags & KNOWN_MEDIA_FLAGS) as u8);
+        let mut flags = VoiceFrameFlags::from_bits((own.flags & BUNDLE_MEDIA_FLAGS) as u8);
         if own.voiced {
             flags = flags | VoiceFrameFlags::VOICED;
         }
@@ -351,7 +359,7 @@ impl ForwardingState {
 pub(crate) fn entry_datagram(entry: &VoiceBundleEntry, binding: MediaBinding) -> MediaDatagram {
     MediaDatagram {
         binding,
-        flags: u16::from(entry.flags.bits()) & KNOWN_MEDIA_FLAGS,
+        flags: u16::from(entry.flags.bits()) & BUNDLE_MEDIA_FLAGS,
         sequence: entry.sequence,
         capture_timestamp_us: entry.capture_timestamp_us,
         payload: entry.payload.clone(),
@@ -603,6 +611,25 @@ mod tests {
             })
         );
         assert!(events.try_recv().is_err(), "told once");
+    }
+
+    /// Review N2: a bundle's frame never reaches NetEq as RED, whatever bits its speaker
+    /// signed; FEC and the discontinuity pass.
+    #[test]
+    fn a_bundle_frame_never_plays_as_red() {
+        let speaker = member(2);
+        let entry = VoiceBundleEntry {
+            flags: VoiceFrameFlags::from_bits(0b1111),
+            ..signed(&speaker, 1, 20)
+        };
+        let binding = MediaBinding {
+            session_id: [3; 16],
+            transport_epoch: 1,
+        };
+        assert_eq!(
+            entry_datagram(&entry, binding).flags,
+            hub_audio::FLAG_FEC | hub_audio::FLAG_DISCONTINUOUS
+        );
     }
 
     #[test]

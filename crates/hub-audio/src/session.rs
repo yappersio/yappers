@@ -3,19 +3,19 @@
 //! One [`VoiceSender`] runs capture processing and a single Opus encode per
 //! 20 ms frame for every link of a voice session; the caller wraps the one
 //! [`EncodedVoiceFrame`] per recipient with that link's binding and key. One
-//! [`VoiceReceiver`] per remote sender buffers and decodes that sender's
-//! frames, and [`crate::VoiceMixer`] sums the receivers' output into one
+//! [`VoiceReceiver`] per remote sender plays that sender's frames through
+//! NetEq, and [`crate::VoiceMixer`] sums the receivers' output into one
 //! playback frame. Nothing here knows about networks or keys.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    Adaptation, AdaptationError, CaptureChain, DecodedPlayout, EncoderSettings, FLAG_DISCONTINUOUS,
-    FLAG_FEC, FRAME_TIMESTAMP_STEP_US, INITIAL_BITRATE_BPS, JitterPush, LiveCodecError,
-    LiveEncoder, LivePlayoutEngine, LivePlayoutError, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
-    MediaBinding, MediaDatagram, MeterReading, PlayoutSource, ReceiverReport,
-    VoiceProcessingConfig, VoiceProcessingError, VoiceTuning, level_dbov,
-    live_codec::DTX_PACKET_MAX_BYTES,
+    Adaptation, AdaptationError, CaptureChain, DIRECT_ROBUST_MIN_BITRATE_BPS, DecodedPlayout,
+    EncoderSettings, FLAG_DISCONTINUOUS, FLAG_FEC, FLAG_RED, FRAME_TIMESTAMP_STEP_US,
+    INITIAL_BITRATE_BPS, LiveCodecError, LiveEncoder, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
+    MediaBinding, MediaDatagram, MeterReading, NetEqPlayout, PlayoutProfile, PlayoutPush,
+    PlayoutStats, ReceiverReport, SPACE_MAX_BITRATE_BPS, VoiceProcessingConfig,
+    VoiceProcessingError, VoiceTuning, level_dbov, live_codec::DTX_PACKET_MAX_BYTES,
 };
 
 /// Frames a link stays dropped from sending the first time it is exhausted
@@ -63,7 +63,7 @@ impl Default for VoiceBitrate {
         Self {
             initial_bps: INITIAL_BITRATE_BPS,
             min_bps: MIN_BITRATE_BPS,
-            max_bps: MAX_BITRATE_BPS,
+            max_bps: SPACE_MAX_BITRATE_BPS,
         }
     }
 }
@@ -84,6 +84,9 @@ pub struct EncodedVoiceFrame {
     /// The frame's level as RFC 6464 counts it ([`crate::level_dbov`]), which
     /// a large call's forwarders rank speakers by (P-VOICE-FORWARDERS).
     pub level: u8,
+    /// The packet only says the sender fell silent: the first one discontinuous
+    /// transmission leaves, which carries no speech.
+    pub silence: bool,
     /// The frame's own flags, before any link adds its own discontinuity.
     pub flags: u16,
     pub payload: Vec<u8>,
@@ -109,9 +112,10 @@ impl EncodedVoiceFrame {
 /// encode per frame with discontinuous transmission on, shared by every link.
 ///
 /// Sequence numbers follow the capture clock, one per 20 ms whether or not
-/// the frame is sent, so a receiver can tell a pause from loss. Frames left
-/// to discontinuous transmission are not sent, and the first frame after
-/// any pause (DTX, mute, dropped capture) carries [`FLAG_DISCONTINUOUS`].
+/// the frame is sent, so a receiver can tell a pause from loss. Of the frames
+/// left to discontinuous transmission only the first is sent (see
+/// [`EncodedVoiceFrame::silence`]), and the first frame after any pause (DTX,
+/// mute, dropped capture) carries [`FLAG_DISCONTINUOUS`].
 ///
 /// Each link's receiver reports drive that link's own adaptation, and the
 /// shared encoder follows the worst link still sending. A link congested
@@ -128,6 +132,10 @@ pub struct VoiceSender {
     suppressed: bool,
     /// What the capture chain made of the last frame.
     last_capture: MeterReading,
+    /// Each frame carries the one before it again (RFC 2198), on a direct call.
+    redundancy: bool,
+    /// The last frame's sequence and Opus packet, for the next frame's redundancy.
+    previous: Option<(u64, Vec<u8>)>,
     last_capture_speech: bool,
 }
 
@@ -179,7 +187,59 @@ impl VoiceSender {
             suppressed: false,
             last_capture: MeterReading::default(),
             last_capture_speech: false,
+            redundancy: false,
+            previous: None,
         })
+    }
+
+    /// Sends each frame's Opus packet again with the next frame (RFC 2198
+    /// RED), so a receiver recovers a single lost frame whole, as WebRTC's
+    /// audio RED does. Doubles the audio payload: for direct calls, not for a
+    /// large call's forwarders. A call with redundancy sheds load when its
+    /// floor is not enough: first the redundancy, then the floor down to
+    /// [`DIRECT_ROBUST_MIN_BITRATE_BPS`] (see [`Adaptation`]).
+    pub fn set_redundancy(&mut self, redundancy: bool) -> Result<(), VoiceMediaError> {
+        self.redundancy = redundancy;
+        self.previous = None;
+        let shedding = self.shedding();
+        for state in self.links.values_mut() {
+            state.adaptation.set_shedding(shedding)?;
+        }
+        self.apply_shared_settings()
+    }
+
+    /// The robust floor a link's adaptation may shed down to: only with
+    /// redundancy on, never above the session's own floor.
+    fn shedding(&self) -> Option<u32> {
+        self.redundancy
+            .then(|| DIRECT_ROBUST_MIN_BITRATE_BPS.min(self.bitrate.min_bps))
+    }
+
+    /// A link's adaptation from `initial_bps`, shedding as the session does.
+    fn link_adaptation(
+        &self,
+        transport_epoch: u32,
+        initial_bps: u32,
+    ) -> Result<Adaptation, VoiceMediaError> {
+        let mut adaptation = Adaptation::negotiated(
+            transport_epoch,
+            initial_bps,
+            self.bitrate.min_bps,
+            self.bitrate.max_bps,
+        )?;
+        adaptation.set_shedding(self.shedding())?;
+        Ok(adaptation)
+    }
+
+    /// Whether this frame carries redundancy: asked for, and no link still
+    /// sending has shed it.
+    fn carries_redundancy(&self) -> bool {
+        self.redundancy
+            && self
+                .links
+                .values()
+                .filter(|state| state.dropped_until.is_none())
+                .all(|state| state.adaptation.allows_redundancy())
     }
 
     /// Retunes the capture chain while the session runs (the AI noise
@@ -218,12 +278,8 @@ impl VoiceSender {
         if self.links.contains_key(&link) {
             return Err(VoiceMediaError::DuplicateLink);
         }
-        let adaptation = Adaptation::negotiated(
-            transport_epoch,
-            self.encoder.settings().bitrate_bps,
-            self.bitrate.min_bps,
-            self.bitrate.max_bps,
-        )?;
+        let adaptation =
+            self.link_adaptation(transport_epoch, self.encoder.settings().bitrate_bps)?;
         self.links.insert(
             link,
             SenderLink {
@@ -284,8 +340,11 @@ impl VoiceSender {
         let (sequence, gap) = self.next_sequence(capture_timestamp_us)?;
         self.last_frame = Some((sequence, capture_timestamp_us));
         let payload = self.encoder.encode(&processed.pcm)?;
-        if payload.len() <= DTX_PACKET_MAX_BYTES {
-            self.suppressed = true;
+        // The first packet discontinuous transmission leaves goes out, as WebRTC sends it: it
+        // tells the receiver's NetEq the sender fell silent, so it plays comfort noise instead
+        // of concealing loss. The rest of the pause is not sent.
+        let silence = payload.len() <= DTX_PACKET_MAX_BYTES;
+        if silence && self.suppressed {
             return Ok(None);
         }
 
@@ -294,10 +353,33 @@ impl VoiceSender {
         } else {
             0
         };
+        let previous = std::mem::take(&mut self.previous);
+        let redundancy = self.carries_redundancy();
+        let payload = match previous {
+            Some((last, redundant)) if redundancy && !silence && last + 1 == sequence => {
+                match crate::red_payload(&redundant, &payload) {
+                    Some(red) => {
+                        flags |= FLAG_RED;
+                        self.previous = Some((sequence, payload));
+                        red
+                    }
+                    None => {
+                        self.previous = Some((sequence, payload.clone()));
+                        payload
+                    }
+                }
+            }
+            _ => {
+                if redundancy && !silence {
+                    self.previous = Some((sequence, payload.clone()));
+                }
+                payload
+            }
+        };
         if discontinuous || gap || self.suppressed {
             flags |= FLAG_DISCONTINUOUS;
         }
-        self.suppressed = false;
+        self.suppressed = silence;
         let dropped_before = self.dropped_links();
         let recipients = self
             .links
@@ -320,6 +402,7 @@ impl VoiceSender {
             sequence,
             capture_timestamp_us,
             level: level_dbov(mean_square),
+            silence,
             flags,
             payload,
             recipients,
@@ -340,7 +423,6 @@ impl VoiceSender {
         let next_sequence = self
             .last_frame
             .map_or(1, |(sequence, _)| sequence.saturating_add(1));
-        let bitrate = self.bitrate;
         let state = self
             .links
             .get_mut(&link)
@@ -352,12 +434,11 @@ impl VoiceSender {
                 .retry_frames
                 .saturating_mul(2)
                 .min(MAX_DROPPED_LINK_RETRY_FRAMES);
-            state.adaptation = Adaptation::negotiated(
-                state.transport_epoch,
-                bitrate.min_bps,
-                bitrate.min_bps,
-                bitrate.max_bps,
-            )?;
+            let transport_epoch = state.transport_epoch;
+            let adaptation = self.link_adaptation(transport_epoch, self.bitrate.min_bps)?;
+            if let Some(state) = self.links.get_mut(&link) {
+                state.adaptation = adaptation;
+            }
         }
         self.apply_shared_settings()
     }
@@ -425,100 +506,111 @@ impl VoiceSender {
     }
 }
 
-/// The receiving half of a voice session for one remote sender: its own
-/// jitter buffer and decoder with forward error correction and loss
-/// concealment. A pause in the sender's transmission fades out through a
-/// concealed underrun, then plays as silence; neither is counted as loss nor
-/// reported.
+/// The receiving half of a voice session for one remote sender: its NetEq
+/// ([`NetEqPlayout`]), which buffers, decodes with in-band FEC, conceals loss
+/// and stretches time to follow the network's delay. A pause in the sender's
+/// transmission fades out through NetEq's concealment, then plays as
+/// silence; neither is counted as loss nor reported.
 pub struct VoiceReceiver {
     binding: MediaBinding,
-    playout: LivePlayoutEngine,
-    report_received: u16,
-    report_lost: u16,
-    report_late: u16,
-    report_highest_sequence: u64,
+    playout: NetEqPlayout,
 }
 
 impl VoiceReceiver {
     pub fn new(binding: MediaBinding) -> Result<Self, VoiceMediaError> {
+        Self::with_profile(binding, PlayoutProfile::VOICE)
+    }
+
+    /// A receiver whose NetEq keeps `profile`'s delay bounds instead of a
+    /// voice's: the audio lab sweeps them.
+    pub fn with_profile(
+        binding: MediaBinding,
+        profile: PlayoutProfile,
+    ) -> Result<Self, VoiceMediaError> {
         binding.validate()?;
         Ok(Self {
             binding,
-            playout: LivePlayoutEngine::new(binding)?,
-            report_received: 0,
-            report_lost: 0,
-            report_late: 0,
-            report_highest_sequence: 0,
+            playout: NetEqPlayout::new(binding, profile)?,
         })
     }
 
     pub fn ingest(
         &mut self,
-        frame: MediaDatagram,
+        frame: &MediaDatagram,
         arrival_timestamp_us: u64,
-    ) -> Result<JitterPush, VoiceMediaError> {
-        let push = self.playout.push_at(frame, arrival_timestamp_us)?;
-        if push == JitterPush::Late {
-            self.report_late = self.report_late.saturating_add(1);
-        }
-        Ok(push)
+    ) -> Result<PlayoutPush, VoiceMediaError> {
+        Ok(self.playout.push_at(frame, arrival_timestamp_us)?)
     }
 
-    pub fn playout(&mut self) -> Result<DecodedPlayout, VoiceMediaError> {
-        let playout = self.playout.pop()?;
-        if let DecodedPlayout::Frame {
-            sequence, source, ..
-        } = &playout
-        {
-            self.count_playout(*sequence, *source);
-        }
-        Ok(playout)
+    /// Plays one 20 ms tick.
+    pub fn playout(&mut self) -> Result<DecodedPlayout<'_>, VoiceMediaError> {
+        Ok(self.playout.pop()?)
     }
 
-    /// Counts one tick into the next report: a merged tick played two
-    /// received frames, and a concealed underrun none of the sender's.
-    fn count_playout(&mut self, sequence: u64, source: PlayoutSource) {
-        let (received, lost) = match source {
-            PlayoutSource::Packet => (1, 0),
-            PlayoutSource::Merged => (2, 0),
-            PlayoutSource::ForwardErrorCorrection | PlayoutSource::PacketLossConcealment => (0, 1),
-            PlayoutSource::UnderrunConcealment => return,
-        };
-        self.report_highest_sequence = self.report_highest_sequence.max(sequence);
-        let observed = self.report_received.saturating_add(self.report_lost);
-        let room = crate::RECEIVER_REPORT_MAX_FRAMES.saturating_sub(observed);
-        let received = received.min(room);
-        self.report_received += received;
-        self.report_lost += lost.min(room - received);
+    /// The playout's running totals and NetEq's delay target.
+    #[must_use]
+    pub const fn stats(&self) -> PlayoutStats {
+        self.playout.stats()
     }
 
-    /// The report of the frames played since the last one, or `None` when
-    /// nothing played. Send pressure and round-trip time are the sender's
-    /// own observations and stay zero here.
+    /// The report of the frames received and lost since the last one, or
+    /// `None` when there were none. Send pressure and round-trip time are the
+    /// sender's own observations and stay zero here.
+    ///
+    /// Loss is counted as frames resume: the first frames after a blackout
+    /// arrive with the whole gap behind them. A report holds at most
+    /// [`crate::RECEIVER_REPORT_MAX_FRAMES`]; more are scaled down to it with
+    /// their ratio kept, so neither a blackout's loss nor a stall's backlog is
+    /// hidden by the bound.
     pub fn take_receiver_report(&mut self) -> Option<ReceiverReport> {
-        let observed = self.report_received.saturating_add(self.report_lost);
-        if observed == 0 || self.report_highest_sequence == 0 {
+        let interval = self.playout.take_receive_interval();
+        if interval.highest_sequence == 0 {
             return None;
         }
-        let report = ReceiverReport {
+        let (received, lost, late) =
+            report_counts(interval.received, interval.lost, interval.late)?;
+        Some(ReceiverReport {
             transport_epoch: self.binding.transport_epoch,
-            highest_sequence: self.report_highest_sequence,
-            received_frames: self.report_received,
-            lost_frames: self.report_lost,
-            late_frames: self.report_late.min(observed),
+            highest_sequence: interval.highest_sequence,
+            received_frames: received,
+            lost_frames: lost,
+            late_frames: late,
             jitter_ms: u16::try_from(self.playout.interarrival_jitter_us().div_ceil(1_000))
                 .unwrap_or(u16::MAX)
                 .min(crate::RECEIVER_REPORT_MAX_JITTER_MS),
-            queue_frames: u8::try_from(self.playout.queued_frames()).unwrap_or(u8::MAX),
+            queue_frames: u8::try_from(self.playout.queued_frames())
+                .unwrap_or(u8::MAX)
+                .min(crate::RECEIVER_REPORT_MAX_QUEUE_FRAMES),
             send_pressure_drops: 0,
             rtt_ms: 0,
             interval_ms: crate::RECEIVER_REPORT_INTERVAL_MS,
-        };
-        self.report_received = 0;
-        self.report_lost = 0;
-        self.report_late = 0;
-        Some(report)
+        })
     }
+}
+
+/// One interval's received, lost and late frames as a report states them: at
+/// most [`crate::RECEIVER_REPORT_MAX_FRAMES`] received and lost together, more
+/// scaled down to it with the share of loss kept (rounded up, so loss never
+/// scales away) and late frames scaled alike. `None` for an empty interval.
+fn report_counts(received: u32, lost: u32, late: u32) -> Option<(u16, u16, u16)> {
+    let max = u64::from(crate::RECEIVER_REPORT_MAX_FRAMES);
+    let total = u64::from(received) + u64::from(lost);
+    if total == 0 {
+        return None;
+    }
+    let (received, lost, late) = if total <= max {
+        (u64::from(received), u64::from(lost), u64::from(late))
+    } else {
+        let lost = (u64::from(lost) * max).div_ceil(total).min(max);
+        let late = (u64::from(late) * max).div_ceil(total);
+        (max - lost, lost, late)
+    };
+    let observed = received + lost;
+    Some((
+        u16::try_from(received).ok()?,
+        u16::try_from(lost).ok()?,
+        u16::try_from(late.min(observed)).ok()?,
+    ))
 }
 
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
@@ -538,7 +630,7 @@ pub enum VoiceMediaError {
     #[error(transparent)]
     Codec(#[from] LiveCodecError),
     #[error(transparent)]
-    Playout(#[from] LivePlayoutError),
+    Playout(#[from] crate::NetEqPlayoutError),
     #[error(transparent)]
     Adaptation(#[from] AdaptationError),
     #[error(transparent)]

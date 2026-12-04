@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use hub_audio::{
     DecodedPlayout, EncoderSettings, FLAG_FEC, FRAME_SAMPLES_PER_CHANNEL, LiveEncoder,
-    LivePlayoutEngine, MediaBinding, MediaDatagram,
+    MediaBinding, MediaDatagram, NetEqPlayout,
 };
 use hub_audio_platform::{AudioPipelineError, DesktopAudioPipeline};
 
@@ -27,15 +27,16 @@ fn pipeline_resamples_capture_and_playout_in_bounded_frames() {
     assert_eq!(capture.len(), FRAME_SAMPLES_PER_CHANNEL);
     assert!(capture.iter().any(|sample| *sample > 0));
 
-    // One frame is less than the 40 ms preroll; three start playback, and
-    // the device is handed at most 60 ms (2_646 samples at 44.1 kHz).
+    // One frame is less than the 80 ms preroll; five start playback, and
+    // the device is handed at most 120 ms (5_292 samples at 44.1 kHz).
     pipeline.queue_playout(&capture).unwrap();
     assert!(pipeline.drain_playback_for_device(0).unwrap().is_empty());
-    pipeline.queue_playout(&capture).unwrap();
-    pipeline.queue_playout(&capture).unwrap();
+    for _ in 0..4 {
+        pipeline.queue_playout(&capture).unwrap();
+    }
     let playback = pipeline.drain_playback_for_device(0).unwrap();
-    assert!(playback.len() > 1_764);
-    assert!(playback.len() <= 2_646);
+    assert!(playback.len() > 3_528);
+    assert!(playback.len() <= 5_292);
 }
 
 #[test]
@@ -154,13 +155,13 @@ fn worst_step(samples: &[f32]) -> f32 {
 
 /// Clock drift of 0.2 % either way: without steering the device queue would
 /// lose or gain 24 ms over the 12 s and run dry or keep growing. Steered,
-/// it never runs dry once playing, stays near the 30 ms target (1_323
+/// it never runs dry once playing, stays near the 60 ms target (2_646
 /// samples; within 40 % once settled), is never trimmed, and the tone plays
 /// without a step.
 #[test]
 fn playback_steers_the_device_queue_to_its_target_at_44_1_khz_despite_clock_drift() {
     const FRAMES: u64 = 600;
-    let target = 1_323.0;
+    let target = 2_646.0;
     for drift in [1.002, 0.998] {
         let playback = play(drift, FRAMES, std::slice::from_ref(&(0..FRAMES)));
         assert!(
@@ -188,7 +189,8 @@ fn playback_resumes_after_a_pause_without_a_step() {
     let playback = play(1.0, 120, &[0..50, 65..120]);
     let step = worst_step(&playback.played);
     assert!(step < MAX_STEP, "playback stepped by {step}");
-    let pause = 50 * WORKER_TICKS_PER_FRAME..67 * WORKER_TICKS_PER_FRAME;
+    // The pause, then the four frames of preroll before the device starts again.
+    let pause = 50 * WORKER_TICKS_PER_FRAME..69 * WORKER_TICKS_PER_FRAME;
     assert!(!playback.dry_ticks.is_empty());
     assert!(
         playback.dry_ticks.iter().all(|tick| pause.contains(tick)),
@@ -271,7 +273,7 @@ fn decoded_voice_through_loss_and_a_stall_stays_continuous_at_44_1_khz() {
     }
     deliveries.sort_by_key(|(arrival_us, frame)| (*arrival_us, frame.sequence));
 
-    let mut engine = LivePlayoutEngine::new(binding).unwrap();
+    let mut engine = NetEqPlayout::voice(binding).unwrap();
     let mut pending = deliveries.into_iter().peekable();
     let mut pipeline = DesktopAudioPipeline::new(48_000, 44_100).unwrap();
     let mut device = VecDeque::new();
@@ -284,10 +286,10 @@ fn decoded_voice_through_loss_and_a_stall_stays_continuous_at_44_1_khz() {
             let now_us = 1_035_000 + tick / WORKER_TICKS_PER_FRAME * 20_000;
             while let Some((arrival_us, frame)) = pending.next_if(|(arrival, _)| *arrival <= now_us)
             {
-                engine.push_at(frame, arrival_us).unwrap();
+                engine.push_at(&frame, arrival_us).unwrap();
             }
             if let DecodedPlayout::Frame { pcm, .. } = engine.pop().unwrap() {
-                pipeline.queue_playout(&pcm).unwrap();
+                pipeline.queue_playout(pcm).unwrap();
             }
         }
         let handed = pipeline.drain_playback_for_device(device.len()).unwrap();

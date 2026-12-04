@@ -1,9 +1,10 @@
 use hub_audio::{
-    DROPPED_LINK_RETRY_FRAMES, DecodedPlayout, FLAG_DISCONTINUOUS, FRAME_SAMPLES_PER_CHANNEL,
-    INITIAL_BITRATE_BPS, JitterBuffer, MAX_MIX_SAMPLE, MIN_BITRATE_BPS, MediaBinding,
-    MediaDatagram, PeerVolume, Playout, PlayoutSource, ReceiverReport, UNDERRUN_CONCEALMENT_FRAMES,
-    VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig,
-    VoiceProcessingError, VoiceReceiver, VoiceSender, VoiceTuning,
+    DIRECT_INITIAL_BITRATE_BPS, DIRECT_MAX_BITRATE_BPS, DIRECT_MIN_BITRATE_BPS,
+    DIRECT_ROBUST_MIN_BITRATE_BPS, DROPPED_LINK_RETRY_FRAMES, DecodedPlayout, FLAG_DISCONTINUOUS,
+    FLAG_RED, FRAME_SAMPLES_PER_CHANNEL, INITIAL_BITRATE_BPS, MAX_MIX_SAMPLE, MIN_BITRATE_BPS,
+    MediaBinding, PeerVolume, PlayoutSource, ReceiverReport, VoiceBitrate, VoiceLinkId,
+    VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceProcessingError, VoiceReceiver,
+    VoiceSender, VoiceTuning,
 };
 
 const EPOCH: u32 = 7;
@@ -77,24 +78,6 @@ fn report(highest_sequence: u64, lost_frames: u16) -> ReceiverReport {
     }
 }
 
-fn datagram(sequence: u64, flags: u16) -> MediaDatagram {
-    MediaDatagram {
-        binding: binding(9),
-        flags,
-        sequence,
-        capture_timestamp_us: timestamp(sequence),
-        payload: vec![sequence as u8],
-    }
-}
-
-fn pop_sequence(jitter: &mut JitterBuffer) -> Option<u64> {
-    match jitter.pop() {
-        Playout::Frame(frame) => Some(frame.sequence),
-        Playout::Waiting => None,
-        other => panic!("expected a frame or silence, got {other:?}"),
-    }
-}
-
 #[test]
 fn mixing_twenty_senders_stays_within_bounds_and_keeps_each_audible() {
     const SENDERS: u8 = 20;
@@ -122,9 +105,9 @@ fn mixing_twenty_senders_stays_within_bounds_and_keeps_each_audible() {
                 .unwrap()
                 .expect("a tone is never left to DTX");
             let datagram = encoded.datagram(encoded.recipients[0], binding(index as u8 + 1));
-            receiver.ingest(datagram, timestamp(frame)).unwrap();
+            receiver.ingest(&datagram, timestamp(frame)).unwrap();
             if let DecodedPlayout::Frame { pcm, .. } = receiver.playout().unwrap() {
-                decoded.push((VoiceLinkId::new(index as u64), pcm));
+                decoded.push((VoiceLinkId::new(index as u64), pcm.to_vec()));
             }
         }
         let frames = decoded.iter().map(|(link, pcm)| (*link, pcm.as_slice()));
@@ -204,79 +187,231 @@ fn dtx_silence_is_not_sent_and_is_neither_loss_nor_a_bitrate_drop() {
     let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
     let mut pending = sent.into_iter().peekable();
     let mut played = 0_usize;
-    let mut underruns = 0_usize;
+    let mut comfort = 0_usize;
+    let mut concealed = 0_usize;
     let mut report_sequence = 0;
     for tick in 0..130_u64 {
         while let Some(frame) = pending.next_if(|frame| frame.sequence <= tick + 1) {
             let arrival = frame.capture_timestamp_us;
-            receiver.ingest(frame, arrival).unwrap();
+            receiver.ingest(&frame, arrival).unwrap();
         }
-        if let DecodedPlayout::Frame { source, .. } = receiver.playout().unwrap() {
-            match source {
-                PlayoutSource::Packet => played += 1,
-                // A pause fades out through a few concealed ticks.
-                PlayoutSource::UnderrunConcealment => underruns += 1,
-                other => panic!("tick {tick} played a DTX gap as {other:?}"),
+        match receiver.playout().unwrap() {
+            DecodedPlayout::Frame {
+                source: PlayoutSource::Concealed | PlayoutSource::Merge,
+                ..
+            } => concealed += 1,
+            // The pause plays as comfort noise from the DTX packet that opened it.
+            DecodedPlayout::Frame {
+                source: PlayoutSource::ComfortNoise,
+                ..
             }
+            | DecodedPlayout::Waiting => comfort += 1,
+            DecodedPlayout::Frame { .. } => played += 1,
         }
         if tick % 25 == 24
             && let Some(report) = receiver.take_receiver_report()
         {
-            assert_eq!(report.lost_frames, 0);
+            assert_eq!(report.lost_frames, 0, "a DTX pause was reported as loss");
             assert!(report.highest_sequence > report_sequence);
             report_sequence = report.highest_sequence;
             sender.apply_receiver_report(link, report).unwrap();
         }
     }
-    assert_eq!(played + suppressed, 120);
-    assert!(underruns > 0, "no pause faded out through concealment");
+    assert!(
+        played + 10 >= 120 - suppressed,
+        "only {played} ticks played speech"
+    );
+    assert!(
+        comfort >= suppressed / 2,
+        "the pause played as {comfort} quiet ticks"
+    );
+    // NetEq conceals a tick or two of silence around the pause's edges and the comfort-noise
+    // refreshes Opus sends every 400 ms: never the pause itself, 70 ticks long.
+    assert!(
+        concealed <= 12,
+        "a DTX pause was concealed as loss for {concealed} ticks"
+    );
     let settings = sender.encoder_settings();
     assert!(settings.bitrate_bps >= INITIAL_BITRATE_BPS);
     assert!(!settings.fec);
 }
 
 #[test]
-fn pause_rebuffers_and_skips_gaps_the_sender_left_silent() {
-    let mut jitter = JitterBuffer::new(binding(9));
-    for sequence in 1..=3 {
-        jitter.push(datagram(sequence, 0)).unwrap();
+fn a_marked_pause_is_silence_and_only_an_unmarked_gap_is_loss() {
+    let link = VoiceLinkId::new(1);
+    let mut sender = sender_with_links(&[link]);
+    let speech = tone(300, 8_000.0);
+    let frames = (0..120_u64)
+        .map(|frame| {
+            let encoded = sender
+                .encode(&speech, timestamp(frame), false)
+                .unwrap()
+                .expect("a tone is never left to DTX");
+            encoded.datagram(encoded.recipients[0], binding(1))
+        })
+        .collect::<Vec<_>>();
+    let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
+    let deliver = |receiver: &mut VoiceReceiver, index: usize, flags: u16| {
+        let mut frame = frames[index].clone();
+        frame.flags |= flags;
+        receiver.ingest(&frame, frame.capture_timestamp_us).unwrap();
+    };
+    let (mut lost, mut highest) = (0, 0);
+    // Frames 0..25, then the sender pauses until frame 60, whose first frame is marked.
+    for tick in 0..100_usize {
+        if tick < 25 {
+            deliver(&mut receiver, tick, 0);
+        } else if tick == 60 {
+            deliver(&mut receiver, tick, FLAG_DISCONTINUOUS);
+        } else if tick > 60 && tick != 80 {
+            // Frame 80 is lost on the way.
+            deliver(&mut receiver, tick, 0);
+        }
+        receiver.playout().unwrap();
+        if tick % 25 == 24
+            && let Some(report) = receiver.take_receiver_report()
+        {
+            lost += report.lost_frames;
+            highest = report.highest_sequence;
+        }
     }
-    for expected in 1..=3 {
-        assert_eq!(pop_sequence(&mut jitter), Some(expected));
-    }
-    // The stream stops: a few concealed ticks, as for a late network, then
-    // silence.
-    for _ in 0..UNDERRUN_CONCEALMENT_FRAMES {
-        assert_eq!(jitter.pop(), Playout::Underrun { sequence: 4 });
-    }
-    for _ in 0..10 {
-        assert_eq!(pop_sequence(&mut jitter), None);
-    }
+    assert_eq!(lost, 1, "only the unmarked gap is loss");
+    assert_eq!(highest, frames[99].sequence);
+}
 
-    // A talkspurt after a DTX pause or mute: its first frame is marked.
-    jitter.push(datagram(21, FLAG_DISCONTINUOUS)).unwrap();
-    assert_eq!(pop_sequence(&mut jitter), None);
-    jitter.push(datagram(22, 0)).unwrap();
-    assert_eq!(pop_sequence(&mut jitter), None);
-    jitter.push(datagram(23, 0)).unwrap();
-    for expected in 21..=23 {
-        assert_eq!(pop_sequence(&mut jitter), Some(expected));
+/// Review M2: a 1.5 s blackout is reported as the heavy loss it is. The frames after it
+/// arrive with the whole gap behind them; the report, bounded to 25 frames, keeps the share of
+/// loss instead of filling up with the received frames.
+#[test]
+fn a_blackout_is_reported_as_heavy_loss() {
+    let link = VoiceLinkId::new(1);
+    let mut sender = sender_with_links(&[link]);
+    let speech = tone(300, 8_000.0);
+    let frames = (0..200_u64)
+        .map(|frame| {
+            let encoded = sender
+                .encode(&speech, timestamp(frame), false)
+                .unwrap()
+                .expect("a tone is never left to DTX");
+            encoded.datagram(encoded.recipients[0], binding(1))
+        })
+        .collect::<Vec<_>>();
+    let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
+    let mut reports = Vec::new();
+    for (tick, frame) in frames.iter().enumerate() {
+        // Frames 50..125 never arrive.
+        if !(50..125).contains(&tick) {
+            receiver.ingest(frame, frame.capture_timestamp_us).unwrap();
+        }
+        receiver.playout().unwrap();
+        if tick % 25 == 24
+            && let Some(report) = receiver.take_receiver_report()
+        {
+            report.validate(EPOCH).unwrap();
+            reports.push(report);
+        }
     }
+    let worst = reports
+        .iter()
+        .map(|report| {
+            u32::from(report.lost_frames) * 100
+                / u32::from(report.received_frames + report.lost_frames)
+        })
+        .max()
+        .unwrap();
+    assert!(
+        worst >= 50,
+        "the blackout was reported as at most {worst} % loss: {reports:?}"
+    );
+    let lost: u32 = reports
+        .iter()
+        .map(|report| u32::from(report.lost_frames))
+        .sum();
+    assert!(lost >= 15, "only {lost} lost frames reported");
+}
 
-    // Its marked first frame lost: a gap longer than the buffer resyncs.
-    for sequence in 40..=42 {
-        jitter.push(datagram(sequence, 0)).unwrap();
-    }
-    for expected in 40..=42 {
-        assert_eq!(pop_sequence(&mut jitter), Some(expected));
-    }
+/// Review M3: a direct call congested at its 48 kbit/s floor first stops carrying RED, then
+/// falls to the 32 kbit/s robust floor; clean reports bring the bitrate back and then RED.
+#[test]
+fn a_direct_call_congested_at_its_floor_sheds_red_then_falls_to_the_robust_floor() {
+    let link = VoiceLinkId::new(1);
+    let mut sender = VoiceSender::new(
+        plain_processing(),
+        VoiceBitrate {
+            initial_bps: DIRECT_INITIAL_BITRATE_BPS,
+            min_bps: DIRECT_MIN_BITRATE_BPS,
+            max_bps: DIRECT_MAX_BITRATE_BPS,
+        },
+    )
+    .unwrap();
+    sender.add_link(link, EPOCH).unwrap();
+    sender.set_redundancy(true).unwrap();
+    let speech = tone(250, 8_000.0);
+    let mut frame = 0_u64;
+    // Half a second of frames and its report with `lost` of 25 lost; whether the last frame
+    // carried RED, and the bitrate after the report.
+    let mut half_second = |sender: &mut VoiceSender, lost: u16| {
+        let mut red = false;
+        for _ in 0..25 {
+            let encoded = sender
+                .encode(&speech, timestamp(frame), false)
+                .unwrap()
+                .expect("a tone is never left to DTX");
+            red = encoded.flags & FLAG_RED != 0;
+            frame += 1;
+        }
+        sender
+            .apply_receiver_report(link, report(frame, lost))
+            .unwrap();
+        (red, sender.encoder_settings().bitrate_bps)
+    };
+    assert_eq!(half_second(&mut sender, 0), (true, DIRECT_MAX_BITRATE_BPS));
 
-    // A short unmarked gap is still loss.
-    jitter.push(datagram(44, 0)).unwrap();
-    jitter.push(datagram(45, 0)).unwrap();
-    jitter.push(datagram(46, 0)).unwrap();
-    assert_eq!(jitter.pop(), Playout::Missing { sequence: 43 });
-    assert_eq!(pop_sequence(&mut jitter), Some(44));
+    // 12 % loss, sustained.
+    let mut trace = Vec::new();
+    for _ in 0..40 {
+        trace.push(half_second(&mut sender, 3));
+    }
+    let red_off = trace
+        .iter()
+        .position(|(red, _)| !red)
+        .expect("RED was never shed");
+    let robust = trace
+        .iter()
+        .position(|(_, bitrate)| *bitrate < DIRECT_MIN_BITRATE_BPS)
+        .expect("the bitrate never left the 48 kbit/s floor");
+    assert!(
+        trace[..red_off]
+            .iter()
+            .all(|(_, bitrate)| *bitrate >= DIRECT_MIN_BITRATE_BPS),
+        "the floor fell before RED was shed: {trace:?}"
+    );
+    assert!(red_off < robust, "RED goes first: {trace:?}");
+    assert_eq!(
+        trace.last().unwrap(),
+        &(false, DIRECT_ROBUST_MIN_BITRATE_BPS),
+        "{trace:?}"
+    );
+    assert!(
+        trace
+            .iter()
+            .all(|(_, bitrate)| *bitrate >= DIRECT_ROBUST_MIN_BITRATE_BPS)
+    );
+
+    // Clean again: the bitrate climbs back, then RED returns.
+    let mut trace = Vec::new();
+    for _ in 0..30 {
+        trace.push(half_second(&mut sender, 0));
+    }
+    let red_back = trace
+        .iter()
+        .position(|(red, _)| *red)
+        .expect("RED never came back");
+    assert!(
+        trace[red_back].1 >= DIRECT_MIN_BITRATE_BPS,
+        "RED came back below the floor: {trace:?}"
+    );
+    assert_eq!(trace.last().unwrap(), &(true, DIRECT_MAX_BITRATE_BPS));
 }
 
 #[test]
@@ -345,7 +480,8 @@ fn slow_link_lowers_bitrate_to_the_floor_then_is_dropped_and_retried() {
         .unwrap()
         .unwrap();
 
-    for index in 1..=3 {
+    // 32 kbit/s down to the 16 kbit/s floor: four steps, one a report from the second on.
+    for index in 1..=5 {
         sender
             .apply_receiver_report(slow, report(index * 25, 5))
             .unwrap();
@@ -357,7 +493,7 @@ fn slow_link_lowers_bitrate_to_the_floor_then_is_dropped_and_retried() {
     assert!(sender.encoder_settings().fec);
     assert!(sender.is_sending_to(slow));
 
-    for index in 4..=6 {
+    for index in 6..=6 {
         sender
             .apply_receiver_report(slow, report(index * 25, 5))
             .unwrap();
@@ -731,4 +867,73 @@ fn wire_level_uses_processed_pcm_power_and_preserves_a_six_db_increase() {
         levels.push(frame.level);
     }
     assert_eq!(levels[0] - levels[1], 6);
+}
+
+/// Plays 60 frames of a tone from a sender with or without RED, frame 30 lost, through a
+/// NetEq that keeps at least 60 ms buffered, as a real network's jitter makes it; returns the
+/// sources of ticks 30..45, around the turn of the lost frame.
+fn play_with_one_loss(redundancy: bool) -> Vec<PlayoutSource> {
+    let link = VoiceLinkId::new(1);
+    let mut sender = sender_with_links(&[link]);
+    sender.set_redundancy(redundancy).unwrap();
+    let speech = tone(250, 8_000.0);
+    let frames = (0..60_u64)
+        .map(|frame| {
+            let encoded = sender
+                .encode(&speech, timestamp(frame), false)
+                .unwrap()
+                .expect("a tone is never left to DTX");
+            let datagram = encoded.datagram(encoded.recipients[0], binding(1));
+            assert_eq!(
+                datagram.flags & FLAG_RED != 0,
+                redundancy && frame > 0,
+                "frame {frame}"
+            );
+            datagram
+        })
+        .collect::<Vec<_>>();
+    let mut receiver = hub_audio::NetEqPlayout::new(
+        binding(1),
+        hub_audio::PlayoutProfile {
+            min_delay_ms: 60,
+            ..hub_audio::PlayoutProfile::VOICE
+        },
+    )
+    .unwrap();
+    let mut sources = Vec::new();
+    for (tick, frame) in frames.iter().enumerate() {
+        if tick != 30 {
+            receiver.push_at(frame, timestamp(tick as u64)).unwrap();
+        }
+        if let DecodedPlayout::Frame { source, .. } = receiver.pop().unwrap()
+            && (30..45).contains(&tick)
+        {
+            sources.push(source);
+        }
+    }
+    sources
+}
+
+#[test]
+fn red_recovers_a_lost_frame_whole_where_plain_opus_conceals_it() {
+    let plain = play_with_one_loss(false);
+    assert!(
+        plain.contains(&PlayoutSource::Concealed),
+        "without RED the loss was not concealed: {plain:?}"
+    );
+    let red = play_with_one_loss(true);
+    assert!(
+        !red.contains(&PlayoutSource::Concealed) && !red.contains(&PlayoutSource::Merge),
+        "RED did not recover the lost frame: {red:?}"
+    );
+}
+
+#[test]
+fn a_red_payload_is_rfc_2198_with_a_960_sample_offset() {
+    assert_eq!(
+        hub_audio::red_payload(&[1, 2, 3], &[9, 9]).unwrap(),
+        [0xEF, 0x0F, 0x00, 0x03, 0x6F, 1, 2, 3, 9, 9]
+    );
+    assert_eq!(hub_audio::red_payload(&[], &[9]), None);
+    assert_eq!(hub_audio::red_payload(&[0; 600], &[0; 600]), None);
 }

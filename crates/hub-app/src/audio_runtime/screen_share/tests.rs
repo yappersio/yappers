@@ -31,7 +31,7 @@ use std::{
     time::Duration,
 };
 
-use hub_audio::{JitterProfile, PlayoutSource, StreamAudioEncoder};
+use hub_audio::{PlayoutSource, StreamAudioEncoder};
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     limits::STREAM_MAX_UNI_STREAMS,
@@ -3325,7 +3325,9 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
         )
         .await
         .expect("the share changes");
-    sleep(Duration::from_millis(500)).await;
+    // NetEq conceals what it still holds before it falls silent: a stream's buffer keeps up
+    // to a second.
+    sleep(Duration::from_secs(1)).await;
     let played = mix.played();
     sleep(Duration::from_secs(1)).await;
     assert_eq!(mix.played(), played);
@@ -3557,20 +3559,17 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
         .send_frame(&sealer.seal(&signed(3), Instant::now()).expect("sealed"))
         .await;
     sleep(Duration::from_millis(100)).await;
-    // It waits out the stream buffer's starting delay, then plays.
-    let waits = usize::from(JitterProfile::STREAM.initial_target_ms / 20);
-    let played = (0..=waits).filter_map(|_| output.next_frame()).count();
+    // It plays as decoded audio, then NetEq conceals the silence after it.
+    let played = (0..10)
+        .filter(|_| output.next_played() == Some(PlayoutSource::Packet))
+        .count();
     assert_eq!(played, 1);
 }
 
-/// What a viewer's mix played of a share's sound, tick by tick: the frame
-/// each 20 ms tick played and how, or nothing.
+/// What a viewer's mix played of a share's sound, tick by tick: how each
+/// 20 ms tick played, or nothing.
 struct PlayoutTrace {
-    #[expect(
-        clippy::type_complexity,
-        reason = "The playback recorder retains optional timestamp/source pairs under its shared lock."
-    )]
-    ticks: Arc<Mutex<Vec<Option<(u64, PlayoutSource)>>>>,
+    ticks: Arc<Mutex<Vec<Option<PlayoutSource>>>>,
     _task: JoinHandle<()>,
 }
 
@@ -3595,7 +3594,7 @@ impl PlayoutTrace {
         let heard = || {
             lock(&self.ticks)
                 .iter()
-                .any(|tick| matches!(tick, Some((_, PlayoutSource::Packet))))
+                .any(|tick| matches!(tick, Some(PlayoutSource::Packet)))
         };
         timeout(BOUND, async {
             while !heard() {
@@ -3609,12 +3608,14 @@ impl PlayoutTrace {
 
 /// What a viewer heard of a share's sound over a long path.
 struct HeardSound {
-    /// Sound frames sent from the first one played to the last.
+    /// Sound frames the share took.
     sent: u64,
-    /// Of those, the frames played.
-    played: u64,
-    /// The most ticks in a row, between the first frame played and the
-    /// last, that played no frame.
+    /// Ticks from the first that played decoded sound to the last.
+    span_ticks: u64,
+    /// Of those, the ticks that played decoded sound, not concealment.
+    decoded_ticks: u64,
+    /// The most ticks in a row, within the span, that played no decoded
+    /// sound.
     longest_gap_ticks: usize,
 }
 
@@ -3642,19 +3643,15 @@ async fn sound_over_a_long_path(rtt: Duration) -> HeardSound {
     // Whatever is still on its way plays out.
     sleep(Duration::from_secs(2)).await;
 
-    let mut played = BTreeSet::new();
     let playing: Vec<bool> = lock(&trace.ticks)
         .iter()
-        .map(|tick| match *tick {
-            Some((sequence, PlayoutSource::Packet)) => {
-                played.insert(sequence);
-                true
-            }
-            Some((sequence, PlayoutSource::Merged)) => {
-                played.extend([sequence.saturating_sub(1), sequence]);
-                true
-            }
-            _ => false,
+        .map(|tick| {
+            matches!(
+                tick,
+                Some(
+                    PlayoutSource::Packet | PlayoutSource::Accelerated | PlayoutSource::Decelerated
+                )
+            )
         })
         .collect();
     let first_tick = playing
@@ -3665,26 +3662,26 @@ async fn sound_over_a_long_path(rtt: Duration) -> HeardSound {
         .iter()
         .rposition(|tick| *tick)
         .expect("a frame played");
-    let longest_gap_ticks = playing[first_tick..=last_tick]
+    let span = &playing[first_tick..=last_tick];
+    let longest_gap_ticks = span
         .split(|tick| *tick)
         .map(<[bool]>::len)
         .max()
         .unwrap_or(0);
-    let first = *played.first().expect("a frame played");
-    let last = taken.checked_sub(1).expect("the share took sound");
     HeardSound {
-        sent: last.saturating_sub(first) + 1,
-        played: u64::try_from(played.range(first..=last).count()).expect("a count"),
+        sent: taken,
+        span_ticks: u64::try_from(span.len()).expect("a count"),
+        decoded_ticks: u64::try_from(span.iter().filter(|tick| **tick).count()).expect("a count"),
         longest_gap_ticks,
     }
 }
 
 fn assert_heard_whole(heard: &HeardSound) {
     assert!(
-        heard.played * 100 >= heard.sent * 98,
-        "the viewer played {} of {} sound frames",
-        heard.played,
-        heard.sent
+        heard.decoded_ticks * 100 >= heard.span_ticks * 98,
+        "the viewer played decoded sound in {} of {} ticks",
+        heard.decoded_ticks,
+        heard.span_ticks
     );
     assert!(
         heard.longest_gap_ticks * 20 <= 60,

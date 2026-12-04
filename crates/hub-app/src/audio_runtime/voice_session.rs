@@ -57,7 +57,7 @@ use super::{
         Admitted, SoundSender, Soundboard, SoundboardPlayError, SoundboardRequest, SoundboardSetup,
     },
     space_link::{SpaceIncoming, SpaceLink, SpaceLinkSetup},
-    transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
+    transport::{DirectLink, DirectRecheck, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
     voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind, VoiceSpeaker},
     voice_forwarding::{
@@ -202,6 +202,36 @@ impl VoiceSessionLinks {
     }
 }
 
+/// Runs `session` on its own thread with its own single-threaded runtime,
+/// registered as a real-time audio thread (`hub_audio::AudioThreadPriority`,
+/// MMCSS on Windows): the app's other work -- sync, the store, uploads -- can
+/// never hold a playout tick up. Store reads it needs run back on the app's
+/// runtime. The returned handle finishes with the session.
+pub(crate) fn spawn_voice_session(
+    session: VoiceSession,
+) -> tokio::task::JoinHandle<Result<VoiceSessionReport, LiveAudioTransportError>> {
+    let (reply, report) = oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("hub-voice".to_owned())
+        .spawn(move || {
+            let _priority = hub_audio::AudioThreadPriority::enter();
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(session.run()),
+                Err(_) => Err(LiveAudioTransportError::VoiceSessionEnded),
+            };
+            let _ = reply.send(result);
+        });
+    tokio::spawn(async move {
+        thread.map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?;
+        report
+            .await
+            .unwrap_or(Err(LiveAudioTransportError::VoiceSessionEnded))
+    })
+}
+
 /// Every link a voice session held, each with its own report or the error
 /// that ended it.
 #[derive(Debug)]
@@ -262,8 +292,18 @@ pub struct VoiceSession {
     events: mpsc::Receiver<LinkEvent>,
     /// The app's state changes, which wake an authority recheck; `None` once closed.
     invalidations: Option<broadcast::Receiver<StateInvalidation>>,
+    /// The authority recheck running on the app's runtime, off the audio thread.
+    recheck: Option<oneshot::Receiver<RecheckResults>>,
+    /// How many rechecks have started: the running one is the latest.
+    rechecks_started: u64,
     _claim: VoiceDeviceClaim,
 }
+
+/// Each DIRECT link's recheck: `Some` end when the link ends, or the error that ended it.
+type RecheckResults = Vec<(
+    VoiceLinkId,
+    Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError>,
+)>;
 
 // Keep media inline on this one-turn dispatch path; no allocation per received packet.
 #[allow(clippy::large_enum_variant)]
@@ -304,6 +344,9 @@ struct SessionCore {
     started: Instant,
     /// The call's soundboard: its player, buckets and sender runs.
     soundboard: Soundboard,
+    /// The app's runtime: authority rechecks read the store there, and a Space
+    /// link's network tasks run there, never on the session's audio thread.
+    main: tokio::runtime::Handle,
 }
 
 /// One link of a voice session: a DIRECT call or a Space voice link.
@@ -437,12 +480,13 @@ impl SessionLink {
         }
     }
 
-    /// `Some` when the link ends. A Space voice link's authority is kept by
-    /// whoever added it, who removes it once it lapses.
-    fn recheck(&self, now_ms: u64) -> Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError> {
+    /// What a recheck of the link's authority and deadline needs, taken off
+    /// the audio thread; `None` for a Space voice link, whose authority is
+    /// kept by whoever added it, who removes it once it lapses.
+    fn rechecker(&self) -> Option<DirectRecheck> {
         match self {
-            Self::Direct(direct) => direct.recheck(now_ms),
-            Self::Space(_) => Ok(None),
+            Self::Direct(direct) => Some(direct.rechecker()),
+            Self::Space(_) => None,
         }
     }
 
@@ -513,6 +557,8 @@ impl VoiceSession {
                 forwarding: None,
                 started: Instant::now(),
                 soundboard,
+                main: tokio::runtime::Handle::try_current()
+                    .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?,
             },
             soundboard: media.take_soundboard_requests(),
             media,
@@ -521,6 +567,8 @@ impl VoiceSession {
             commands,
             events,
             invalidations: Some(app.subscribe_state_invalidations()),
+            recheck: None,
+            rechecks_started: 0,
             _claim: claim,
         })
     }
@@ -530,6 +578,44 @@ impl VoiceSession {
         session: LiveAudioSession<HubAudioAuthority>,
     ) -> Result<VoiceLinkId, LiveAudioTransportError> {
         self.core.add_direct_link(session)
+    }
+
+    /// Carries each frame again with the next (RFC 2198 RED); see
+    /// `hub_audio::VoiceSender::set_redundancy`.
+    pub(super) fn set_redundancy(&mut self, redundancy: bool) -> Result<(), VoiceMediaError> {
+        self.core.engine.set_redundancy(redundancy)
+    }
+
+    /// Starts rechecking every DIRECT link's authority and deadline on the
+    /// app's runtime, where reading the store blocks nothing that plays.
+    /// Returns the recheck whose answer covers the state as of now: the one
+    /// it starts or, with one running already, the one that follows it;
+    /// `None` with nothing to recheck.
+    fn start_recheck(&mut self, again: &mut bool) -> Option<u64> {
+        if self.recheck.is_some() {
+            *again = true;
+            return Some(self.rechecks_started.saturating_add(1));
+        }
+        let checks: Vec<(VoiceLinkId, DirectRecheck)> = self
+            .core
+            .links
+            .iter()
+            .filter_map(|(link, entry)| Some((*link, entry.rechecker()?)))
+            .collect();
+        if checks.is_empty() {
+            return None;
+        }
+        let (reply, results) = oneshot::channel();
+        self.core.main.spawn_blocking(move || {
+            let results = checks
+                .into_iter()
+                .map(|(link, check)| (link, check.recheck()))
+                .collect();
+            let _ = reply.send(results);
+        });
+        self.recheck = Some(results);
+        self.rechecks_started = self.rechecks_started.saturating_add(1);
+        Some(self.rechecks_started)
     }
 
     /// Runs the session until its media handle stops, or until its last link
@@ -547,15 +633,23 @@ impl VoiceSession {
         );
         let mut recheck_due: Option<Instant> = None;
         let mut rotation_tick = interval_at(started + KEY_ROTATION_INTERVAL, KEY_ROTATION_INTERVAL);
-        // Playout catches up on ticks a busy runtime delayed, so the device
-        // still gets one frame per 20 ms and every receiver's delay stays
-        // where its jitter buffer put it.
-        playout_tick.set_missed_tick_behavior(MissedTickBehavior::Burst);
-        for tick in [&mut report_tick, &mut backstop_tick, &mut rotation_tick] {
+        // A tick the thread missed is skipped, never played late in a burst:
+        // replaying held-up ticks back to back plays old audio and garbles the
+        // order. NetEq sees the gap on its own clock and adapts its delay; the
+        // device pipeline's 60 ms queue covers the hole.
+        for tick in [
+            &mut playout_tick,
+            &mut report_tick,
+            &mut backstop_tick,
+            &mut rotation_tick,
+        ] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
         let mut commands = self.commands.take();
         let mut muted_since_validation = self.media.is_muted();
+        // Speaking after a mute waits for a recheck started after it ended.
+        let mut unmute = UnmuteGate::default();
+        let mut recheck_again = false;
         let mut mix_sequence = 0_u64;
 
         let result = loop {
@@ -565,18 +659,35 @@ impl VoiceSession {
             tokio::select! {
                 biased;
                 () = self.media.stop_token().cancelled() => break Ok(()),
-                // Authority is rechecked on a change that may move it, at the earliest link
-                // deadline, and on the slow backstop; never on a short tick.
-                () = until(earliest(recheck_due, self.core.next_deadline())) => {
-                    recheck_due = None;
-                    if let Err(error) = self.core.recheck_links() {
+                // A link's deadline needs no store read: it ends here, on the audio thread, the
+                // moment it passes, whatever a recheck is doing.
+                () = until(self.core.next_deadline()) => {
+                    if let Err(error) = self.core.end_expired_links() {
                         break Err(error);
                     }
                 }
+                // Authority is rechecked on a change that may move it and on the slow
+                // backstop; never on a short tick. While one runs, the next waits for it.
+                () = until(recheck_due.filter(|_| self.recheck.is_none())) => {
+                    recheck_due = None;
+                    self.start_recheck(&mut recheck_again);
+                }
                 _ = backstop_tick.tick() => {
-                    if let Err(error) = self.core.recheck_links() {
+                    self.start_recheck(&mut recheck_again);
+                }
+                results = next_recheck(&mut self.recheck) => {
+                    self.recheck = None;
+                    let answered = self.rechecks_started;
+                    let Some(results) = results else {
+                        break Err(LiveAudioTransportError::VoiceSessionEnded);
+                    };
+                    if let Err(error) = self.core.apply_recheck(results) {
                         break Err(error);
                     }
+                    if std::mem::take(&mut recheck_again) {
+                        self.start_recheck(&mut recheck_again);
+                    }
+                    unmute.answered(answered, self.recheck.is_some());
                 }
                 changed = next_invalidation(&mut self.invalidations) => {
                     if changed && recheck_due.is_none() {
@@ -623,11 +734,13 @@ impl VoiceSession {
                         continue;
                     }
                     if muted_since_validation {
-                        // Speaking resumes only under current authority.
-                        if let Err(error) = self.core.recheck_links() {
-                            break Err(error);
-                        }
+                        // Speaking resumes only under current authority: the
+                        // frames until the recheck answers are not sent.
                         muted_since_validation = false;
+                        unmute.await_recheck(self.start_recheck(&mut recheck_again));
+                    }
+                    if unmute.holds() {
+                        continue;
                     }
                     // A change of the voice settings reaches the capture chain
                     // with the next frame.
@@ -741,6 +854,38 @@ impl VoiceSession {
     }
 }
 
+/// Holds speaking back after an unmute until a recheck that started after
+/// the unmute answers, so frames resume only under current authority.
+#[derive(Debug, Default)]
+struct UnmuteGate {
+    /// The recheck whose answer releases speaking.
+    awaited: Option<u64>,
+}
+
+impl UnmuteGate {
+    /// Speaking waits for recheck `recheck`; `None`, with nothing to
+    /// recheck, waits for nothing.
+    fn await_recheck(&mut self, recheck: Option<u64>) {
+        self.awaited = recheck;
+    }
+
+    /// Recheck `answered` answered; `running` says whether another one runs
+    /// now. An earlier recheck than the awaited one releases nothing, unless
+    /// nothing is left to recheck.
+    fn answered(&mut self, answered: u64, running: bool) {
+        if self
+            .awaited
+            .is_some_and(|awaited| answered >= awaited || !running)
+        {
+            self.awaited = None;
+        }
+    }
+
+    const fn holds(&self) -> bool {
+        self.awaited.is_some()
+    }
+}
+
 impl SessionCore {
     fn add_direct_link(
         &mut self,
@@ -767,6 +912,8 @@ impl SessionCore {
         // Never reused, as for a DIRECT link.
         let link = VoiceLinkId::new(self.next_link);
         self.next_link = self.next_link.saturating_add(1);
+        // Its network tasks run on the app's runtime, not the session's audio thread.
+        let _main = self.main.enter();
         let space = SpaceLink::start(setup, self.local_device, link, self.event_sender.clone())?;
         self.insert_link(link, SessionLink::Space(space))
     }
@@ -1213,24 +1360,34 @@ impl SessionCore {
         Some(Instant::now() + Duration::from_millis(deadline_ms.saturating_sub(now_ms)))
     }
 
-    /// Rechecks every link's authority and deadline, ending the links that
-    /// lost either. The check reads the store, which hands the worker's other tasks on.
-    fn recheck_links(&mut self) -> Result<(), LiveAudioTransportError> {
-        crate::run_store_work(|| self.recheck_links_now())
+    /// Ends every link whose call deadline has passed on the wall clock.
+    fn end_expired_links(&mut self) -> Result<(), LiveAudioTransportError> {
+        let now_ms = runtime_time_ms()?;
+        let expired = self
+            .links
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .deadline_ms()
+                    .is_some_and(|deadline| deadline <= now_ms)
+            })
+            .map(|(link, _)| *link)
+            .collect::<Vec<_>>();
+        for link in expired {
+            self.finish_link(link, Ok(LiveAudioSessionEnd::Deadline))?;
+        }
+        Ok(())
     }
 
-    fn recheck_links_now(&mut self) -> Result<(), LiveAudioTransportError> {
-        let now_ms = runtime_time_ms()?;
-        let mut ended = Vec::new();
-        for (link, entry) in &self.links {
-            match entry.recheck(now_ms) {
+    /// Ends the links a recheck found without authority or past their
+    /// deadline. A link that left while the recheck ran is gone already.
+    fn apply_recheck(&mut self, results: RecheckResults) -> Result<(), LiveAudioTransportError> {
+        for (link, end) in results {
+            match end {
                 Ok(None) => {}
-                Ok(Some(end)) => ended.push((*link, Ok(end))),
-                Err(error) => ended.push((*link, Err(error))),
+                Ok(Some(end)) => self.finish_link(link, Ok(end))?,
+                Err(error) => self.finish_link(link, Err(error))?,
             }
-        }
-        for (link, end) in ended {
-            self.finish_link(link, end)?;
         }
         Ok(())
     }
@@ -1271,7 +1428,17 @@ impl SessionCore {
             self.activity.forget(peer);
         }
         let outcome = match end {
-            Ok(end) => Ok(entry.finish(end, receive)),
+            Ok(end) => {
+                let encoder = self.engine.encoder_settings();
+                let report = LiveAudioSessionReport {
+                    final_bitrate_bps: encoder.bitrate_bps,
+                    min_bitrate_bps: self.engine.min_bitrate_bps(),
+                    final_fec: encoder.fec,
+                    ..entry.finish(end, receive)
+                };
+                log_link_report(link, &report, encoder);
+                Ok(report)
+            }
             Err(error) => {
                 entry.close();
                 Err(error)
@@ -1296,12 +1463,63 @@ impl SessionCore {
     }
 }
 
+/// Logs one link's end-of-call totals: the path and round trip it ran on, what its remote
+/// sender's frames did here (played, stretched, concealed, lost, late, jitter, NetEq's delay
+/// target) and the shared encoder's
+/// settings as the link ended. Without them a broken call cannot be told network from code.
+fn log_link_report(
+    link: VoiceLinkId,
+    report: &LiveAudioSessionReport,
+    encoder: hub_audio::EncoderSettings,
+) {
+    tracing::info!(
+        link = ?link,
+        end = ?report.end,
+        path = ?report.path,
+        duration_ms = report.duration_ms,
+        final_rtt_ms = report.final_rtt_ms,
+        sent_frames = report.sent_frames,
+        send_pressure_drops = report.send_pressure_drops,
+        playout_frames = report.playout_frames,
+        packet_frames = report.packet_frames,
+        fec_frames = report.fec_frames,
+        plc_frames = report.plc_frames,
+        stretched_frames = report.stretched_frames,
+        accelerated_frames = report.accelerated_frames,
+        concealed_ms = report.concealed_ms,
+        mean_delay_ms = report.mean_delay_ms,
+        max_delay_ms = report.max_delay_ms,
+        min_bitrate_bps = report.min_bitrate_bps,
+        received_frames = report.received_frames,
+        lost_frames = report.lost_frames,
+        late_frames = report.late_frames,
+        max_jitter_ms = report.max_jitter_ms,
+        max_queue_frames = report.max_queue_frames,
+        max_target_ms = report.max_target_ms,
+        bitrate_bps = encoder.bitrate_bps,
+        fec = encoder.fec,
+        loss_hint_percent = encoder.packet_loss_percent,
+        "media: link report"
+    );
+}
+
 /// The media handle's next soundboard request; pending forever once closed.
 async fn next_request(
     requests: &mut Option<mpsc::Receiver<SoundboardRequest>>,
 ) -> Option<SoundboardRequest> {
     match requests {
         Some(requests) => requests.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The running recheck's results; pending forever while none runs, `None`
+/// when its task was lost.
+async fn next_recheck(
+    recheck: &mut Option<oneshot::Receiver<RecheckResults>>,
+) -> Option<RecheckResults> {
+    match recheck {
+        Some(results) => results.await.ok(),
         None => std::future::pending().await,
     }
 }
@@ -1383,13 +1601,6 @@ fn moves_authority(invalidation: &StateInvalidation) -> bool {
             StateInvalidationScope::AccountProjection | StateInvalidationScope::NetworkRoutes
         )
     })
-}
-
-fn earliest(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
-    match (first, second) {
-        (Some(first), Some(second)) => Some(first.min(second)),
-        (first, second) => first.or(second),
-    }
 }
 
 /// Resolves at `deadline`, or never without one.

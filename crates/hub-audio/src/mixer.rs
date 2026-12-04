@@ -19,6 +19,10 @@ const GAIN_RELEASE_PER_FRAME: f32 = 0.05;
 pub const MAX_PEER_GAIN_PERCENT: u16 = 200;
 /// A person's level as sent, in percent.
 const UNITY_GAIN_PERCENT: u16 = 100;
+/// The most remote voices one tick mixes, as WebRTC's audio mixer
+/// (`kMaximumAmountOfMixedAudioSources`): speaking voices first, loudest first, and comfort
+/// noise only in a slot no speaker needs (see [`VoiceMixer::mix_voices_with_sounds`]).
+pub const MAX_MIXED_VOICES: usize = 3;
 
 /// How loud one person plays on this device: a gain and a local mute.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +80,17 @@ pub struct VoiceMixer<K, S = K> {
     stream: PeerGain,
     sounds: BTreeMap<S, PeerGain>,
     sound_master: PeerGain,
+    /// The voices [`Self::mix_voices_with_sounds`] mixed last tick, and those it left out.
+    mixed: Vec<K>,
+    left_out: Vec<K>,
 }
+
+/// How one frame's factor moves across the frame on top of its sender's volume: a voice that
+/// enters or leaves the mix fades in or out over one frame.
+#[derive(Clone, Copy, PartialEq)]
+struct Ramp(f32, f32);
+
+const STEADY: Ramp = Ramp(1.0, 1.0);
 
 impl<K: Ord + Copy> VoiceMixer<K, K> {
     /// A mixer whose sound senders share the voice sender type.
@@ -103,6 +117,8 @@ impl<K: Ord + Copy, S: Ord + Copy> VoiceMixer<K, S> {
                 current: 1.0,
                 target: 1.0,
             },
+            mixed: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -175,15 +191,94 @@ impl<K: Ord + Copy, S: Ord + Copy> VoiceMixer<K, S> {
         stream: Option<&'a [i16]>,
         sounds: impl IntoIterator<Item = (S, &'a [i16])>,
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+        self.mix_ramped(
+            frames
+                .into_iter()
+                .map(|(sender, frame)| (sender, frame, STEADY)),
+            stream,
+            sounds,
+        )
+    }
+
+    /// [`Self::mix_with_sounds`] over at most [`MAX_MIXED_VOICES`] of `voices`, as WebRTC's
+    /// audio mixer picks them: voices `speaking` (anything but comfort noise) before the rest,
+    /// louder before quieter. So peers who only send comfort noise never raise the noise floor
+    /// of a call where enough people talk. A voice the pick moves into the mix fades in over
+    /// its frame, and one it moves out plays one last frame fading out.
+    pub fn mix_voices_with_sounds<'a>(
+        &mut self,
+        voices: impl IntoIterator<Item = (K, &'a [i16], bool)>,
+        stream: Option<&'a [i16]>,
+        sounds: impl IntoIterator<Item = (S, &'a [i16])>,
+    ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+        let mut voices = voices
+            .into_iter()
+            .map(|(sender, frame, speaking)| (sender, frame, speaking, energy(frame)))
+            .collect::<Vec<_>>();
+        voices.sort_unstable_by(|first, second| {
+            second
+                .2
+                .cmp(&first.2)
+                .then(second.3.cmp(&first.3))
+                .then(first.0.cmp(&second.0))
+        });
+        let mixed = voices
+            .iter()
+            .take(MAX_MIXED_VOICES)
+            .map(|voice| voice.0)
+            .collect::<Vec<_>>();
+        let left_out = voices
+            .iter()
+            .skip(MAX_MIXED_VOICES)
+            .map(|voice| voice.0)
+            .collect::<Vec<_>>();
+        let previous_mixed = std::mem::replace(&mut self.mixed, mixed);
+        let previous_left_out = std::mem::replace(&mut self.left_out, left_out);
+        let frames = voices
+            .iter()
+            .filter_map(|(sender, frame, _, _)| {
+                let ramp = if self.mixed.contains(sender) {
+                    if previous_left_out.contains(sender) {
+                        Ramp(0.0, 1.0)
+                    } else {
+                        STEADY
+                    }
+                } else if previous_mixed.contains(sender) {
+                    Ramp(1.0, 0.0)
+                } else {
+                    return None;
+                };
+                Some((*sender, *frame, ramp))
+            })
+            .collect::<Vec<_>>();
+        self.mix_ramped(frames, stream, sounds)
+    }
+
+    fn mix_ramped<'a>(
+        &mut self,
+        frames: impl IntoIterator<Item = (K, &'a [i16], Ramp)>,
+        stream: Option<&'a [i16]>,
+        sounds: impl IntoIterator<Item = (S, &'a [i16])>,
+    ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         self.sum.fill(0);
         let mut contributors = 0_usize;
-        for (sender, frame) in frames {
+        for (sender, frame, ramp) in frames {
             if frame.len() != FRAME_SAMPLES_PER_CHANNEL {
                 return Err(VoiceMediaError::MixFrameSize(frame.len()));
             }
             match self.peers.get_mut(&sender) {
-                Some(peer) => add_scaled(&mut self.sum, frame, peer),
-                None => add_plain(&mut self.sum, frame),
+                Some(peer) if ramp == STEADY => add_scaled(&mut self.sum, frame, peer),
+                Some(peer) => {
+                    add_ramped(
+                        &mut self.sum,
+                        frame,
+                        peer.current * ramp.0,
+                        peer.target * ramp.1,
+                    );
+                    peer.current = peer.target;
+                }
+                None if ramp == STEADY => add_plain(&mut self.sum, frame),
+                None => add_ramped(&mut self.sum, frame, ramp.0, ramp.1),
             }
             contributors += 1;
         }
@@ -273,6 +368,14 @@ impl<K: Ord + Copy, S: Ord + Copy> Default for VoiceMixer<K, S> {
     }
 }
 
+/// A frame's energy, what the mix ranks voices by.
+fn energy(frame: &[i16]) -> u64 {
+    frame
+        .iter()
+        .map(|&sample| u64::from(sample.unsigned_abs()).pow(2))
+        .sum()
+}
+
 /// Adds `frame` to `sum` at `gain`, ramping to its target across the frame.
 fn add_scaled(sum: &mut [i32], frame: &[i16], gain: &mut PeerGain) {
     if gain.current != 1.0 || gain.target != 1.0 {
@@ -311,6 +414,62 @@ mod tests {
             .mix_with_sounds(std::iter::empty(), None, sounds.iter().copied())
             .unwrap()
             .unwrap()
+    }
+
+    /// Review N1: at most three voices mix, speakers before comfort noise, louder first; a
+    /// voice pushed out fades out over one last frame and one let back in fades in.
+    #[test]
+    fn only_the_three_loudest_speakers_mix_and_comfort_noise_fills_a_free_slot() {
+        let level = |value: i16| [value; FRAME_SAMPLES_PER_CHANNEL];
+        let (a, b, c, d) = (level(100), level(200), level(300), level(400));
+        let noise = level(1_000);
+        let mut mixer = VoiceMixer::<u8, u16>::new_with_sounds();
+        let last = |mix: Option<Vec<i16>>| *mix.unwrap().last().unwrap();
+        let first = |mix: &[i16]| mix[0];
+
+        // Four speakers and a loud comfort noise: the three loudest speakers.
+        let voices = [
+            (1, a.as_slice(), true),
+            (2, b.as_slice(), true),
+            (3, c.as_slice(), true),
+            (4, d.as_slice(), true),
+            (5, noise.as_slice(), false),
+        ];
+        let mix = mixer
+            .mix_voices_with_sounds(voices, None, std::iter::empty())
+            .unwrap();
+        assert_eq!(last(mix), 200 + 300 + 400);
+
+        // Speaker 4 falls silent to comfort noise: 1 takes its slot, fading in, and 4 is out.
+        let voices = [
+            (1, a.as_slice(), true),
+            (2, b.as_slice(), true),
+            (3, c.as_slice(), true),
+            (4, noise.as_slice(), false),
+        ];
+        let mix = mixer
+            .mix_voices_with_sounds(voices, None, std::iter::empty())
+            .unwrap()
+            .unwrap();
+        // The first sample: 2 and 3 steady, 4's comfort noise fading out from full, 1 fading in
+        // from nothing.
+        assert!((i32::from(first(&mix)) - (200 + 300 + 1_000)).abs() <= 2);
+        assert_eq!(*mix.last().unwrap(), 100 + 200 + 300);
+
+        // Two speakers: the louder comfort noise fills the third slot.
+        let (quiet_noise, louder_noise) = (level(50), level(60));
+        let voices = [
+            (1, a.as_slice(), true),
+            (2, b.as_slice(), true),
+            (4, quiet_noise.as_slice(), false),
+            (5, louder_noise.as_slice(), false),
+        ];
+        let mix = mixer
+            .mix_voices_with_sounds(voices, None, std::iter::empty())
+            .unwrap();
+        // 3 left without a frame; 5, the louder comfort noise, takes the free slot and 4 stays
+        // out.
+        assert_eq!(last(mix), 100 + 200 + 60);
     }
 
     #[test]
