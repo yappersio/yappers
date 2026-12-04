@@ -271,7 +271,8 @@ describe("MessageTimeline files", () => {
     expect(html).not.toContain('data-scope="space-attachment"');
   });
 
-  // A caption's link gets the preview a text-only message's link gets, sent or received, and the
+  // A caption's provider link gets the embed a text-only message's link gets (a page link has no embed
+  // without the sender's embedded preview; receivers never fetch it), sent or received, and the
   // caption sits above the files in the same row, the files' names inside their own tiles.
   it.each(["incoming", "outgoing"] as const)(
     "previews a caption's links and keeps the caption above the files (%s)",
@@ -294,7 +295,7 @@ describe("MessageTimeline files", () => {
         text: caption,
         attachments: [file("photo.png", "available", 1), file("route.pdf", "available", 2)],
       })]);
-      expect(kinds(textOnly)).toEqual(["link", "youtube"]);
+      expect(kinds(textOnly)).toEqual(["youtube"]);
       expect(kinds(withFiles)).toEqual(kinds(textOnly));
       expect(bodies(withFiles)).toEqual([caption]);
       const body = withFiles.indexOf('data-scope="message-row" data-part="body"');

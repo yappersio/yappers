@@ -545,7 +545,7 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
             },
           }),
         });
-        expect(kinds(textOnly)).toEqual(["link", "youtube"]);
+        expect(kinds(textOnly)).toEqual(["youtube"]);
         expect(kinds(withFiles)).toEqual(kinds(textOnly));
         expect(part(withFiles, "message-row", "body")).toHaveLength(1);
         const body = withFiles.indexOf('data-scope="message-row" data-part="body"');
