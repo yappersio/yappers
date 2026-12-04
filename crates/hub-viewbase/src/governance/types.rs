@@ -106,9 +106,14 @@ pub struct GovernanceReduction {
     /// generation. Equal for a device that holds the whole history and one that holds only
     /// the base checkpoint and what is above it (H1).
     pub accepted_count: usize,
-    /// The checkpoint the reduction starts from, when one closes everything below it; the
-    /// operations below it may be pruned.
+    /// The checkpoint the reduction starts from, when one closes everything below it. The
+    /// operations below it are dropped only once it is also [`Self::prunable_base`].
     pub base_checkpoint: Option<GovernanceOpId>,
+    /// The base checkpoint once every active or pending device generation has seen it (an
+    /// accepted `CHECKPOINT_SEEN` above it, or an authorization above it): only then may a
+    /// holder drop the operations below it. Until then an operation concurrent with the base may
+    /// still arrive from a device that held it, and it names parents below the base.
+    pub prunable_base: Option<GovernanceOpId>,
     /// Chained commitment to the accepted operations (the base's covered digest, then the
     /// sorted ids above it): the `covered_digest` a checkpoint over these heads states.
     pub accepted_digest: [u8; 32],
@@ -170,6 +175,7 @@ impl CompleteGovernance {
                 void_activations: Vec::new(),
                 accepted_count: 0,
                 base_checkpoint: None,
+                prunable_base: None,
                 accepted_digest: [0; 32],
                 removed_generations: BTreeMap::new(),
                 manifest: Ok(manifest),

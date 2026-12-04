@@ -188,7 +188,7 @@ fn an_odd_unknown_action_leaves_authority_at_the_prior_state_and_needs_a_newer_a
     let first = fixture.authorize(&a, refs([]), 0);
     let prior = reduce_governance(fixture.account(), std::slice::from_ref(&first)).unwrap();
     // An odd unknown kind, and AUTHORIZE (odd) at an unknown schema.
-    for (kind, schema) in [(7, 1), (GovernanceActionKind::AUTHORIZE.code(), 3)] {
+    for (kind, schema) in [(9, 1), (GovernanceActionKind::AUTHORIZE.code(), 3)] {
         let unknown = GovernanceEnvelope {
             signer: GovernanceSigner::Root,
             unsigned: fixture.unsigned(kind, schema, refs([id(&first)]), 1),

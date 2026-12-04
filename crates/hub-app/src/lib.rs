@@ -151,6 +151,7 @@ pub use friend_safety::FriendSafetyStatus;
 #[cfg(test)]
 mod friend_test_hooks;
 mod friends;
+mod governance_checkpoint_writer;
 mod hub_card_bootstrap_import;
 #[cfg(feature = "scale-lab")]
 pub mod lab_support;

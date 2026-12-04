@@ -532,7 +532,7 @@ fn checkpoint_is_critical_for_a_build_that_cannot_read_it() {
     let honest = checkpoint(&root, &ops);
     for (kind, schema) in [
         (GovernanceActionKind::CHECKPOINT, 2),
-        (GovernanceActionKind::from_code(7).unwrap(), 1),
+        (GovernanceActionKind::from_code(9).unwrap(), 1),
     ] {
         let mut body = honest.unsigned.id_body.clone();
         body.action_kind = kind;
@@ -621,4 +621,116 @@ fn a_large_device_table_splits_into_parts_and_still_seeds_a_pruned_closure() {
     missing.retain(|op| op.unsigned.governance_op_id != parts[1].unsigned.governance_op_id);
     let reduction = reduce_governance(account, &missing).unwrap();
     assert!(!reduction.buffered.is_empty());
+}
+
+fn seen_at(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    checkpoint: GovernanceOpId,
+    parents: Vec<GovernanceOpId>,
+    ops: &[GovernanceEnvelope],
+) -> GovernanceEnvelope {
+    let parents = refs(parents);
+    let height = height(ops, parents.as_slice());
+    device
+        .signing_key()
+        .sign_checkpoint_seen(
+            &hub_core::governance::GovernanceCheckpointSeenPayload {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                checkpoint_id: checkpoint,
+                ext: Default::default(),
+            },
+            parents,
+            height,
+        )
+        .unwrap()
+}
+
+fn rejection(reduction: &GovernanceReduction, id: GovernanceOpId) -> GovernanceRejectionReason {
+    reduction
+        .rejected
+        .iter()
+        .find(|node| node.governance_op_id == id)
+        .map(|node| node.reason.clone())
+        .unwrap()
+}
+
+/// A checkpoint seen is accepted only from the live generation it names, with its checkpoint in
+/// its past; it changes no device state. The base becomes prunable only once every active or
+/// pending generation stated it (or was authorized above it).
+#[test]
+fn a_checkpoint_is_prunable_once_every_live_generation_saw_it() {
+    let root = root();
+    let account = root.account_id();
+    let active = bundle(10, 1);
+    let pending = bundle(40, 1);
+    let stranger = bundle(70, 1);
+    let mut ops = vec![authorize_at(&root, &active, vec![], &[], false)];
+    let pending_auth = authorize_at(
+        &root,
+        &pending,
+        vec![ops[0].unsigned.governance_op_id],
+        &ops,
+        true,
+    );
+    ops.push(pending_auth);
+    let base = checkpoint(&root, &ops);
+    let base_id = base.unsigned.governance_op_id;
+    ops.push(base);
+    let reduction = reduce_governance(account, &ops).unwrap();
+    assert_eq!(reduction.base_checkpoint, Some(base_id));
+    assert_eq!(reduction.prunable_base, None, "nobody saw it yet");
+
+    let active_seen = seen_at(&root, &active, base_id, vec![base_id], &ops);
+    ops.push(active_seen.clone());
+    let reduction = reduce_governance(account, &ops).unwrap();
+    assert!(reduction.rejected.is_empty(), "{:?}", reduction.rejected);
+    assert_eq!(
+        reduction.prunable_base, None,
+        "the pending device has not seen it"
+    );
+    let before = reduce_governance(account, &ops[..3]).unwrap();
+
+    // A key no live generation holds, and a seen whose checkpoint is not in its past, are refused.
+    let unbound = seen_at(&root, &stranger, base_id, vec![base_id], &ops);
+    let early = seen_at(
+        &root,
+        &pending,
+        base_id,
+        vec![ops[1].unsigned.governance_op_id],
+        &ops,
+    );
+    let mut refused = ops.clone();
+    refused.extend([unbound.clone(), early.clone()]);
+    let reduction = reduce_governance(account, &refused).unwrap();
+    assert_eq!(
+        rejection(&reduction, unbound.unsigned.governance_op_id),
+        GovernanceRejectionReason::UnboundDeviceSigner
+    );
+    assert_eq!(
+        rejection(&reduction, early.unsigned.governance_op_id),
+        GovernanceRejectionReason::InvalidCheckpoint
+    );
+
+    let pending_seen = seen_at(
+        &root,
+        &pending,
+        base_id,
+        vec![active_seen.unsigned.governance_op_id],
+        &ops,
+    );
+    ops.push(pending_seen);
+    let full = reduce_governance(account, &ops).unwrap();
+    assert!(full.rejected.is_empty(), "{:?}", full.rejected);
+    assert_eq!(full.prunable_base, Some(base_id));
+    // Seens change no device state, only the generation and heads.
+    assert_eq!(full.devices, before.devices);
+    assert_eq!(full.removed_generations, before.removed_generations);
+    // A holder that pruned below the base agrees, and still sees it prunable.
+    assert_holders_agree(account, &ops);
+    let pruned = reduce_governance(account, &above(&ops, base_id)).unwrap();
+    assert_eq!(pruned.prunable_base, Some(base_id));
 }

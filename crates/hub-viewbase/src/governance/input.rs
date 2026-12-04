@@ -9,6 +9,9 @@ pub(super) enum Action<A = DeviceAuthorizedPayload> {
     Activate(DeviceActivatedPayload),
     /// A checkpoint: the device state its covered operations reduce to.
     Checkpoint(Arc<Seed<A>>),
+    /// A device generation's statement that it accepted a checkpoint: a link that changes no
+    /// device state, bound to its signer by `validate_device_signed_links`.
+    CheckpointSeen(GovernanceCheckpointSeenPayload),
     /// An action this build does not read but may ignore: an accepted link that changes no
     /// device state.
     Ignorable,
@@ -109,11 +112,11 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
                 saw_needs_newer_app = true;
                 continue;
             }
-            // A device-signed ignorable action is bound to an active device by
-            // `validate_ignorable_device_signers`, once its causal past is reduced.
+            // A device-signed ignorable action or checkpoint seen is bound to its device by
+            // `validate_device_signed_links`, once its causal past is reduced.
             if let hub_core::governance::GovernanceSigner::Device { signing_public_key } =
                 F::signer(operation)
-                && !matches!(action, Some(Action::Ignorable))
+                && !matches!(action, Some(Action::Ignorable | Action::CheckpointSeen(_)))
             {
                 let payload = match action {
                     Some(Action::Activate(payload)) => Some(payload),
@@ -243,6 +246,9 @@ pub(super) fn decode_action<F: Family>(
             .ok()
             .and_then(|payload| decode_seed::<F::Authorization>(payload))
             .map(|seed| Action::Checkpoint(Arc::new(seed))),
+        GovernanceActionKind::CHECKPOINT_SEEN => decode_canonical_body(body.action_payload)
+            .ok()
+            .map(Action::CheckpointSeen),
         _ => None,
     }
 }

@@ -343,7 +343,7 @@ fn governance_actions_follow_the_even_odd_rule() {
         }
     }
     // An odd unknown kind or an odd kind at an unknown schema needs a newer app.
-    for (kind, schema) in [(7, 1), (1, 3), (3, 2)] {
+    for (kind, schema) in [(9, 1), (1, 3), (3, 2)] {
         let envelope = with_action(kind, schema);
         assert_eq!(envelope.semantics(), GovernanceSemantics::NeedsNewerApp);
         assert!(matches!(

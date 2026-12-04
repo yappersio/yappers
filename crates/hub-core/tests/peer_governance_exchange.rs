@@ -364,7 +364,7 @@ fn a_page_passes_unknown_operations_through_and_still_checks_their_identity() {
     unknown_signer.signer = hub_core::governance::GovernanceSigner::Unknown { code: 9, key: None };
     envelopes.extend([
         unknown_envelope(peer, 6, 22),
-        unknown_envelope(peer, 7, 23),
+        unknown_envelope(peer, 9, 23),
         unknown_signer,
     ]);
     envelopes.sort_by_key(|value| value.unsigned.governance_op_id);
@@ -379,7 +379,7 @@ fn a_page_passes_unknown_operations_through_and_still_checks_their_identity() {
     // Structure stays checked: an unknown operation under a wrong identity is malformed.
     let index = envelopes
         .iter()
-        .position(|value| value.unsigned.id_body.action_kind.code() == 7)
+        .position(|value| value.unsigned.id_body.action_kind.code() == 9)
         .unwrap();
     envelopes[index].unsigned.id_body.action_payload = BoundedBytes::new(vec![0; 3]).unwrap();
     let mut broken = carried;

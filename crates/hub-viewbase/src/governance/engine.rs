@@ -75,7 +75,7 @@ pub(super) fn reduce_with_checkpoints<F: Family>(
         }
     }
     let void = validate_device_activations::<F>(nodes, &mut statuses, max_steps, ancestry_steps)?;
-    validate_ignorable_device_signers::<F>(nodes, &mut statuses, max_steps, ancestry_steps, &void)?;
+    validate_device_signed_links::<F>(nodes, &mut statuses, max_steps, ancestry_steps, &void)?;
 
     let accepted_ids = ordered_ids::<F>(nodes)
         .into_iter()
@@ -127,7 +127,7 @@ fn reduce_from_base<F: Family>(
         .collect::<BTreeMap<_, _>>();
     let void =
         validate_device_activations::<F>(&above, &mut above_statuses, max_steps, ancestry_steps)?;
-    validate_ignorable_device_signers::<F>(
+    validate_device_signed_links::<F>(
         &above,
         &mut above_statuses,
         max_steps,
@@ -196,6 +196,10 @@ fn finish_reduction<F: Family>(
                 .insert(payload.device_generation);
         }
     }
+    let prunable_base = match base {
+        Some((base_id, _)) => prunable(nodes, counted, &devices)?.then_some(base_id),
+        None => None,
+    };
     let accepted_count = base
         .map_or(0, |(_, seed)| seed.base_accepted_count as usize)
         .checked_add(counted.len())
@@ -209,9 +213,43 @@ fn finish_reduction<F: Family>(
         void_activations: void.into_iter().collect(),
         accepted_count,
         base_checkpoint: base.map(|(id, _)| id),
+        prunable_base,
         accepted_digest: chain_digest(base.map(|(_, seed)| seed.covered_digest), counted),
         removed_generations,
     })
+}
+
+/// Whether every active or pending device generation has seen the base checkpoint: it signed an
+/// accepted checkpoint seen that descends from the base, or it was authorized above the base.
+/// `above` is the base and the accepted operations that descend from it. A device's checkpoint
+/// seen descends from everything that device held when it signed, so once each live generation
+/// has one, no operation concurrent with the base that a live device carries can still arrive
+/// at a holder that dropped the operations below the base. A lost device that stays authorized
+/// keeps everything stored until it is removed.
+fn prunable<F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    above: &[GovernanceOpId],
+    devices: &[DeviceGovernanceState<F::Authorization>],
+) -> Result<bool, GovernanceReduceError> {
+    let mut seen = BTreeSet::new();
+    for id in above {
+        if let Action::CheckpointSeen(payload) = &node(nodes, id)?.action {
+            seen.insert((payload.device_id, payload.device_generation));
+        }
+    }
+    let above = above.iter().collect::<BTreeSet<_>>();
+    Ok(devices.iter().all(|device| {
+        device
+            .generations
+            .iter()
+            .filter(|generation| generation.active || generation.pending)
+            .all(|generation| {
+                seen.contains(&(device.device_id, generation.device_generation))
+                    || generation
+                        .selected_authorization_id
+                        .is_some_and(|authorization| above.contains(&authorization))
+            })
+    }))
 }
 
 /// Rejects every accepted operation that rests on a rejected one, in height order.
@@ -459,7 +497,10 @@ fn void_activations<F: Family>(
                 .entry((payload.device_id, payload.device_generation))
                 .or_default()
                 .push(*id),
-            Action::Authorize(_) | Action::Checkpoint(_) | Action::Ignorable => {}
+            Action::Authorize(_)
+            | Action::Checkpoint(_)
+            | Action::CheckpointSeen(_)
+            | Action::Ignorable => {}
         }
     }
     let mut void = BTreeSet::new();
@@ -655,6 +696,7 @@ pub(super) struct SemanticReduction<A> {
     pub(super) void_activations: Vec<GovernanceOpId>,
     pub(super) accepted_count: usize,
     pub(super) base_checkpoint: Option<GovernanceOpId>,
+    pub(super) prunable_base: Option<GovernanceOpId>,
     pub(super) accepted_digest: [u8; 32],
     pub(super) removed_generations: BTreeMap<DeviceId, BTreeSet<u32>>,
 }

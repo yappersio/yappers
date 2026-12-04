@@ -433,7 +433,7 @@ impl PeerGovernanceRepository<'_> {
                     proposed_governance
                         .complete_governance()
                         .reduction()
-                        .base_checkpoint
+                        .prunable_base
                         .is_some(),
                 )?;
                 removed = pruned;

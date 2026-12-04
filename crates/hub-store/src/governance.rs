@@ -350,17 +350,22 @@ pub(crate) fn append_in_write(
     )?;
     drop((operations, frontiers, referenced));
     crate::account_evidence::touch_account_in_write(write, account_id)?;
-    if body.action_kind == GovernanceActionKind::CHECKPOINT {
+    if matches!(
+        body.action_kind,
+        GovernanceActionKind::CHECKPOINT | GovernanceActionKind::CHECKPOINT_SEEN
+    ) {
         prune_below_base_in_write(write, account_id)?;
     }
     Ok(resulting_frontier)
 }
 
-/// Deletes every operation below the account's base checkpoint: the checkpoint that closes
-/// everything below it (`GovernanceReduction::base_checkpoint`). The checkpoint stands for them
-/// from then on, so the stored operations follow the account's live devices, not its history.
-/// Nothing is deleted while an operation concurrent with the newest checkpoint keeps it from
-/// closing everything below it; the next checkpoint closes both.
+/// Deletes every operation below the account's base checkpoint once every live device has seen
+/// it (`GovernanceReduction::prunable_base`). The checkpoint stands for them from then on, so
+/// the stored operations follow the account's live devices, not its history. Nothing is
+/// deleted while an operation concurrent with the newest checkpoint keeps it from closing
+/// everything below it (the next checkpoint closes both), nor while an active or pending device
+/// has not stated it saw the checkpoint: such a device may still carry an operation concurrent
+/// with it, whose parents this store must keep to accept it.
 pub(crate) fn prune_below_base_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
@@ -370,7 +375,7 @@ pub(crate) fn prune_below_base_in_write(
         return Ok(0);
     };
     let reduction = complete.reduction();
-    let Some(base) = reduction.base_checkpoint else {
+    let Some(base) = reduction.prunable_base else {
         return Ok(0);
     };
     if !reduction.rejected.is_empty() {
@@ -627,7 +632,10 @@ pub(crate) fn merge_closure_in_write(
         }
     }
     let has_checkpoint = incoming.iter().any(|operation| {
-        operation.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+        matches!(
+            operation.unsigned.id_body.action_kind,
+            GovernanceActionKind::CHECKPOINT | GovernanceActionKind::CHECKPOINT_SEEN
+        )
     });
 
     for (operation, encoded) in ordered {

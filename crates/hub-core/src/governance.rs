@@ -5,7 +5,8 @@ pub use authorization::{AuthorizationExtensions, DeviceAuthorizedPayload};
 mod checkpoint;
 pub use checkpoint::{
     CheckpointAuthorizationBytes, CheckpointDevice, CheckpointFreeze, CheckpointGeneration,
-    CheckpointRestatement, GOVERNANCE_AUTHORIZATION_BYTES, GovernanceCheckpointPayload,
+    CheckpointRestatement, GOVERNANCE_AUTHORIZATION_BYTES, GOVERNANCE_CHECKPOINT_SEEN_BYTES,
+    GovernanceCheckpointPayload, GovernanceCheckpointSeenPayload,
 };
 mod current;
 pub use current::{

@@ -1175,10 +1175,30 @@ impl AccountNetworkRuntime {
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
         let identity = self.identity();
+        let device = self.server.signing_device();
+        // A checkpoint that reached this device: state that it saw it, so the account's devices
+        // may drop what it covers once every live device did.
+        match crate::governance_checkpoint_writer::sign_checkpoint_seen_if_due(
+            self.app.store(),
+            &device,
+            identity.account_id(),
+        ) {
+            Ok(true) => {
+                if let Err(error) = self
+                    .app
+                    .rebuild_current_account_authority(identity.account_id())
+                {
+                    tracing::warn!(%error, "account network: authority rebuild after checkpoint seen deferred");
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::info!(%error, "account network: no checkpoint seen was signed");
+            }
+        }
         let authority = self.app.current_manifest_authority(identity.account_id())?;
         let current_manifest_id = authority.manifest().manifest_id;
         if current_manifest_id != self.authority_manifest_id {
-            let device = self.server.signing_device();
             if !carries_local_device(
                 authority.manifest().id_body.active_devices.as_slice(),
                 &device,

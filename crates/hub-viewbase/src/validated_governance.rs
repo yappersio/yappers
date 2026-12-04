@@ -159,11 +159,11 @@ impl ValidatedGovernanceClosure {
         )?)
     }
 
-    /// This closure without the operations below its base checkpoint (the checkpoint that
-    /// closes everything below it), or itself when it has none. Its authority is unchanged: the
-    /// checkpoint stands for what it covers.
+    /// This closure without the operations below its base checkpoint once every live device saw
+    /// it (`GovernanceReduction::prunable_base`), or itself otherwise. Its authority is
+    /// unchanged: the checkpoint stands for what it covers.
     pub fn pruned_to_base(&self) -> Result<Self, ValidatedGovernanceClosureError> {
-        let Some(base) = self.complete_governance().reduction().base_checkpoint else {
+        let Some(base) = self.complete_governance().reduction().prunable_base else {
             return Ok(self.clone());
         };
         let mut above = std::collections::BTreeSet::from([base]);

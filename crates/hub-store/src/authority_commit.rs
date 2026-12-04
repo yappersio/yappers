@@ -68,21 +68,25 @@ impl Store {
     }
 
     /// Appends a root-signed checkpoint's parts, in order, over exactly `expected_frontier`,
-    /// with the trusted manifest of the frontier they leave, in one write. The checkpoint prunes
-    /// what it covers in that same write.
+    /// then the writing device's `CHECKPOINT_SEEN` over the last part, with the trusted manifest
+    /// of the frontier they leave, in one write. The store prunes what the checkpoint covers once
+    /// every live device has seen it.
     pub fn append_governance_checkpoint_with_manifest(
         &self,
         parts: &[GovernanceEnvelope],
+        seen: &GovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
-        let Some(last) = parts.last() else {
-            return Err(GovernanceManifestCommitError::AuthorityMismatch);
-        };
-        if parts.iter().any(|part| {
-            part.unsigned.id_body.action_kind != GovernanceActionKind::CHECKPOINT
-                || part.unsigned.id_body.account_id != manifest.manifest().id_body.account_id
-        }) {
+        let account_id = manifest.manifest().id_body.account_id;
+        if parts.is_empty()
+            || parts.iter().any(|part| {
+                part.unsigned.id_body.action_kind != GovernanceActionKind::CHECKPOINT
+                    || part.unsigned.id_body.account_id != account_id
+            })
+            || seen.unsigned.id_body.action_kind != GovernanceActionKind::CHECKPOINT_SEEN
+            || seen.unsigned.id_body.account_id != account_id
+        {
             return Err(GovernanceManifestCommitError::AuthorityMismatch);
         }
         let read = self.database().begin_read()?;
@@ -94,10 +98,10 @@ impl Store {
         let checked_writer =
             check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         let mut frontier = expected_frontier.to_vec();
-        for part in parts {
-            frontier = append_in_write(&write, part, &frontier)?;
+        for operation in parts.iter().chain(std::iter::once(seen)) {
+            frontier = append_in_write(&write, operation, &frontier)?;
         }
-        validate_manifest_frontier(last, &frontier, manifest)?;
+        validate_manifest_frontier(seen, &frontier, manifest)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         apply_checked_writer_manifest_transition_in_write(checked_writer)?;
         write.commit()?;

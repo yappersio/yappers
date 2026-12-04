@@ -205,6 +205,9 @@ pub(crate) fn sign_root_governance(
     if unsigned
         .id_body
         .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
+        || unsigned
+            .id_body
+            .is_known_action(hub_core::wire::GovernanceActionKind::CHECKPOINT_SEEN)
     {
         return Err(CryptoError::InvalidProtocolBody);
     }
@@ -243,11 +246,16 @@ pub fn verify_root_governance(
     )
 }
 
-pub(crate) fn sign_device_activation(
+/// Signs a device governance operation: an activation or a checkpoint seen.
+pub(crate) fn sign_device_governance(
     signing_key: &SigningSecret,
     unsigned: GovernanceUnsigned,
 ) -> Result<GovernanceEnvelope, CryptoError> {
-    if unsigned.id_body.action_kind != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED {
+    if !matches!(
+        unsigned.id_body.action_kind,
+        hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+            | hub_core::wire::GovernanceActionKind::CHECKPOINT_SEEN
+    ) {
         return Err(CryptoError::InvalidProtocolBody);
     }
     unsigned

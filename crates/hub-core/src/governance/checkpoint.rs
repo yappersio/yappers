@@ -22,7 +22,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{OpaqueExtensions, canonical_body},
     governance::GovernanceRefs,
-    ids::{DeviceId, GovernanceOpId, OperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, OperationId},
     limits::{
         GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_CHECKPOINT_DEVICES,
         GOVERNANCE_CHECKPOINT_FREEZES, GOVERNANCE_CHECKPOINT_GENERATIONS, GOVERNANCE_HEADS_PARENTS,
@@ -179,5 +179,61 @@ canonical_body!(
     "governance-checkpoint-v1",
     GOVERNANCE_ACTION_PAYLOAD_BYTES,
     GovernanceCheckpointPayload::validate_shape => |error| error;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
+);
+
+/// A device's statement that it accepted a checkpoint (`CHECKPOINT_SEEN`, action code 7),
+/// signed by the device generation it names. Its parents are the device's heads when it signed,
+/// so it descends from the checkpoint and from every operation the device held then. A holder
+/// drops the operations below its base checkpoint only once every active or pending device
+/// generation has one above that base: an operation concurrent with the checkpoint that some
+/// device still carries then reaches every holder through that device's statement, never after
+/// the holder dropped the parents it names.
+///
+/// Code 7 is odd, so a build that does not read it needs a newer app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceCheckpointSeenPayload {
+    /// Account wire family.
+    pub version: WireVersion,
+    /// The account.
+    pub account_id: AccountId,
+    /// The signing device.
+    pub device_id: DeviceId,
+    /// The signing device's generation; its authorized signing key signs this operation.
+    pub device_generation: u32,
+    /// The checkpoint seen (its last part), in the operation's causal past.
+    pub checkpoint_id: GovernanceOpId,
+    /// P-FORWARD-COMPAT region; an odd unknown field is critical.
+    pub ext: OpaqueExtensions,
+}
+
+impl GovernanceCheckpointSeenPayload {
+    /// Nonzero identities and a positive generation.
+    pub fn validate_shape(&self) -> Result<(), crate::codec::CanonicalShapeError> {
+        if self.device_generation == 0
+            || !require_nonzero(self.account_id.as_bytes())
+            || !require_nonzero(self.device_id.as_bytes())
+            || !require_nonzero(self.checkpoint_id.as_bytes())
+        {
+            return Err(crate::codec::CanonicalShapeError::new(
+                "invalid governance checkpoint seen",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The largest canonical `GovernanceCheckpointSeenPayload`: version (1), account (32), device
+/// (32), generation (5) and checkpoint (32) are 102 bytes, beside its extension region (256)
+/// and the canonical framing.
+///
+/// bound: object -- the size of one item; nothing accumulates.
+pub const GOVERNANCE_CHECKPOINT_SEEN_BYTES: usize = 512;
+
+canonical_body!(
+    GovernanceCheckpointSeenPayload,
+    "governance-checkpoint-seen-v1",
+    GOVERNANCE_CHECKPOINT_SEEN_BYTES,
+    GovernanceCheckpointSeenPayload::validate_shape => |error| error;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );

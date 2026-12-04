@@ -138,6 +138,7 @@ fn project_reduction(
         void_activations: state.void_activations,
         accepted_count: state.accepted_count,
         base_checkpoint: state.base_checkpoint,
+        prunable_base: state.prunable_base,
         accepted_digest: state.accepted_digest,
         removed_generations: state.removed_generations,
         manifest,

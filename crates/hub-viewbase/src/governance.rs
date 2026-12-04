@@ -12,7 +12,7 @@ use hub_core::{
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceEnvelope, GovernanceSemantics,
+        GovernanceCheckpointSeenPayload, GovernanceEnvelope, GovernanceSemantics,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},

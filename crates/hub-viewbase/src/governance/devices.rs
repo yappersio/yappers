@@ -61,6 +61,7 @@ pub(super) fn reduce_devices<F: Family>(
             | Action::Activate(_)
             | Action::RevokeWithLanes(_)
             | Action::Checkpoint(_)
+            | Action::CheckpointSeen(_)
             | Action::Ignorable => {}
         }
     }
