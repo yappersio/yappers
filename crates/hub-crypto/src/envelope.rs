@@ -438,6 +438,7 @@ pub fn decrypt_verified_packet_from_author(
     })
 }
 
+#[cfg(any(test, feature = "internal-test-hooks"))]
 fn decrypt_packet_inner(
     recipient: &DeviceKeyBundle,
     recipient_manifest: &DeviceManifest,

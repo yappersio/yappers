@@ -244,7 +244,7 @@ pub(super) fn decode_action<F: Family>(
             .map(Action::Activate),
         GovernanceActionKind::CHECKPOINT => decode_canonical_body(body.action_payload)
             .ok()
-            .and_then(|payload| decode_seed::<F::Authorization>(payload))
+            .and_then(decode_seed::<F::Authorization>)
             .map(|seed| Action::Checkpoint(Arc::new(seed))),
         GovernanceActionKind::CHECKPOINT_SEEN => decode_canonical_body(body.action_payload)
             .ok()
