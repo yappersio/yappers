@@ -255,6 +255,44 @@ async fn member_sees_avatar_not_available_until_fetched() {
     );
 }
 
+/// QA 2026-12-04: a member's Space list carries the icon's summary, so a
+/// `SPACE_AVATAR_SET` that arrives from the owner wakes the list; before, the
+/// member kept showing the old icon.
+#[tokio::test]
+async fn an_arriving_avatar_wakes_the_member_space_list() {
+    let owner = TestAccount::create("s24b-owner-wake").await;
+    let member = TestAccount::create("s24b-member-wake").await;
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+    for (marker, now_ms) in [(5, 1_100), (6, 1_200)] {
+        owner
+            .app
+            .scoped_rooms()
+            .set_space_avatar(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                avatar_png(marker),
+                owner.staging_dir(),
+                now_ms,
+            )
+            .await
+            .expect("owner sets the space avatar");
+        let mut invalidations = member.app.subscribe_state_invalidations();
+        sync_space_scope(&owner, &member, room_id);
+        let mut woke = false;
+        while let Ok(event) = invalidations.try_recv() {
+            woke |= event
+                .scopes
+                .as_ref()
+                .contains(&crate::StateInvalidationScope::SpaceList);
+        }
+        assert!(
+            woke,
+            "the member's Space list was not woken by icon {marker}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn member_without_manage_space_is_refused_before_any_blob_work() {
     let owner = TestAccount::create("s24b-owner-3").await;
