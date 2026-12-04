@@ -5971,16 +5971,12 @@ fn ineffective_checkpoint_candidates_do_not_replay_history() {
     assert!(evaluator.checkpoint_digest(mismatch).is_none());
 }
 
-/// `GOVERNANCE_RULES_VERSION`: a checkpoint computed under other rules -- an
-/// older build's or a newer one's -- is stored without effect, and the author's next record on its chain still
+/// `GOVERNANCE_RULES_VERSION`: a checkpoint computed under other rules -- a
+/// newer build's -- is stored without effect, and the author's next record on its chain still
 /// has its own.
 #[test]
 fn a_checkpoint_of_another_rules_version_is_stored_without_effect() {
-    // Version 1 is what builds before the never-brick rule changes compute.
-    for rules in [
-        1,
-        hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
-    ] {
+    for rules in [hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1] {
         let cast = cast();
         let mut story = Story::new(&cast, 71, member_bits());
         let mut last = story.genesis;
@@ -10386,10 +10382,6 @@ fn the_scale_fixtures_keep_their_verdicts() {
     // moved the concurrent one again on merge. The label-keyed
     // pins did not move, and the 20-member control, which has no checkpoint,
     // did not move either, so no verdict of a non-checkpoint record changed.
-    // GOVERNANCE_RULES_VERSION 2 (never-brick rules) moved both checkpoint
-    // fixtures' id-keyed pins again: every checkpoint action carries `rules`,
-    // so every checkpoint id moved. The label-keyed pins, which cover every
-    // record's verdict, did not move: no verdict changed.
     for (name, inputs, expected, expected_labels) in [
         (
             "20-member many writers",
@@ -10400,13 +10392,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "7c6e4d53b2a9ead74318b9e58f796ff34073cda7beb0ee09f65aa00743e4cb35",
+            "7e2f740d284af7dc8a0c4818949e9bba391ee2a43d4934d64b5c8841afddf2fb",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "cbc178d1cbf41651683698f7648d48b998c87ae1399fb192f6fc93ed9f9f552b",
+            "d1b31d5a5e455fbad198c977d6ba4a5de96ad97789918b27ca271c637b789468",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {

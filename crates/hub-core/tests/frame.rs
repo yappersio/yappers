@@ -72,7 +72,7 @@ fn the_generation_one_constants_are_pinned() {
     // A checkpoint action's `rules` (`GOVERNANCE_RULES_VERSION`) is the one
     // version field that may differ: a checkpoint of another rules version is
     // stored without effect here.
-    assert_eq!(GOVERNANCE_RULES_VERSION, 2);
+    assert_eq!(GOVERNANCE_RULES_VERSION, 1);
 }
 
 #[test]

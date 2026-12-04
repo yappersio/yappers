@@ -111,9 +111,7 @@ pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
 /// cannot read as unreadable under this version only, so an updated app
 /// fetches it again (`hub-app`'s Space flood reclaims). A test pins it to
 /// the decoder's behaviour.
-///
-/// 2: the forwarded label (extension field 32) joined the accepted body.
-pub const BODY_RULES_VERSION: u32 = 2;
+pub const BODY_RULES_VERSION: u32 = 1;
 
 /// The largest a message's own text may be in UTF-8 bytes: 4,000 characters
 /// of four bytes each ([`crate::limits::MESSAGE_TEXT_CHARS`]) fit in full, so
