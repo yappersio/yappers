@@ -114,6 +114,10 @@ pub struct GovernanceReduction {
     /// holder drop the operations below it. Until then an operation concurrent with the base may
     /// still arrive from a device that held it, and it names parents below the base.
     pub prunable_base: Option<GovernanceOpId>,
+    /// The active or pending device generations that have not yet seen the base checkpoint (in
+    /// device and generation order); empty without a base and once it is prunable. A lost device
+    /// that stays authorized stays here, and the operations below the base stay stored.
+    pub base_unseen_by: Vec<(DeviceId, u32)>,
     /// The base checkpoint and the accepted operations that descend from it; empty without a
     /// base. The same set on a device that holds the whole history and on one that holds only
     /// the base and above, so [`Self::below_base`] classifies a manifest alike on both.
@@ -257,6 +261,7 @@ impl CompleteGovernance {
                 accepted_count: 0,
                 base_checkpoint: None,
                 prunable_base: None,
+                base_unseen_by: Vec::new(),
                 above_base: BTreeSet::new(),
                 accepted_digest: [0; 32],
                 removed_generations: BTreeMap::new(),

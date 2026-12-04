@@ -4,7 +4,7 @@
 //! stores what is above it, not the account's whole history.
 //!
 //! It is written only when due ([`hub_viewbase::governance_checkpoint_due`]): at least as many
-//! held operations as the checkpoint restates, so the cost over the account's life stays
+//! operations above the current base as the checkpoint restates, so the cost over the account's life stays
 //! linear. A failed write changes nothing and never fails the pairing or restore around it.
 //!
 //! The writing device states that it saw the checkpoint (`CHECKPOINT_SEEN`) in the same write;
@@ -83,6 +83,41 @@ fn checkpoint_seen(
     )?)
 }
 
+/// The base each account last logged as not yet seen by every live device generation.
+static LOGGED_UNSEEN_BASE: std::sync::Mutex<
+    std::collections::BTreeMap<AccountId, hub_core::ids::GovernanceOpId>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// M1: logs once per base checkpoint which live device generations have not stated they saw it,
+/// when the next checkpoint is due over it. Until they do, nothing below the base is dropped (a
+/// lost device that stays authorized keeps the whole history stored); removing the device ends
+/// it.
+fn log_unseen_base(complete: &CompleteGovernance) {
+    let reduction = complete.reduction();
+    let Some(base) = reduction.base_checkpoint else {
+        return;
+    };
+    if reduction.base_unseen_by.is_empty() {
+        return;
+    }
+    {
+        // Bounded by the accounts this process holds: one entry per account.
+        let mut logged = LOGGED_UNSEEN_BASE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if logged.get(&reduction.account_id) == Some(&base) {
+            return;
+        }
+        logged.insert(reduction.account_id, base);
+    }
+    tracing::info!(
+        account_id = ?reduction.account_id,
+        base_checkpoint = ?base,
+        unseen_by = ?reduction.base_unseen_by,
+        "governance base checkpoint not yet seen by every live device; history below it is kept"
+    );
+}
+
 /// Writes a checkpoint over exactly `snapshot`'s frontier when one is due, with `device`'s
 /// statement that it saw it. `Ok(true)` when it was written; the store refuses it when the
 /// durable frontier moved since `snapshot`.
@@ -93,14 +128,13 @@ pub(crate) fn write_checkpoint_if_due(
     snapshot: &GovernanceSnapshot,
 ) -> Result<bool, GovernanceCheckpointWriteError> {
     let reduction = snapshot.complete().reduction();
-    if !governance_checkpoint_due(snapshot.complete(), snapshot.operations().len())
-        || any_pending(snapshot.complete())
-    {
+    if !governance_checkpoint_due(snapshot.complete()) || any_pending(snapshot.complete()) {
         return Ok(false);
     }
     if reduction.governance_heads != snapshot.frontier() {
         return Err(GovernanceCheckpointWriteError::FrontierMismatch);
     }
+    log_unseen_base(snapshot.complete());
     let account_id = reduction.account_id;
     let parts = sign_governance_checkpoint(root, snapshot.complete())?;
     let (first, last) = match (parts.first(), parts.last()) {

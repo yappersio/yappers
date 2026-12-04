@@ -840,3 +840,96 @@ fn checkpoint_verdicts_are_reused_across_reductions_and_failing_bases_cost_one_p
     let expected = oracle(account, &ops);
     assert_eq!(verdict(&open), verdict(&expected));
 }
+
+/// Distinct keys for many devices: each fill is a fresh hash of a counter.
+struct Wide(u64);
+impl EntropySource for Wide {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for chunk in out.chunks_mut(32) {
+            self.0 += 1;
+            let hash = blake3::hash(&self.0.to_le_bytes());
+            chunk.copy_from_slice(&hash.as_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// An account whose lost device stays authorized and never states it saw a checkpoint, so it
+/// never prunes, after `cycles` pairings (authorize, activate, remove), each preceded by a checkpoint when
+/// due and followed by the writer's own checkpoint seen, as the pairing approval writes them.
+fn blocked_account(cycles: u64) -> (RootSigningKey, Vec<GovernanceEnvelope>) {
+    let root = root();
+    let account = root.account_id();
+    let writer = bundle(10, 1);
+    let lost = bundle(20, 1);
+    let mut ops = vec![authorize_at(&root, &writer, vec![], &[], false)];
+    ops.push(authorize_at(&root, &lost, heads(&ops), &ops, false));
+    for cycle in 0..cycles {
+        let complete = validate_complete_governance(account, &ops).unwrap();
+        if governance_checkpoint_due(&complete) {
+            let parts = checkpoint_parts(&root, &ops);
+            let last = parts.last().unwrap().unsigned.governance_op_id;
+            ops.extend(parts);
+            ops.push(seen_at(&root, &writer, last, vec![last], &ops));
+            let reduction = reduce_governance(account, &ops).unwrap();
+            assert!(reduction.rejected.is_empty(), "{:?}", reduction.rejected);
+            assert!(reduction.base_checkpoint.is_some());
+            assert_eq!(
+                reduction.prunable_base, None,
+                "the lost device blocks pruning"
+            );
+            assert_eq!(reduction.base_unseen_by, vec![(lost.device_id(), 1)]);
+        }
+        let device = DeviceKeyBundle::generate(1, &mut Wide(cycle * 16)).unwrap();
+        let authorization = authorize_at(&root, &device, heads(&ops), &ops, true);
+        let authorization_id = authorization.unsigned.governance_op_id;
+        ops.push(authorization);
+        ops.push(activate_at(&root, &device, authorization_id, heads(&ops), &ops));
+        ops.push(revoke_at(&root, &device, heads(&ops), &ops, 100 + cycle));
+    }
+    (root, ops)
+}
+
+/// M1: a lost but active device blocks pruning, so every operation stays held. Checkpoints are
+/// still due on the operations above the base, not the held ones: each restates no more device
+/// generations than operations were added since the one before it, so N pairings write O(N)
+/// checkpoint bytes (counting held operations, every pairing past the first checkpoint wrote one
+/// whole table). And each checkpoint is checked from the one before it, so a full-history holder
+/// with no cached verdict checks every held operation at most once, not once per checkpoint.
+#[test]
+fn a_blocked_account_checkpoints_and_checks_in_linear_cost() {
+    let (root, ops) = blocked_account(100);
+    let account = root.account_id();
+    let is_checkpoint = |op: &&GovernanceEnvelope| {
+        op.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+    };
+    let bytes = |op: &GovernanceEnvelope| encode_canonical_body(op).unwrap().len();
+    let checkpoints = ops.iter().filter(is_checkpoint).count();
+    let checkpoint_bytes = ops.iter().filter(is_checkpoint).map(bytes).sum::<usize>();
+    let other_bytes = ops
+        .iter()
+        .filter(|op| !is_checkpoint(op))
+        .map(bytes)
+        .sum::<usize>();
+    assert!(
+        (2..=4).contains(&checkpoints),
+        "{checkpoints} checkpoints over 100 pairings"
+    );
+    assert!(
+        checkpoint_bytes <= other_bytes,
+        "{checkpoint_bytes} checkpoint bytes for {other_bytes} other bytes"
+    );
+
+    forget_checkpoint_verdicts();
+    COVERED_OPERATIONS.set(0);
+    let full = reduce_governance(account, &ops).unwrap();
+    let covered = COVERED_OPERATIONS.get();
+    let below_newest = ops.len() - full.above_base.len();
+    assert!(
+        covered <= below_newest,
+        "{covered} operations checked for {below_newest} below the newest of {checkpoints}"
+    );
+    assert_eq!(full.prunable_base, None);
+    let expected = oracle(account, &ops);
+    assert_eq!(verdict(&full), verdict(&expected));
+}

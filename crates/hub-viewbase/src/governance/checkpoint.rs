@@ -406,11 +406,10 @@ pub(super) fn validate_checkpoints<F: Family>(
                 valid
             }
             None => {
-                let covered = closure_of(nodes, first.parents(), max_steps, steps)?;
-                let mut sub = BTreeMap::new();
-                for covered_id in &covered {
-                    sub.insert(*covered_id, Node::clone(node(nodes, covered_id)?));
-                }
+                let sub =
+                    covered_graph(nodes, statuses, first.parents(), max_steps, steps, verified)?;
+                #[cfg(test)]
+                record_covered_operations(sub.len());
                 // The checkpoint states the chained count and digest, so it is checked the way
                 // every holder reduces, even under the test oracle.
                 #[cfg(test)]
@@ -439,6 +438,96 @@ pub(super) fn validate_checkpoints<F: Family>(
         }
     }
     Ok(())
+}
+
+/// The graph a checkpoint over `heads` is checked against (M1): the causal past of `heads`, cut
+/// at the highest nested checkpoint already found valid when everything walked descends from it.
+/// That checkpoint's first part then starts the graph (rootless, as on a holder that pruned below
+/// it), so each checkpoint is checked against the operations since the one before it and a
+/// history with many checkpoints is checked in linear work. A valid checkpoint states exactly
+/// what its covered operations reduce to, so the cut graph reduces to the same verdict as the
+/// whole past. When the walk reaches a root past the cut (an operation concurrent with the nested
+/// checkpoint), the whole past is used.
+fn covered_graph<'op, F: Family>(
+    nodes: &BTreeMap<GovernanceOpId, Node<'op, F>>,
+    statuses: &BTreeMap<GovernanceOpId, DagStatus>,
+    heads: &[GovernanceOpId],
+    max_steps: usize,
+    steps: &mut usize,
+    verified: &CheckpointVerdicts,
+) -> Result<BTreeMap<GovernanceOpId, Node<'op, F>>, GovernanceReduceError> {
+    let height = |id: &GovernanceOpId| node(nodes, id).map(|node| node.body().logical_height);
+    let mut walked = BTreeSet::new();
+    let mut pending = std::collections::BinaryHeap::new();
+    for head in heads {
+        pending.push((height(head)?, *head));
+    }
+    let mut cut = None;
+    let mut rooted = false;
+    // Highest first: a checkpoint is met before its parts and before what it covers.
+    while let Some((_, current)) = pending.pop() {
+        if !walked.insert(current) {
+            continue;
+        }
+        consume_ancestry_step(steps, max_steps)?;
+        let current_node = node(nodes, &current)?;
+        if cut.is_none()
+            && current_node.seed().is_some_and(|seed| !seed.more_parts)
+            && matches!(statuses.get(&current), Some(DagStatus::Accepted))
+            && verified
+                .get(&current)
+                .copied()
+                .or_else(|| cached_verdict(current))
+                == Some(true)
+            && let Some(group) = checkpoint_group(nodes, current)
+        {
+            cut = Some(group.first);
+        }
+        if cut == Some(current) {
+            continue;
+        }
+        let parents = current_node.parents();
+        // A root other than the cut: something walked does not descend from the cut.
+        rooted |= parents.is_empty();
+        if rooted && cut.is_some() {
+            break;
+        }
+        for parent in parents {
+            pending.push((height(parent)?, *parent));
+        }
+    }
+    let (walked, cut) = if rooted && cut.is_some() {
+        (closure_of(nodes, heads, max_steps, steps)?, None)
+    } else {
+        (walked, cut)
+    };
+    let mut sub = BTreeMap::new();
+    for id in &walked {
+        let mut copy = Node::clone(node(nodes, id)?);
+        if cut == Some(*id) {
+            copy.rootless = true;
+        }
+        sub.insert(*id, copy);
+    }
+    Ok(sub)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test counter: operations checkpoint checks reduced (M1).
+    pub(crate) static COVERED_OPERATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_covered_operations(count: usize) {
+    COVERED_OPERATIONS.with(|counter| counter.set(counter.get() + count));
+}
+
+/// Tests only: forget every cached checkpoint verdict of this thread.
+#[cfg(test)]
+pub(crate) fn forget_checkpoint_verdicts() {
+    with_verified_checkpoints(BTreeMap::clear);
 }
 
 /// The checkpoint a reduction starts from (its first part's id), its whole seed, and the
@@ -678,25 +767,27 @@ fn varint_len(count: usize) -> usize {
 /// What one checkpoint part may encode to, leaving room in its payload budget.
 const CHECKPOINT_PART_BYTES: usize = hub_core::limits::GOVERNANCE_CHECKPOINT_PART_BYTES - 1_024;
 
-/// The fewest held governance operations at which a root holder writes a checkpoint.
+/// The fewest governance operations above the current base at which a root holder writes a
+/// checkpoint.
 ///
 /// A checkpoint restates every device generation the account ever had (its table), so writing
-/// one costs about the table's size. It is due once the held operations reach the larger of
-/// this floor and the table's size: each checkpoint is then paid for by at least as many
-/// operations as it restates, so the work over the account's life stays linear in its
-/// operations, never one table per event. Sixty-four is about twenty pairing cycles (authorize,
-/// activate, remove), so an account that pairs rarely is not checkpointed at every pairing, and
-/// what a device stores above its base stays small.
+/// one costs about the table's size. It is due once the operations at or above the current base
+/// (every accepted operation without one) reach the larger of this floor and the table's size:
+/// each checkpoint is then paid for by at least as many new operations as it restates, so the
+/// work over the account's life stays linear in its operations, never one table per event. The
+/// count is of operations above the base, not of held ones: a device that cannot prune (a lost
+/// device that stays authorized never states it saw the base) still holds everything, and would
+/// otherwise checkpoint at every pairing (M1). Sixty-four is about twenty pairing cycles
+/// (authorize, activate, remove), so an account that pairs rarely is not checkpointed at every
+/// pairing, and what a device stores above its base stays small.
 ///
-/// bound: object -- a write cadence; held operations above it are closed by the next pairing
-/// or restore, never refused.
+/// bound: object -- a write cadence; operations above the base past it are closed by the next
+/// pairing or restore, never refused.
 pub const GOVERNANCE_CHECKPOINT_CADENCE: usize = 64;
 
-/// Whether a holder of the root should close `complete` with a checkpoint now, holding
-/// `held_operations` stored operations of the account (after pruning: its base checkpoint's
-/// parts and what is above them).
+/// Whether a holder of the root should close `complete` with a checkpoint now.
 #[must_use]
-pub fn governance_checkpoint_due(complete: &CompleteGovernance, held_operations: usize) -> bool {
+pub fn governance_checkpoint_due(complete: &CompleteGovernance) -> bool {
     let reduction = complete.reduction();
     if reduction.accepted_count == 0
         || reduction.governance_heads.is_empty()
@@ -717,7 +808,12 @@ pub fn governance_checkpoint_due(complete: &CompleteGovernance, held_operations:
                 .map(BTreeSet::len)
                 .sum::<usize>(),
         );
-    held_operations >= GOVERNANCE_CHECKPOINT_CADENCE.max(table)
+    let above_base = if reduction.base_checkpoint.is_some() {
+        reduction.above_base.len()
+    } else {
+        reduction.accepted.len()
+    };
+    above_base >= GOVERNANCE_CHECKPOINT_CADENCE.max(table)
 }
 
 /// The signed parts of a checkpoint over all of `complete`'s heads: the first over the heads at

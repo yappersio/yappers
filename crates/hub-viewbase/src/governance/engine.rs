@@ -196,10 +196,13 @@ fn finish_reduction<F: Family>(
                 .insert(payload.device_generation);
         }
     }
-    let prunable_base = match base {
-        Some((base_id, _)) => prunable(nodes, counted, &devices)?.then_some(base_id),
-        None => None,
+    let base_unseen_by = match base {
+        Some(_) => unseen_generations(nodes, counted, &devices)?,
+        None => Vec::new(),
     };
+    let prunable_base = base
+        .filter(|_| base_unseen_by.is_empty())
+        .map(|(base_id, _)| base_id);
     let accepted_count = base
         .map_or(0, |(_, seed)| seed.base_accepted_count as usize)
         .checked_add(counted.len())
@@ -214,6 +217,7 @@ fn finish_reduction<F: Family>(
         accepted_count,
         base_checkpoint: base.map(|(id, _)| id),
         prunable_base,
+        base_unseen_by,
         above_base: base
             .map(|_| counted.iter().copied().collect())
             .unwrap_or_default(),
@@ -222,18 +226,19 @@ fn finish_reduction<F: Family>(
     })
 }
 
-/// Whether every active or pending device generation has seen the base checkpoint: it signed an
-/// accepted checkpoint seen that descends from the base, or it was authorized above the base.
+/// The active or pending device generations that have not seen the base checkpoint; the base is
+/// prunable once there is none. A generation saw it when it signed an accepted checkpoint seen
+/// that descends from the base, or when it was authorized above the base.
 /// `above` is the base and the accepted operations that descend from it. A device's checkpoint
 /// seen descends from everything that device held when it signed, so once each live generation
 /// has one, no operation concurrent with the base that a live device carries can still arrive
 /// at a holder that dropped the operations below the base. A lost device that stays authorized
 /// keeps everything stored until it is removed.
-fn prunable<F: Family>(
+fn unseen_generations<F: Family>(
     nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
     above: &[GovernanceOpId],
     devices: &[DeviceGovernanceState<F::Authorization>],
-) -> Result<bool, GovernanceReduceError> {
+) -> Result<Vec<(DeviceId, u32)>, GovernanceReduceError> {
     let mut seen = BTreeSet::new();
     for id in above {
         if let Action::CheckpointSeen(payload) = &node(nodes, id)?.action {
@@ -241,18 +246,22 @@ fn prunable<F: Family>(
         }
     }
     let above = above.iter().collect::<BTreeSet<_>>();
-    Ok(devices.iter().all(|device| {
-        device
-            .generations
-            .iter()
-            .filter(|generation| generation.active || generation.pending)
-            .all(|generation| {
-                seen.contains(&(device.device_id, generation.device_generation))
-                    || generation
-                        .selected_authorization_id
-                        .is_some_and(|authorization| above.contains(&authorization))
-            })
-    }))
+    Ok(devices
+        .iter()
+        .flat_map(|device| {
+            device
+                .generations
+                .iter()
+                .filter(|generation| generation.active || generation.pending)
+                .filter(|generation| {
+                    !seen.contains(&(device.device_id, generation.device_generation))
+                        && !generation
+                            .selected_authorization_id
+                            .is_some_and(|authorization| above.contains(&authorization))
+                })
+                .map(|generation| (device.device_id, generation.device_generation))
+        })
+        .collect())
 }
 
 /// Rejects every accepted operation that rests on a rejected one, in height order.
@@ -700,6 +709,7 @@ pub(super) struct SemanticReduction<A> {
     pub(super) accepted_count: usize,
     pub(super) base_checkpoint: Option<GovernanceOpId>,
     pub(super) prunable_base: Option<GovernanceOpId>,
+    pub(super) base_unseen_by: Vec<(DeviceId, u32)>,
     pub(super) above_base: BTreeSet<GovernanceOpId>,
     pub(super) accepted_digest: [u8; 32],
     pub(super) removed_generations: BTreeMap<DeviceId, BTreeSet<u32>>,
