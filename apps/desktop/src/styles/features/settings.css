@@ -459,7 +459,16 @@
 .hub-scope-settings-contribution .hub-scope-settings-page.hub-part-row:has(
     > .hub-part-row-control > :is(.hub-scope-number-field.hub-part-control, .hub-scope-select.hub-part-root)
   ) {
-  grid-template-columns: minmax(0, 1fr) var(--hub-width-popover-sm);
+  grid-template-columns: minmax(0, 1fr) minmax(0, min(var(--hub-width-popover-sm), 45%));
+}
+
+/* A narrow stage (about 480px and below) stacks the control under its label at full width. */
+@container hub-stage (width < 560px) {
+  .hub-scope-settings-contribution .hub-scope-settings-page.hub-part-row:has(
+      > .hub-part-row-control > :is(.hub-scope-number-field.hub-part-control, .hub-scope-select.hub-part-root)
+    ) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Storage: the usage card's bars, the per-chat rows, the file browser and

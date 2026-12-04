@@ -326,6 +326,7 @@ export interface SettingsTabItem {
  */
 export function SettingsTabs({ label, tabs }: { label: string; tabs: readonly SettingsTabItem[] }) {
   const routed = useInRouterContext();
+  if (tabs.length === 1) return <div className="settings-tab-panel">{tabs[0].content}</div>;
   if (isMobileRuntime()) return <>{tabs.map((tab) => <div key={tab.id} className="settings-tab-panel">{tab.content}</div>)}</>;
   return routed ? <RoutedSettingsTabs label={label} tabs={tabs} /> : <LocalSettingsTabs label={label} tabs={tabs} />;
 }
