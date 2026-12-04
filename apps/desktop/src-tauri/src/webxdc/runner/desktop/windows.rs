@@ -30,6 +30,7 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "the main window is unavailable".to_owned())?;
+    keep_main_view_following_the_window(&window);
     let mut context = WebContext::new(Some(data_dir.clone()));
     let proxy_port = proxy.port;
     // The probe's debugger port belongs to the app view; the self-test view
@@ -59,6 +60,33 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
         in_private,
         content_rules: None,
     })
+}
+
+/// Owner bug 2026-12-04: after a Yapp view closed, resizing the window no longer resized the app.
+/// wry 0.55's `Drop` for every WebView2 view, a child one too, detaches the parent window's resize
+/// subclass (`dettach_parent_subclass`): that subclass belongs to the main webview, so dropping
+/// any Yapp view (the engine self-test's too) left the main webview at its old size. Tauri's own
+/// auto-resize (its `Resized` handler sets the webview's bounds) replaces it, and a move tells the
+/// engine the window moved, as the lost subclass did, so its popups and IME stay in place. Once
+/// per process, before the first child exists; while wry's subclass still lives both size the
+/// webview to the same box.
+fn keep_main_view_following_the_window(window: &tauri::WebviewWindow) {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let main: &tauri::Webview = window.as_ref();
+        if let Err(error) = main.set_auto_resize(true) {
+            tracing::warn!(%error, "the main view could not follow the window's size");
+        }
+        let moved = window.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Moved(_)) {
+                let _ = moved.with_webview(|webview| {
+                    // SAFETY: a plain call on the main webview's own controller, on the UI thread.
+                    let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
+                });
+            }
+        });
+    });
 }
 
 /// WebView2 reports a renderer that crashed, was killed or hangs (its own unresponsive detection)
@@ -174,6 +202,21 @@ fn view_cdp_port() -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_view_follows_the_window_before_any_child_view_exists() {
+        let source = include_str!("windows.rs");
+        let body = &source[source.find("pub(super) fn build(").unwrap()..];
+        let keep = body
+            .find("keep_main_view_following_the_window(&window)")
+            .unwrap();
+        let child = body.find(".build_as_child(&window)").unwrap();
+        assert!(
+            keep < child,
+            "the main view must follow the window before a child view can drop"
+        );
+        assert!(source.contains("set_auto_resize(true)"));
+    }
 
     #[test]
     fn the_network_block_is_the_s0b_set() {
