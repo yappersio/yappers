@@ -1270,6 +1270,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
     if let Some(result) = super::faults::dispatch(bot, cmd, args).await {
         return result;
     }
+    if let Some(result) = super::intensive::dispatch(bot, cmd, args).await {
+        return result;
+    }
     if let Some(result) = super::moderation::dispatch(bot, cmd, args).await {
         return result;
     }

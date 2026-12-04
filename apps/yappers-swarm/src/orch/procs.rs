@@ -827,8 +827,22 @@ impl Fleet {
         }
     }
 
-    /// Sends `cmd` to `slot` and waits for its answer.
+    /// Sends `cmd` to `slot` and waits for its answer. The intensive run's
+    /// call watch (`super::intensive::watch`) sees every call when installed.
     pub async fn call(
+        &self,
+        slot: &BotSlot,
+        cmd: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Answer, CallError> {
+        let token = super::intensive::watch::begin(&slot.id, cmd);
+        let result = self.call_unwatched(slot, cmd, args, timeout).await;
+        super::intensive::watch::end(token, result.as_ref().err().map(CallError::code));
+        result
+    }
+
+    async fn call_unwatched(
         &self,
         slot: &BotSlot,
         cmd: &str,

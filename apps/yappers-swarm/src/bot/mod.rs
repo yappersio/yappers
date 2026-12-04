@@ -18,6 +18,7 @@ pub use features::SPACE_LINK_PREFIX;
 mod expressions;
 mod faults;
 mod hosted;
+mod intensive;
 mod mem_map;
 #[cfg(feature = "mem-profile")]
 pub mod mem_profile;
