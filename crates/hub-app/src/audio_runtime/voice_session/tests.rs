@@ -258,7 +258,7 @@ async fn a_spawned_session_that_ends_closes_its_space_links_done() {
             forward_inbox,
         })
         .unwrap();
-    let running = spawn_voice_session(session);
+    let running = super::spawn_voice_session_thread(session);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!running.is_finished(), "the session runs until stopped");
 

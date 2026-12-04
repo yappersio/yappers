@@ -207,7 +207,25 @@ impl VoiceSessionLinks {
 /// MMCSS on Windows): the app's other work -- sync, the store, uploads -- can
 /// never hold a playout tick up. Store reads it needs run back on the app's
 /// runtime. The returned handle finishes with the session.
+///
+/// The crate's unit tests drive voice on tokio's paused clock, which a session on its own
+/// thread and runtime cannot follow (its ticks run on the wall clock while the test's
+/// waits jump ahead); there the session runs on the caller's runtime instead.
 pub(crate) fn spawn_voice_session(
+    session: VoiceSession,
+) -> tokio::task::JoinHandle<Result<VoiceSessionReport, LiveAudioTransportError>> {
+    #[cfg(test)]
+    {
+        tokio::spawn(session.run())
+    }
+    #[cfg(not(test))]
+    {
+        spawn_voice_session_thread(session)
+    }
+}
+
+/// [`spawn_voice_session`]'s own thread with its own runtime.
+pub(crate) fn spawn_voice_session_thread(
     session: VoiceSession,
 ) -> tokio::task::JoinHandle<Result<VoiceSessionReport, LiveAudioTransportError>> {
     let (reply, report) = oneshot::channel();
@@ -656,6 +674,10 @@ impl VoiceSession {
             if commands.is_none() && self.core.links.is_empty() {
                 break Ok(());
             }
+            // Read before the select, as every branch is: the work future below then holds no
+            // borrow of the core (whose NetEqs are Send, not Sync), so the session's future is
+            // Send.
+            let flush_due = self.core.flush_due();
             tokio::select! {
                 biased;
                 () = self.media.stop_token().cancelled() => break Ok(()),
@@ -699,7 +721,7 @@ impl VoiceSession {
                     // Due bounded timer work cannot be hidden by a ready media or
                     // nonterminal command lane. Flush/report/rotation precede burst
                     // playout catch-up, so delayed playout cannot starve them either.
-                    ()=until(self.core.flush_due())=>VoiceWork::Flush,
+                    ()=until(flush_due)=>VoiceWork::Flush,
                     _=report_tick.tick()=>VoiceWork::Report,
                     _=rotation_tick.tick()=>VoiceWork::Rotate,
                     _=playout_tick.tick()=>VoiceWork::Playout,
