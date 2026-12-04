@@ -32,6 +32,16 @@ function lastUsed(ms: number, localeTag: string): string {
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(ms);
 }
 
+/**
+ * The slots Settings lists (pure). A slot that never held an account and that nobody named is an
+ * abandoned empty one (an "Add account" left before onboarding, or the first-run slot another
+ * slot took the place of): it is no account, so it is no row, as the account menu already treats
+ * it. A setup slot the reader named, or the one in use, still shows with its Remove.
+ */
+export function listedAccountSlots(entries: readonly AccountSlotEntry[]): AccountSlotEntry[] {
+  return entries.filter((entry) => entry.state !== "setup" || entry.active || entry.label.trim() !== "");
+}
+
 /** A mode string from the control, refused unless it is one of the three (pure). */
 export function whileInactiveMode(value: string): WhileInactiveMode | null {
   return (WHILE_INACTIVE_MODES as readonly string[]).includes(value)
@@ -206,7 +216,8 @@ export function SettingsAccountsSection() {
   const text = messages.accounts;
   const accounts = useAccounts();
   // An account is only ever not in use beside another; phones keep push only.
-  const whileInactive = (accounts.entries ?? []).length > 1 && !isMobileRuntime();
+  const listed = listedAccountSlots(accounts.entries ?? []);
+  const whileInactive = listed.length > 1 && !isMobileRuntime();
 
   useEffect(() => {
     void loadAccounts();
@@ -231,7 +242,7 @@ export function SettingsAccountsSection() {
             </HubButton>
           </SettingsResult>
         )}
-        {(accounts.entries ?? []).map((entry) => (
+        {listed.map((entry) => (
           <AccountRow key={entry.slot} entry={entry} whileInactive={whileInactive} />
         ))}
       </SettingsGroup>
