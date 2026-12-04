@@ -1423,6 +1423,9 @@ mod tests {
             );
         }
         let held: usize = slot.iter().map(String::len).sum();
-        assert!(held <= 64 * 1024, "the host keeps {held} bytes of URLs a Yapp chose");
+        assert!(
+            held <= 64 * 1024,
+            "the host keeps {held} bytes of URLs a Yapp chose"
+        );
     }
 }

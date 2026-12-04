@@ -3082,9 +3082,10 @@ mod tests {
             Instant::now(),
         );
         let held = lock_bridge(&bridge).storage.clone();
-        let saved = scope
-            .state
-            .webxdc_storage_save(scope.account, &scope.instance, &scope.key, &held);
+        let saved =
+            scope
+                .state
+                .webxdc_storage_save(scope.account, &scope.instance, &scope.key, &held);
         assert!(
             applied == Applied::Nothing || saved.is_ok(),
             "the bridge kept {} bytes the store refuses to save",

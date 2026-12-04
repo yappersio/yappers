@@ -2029,7 +2029,7 @@ next: milk"
     #[test]
     fn instance_commands_ask_the_chat_lock() {
         let source = include_str!("mod.rs").replace("\r\n", "\n");
-        assert!(!source.contains("fn webxdc_forget_instance("));
+        assert!(!source.contains(&format!("fn {}(", "webxdc_forget_instance")));
         let body = source.split_once("fn webxdc_manifest(").unwrap().1;
         let body = body.split_once("\n}\n").unwrap().0;
         assert!(
