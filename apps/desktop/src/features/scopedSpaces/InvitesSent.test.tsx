@@ -46,7 +46,7 @@ function signed(n: number, overrides: Partial<TargetedInviteRow> = {}): Targeted
 }
 
 function code(value: string, invite: number): SpaceShortCode {
-  return { code: value, spaceId: SPACE, inviteOperationId: id(invite), expiresAtMs: NOW + 5 * DAY + 1000 };
+  return { code: value, spaceId: SPACE, inviteOperationId: id(invite), expiresAtMs: NOW + 5 * DAY + 1000, shortCode: null, shortCodeLifetime: null, shortCodeExpiresAtMs: null };
 }
 
 function ready(rows: TargetedInviteRow[], codes: SpaceShortCode[] = []): SentInvitesState {

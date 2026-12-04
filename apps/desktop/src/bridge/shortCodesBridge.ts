@@ -67,15 +67,26 @@ export async function currentFriendShortCode(expectedAccountId: string): Promise
   return { accountId: response.accountId, code: response.code };
 }
 
+/** How long a Space's 10-character short code works, picked when it is made. */
+export type SpaceCodeLifetime = "day" | "week" | "month" | "never";
+
+export const SPACE_CODE_LIFETIMES: readonly SpaceCodeLifetime[] = ["day", "week", "month", "never"];
+
 /**
  * A Space code this device shares, a lookup code: a join link's (`inviteOperationId` null) or an
- * invite's. `expiresAtMs` null: it lives until the link or the code is revoked.
+ * invite's. `expiresAtMs` null: it lives until the link or the code is revoked. Its short code
+ * (`XXXXX-XXXXX`) stands for the same link while it lives (`shortCode` null once it ended);
+ * `shortCodeLifetime` is the lifetime it was made with (null before one was made), and
+ * `shortCodeExpiresAtMs` when it stops (null: until rotated or revoked, or none lives).
  */
 export interface SpaceShortCode {
   code: string;
   spaceId: string;
   inviteOperationId: string | null;
   expiresAtMs: number | null;
+  shortCode: string | null;
+  shortCodeLifetime: SpaceCodeLifetime | null;
+  shortCodeExpiresAtMs: number | null;
 }
 
 function assertCode(value: unknown, pattern: RegExp, field: string): asserts value is string {
@@ -131,16 +142,38 @@ const SPACE_CODE_KINDS = ["space_invite", "space_join"] as const;
 
 function parseSpaceShortCode(value: unknown): SpaceShortCode {
   const dto = record(value, "Space short code");
-  exactKeys(dto, ["code", "spaceId", "inviteOperationId", "expiresAtMs"], "Space short code");
+  exactKeys(
+    dto,
+    [
+      "code",
+      "spaceId",
+      "inviteOperationId",
+      "expiresAtMs",
+      "shortCode",
+      "shortCodeLifetime",
+      "shortCodeExpiresAtMs",
+    ],
+    "Space short code",
+  );
   assertCode(dto.code, LOOKUP_CODE_PATTERN, "Space short code code");
   assertScopedId(dto.spaceId, "spaceId");
   assertOptionalScopedId(dto.inviteOperationId, "inviteOperationId");
   if (dto.expiresAtMs !== null) assertSafeCount(dto.expiresAtMs, "Space short code expiresAtMs");
+  if (dto.shortCode !== null) assertCode(dto.shortCode, SHORT_CODE_PATTERN, "Space short code shortCode");
+  if (dto.shortCodeLifetime !== null) {
+    assertClosedValue(dto.shortCodeLifetime, SPACE_CODE_LIFETIMES, "Space short code shortCodeLifetime");
+  }
+  if (dto.shortCodeExpiresAtMs !== null) {
+    assertSafeCount(dto.shortCodeExpiresAtMs, "Space short code shortCodeExpiresAtMs");
+  }
   return {
     code: dto.code,
     spaceId: dto.spaceId,
     inviteOperationId: dto.inviteOperationId,
     expiresAtMs: dto.expiresAtMs,
+    shortCode: dto.shortCode,
+    shortCodeLifetime: dto.shortCodeLifetime,
+    shortCodeExpiresAtMs: dto.shortCodeExpiresAtMs,
   };
 }
 
@@ -194,31 +227,59 @@ export async function resolveShortCode(code: string): Promise<ResolvedShortCode>
   return invoke<unknown>("resolve_short_code", { code }).then(parseResolvedShortCode);
 }
 
+function assertOptionalLifetime(value: SpaceCodeLifetime | null): void {
+  if (value !== null) assertClosedValue(value, SPACE_CODE_LIFETIMES, "shortLifetime");
+}
+
 /**
  * A Space code for the Space's join link (it lives 7 days), or, given `targetAccountId`, for a
  * new invite of that one account (it lives as long as the invite, and its `inviteOperationId`
- * names the invite: cancelling it ends the code). The response does not say who the code is for:
- * the caller keeps that.
+ * names the invite: cancelling it ends the code). Its short code, when one is made, lives
+ * `shortLifetime` (null: a week). The response does not say who the code is for: the caller keeps
+ * that.
  */
 export async function createSpaceShortCode(
   spaceId: string,
   targetAccountId: string | null = null,
+  shortLifetime: SpaceCodeLifetime | null = null,
 ): Promise<SpaceShortCode> {
   assertScopedId(spaceId, "spaceId");
   assertOptionalScopedId(targetAccountId, "targetAccountId");
-  return invoke<unknown>("create_space_short_code", { spaceId, targetAccountId }).then(
+  assertOptionalLifetime(shortLifetime);
+  return invoke<unknown>("create_space_short_code", { spaceId, targetAccountId, shortLifetime }).then(
     parseSpaceShortCode,
   );
 }
 
 /**
  * The code of the Space's join link `linkOperationId` (one this device made, still admitting):
- * the kept one, else a new one; it lives as long as the link.
+ * the kept one, else a new one; it lives as long as the link. A new short code lives
+ * `shortLifetime` (null: as the ended one did, else a week).
  */
-export async function spaceJoinLinkCode(spaceId: string, linkOperationId: string): Promise<SpaceShortCode> {
+export async function spaceJoinLinkCode(
+  spaceId: string,
+  linkOperationId: string,
+  shortLifetime: SpaceCodeLifetime | null = null,
+): Promise<SpaceShortCode> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(linkOperationId, "linkOperationId");
-  return invoke<unknown>("space_join_link_code", { spaceId, linkOperationId }).then(parseSpaceShortCode);
+  assertOptionalLifetime(shortLifetime);
+  return invoke<unknown>("space_join_link_code", { spaceId, linkOperationId, shortLifetime }).then(
+    parseSpaceShortCode,
+  );
+}
+
+/**
+ * A new short code for the Space code `code`, living `shortLifetime` (null: as the old one did):
+ * the old short code stops working at once. The `YAPPERS:` code and the full link stay.
+ */
+export async function rotateSpaceShortCode(
+  code: string,
+  shortLifetime: SpaceCodeLifetime | null = null,
+): Promise<SpaceShortCode> {
+  assertCode(code, LOOKUP_CODE_PATTERN, "code");
+  assertOptionalLifetime(shortLifetime);
+  return invoke<unknown>("rotate_space_short_code", { code, shortLifetime }).then(parseSpaceShortCode);
 }
 
 /** The live codes this device shares for a Space (local, no network). */

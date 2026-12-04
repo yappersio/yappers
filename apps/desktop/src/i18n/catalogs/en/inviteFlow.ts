@@ -167,6 +167,35 @@ export const inviteFlowMessages = {
     revoked: "Code revoked.",
     newCode: "New code",
     expiredNotice: "This code has expired.",
+    shortCodeLabel: "Short code",
+    lookupCodeLabel: "YAPPERS code",
+    shareLinkLabel: "Link",
+    lifetimeLabel: "Short code works for",
+    lifetime: (lifetime: "day" | "week" | "month" | "never"): string => {
+      switch (lifetime) {
+        case "day":
+          return "1 day";
+        case "week":
+          return "7 days";
+        case "month":
+          return "30 days";
+        case "never":
+          return "Never expires";
+      }
+    },
+    neverWarning: "A code that never expires can be guessed or spread over time.",
+    neverTipLabel: "Why a code that never expires is riskier",
+    neverTip: "A code that never expires can be guessed or spread over time, which can bring spam join requests. You can rotate it anytime, and turning on join approval keeps strangers out.",
+    approvalHint: "Turn on join approval in Space settings to keep strangers out.",
+    rotate: "Rotate code",
+    rotateTitle: "Rotate the short code?",
+    rotateDetail: "You get a new short code, and the current one stops working, so short codes you already shared no longer let anyone in. The YAPPERS code and the full link keep working.",
+    rotateConfirm: "Rotate code",
+    lifetimeTitle: "Change how long the short code works?",
+    lifetimeDetail: "This makes a new short code, and the current one stops working. The YAPPERS code and the full link keep working.",
+    lifetimeConfirm: "Make new code",
+    shortEnded: "The short code has expired. The YAPPERS code and the link still work.",
+    newShortCode: "New short code",
   },
 
   // Invites you sent, under the Friends tab.

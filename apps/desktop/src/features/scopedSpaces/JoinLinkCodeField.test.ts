@@ -19,9 +19,26 @@ describe("the text a join link is shared by", () => {
       spaceId: SPACE,
       inviteOperationId: null,
       expiresAtMs: null,
+      shortCode: null,
+      shortCodeLifetime: "week",
+      shortCodeExpiresAtMs: null,
     });
     await expect(joinLinkShareText(SPACE, LINK, async () => "yapjoin1:long"))
       .resolves.toBe(`https://yapp.contact/space#${BODY}`);
+  });
+
+  it("shares the short code's link while one lives", async () => {
+    vi.mocked(spaceJoinLinkCode).mockResolvedValue({
+      code: `YAPPERS:${BODY}`,
+      spaceId: SPACE,
+      inviteOperationId: null,
+      expiresAtMs: null,
+      shortCode: "AB3DE-FGH7K",
+      shortCodeLifetime: "never",
+      shortCodeExpiresAtMs: null,
+    });
+    await expect(joinLinkShareText(SPACE, LINK, async () => "yapjoin1:long"))
+      .resolves.toBe("https://yapp.contact/space#AB3DE-FGH7K");
   });
 
   it("falls back to the long link when no code can be made", async () => {

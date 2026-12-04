@@ -186,6 +186,35 @@ export const inviteFlowMessages = {
     revoked: "Code révoqué.",
     newCode: "Nouveau code",
     expiredNotice: "Ce code a expiré.",
+    shortCodeLabel: "Code court",
+    lookupCodeLabel: "Code YAPPERS",
+    shareLinkLabel: "Lien",
+    lifetimeLabel: "Le code court fonctionne",
+    lifetime: (lifetime: "day" | "week" | "month" | "never"): string => {
+      switch (lifetime) {
+        case "day":
+          return "1 jour";
+        case "week":
+          return "7 jours";
+        case "month":
+          return "30 jours";
+        case "never":
+          return "N’expire jamais";
+      }
+    },
+    neverWarning: "Un code qui n’expire jamais peut être deviné ou diffusé avec le temps.",
+    neverTipLabel: "Pourquoi un code sans expiration est plus risqué",
+    neverTip: "Un code qui n’expire jamais peut être deviné ou diffusé avec le temps, ce qui peut amener des demandes d’adhésion indésirables. Tu peux le renouveler à tout moment, et activer l’approbation des arrivées tient les inconnus à l’écart.",
+    approvalHint: "Active l’approbation des arrivées dans les réglages du Space pour tenir les inconnus à l’écart.",
+    rotate: "Renouveler le code",
+    rotateTitle: "Renouveler le code court ?",
+    rotateDetail: "Tu obtiens un nouveau code court et l’actuel cesse de fonctionner : les codes courts déjà partagés ne font plus entrer personne. Le code YAPPERS et le lien complet continuent de fonctionner.",
+    rotateConfirm: "Renouveler le code",
+    lifetimeTitle: "Changer la durée du code court ?",
+    lifetimeDetail: "Cela crée un nouveau code court et l’actuel cesse de fonctionner. Le code YAPPERS et le lien complet continuent de fonctionner.",
+    lifetimeConfirm: "Créer un nouveau code",
+    shortEnded: "Le code court a expiré. Le code YAPPERS et le lien fonctionnent toujours.",
+    newShortCode: "Nouveau code court",
   },
 
   // Invites you sent, under the Friends tab.

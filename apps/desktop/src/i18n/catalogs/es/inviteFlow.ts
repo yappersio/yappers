@@ -184,6 +184,35 @@ export const inviteFlowMessages = {
     revoked: "Código revocado.",
     newCode: "Código nuevo",
     expiredNotice: "Este código ha caducado.",
+    shortCodeLabel: "Código corto",
+    lookupCodeLabel: "Código YAPPERS",
+    shareLinkLabel: "Enlace",
+    lifetimeLabel: "El código corto funciona durante",
+    lifetime: (lifetime: "day" | "week" | "month" | "never"): string => {
+      switch (lifetime) {
+        case "day":
+          return "1 día";
+        case "week":
+          return "7 días";
+        case "month":
+          return "30 días";
+        case "never":
+          return "No caduca nunca";
+      }
+    },
+    neverWarning: "Un código que nunca caduca puede adivinarse o difundirse con el tiempo.",
+    neverTipLabel: "Por qué un código sin caducidad es más arriesgado",
+    neverTip: "Un código que nunca caduca puede adivinarse o difundirse con el tiempo, lo que puede traer solicitudes de unión no deseadas. Puedes renovarlo cuando quieras, y activar la aprobación de entrada deja fuera a los desconocidos.",
+    approvalHint: "Activa la aprobación de entrada en los ajustes del Space para dejar fuera a los desconocidos.",
+    rotate: "Renovar código",
+    rotateTitle: "¿Renovar el código corto?",
+    rotateDetail: "Recibes un código corto nuevo y el actual deja de funcionar, así que los códigos cortos que ya compartiste no dejan entrar a nadie. El código YAPPERS y el enlace completo siguen funcionando.",
+    rotateConfirm: "Renovar código",
+    lifetimeTitle: "¿Cambiar cuánto dura el código corto?",
+    lifetimeDetail: "Esto crea un código corto nuevo y el actual deja de funcionar. El código YAPPERS y el enlace completo siguen funcionando.",
+    lifetimeConfirm: "Crear código nuevo",
+    shortEnded: "El código corto ha caducado. El código YAPPERS y el enlace siguen funcionando.",
+    newShortCode: "Nuevo código corto",
   },
 
   // Invites you sent, under the Friends tab.

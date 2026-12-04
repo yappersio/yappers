@@ -360,6 +360,29 @@ describe("attemptScopedJoin", () => {
     expect(redeem).not.toHaveBeenCalled();
   });
 
+  it("joins by a Space's 10-character short code, typed or in its yapp.contact/space link", async () => {
+    redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+    for (const typedText of [CODE, "7k2p9 qxmab", `https://yapp.contact/space#${CODE}`]) {
+      resolve.mockClear();
+      await expect(attemptScopedJoin(typed(typedText), enCatalog)).resolves.toEqual({
+        kind: "joined",
+        spaceId: SPACE_ID,
+      });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(CODE);
+      expect(redeem).toHaveBeenLastCalledWith(
+        scopedSpaceQueryStore, expect.stringMatching(/^7K2P9-?QXMAB$/iu), null, null, expect.any(Function), SPACE_ID,
+      );
+    }
+  });
+
+  it("joins by the YAPPERS code's yapp.contact/space link too", async () => {
+    redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+    await expect(
+      attemptScopedJoin(typed(`https://yapp.contact/space#${"A".repeat(26)}`), enCatalog),
+    ).resolves.toEqual({ kind: "joined", spaceId: SPACE_ID });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(LOOKUP);
+  });
+
   it("never looks up a long link", async () => {
     redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
     await attemptScopedJoin(typed("yapjoin1:x"), enCatalog);

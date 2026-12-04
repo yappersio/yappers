@@ -1,5 +1,5 @@
 import { Copy, RefreshCw, XCircle } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   createSpaceShortCode,
@@ -21,6 +21,7 @@ import { spaceShareLinkFor } from "../shortCodes/shortCode";
 import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
 import { expiryTimerDelay, remainingTime } from "./inviteShare";
+import { SpaceCodeForms, sharedCodeText } from "./SpaceCodeForms";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { inviteDialogJoinLinkAction } from "./scopedSpaceSettingsActions";
@@ -88,6 +89,8 @@ export interface InviteCodeViewProps {
   problem: string | null;
   linkOpen: boolean;
   link: LinkState;
+  /** Every form the code is shared in, with its lifetime and Rotate code (`SpaceCodeForms`). */
+  forms?: ReactNode;
   onCopy(): void;
   onRevoke(): void;
   onLinkOpenChange(open: boolean): void;
@@ -108,6 +111,7 @@ export function InviteCodeView({
   problem,
   linkOpen,
   link,
+  forms,
   onCopy,
   onRevoke,
   onLinkOpenChange,
@@ -167,6 +171,7 @@ export function InviteCodeView({
         </div>
         <HubQrFrame value={spaceShareLinkFor(code)} label={text.qr(code)} size={INVITE_QR_SIZE} />
       </div>
+      {forms}
       <p data-scope="invite-code" data-part="message" role="status"
         className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
       >
@@ -331,6 +336,13 @@ export function SpaceInviteCode({
     return () => clearTimeout(timer);
   }, [shownCode]);
 
+  // A rotated (or ended) short code replaces the one on screen, for this Space's code only.
+  const onCodeChanged = useCallback((next: SpaceShortCode) => {
+    setState((current) =>
+      current.phase === "ready" && current.code.code === next.code ? { phase: "ready", code: next } : current,
+    );
+  }, []);
+
   // The long join link, made the first time it is wanted (to show or to copy) and kept after.
   const ensureLink = useCallback((): Promise<string | null> => {
     if (linkPromise.current !== null) return linkPromise.current;
@@ -401,16 +413,24 @@ export function SpaceInviteCode({
   }
 
   const code = state.code;
+  const shared = sharedCodeText(code);
   const generation = generationRef.current;
   return (
     <InviteCodeView
-      code={code.code}
+      code={shared}
       works={codeWorks(text, code.expiresAtMs, localeTag)}
       uses={text.uses(policy)}
       copyState={copy.state}
       problem={copy.state === "failed" ? text.copyFailed : note}
       linkOpen={linkOpen}
       link={link}
+      forms={
+        <SpaceCodeForms
+          code={code}
+          approval={policy === "approval"}
+          onChanged={onCodeChanged}
+        />
+      }
       onCopy={() =>
         copy.copy(async () => {
           setNote(null);
@@ -419,7 +439,7 @@ export function SpaceInviteCode({
           if (long === null) setNote(text.copiedWithoutLink);
           return text.invitation(
             spaceName !== "" ? spaceName : text.thisSpace,
-            code.code,
+            shared,
             spaces.joinWithLink,
             long === null ? null : spaceShareLinkFor(long),
           );

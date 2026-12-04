@@ -1,6 +1,6 @@
 // Space codes for the preview (test round 1, wave 3, T41 and T29f): the commands the
 // invite dialogs call (`shortCodesBridge.ts`) -- `create_space_short_code`, `space_join_link_code`,
-// `space_short_codes` and `revoke_space_short_code` -- over in-memory state, answering the shapes `state/short_codes.rs`
+// `space_short_codes`, `rotate_space_short_code` and `revoke_space_short_code` -- over in-memory state, answering the shapes `state/short_codes.rs`
 // does; and the friend codes (R-FRIEND-1): the short one, the permanent one, and what a typed code
 // stands for (`resolve_short_code`), a friend preview named after its code. A code for one person makes a real invite of the Space (`space.invites`, as
 // `scoped_create_invite_link` does) and is listed only while that invite stands, as the backend
@@ -36,17 +36,55 @@ export function previewCode(n) {
   return text;
 }
 
+/** Crockford base32, as the backend shows a short code. */
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const DAY_MS = 24 * 60 * 60 * 1_000;
+/** When a short code of each lifetime made now ends; null: never. */
+const SHORT_LIFETIME_MS = { day: DAY_MS, week: 7 * DAY_MS, month: 30 * DAY_MS, never: null };
+
+/** The `n`th short code the preview makes, `XXXXX-XXXXX`, the same every run. */
+export function previewShortCode(n) {
+  let seed = (n * 40503 + 977) >>> 0;
+  let text = "";
+  for (let index = 0; index < 10; index += 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    text += CROCKFORD[(seed >>> 27) & 31];
+    if (index === 4) text += "-";
+  }
+  return text;
+}
+
 /** The preview's permanent friend codes. */
 const PERMANENT_CODES = [previewCode(1000), previewCode(1001)];
 
 /** A kept code as the backend answers it, without the preview's own link note. */
 function publicCode(code) {
-  return { code: code.code, spaceId: code.spaceId, inviteOperationId: code.inviteOperationId, expiresAtMs: code.expiresAtMs };
+  const live = code.shortCode !== null && (code.shortCodeExpiresAtMs === null || code.shortCodeExpiresAtMs > Date.now());
+  return {
+    code: code.code,
+    spaceId: code.spaceId,
+    inviteOperationId: code.inviteOperationId,
+    expiresAtMs: code.expiresAtMs,
+    shortCode: live ? code.shortCode : null,
+    shortCodeLifetime: code.shortCodeLifetime,
+    shortCodeExpiresAtMs: live ? code.shortCodeExpiresAtMs : null,
+  };
+}
+
+/** A new short code of `lifetime` (a week when none is named) on `code`. */
+function giveShortCode(code, lifetime, serial) {
+  const picked = lifetime ?? code.shortCodeLifetime ?? "week";
+  if (!(picked in SHORT_LIFETIME_MS)) refuse("code_malformed");
+  const span = SHORT_LIFETIME_MS[picked];
+  code.shortCode = previewShortCode(serial);
+  code.shortCodeLifetime = picked;
+  code.shortCodeExpiresAtMs = span === null ? null : Date.now() + span;
 }
 
 export function shortCodeHandlers(context) {
   const codes = [];
   let made = 0;
+  let shortMade = 0;
   let friendCode = "4XH2K-9MQ7R";
   let permanentCode = PERMANENT_CODES[0];
 
@@ -115,15 +153,26 @@ export function shortCodeHandlers(context) {
         spaceId: space.spaceId,
         inviteOperationId,
         expiresAtMs: Date.now() + (args.targetAccountId === null ? JOIN_CODE_LIFETIME_MS : INVITE_CODE_LIFETIME_MS),
+        shortCode: null,
+        shortCodeLifetime: null,
+        shortCodeExpiresAtMs: null,
       };
+      shortMade += 1;
+      giveShortCode(code, args.shortLifetime ?? null, shortMade);
       codes.push(code);
-      return { ...code };
+      return publicCode(code);
     },
     space_join_link_code(args) {
       if (context.world.networkStarting) refuse("scoped_network_unavailable");
       const space = context.memberSpace(args.spaceId);
       const kept = codes.find((code) => code.linkOperationId === args.linkOperationId);
-      if (kept !== undefined) return publicCode(kept);
+      if (kept !== undefined) {
+        if (publicCode(kept).shortCode === null) {
+          shortMade += 1;
+          giveShortCode(kept, args.shortLifetime ?? null, shortMade);
+        }
+        return publicCode(kept);
+      }
       made += 1;
       const code = {
         code: previewCode(made),
@@ -131,13 +180,26 @@ export function shortCodeHandlers(context) {
         inviteOperationId: null,
         expiresAtMs: null,
         linkOperationId: args.linkOperationId,
+        shortCode: null,
+        shortCodeLifetime: null,
+        shortCodeExpiresAtMs: null,
       };
+      shortMade += 1;
+      giveShortCode(code, args.shortLifetime ?? null, shortMade);
       codes.push(code);
       return publicCode(code);
     },
     space_short_codes(args) {
       const space = context.memberSpace(args.spaceId);
       return { codes: live(space).map(publicCode) };
+    },
+    rotate_space_short_code(args) {
+      if (context.world.networkStarting) refuse("scoped_network_unavailable");
+      const kept = codes.find((code) => code.code === args.code);
+      if (kept === undefined) refuse("code_not_found");
+      shortMade += 1;
+      giveShortCode(kept, args.shortLifetime ?? null, shortMade);
+      return publicCode(kept);
     },
     revoke_space_short_code(args) {
       const index = codes.findIndex((code) => code.code === args.code);

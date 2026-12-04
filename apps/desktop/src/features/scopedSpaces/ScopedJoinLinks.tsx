@@ -2,6 +2,7 @@ import { Copy, Link2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ScopedJoinGuardResponse, ScopedJoinLinkSummary } from "../../bridge/scopedJoinBridge";
+import type { SpaceCodeLifetime } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -12,6 +13,7 @@ import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
 import type { Remaining } from "./inviteShare";
 import { JoinLinkCodeField, joinLinkShareText } from "./JoinLinkCodeField";
+import { DEFAULT_SPACE_CODE_LIFETIME, SpaceCodeLifetimeSelect } from "./SpaceCodeForms";
 import {
   createScopedJoinLinkAction,
   loadScopedJoinGuardAction,
@@ -78,9 +80,15 @@ export function ScopedJoinLinks({
   const [expiry, setExpiry] = useState<number | null>(DEFAULT_LINK_EXPIRY);
   const [maxUses, setMaxUses] = useState<number | null>(null);
   const [requiresApproval, setRequiresApproval] = useState(false);
+  const [shortLifetime, setShortLifetime] = useState<SpaceCodeLifetime>(DEFAULT_SPACE_CODE_LIFETIME);
   const [creating, setCreating] = useState(false);
   const [createErrorCode, setCreateErrorCode] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ linkText: string; linkOperationId: string } | null>(null);
+  const [created, setCreated] = useState<{
+    linkText: string;
+    linkOperationId: string;
+    shortLifetime: SpaceCodeLifetime;
+    approval: boolean;
+  } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const generationRef = useRef(0);
 
@@ -122,6 +130,8 @@ export function ScopedJoinLinks({
     const generation = generationRef.current;
     setCreating(true);
     setCreateErrorCode(null);
+    const approval = policy === "approval" || requiresApproval;
+    const lifetime = shortLifetime;
     const result = await createScopedJoinLinkAction(spaceId, {
       expiresInMs: expiry,
       maxUses,
@@ -133,7 +143,12 @@ export function ScopedJoinLinks({
       setCreateErrorCode(result.errorCode);
       return;
     }
-    setCreated({ linkText: result.linkText, linkOperationId: result.linkOperationId });
+    setCreated({
+      linkText: result.linkText,
+      linkOperationId: result.linkOperationId,
+      shortLifetime: lifetime,
+      approval,
+    });
     load();
   }
 
@@ -206,6 +221,12 @@ export function ScopedJoinLinks({
           }}
         />
       </div>
+      <SpaceCodeLifetimeSelect
+        value={shortLifetime}
+        approval={policy === "approval" || requiresApproval}
+        disabled={creating}
+        onChange={setShortLifetime}
+      />
       {policy === "open" && (
         <HubSwitch
           checked={requiresApproval}
@@ -225,6 +246,8 @@ export function ScopedJoinLinks({
           spaceId={spaceId}
           linkOperationId={created.linkOperationId}
           linkText={created.linkText}
+          shortLifetime={created.shortLifetime}
+          approval={created.approval}
           label={admin.joinLinkLabel}
           copyLabel={text.copyLink}
           copiedLabel={text.copied}

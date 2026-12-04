@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createSpaceShortCode,
+  rotateSpaceShortCode,
   currentFriendShortCode,
   friendShortCode,
   joinSpaceByCode,
@@ -30,6 +31,9 @@ const SPACE_CODE = {
   spaceId: SPACE_ID,
   inviteOperationId: null,
   expiresAtMs: 1_700_000_000_000,
+  shortCode: "7K2P9-QXMAB",
+  shortCodeLifetime: "week",
+  shortCodeExpiresAtMs: 1_700_000_000_000,
 };
 
 beforeEach(() => {
@@ -140,6 +144,7 @@ describe("Space codes", () => {
     expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
       spaceId: SPACE_ID,
       targetAccountId: null,
+      shortLifetime: null,
     });
     const invite = { ...SPACE_CODE, code: "YAPPERS:CEIRCEIRCEIRCEIRCEIRCEIRCE", inviteOperationId: OPERATION_ID };
     vi.mocked(invoke).mockResolvedValue({ codes: [SPACE_CODE, invite] });
@@ -154,6 +159,7 @@ describe("Space codes", () => {
     expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
       spaceId: SPACE_ID,
       targetAccountId: ACCOUNT_ID,
+      shortLifetime: null,
     });
   });
 
@@ -182,6 +188,7 @@ describe("Space codes", () => {
     expect(invoke).toHaveBeenCalledWith("space_join_link_code", {
       spaceId: SPACE_ID,
       linkOperationId: OPERATION_ID,
+      shortLifetime: null,
     });
     await expect(spaceJoinLinkCode(SPACE_ID, "nope")).rejects.toThrow("linkOperationId is invalid");
   });
@@ -189,6 +196,35 @@ describe("Space codes", () => {
   it("rejects a Space code in the daily code's form", async () => {
     vi.mocked(invoke).mockResolvedValue({ ...SPACE_CODE, code: "7K2P9-QXMAB" });
     await expect(createSpaceShortCode(SPACE_ID)).rejects.toThrow("code is invalid");
+  });
+
+  it("reads a short code that ended, keeping its lifetime, and refuses a malformed one", async () => {
+    const ended = { ...SPACE_CODE, shortCode: null, shortCodeLifetime: "day", shortCodeExpiresAtMs: null };
+    vi.mocked(invoke).mockResolvedValue(ended);
+    await expect(createSpaceShortCode(SPACE_ID)).resolves.toEqual(ended);
+    vi.mocked(invoke).mockResolvedValue({ ...SPACE_CODE, shortCode: "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4" });
+    await expect(createSpaceShortCode(SPACE_ID)).rejects.toThrow("shortCode is invalid");
+    vi.mocked(invoke).mockResolvedValue({ ...SPACE_CODE, shortCodeLifetime: "year" });
+    await expect(createSpaceShortCode(SPACE_ID)).rejects.toThrow("shortCodeLifetime");
+  });
+
+  it("creates with a lifetime and rotates the short code", async () => {
+    vi.mocked(invoke).mockResolvedValue(SPACE_CODE);
+    await createSpaceShortCode(SPACE_ID, null, "never");
+    expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
+      spaceId: SPACE_ID,
+      targetAccountId: null,
+      shortLifetime: "never",
+    });
+    await expect(rotateSpaceShortCode(SPACE_CODE.code, "month")).resolves.toEqual(SPACE_CODE);
+    expect(invoke).toHaveBeenCalledWith("rotate_space_short_code", {
+      code: SPACE_CODE.code,
+      shortLifetime: "month",
+    });
+    await expect(rotateSpaceShortCode("7K2P9-QXMAB")).rejects.toThrow("code is invalid");
+    await expect(
+      rotateSpaceShortCode(SPACE_CODE.code, "year" as unknown as "day"),
+    ).rejects.toThrow("shortLifetime");
   });
 });
 

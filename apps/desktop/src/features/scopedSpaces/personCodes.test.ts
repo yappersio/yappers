@@ -32,6 +32,9 @@ function code(
     spaceId,
     inviteOperationId: invite === null ? null : operation(invite),
     expiresAtMs,
+    shortCode: null,
+    shortCodeLifetime: null,
+    shortCodeExpiresAtMs: null,
   };
 }
 
