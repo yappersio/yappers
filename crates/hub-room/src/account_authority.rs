@@ -95,7 +95,7 @@ impl AcceptedRoomAccountAuthority {
             .validate_and_insert_from_trusted_anchor_batch(&historical_manifests, &anchor)
             .map_err(|_| RoomAccountAuthorityError::InvalidHistoricalManifest)?;
 
-        let removals = removals_of(&governance_envelopes, &governance);
+        let removals = removals_of(&governance);
         Ok(Self {
             room_id,
             account_id,
@@ -267,10 +267,7 @@ impl AcceptedRoomAccountAuthority {
 /// Every device generation a removal of `governance` freezes, at the earliest instant one
 /// names. Read from the reduction, which states the removals a base checkpoint covers as well
 /// as those above it.
-fn removals_of(
-    _envelopes: &[GovernanceEnvelope],
-    governance: &CompleteGovernance,
-) -> BTreeMap<(DeviceId, u32), u64> {
+fn removals_of(governance: &CompleteGovernance) -> BTreeMap<(DeviceId, u32), u64> {
     let mut removals = BTreeMap::new();
     for device in &governance.reduction().devices {
         for generation in &device.generations {

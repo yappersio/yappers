@@ -565,4 +565,10 @@ fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_space_operation()
     for op in [&past, &future, &forged, &stranger] {
         assert_eq!(verdict(op, &pruned), verdict(op, &full));
     }
+    // MAJOR 5: the removal instants read from the reduction are pinned alike on both holders,
+    // the checkpoint restating the covered removal.
+    let first = f.first.device_id();
+    assert_eq!(full.device_removed_at(first, 1), Some(5_000));
+    assert_eq!(pruned.device_removed_at(first, 1), Some(5_000));
+    assert_eq!(pruned.device_removed_at(device(6, 1).device_id(), 1), None);
 }
