@@ -564,6 +564,14 @@ export function screenShareBackend(context, options = {}) {
       for (const member of members) {
         if (!space.members.some(existing => existing.accountId === member.accountId)) space.members.push(member);
       }
+      if (args.names === "stress") {
+        // A card names a friend by their contact name, so the stress names ride on Space members
+        // who are no contact: their Space name is what every view then shows.
+        const base = members[0];
+        members.splice(0, members.length, ...members.map((_, index) => ({ ...structuredClone(base),
+          accountId: hexId(`stress-member:${index}`), roleIds: [],
+          displayName: callName("stress", index) })));
+      }
       channel.participants = members.map((m, i) => ({ accountId: m.accountId,
         deviceId: hexId(`camera:${m.accountId}`), displayName: callName(args.names, i), muted: i === 2, deafened: false, video: i < args.cameras,
         sinceMs: Date.now() - 120_000 + i * 100, via: i % 2 ? "relayed" : "direct" }));

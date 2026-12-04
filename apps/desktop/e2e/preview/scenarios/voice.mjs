@@ -326,6 +326,19 @@ export const VOICE_SCENARIOS = [
     { kind: "ensure-call-size", large: true },
     { kind: "wait", ms: 600 },
   ] },
+  // The 25-person, 5-camera call without the layout assertion, to see what it measures.
+  { id: "vl-roster-25", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 5, roster: 25 },
+    { kind: "assert-call-roster", count: 26 },
+    { kind: "wait", ms: 800 },
+  ] },
+  // The channel sidebar's participant list with 25 people (speaking, muted, long names).
+  { id: "vl-sidebar-25", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 0, roster: 24, names: "stress" },
+    { kind: "assert-call-roster", count: 25 },
+    { kind: "scroll-target", selector: ".hub-scope-voice-channel.hub-part-participants > :last-child" },
+    { kind: "wait", ms: 600 },
+  ] },
   { id: "vl-screen-strip", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 8, screen: true, names: "stress" },
     { kind: "wait-for", selector: LIVE_SCREEN },

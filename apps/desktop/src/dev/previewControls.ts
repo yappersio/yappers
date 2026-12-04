@@ -413,20 +413,33 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           incoming.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
           throw new Error("Incoming group consent covers phone header");
         }
-        const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
-        if (surface) {
-          const bounds = surface.getBoundingClientRect();
-          const scrolling = surface.hasAttribute("data-grid-scroll") ||
-            surface.querySelector('[data-voice-strip="scroll"]') !== null;
-          const focused = surface.hasAttribute("data-focus");
-          const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
-            ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
-          for (const tile of tiles) {
-            const rect = tile.getBoundingClientRect();
-            if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
-              throw new Error("Camera tile or pager clipped");
+        // The grid takes its measured px sizes a frame or two after a seed, while the stage's
+        // opening slide settles: the clip is judged on the settled stage, not on that first paint.
+        const clipDeadline = performance.now() + 4_000;
+        while (true) {
+          const surface = document.querySelector<HTMLElement>(
+            '[data-expanded="true"] .call-surface');
+          let clipped: string | null = null;
+          if (surface) {
+            const bounds = surface.getBoundingClientRect();
+            const scrolling = surface.hasAttribute("data-grid-scroll") ||
+              surface.querySelector('[data-voice-strip="scroll"]') !== null;
+            const focused = surface.hasAttribute("data-focus");
+            const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
+              ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
+            for (const tile of tiles) {
+              const rect = tile.getBoundingClientRect();
+              if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
+                clipped = `Camera tile or pager clipped: ${tile.className} bottom ` +
+                  `${Math.round(rect.bottom)}/${Math.round(bounds.bottom)} right ` +
+                  `${Math.round(rect.right)}/${Math.round(bounds.right)}`;
+                break;
+              }
             }
           }
+          if (clipped === null) break;
+          if (performance.now() >= clipDeadline) throw new Error(clipped);
+          await new Promise(resolve => window.setTimeout(resolve, 100));
         }
         // The call's size: a strip keeps the chat's composer under it, the large stage hides the
         // chat, and the size key names itself with a tooltip.
