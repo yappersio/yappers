@@ -94,6 +94,10 @@ pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 3;
 /// the account's own authenticated session always finds one free.
 pub(super) const MAX_ALLOCATION_UNAUTHENTICATED: usize = MAX_ALLOCATION_OPERATIONS - 1;
 pub(super) const MAX_ALLOCATION_STRANGERS: usize = 1;
+/// MBX-02: unsigned sign-in, roster and signup mutations that only name an allocation hold at
+/// most this many places for it at once, apart from its own [`MAX_ALLOCATION_OPERATIONS`], so
+/// naming an allocation never refuses its own sessions or its friends.
+pub(super) const MAX_ALLOCATION_CLAIMED: usize = 2;
 pub(super) const RETRY_AFTER_MS: u32 = 1_000;
 /// The most work bits a signup offer ever asks.
 pub(super) const SIGNUP_MAX_BITS: u8 = 14;
