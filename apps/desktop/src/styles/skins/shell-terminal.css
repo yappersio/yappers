@@ -78,7 +78,7 @@
   .hub-scope-switcher.hub-part-actions .hub-part-item[data-switcher-item] {
     inline-size: var(--hub-header-control-h); block-size: var(--hub-header-control-h);
     justify-content: center; padding: 0; }
-  .hub-scope-switcher .hub-part-item:hover {
+  .hub-scope-switcher .hub-part-item:hover:not(:focus-visible) {
     background-image: var(--terminal-checker);
     background-size: var(--hub-space-1) var(--hub-space-1);
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle); }
