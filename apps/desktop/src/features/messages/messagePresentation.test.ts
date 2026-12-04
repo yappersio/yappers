@@ -64,6 +64,19 @@ describe("Space-invitation message detection (MVP plan section 2.4)", () => {
     expect(detectSpaceInviteLinkMessage("https://yappers.io/#yapjoin1:Abc_123")).toBeNull();
   });
 
+  it("recognizes a Space code's yapp.contact/space link, with or without the dash or scheme", () => {
+    const code = { kind: "code", link: "4XH2K-9MQ7R" };
+    expect(detectSpaceInviteLinkMessage("https://yapp.contact/space#4XH2K-9MQ7R")).toEqual(code);
+    expect(detectSpaceInviteLinkMessage("https://yapp.contact/space#4xh2k9mq7r")).toEqual(code);
+    expect(detectSpaceInviteLinkMessage("yapp.contact/space/#4XH2K-9MQ7R")).toEqual(code);
+    expect(detectSpaceInviteLinkMessage(`https://yapp.contact/space#${inviteLink}`)).toEqual({
+      kind: "invite",
+      link: inviteLink,
+    });
+    // A friend's code under the bare `#` adds a friend; a cut code is no link.
+    expect(detectSpaceInviteLinkMessage("https://yapp.contact/space#4XH2K-9MQ7")).toBeNull();
+  });
+
   it("reads a text as an invitation only when it is nothing but the link", () => {
     expect(detectSpaceInviteLinkMessage(`join my space: ${inviteLink}`)).toBeNull();
     expect(detectSpaceInviteLinkMessage(`${inviteLink} thanks!`)).toBeNull();

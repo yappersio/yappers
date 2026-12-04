@@ -8,10 +8,12 @@ import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // The preview (the Space's name, its members and who is online, who invited, when the invitation
 // ends) is a look at the link's device (`invitePreviewCache.ts`). Merely showing the row asks
 // nothing, except for an invite a friend sent in a direct message: with previews allowed, that
-// card looks on its own, but never as the reader asking (not `userAsked`): the link's relays and
-// addresses are chosen by whoever minted it, so the backend answers needsClick for anything that
-// is not M-06-safe, and the card then offers Load preview (user-asked, on tap) beside Join. Any
-// other card offers Load preview beside Join from the start. With previews off or Private mode on
+// card looks on its own, never as the reader asking (not `userAsked`) but naming the friend: the
+// backend answers it when one of that friend's own devices answers the link, dialed through the
+// route direct messages already take to it, so no server the link names learns anything (M-06),
+// and answers needsClick for any other link (one a friend passed on), for which the card offers
+// Load preview (user-asked, on tap) beside Join. Any other card offers Load preview beside Join
+// from the start. With previews off or Private mode on
 // the card asks nothing, says why, and Join still goes to the join screen. The card's history
 // line is the same control the join preview shows (`JoinHistoryField`, S7).
 //
@@ -352,8 +354,8 @@ export function SpaceInviteCard({
     if (!inviteCardAutoLoads({ ownsSession, previews, fromFriend,
       hasAnswer: controller.store.getState().answer !== null })) return;
     autoLoaded.current = controller;
-    void controller.autoLoad();
-  }, [controller, fromFriend, ownsSession, previews]);
+    if (sender !== null) void controller.autoLoad(sender);
+  }, [controller, fromFriend, ownsSession, previews, sender]);
 
   // Every answer in hand (a cached one or the one a look just fetched) is shown as it is.
   const state = inviteCardState(previews, busy, answer);

@@ -46,6 +46,7 @@ describe("the Space join preview", () => {
     expect(invoke).toHaveBeenCalledWith("scoped_preview_join", {
       linkOrCode: "7k2p 9qxm",
       userAsked: false,
+      fromFriend: null,
     });
   });
 
@@ -59,7 +60,15 @@ describe("the Space join preview", () => {
     expect(invoke).toHaveBeenLastCalledWith("scoped_preview_join", {
       linkOrCode: "yapinvite1:AAAA",
       userAsked: true,
+      fromFriend: null,
     });
+    await scopedPreviewJoin("yapinvite1:AAAA", false, "a".repeat(64));
+    expect(invoke).toHaveBeenLastCalledWith("scoped_preview_join", {
+      linkOrCode: "yapinvite1:AAAA",
+      userAsked: false,
+      fromFriend: "a".repeat(64),
+    });
+    await expect(scopedPreviewJoin("yapinvite1:AAAA", false, "not an id")).rejects.toThrow();
   });
 
   it("reads every verdict, with details only where they belong", async () => {

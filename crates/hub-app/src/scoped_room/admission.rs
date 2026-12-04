@@ -3475,7 +3475,12 @@ impl ScopedRoomUseCases {
                 // ADR 0055 plan slice S41c: the Space list shows the Space's
                 // name and whether it is deleted, and a deletion takes every
                 // channel with it.
-                Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)) => space_summary_changed = true,
+                // QA 2026-12-04: the Space list carries the icon's summary too,
+                // so a member sees a new icon without waiting for another change.
+                Ok(
+                    DecodedRoomScopedControlAction::SpaceUpdated(_)
+                    | DecodedRoomScopedControlAction::SpaceAvatarSet(_),
+                ) => space_summary_changed = true,
                 Ok(DecodedRoomScopedControlAction::SpaceArchived(_)) => {
                     space_summary_changed = true;
                     every_channel = true;

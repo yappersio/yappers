@@ -12,11 +12,13 @@ use crate::state::{LinkPreviewsResponse, ScopedJoinPreviewResponse};
 
 /// M-06: `user_asked` is true when the user asked for the preview (a "Load
 /// preview" click on a card that read `needsClick`); a card showing itself
-/// leaves it out.
+/// leaves it out, and names in `from_friend` the friend who sent the link in
+/// a direct message, if one did ([`hub_app::ScopedPreviewDial::FromFriend`]).
 #[tauri::command]
 pub async fn scoped_preview_join(
     link_or_code: String,
     user_asked: Option<bool>,
+    from_friend: Option<String>,
     state: Active,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
     // Private mode refuses every preview, as it does for a sent link's. This path used to dial
@@ -24,10 +26,14 @@ pub async fn scoped_preview_join(
     if !state.link_previews_allowed() {
         return Err(CommandError::from_code("link_previews_off"));
     }
-    let dial = if user_asked.unwrap_or(false) {
-        hub_app::ScopedPreviewDial::UserAsked
-    } else {
-        hub_app::ScopedPreviewDial::Unasked
+    let from_friend = from_friend
+        .as_deref()
+        .map(crate::state::parse_account_id)
+        .transpose()?;
+    let dial = match (user_asked.unwrap_or(false), from_friend) {
+        (true, _) => hub_app::ScopedPreviewDial::UserAsked,
+        (false, Some(friend)) => hub_app::ScopedPreviewDial::FromFriend(friend),
+        (false, None) => hub_app::ScopedPreviewDial::Unasked,
     };
     state
         .scoped_preview_join(link_or_code, dial)

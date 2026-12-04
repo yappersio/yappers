@@ -5,6 +5,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { myYappsList, myYappsSaveInstance, type MyYapp } from "../../bridge/myYappsBridge";
 import { canonicalStore, useCanonicalStore, type CanonicalState } from "../../state/canonical/canonicalStore";
 import { catalogSourceOf } from "./catalogSources";
@@ -83,11 +84,22 @@ export function saveYappState(ids: ReadonlySet<string> | null, bundleHash: strin
 
 /**
  * Saves `instance`'s app to My Yapps, with the catalog entry this device noted for it when there
- * is one (the host trusts it only if the signed catalog names these exact bytes).
+ * is one (the host trusts it only if the signed catalog names these exact bytes). The host keeps
+ * the copy from this device's own store, so a bundle this device does not hold yet (a received
+ * Yapp nobody opened here) is fetched first with `fetchBundle`, as Open fetches it, and the save
+ * runs once more.
  */
-export async function saveToMyYapps(instance: { instance: string }): Promise<MyYapp> {
+export async function saveToMyYapps(
+  instance: { instance: string },
+  fetchBundle?: () => Promise<void>,
+): Promise<MyYapp> {
   const account = currentAccount();
-  const yapp = await myYappsSaveInstance(instance.instance, catalogSourceOf(instance.instance)?.appId ?? null);
+  const save = () => myYappsSaveInstance(instance.instance, catalogSourceOf(instance.instance)?.appId ?? null);
+  const yapp = await save().catch(async (error: unknown) => {
+    if (fetchBundle === undefined || commandErrorCode(error) !== "webxdc_bundle_unavailable") throw error;
+    await fetchBundle();
+    return save();
+  });
   if (saved !== null && saved.account === account && currentAccount() === account) {
     publish(account, new Set([...saved.ids, yapp.id]));
   } else {

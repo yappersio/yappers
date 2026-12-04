@@ -52,7 +52,13 @@
 //! The card still shows the link's own signed name. A preview the user asked
 //! for ([`ScopedPreviewDial::UserAsked`]) dials the
 //! link's public addresses and its relays, never an address that is not
-//! public (`hub_net::without_private_addresses`).
+//! public (`hub_net::without_private_addresses`). A card showing a link an
+//! accepted friend sent in a direct message ([`ScopedPreviewDial::FromFriend`])
+//! dials only when the device the link names is one of that friend's own
+//! current devices, and then through the route direct messages already take
+//! to it, never the link's own addresses or relays: it tells nobody anything
+//! a direct message to that friend does not. Any other link (one a friend
+//! passed on) reads `NeedsClick`, as for a card nobody asked for.
 //!
 //! ## Cost
 //!
@@ -231,6 +237,10 @@ pub enum ScopedJoinPreviewStatus {
 pub enum ScopedPreviewDial {
     /// A card showing a link in a message: dials nothing (hostile audit PR-1).
     Unasked,
+    /// A card showing a link this accepted friend sent in a direct message:
+    /// dials only that friend's own device, through its direct-message route
+    /// (see the module doc's "Privacy").
+    FromFriend(AccountId),
     /// The user asked for the preview: dials the link's public addresses and
     /// its relays.
     UserAsked,
@@ -421,7 +431,7 @@ async fn preview_join(
     let local = app.scoped_rooms().local_preview(&link, now_ms);
     let status = match (local, network) {
         (Some(status), _) => status,
-        (None, Some(network)) => remote_preview(&network, &link, &link_text).await,
+        (None, Some(network)) => remote_preview(app, &network, &link, &link_text, now_ms).await,
         (None, None) => ScopedJoinPreviewStatus::Unreachable,
     };
     ScopedJoinPreview {
@@ -493,9 +503,11 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
 /// ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no preview
 /// dials an address that is not public.
 async fn remote_preview(
+    app: &HubApp,
     network: &PreviewNetwork<'_>,
     link: &PreviewedLink,
     link_text: &str,
+    now_ms: u64,
 ) -> ScopedJoinPreviewStatus {
     if let Some(kept) = network.cache.answer(link_text) {
         return kept;
@@ -506,31 +518,22 @@ async fn remote_preview(
         room_id: link.room_id(),
         invite_operation_id: link.invite_operation_id(),
     };
-    let asked = match link.endpoint_hint().endpoint_addr() {
-        Ok(_) if network.dial == ScopedPreviewDial::Unasked => {
-            return ScopedJoinPreviewStatus::NeedsClick;
-        }
-        Ok(remote) => match hub_net::without_private_addresses(remote) {
-            remote if remote.is_empty() => Err("the link names no public address".to_owned()),
-            remote => {
-                let exchange = request_preview(network.dialer, remote, &request);
-                match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, exchange).await {
-                    Ok(Err(PreviewExchangeError::Link(ScopedLinkError::PeerLacksProtocol(
-                        refusal,
-                    )))) => {
-                        tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
-                        Ok(None)
-                    }
-                    Ok(Err(PreviewExchangeError::Canonical(CanonicalWireError::Unknown(part)))) => {
-                        tracing::debug!(?part, "scoped join preview: newer answer");
-                        Ok(None)
-                    }
-                    Ok(result) => result.map(Some).map_err(|error| error.to_string()),
-                    Err(_elapsed) => Err("timed out".to_owned()),
-                }
+    let asked = match (link.endpoint_hint().endpoint_addr(), network.dial) {
+        (Ok(_), ScopedPreviewDial::Unasked) => return ScopedJoinPreviewStatus::NeedsClick,
+        (Ok(_), ScopedPreviewDial::FromFriend(friend)) => {
+            let endpoint = link.endpoint_hint().iroh_endpoint_id();
+            match friend_device_route(app, friend, endpoint, now_ms) {
+                Some(route) => ask_preview(network.dialer, route, &request).await,
+                None => return ScopedJoinPreviewStatus::NeedsClick,
             }
-        },
-        Err(error) => Err(error.to_string()),
+        }
+        (Ok(remote), ScopedPreviewDial::UserAsked) => {
+            match hub_net::without_private_addresses(remote) {
+                remote if remote.is_empty() => Err("the link names no public address".to_owned()),
+                remote => ask_preview(network.dialer, remote, &request).await,
+            }
+        }
+        (Err(error), _) => Err(error.to_string()),
     };
     let status = match asked {
         Ok(Some(response)) => remote_status(response),
@@ -544,6 +547,54 @@ async fn remote_preview(
         .cache
         .keep_answer(link_text.to_owned(), status.clone());
     status
+}
+
+/// One preview exchange with `remote` under [`PREVIEW_EXCHANGE_DEADLINE`]:
+/// the answer, `None` for a device that needs to update or answered in a
+/// newer form, or why nobody answered.
+async fn ask_preview(
+    dialer: &dyn ScopedDialer,
+    remote: IrohEndpointAddr,
+    request: &RoomJoinPreviewRequest,
+) -> Result<Option<RoomJoinPreviewResponse>, String> {
+    let exchange = request_preview(dialer, remote, request);
+    match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, exchange).await {
+        Ok(Err(PreviewExchangeError::Link(ScopedLinkError::PeerLacksProtocol(refusal)))) => {
+            tracing::debug!(%refusal, "scoped join preview: the link's device needs to update");
+            Ok(None)
+        }
+        Ok(Err(PreviewExchangeError::Canonical(CanonicalWireError::Unknown(part)))) => {
+            tracing::debug!(?part, "scoped join preview: newer answer");
+            Ok(None)
+        }
+        Ok(result) => result.map(Some).map_err(|error| error.to_string()),
+        Err(_elapsed) => Err("timed out".to_owned()),
+    }
+}
+
+/// The route direct messages take to the device `endpoint`, when it is one of
+/// the current devices of `friend`, an accepted and unblocked contact of the
+/// local account; `None` otherwise (see the module doc's "Privacy").
+fn friend_device_route(
+    app: &HubApp,
+    friend: AccountId,
+    endpoint: IrohEndpointId,
+    now_ms: u64,
+) -> Option<IrohEndpointAddr> {
+    let local = app.store().local_identity().ok()??.account_id();
+    let accepted = app
+        .current_view(local)
+        .ok()?
+        .accepted_contacts()
+        .any(|contact| contact == friend);
+    if !accepted || !matches!(app.account_block(local, friend), Ok(None)) {
+        return None;
+    }
+    crate::delivery_retry::recipient_devices::refresh_candidates(app, local, friend, now_ms)
+        .ok()?
+        .into_iter()
+        .map(|candidate| candidate.destination)
+        .find(|route| route.id.as_bytes() == endpoint.as_bytes())
 }
 
 /// The verdict an answer carries. An accepted invite reaches this side only

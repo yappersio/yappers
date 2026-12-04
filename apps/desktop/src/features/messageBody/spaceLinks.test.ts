@@ -160,6 +160,14 @@ describe("the cards of a message", () => {
     expect(inviteCardLinks(document)).toEqual([{ kind: "join", link: join("C") }]);
   });
 
+  it("gives a Space code's yapp.contact/space link a card that joins by the code", () => {
+    const text = "join us: https://yapp.contact/space#4XH2K-9MQ7R. or yapp.contact/space#4xh2k9mq7r";
+    expect(found(text)).toEqual(["https://yapp.contact/space#4XH2K-9MQ7R", "yapp.contact/space#4xh2k9mq7r"]);
+    // Both spell the same code: one card.
+    expect(inviteCardLinks(messageMarkup.parse(text))).toEqual([{ kind: "code", link: "4XH2K-9MQ7R" }]);
+    expect(found("https://yapp.contact/#4XH2K-9MQ7R")).toEqual([]);
+  });
+
   it(`gives at most ${MAX_INVITE_CARDS} cards to a message`, () => {
     const links = ["A", "B", "C", "D", "E"].map(invite);
     expect(inviteCardLinks(messageMarkup.parse(links.join(" ")))).toHaveLength(MAX_INVITE_CARDS);

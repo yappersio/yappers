@@ -621,6 +621,22 @@ async fn a_preview_nobody_asked_for_dials_nothing() {
             Some("Book club"),
             "the card still shows the signed name"
         );
+        // A card naming a sender who is no accepted friend dials nothing either.
+        let not_friend = preview_dialing(
+            &invitee,
+            &dialer,
+            None,
+            &cache,
+            &text,
+            ScopedPreviewDial::FromFriend(owner.account_id()),
+        )
+        .await;
+        assert_eq!(
+            not_friend.status,
+            ScopedJoinPreviewStatus::NeedsClick,
+            "{direct:?} {relays:?}"
+        );
+        assert!(dialed().is_empty(), "nothing dialed for a non-friend");
     }
 
     // The user asks: the public address and the stranger's relay are dialed,

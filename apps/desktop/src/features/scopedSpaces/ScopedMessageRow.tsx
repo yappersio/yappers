@@ -203,7 +203,11 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const carriesBundle = message.content.kind === "available"
     && message.content.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc"));
   const app = useChannelApp(spaceId, channelId, message.createOperationId, carriesBundle && pendingId === null);
-  const saveYapp = useSaveYappMenuEntry(app);
+  // Save fetches the bundle first when this device does not hold it, as Open does.
+  const appBundle = app == null || message.content.kind !== "available" ? undefined
+    : message.content.attachments.find((file) => file.originOperationId === app.bundleOriginId);
+  const saveYapp = useSaveYappMenuEntry(app, appBundle === undefined ? null
+    : { chat: { kind: "channel", roomId: spaceId, channelId, name: channelName }, bundle: appBundle });
   const reply =
     message.replyTo !== null && live ? (
       <SpaceReplyQuote reply={message.replyTo} naming={naming} />

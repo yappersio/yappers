@@ -6,20 +6,25 @@ import {
 import { shareCodeFromLink } from "../shortCodes/shortCode";
 import { emojiOnlyCount } from "../../shared/emoji/emojiUnicode";
 
+const SCHEMELESS_SHARE_LINK = /^yapp\.contact\//iu;
+
 export function isEmojiOnlyMessage(text: string): boolean {
   return emojiOnlyCount(text) !== null;
 }
 
 export interface SpaceInviteLinkMessage {
-  kind: ScopedSpaceLinkKind;
+  /** `code`: a Space code (`XXXXX-XXXXX` or `YAPPERS:`) shared as a `yapp.contact/space#` link. */
+  kind: ScopedSpaceLinkKind | "code";
+  /** The raw link, or the code in its canonical form, which a preview and Join look up. */
   link: string;
 }
 
 /**
  * What a text is when its trimmed form is *exactly* one recognized Space
  * link -- a raw `yapinvite1:`/`yapjoin1:` link, a `yapp.contact/#` link
- * carrying one, or an `yappers://spaces/join?link=...` deep link wrapping one
- * -- else null. It decides each candidate link of a message
+ * carrying one, an `yappers://spaces/join?link=...` deep link wrapping one, or
+ * a Space code's `yapp.contact/space#` link (a short or lookup code, which
+ * `parseOpenIntent` hands on in its canonical form) -- else null. It decides each candidate link of a message
  * (`messageBody/spaceLinks.ts`, which finds them in longer text and gives each
  * a card, test round 1, T7). The deep-link form is recognized by reusing
  * `parseOpenIntent` itself rather than re-parsing the URL here, so a message
@@ -37,10 +42,11 @@ export function detectSpaceInviteLinkMessage(
   const directKind = classifyScopedSpaceLink(raw);
   if (directKind !== null) return { kind: directKind, link: raw };
 
-  const parsed = parseOpenIntent(trimmed);
+  // A shared link pasted without its scheme opens as the `https` link it stands for.
+  const parsed = parseOpenIntent(SCHEMELESS_SHARE_LINK.test(trimmed) ? `https://${trimmed}` : trimmed);
   if (!parsed.ok) return null;
   const intent = parsed.intent;
   if (intent.kind !== "join-space") return null;
-  const kind = classifyScopedSpaceLink(intent.link);
-  return kind === null ? null : { kind, link: intent.link };
+  // `spaces/join` takes a long link or a Space code; anything it passed that is no long link is a code.
+  return { kind: classifyScopedSpaceLink(intent.link) ?? "code", link: intent.link };
 }

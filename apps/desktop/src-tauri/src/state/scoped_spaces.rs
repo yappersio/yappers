@@ -2117,13 +2117,26 @@ impl DesktopState {
             .await
     }
 
-    /// The Space, then `channels` in order ([`Self::create_channels_in_order`]).
+    /// The Space, its join policy, then `channels` in order
+    /// ([`Self::create_channels_in_order`]). A new Space asks to join
+    /// (`APPROVAL`): anyone holding its code or link asks, and a member
+    /// holding `invite` lets them in, so every new Space can be shared by a
+    /// code from its invite dialog (owner 2026-12-04). A Space with no
+    /// policy record reads `INVITE_ONLY`, which takes no code at all; the
+    /// owner may still choose it in Space settings. A policy that cannot be
+    /// set leaves the Space invite-only and never fails the command.
     async fn create_space_with_channels(
         &self,
         name: String,
         channels: &[(&str, ScopedChannelType)],
     ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
         let mut created = self.scoped_create_space(name).await?;
+        if let Err(error) = self
+            .scoped_set_join_policy(created.space_id.clone(), "approval".to_owned())
+            .await
+        {
+            tracing::warn!(?error, "a new Space kept the invite-only join policy");
+        }
         created.default_channels_error = self
             .create_channels_in_order(&created.space_id, channels)
             .await
@@ -2631,8 +2644,7 @@ impl DesktopState {
             if let Some(thread) = thread {
                 return scoped
                     .send_thread_text(
-                        signing, room_id, channel_id, &text, &refs, reply_to, thread, now,
-                        preview,
+                        signing, room_id, channel_id, &text, &refs, reply_to, thread, now, preview,
                     )
                     .map(|sent| (sent, false));
             }
@@ -3815,6 +3827,10 @@ mod tests {
         );
         assert!(created["defaultChannelsError"].is_null());
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        // A new Space asks to join, so its invite dialog shares a code.
+        let policy = state.scoped_join_policy(space_id.clone()).await.unwrap();
+        assert_eq!(serde_json::to_value(policy).unwrap()["policy"], "approval");
 
         assert_eq!(
             listed_channels(&state, &space_id).await,

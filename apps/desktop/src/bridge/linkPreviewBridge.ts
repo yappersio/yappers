@@ -147,15 +147,19 @@ function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {
 /**
  * Previews an invite link, a join link or a Space code, as typed (see the top of this file).
  * `userAsked` is true only for a preview the user asked for (a "Load preview" click on a
- * `needsClick` card); a card showing itself leaves it false.
+ * `needsClick` card); a card showing itself leaves it false. `fromFriend` names the accepted friend
+ * who sent the link in a direct message: a card showing itself then looks at a link that one of
+ * that friend's own devices answers, through the route direct messages already take to it.
  */
 export async function scopedPreviewJoin(
   linkOrCode: string,
   userAsked = false,
+  fromFriend: string | null = null,
 ): Promise<ScopedJoinPreview> {
   if (typeof linkOrCode !== "string") throw new BridgeValidationError("linkOrCode is invalid");
   if (typeof userAsked !== "boolean") throw new BridgeValidationError("userAsked is invalid");
-  return invoke<unknown>("scoped_preview_join", { linkOrCode, userAsked }).then(
+  assertOptionalScopedId(fromFriend, "fromFriend");
+  return invoke<unknown>("scoped_preview_join", { linkOrCode, userAsked, fromFriend }).then(
     parseScopedJoinPreview,
   );
 }

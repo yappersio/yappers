@@ -684,7 +684,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const deliveryId = message.deliveryId;
   // A mini app message (note 33, S4): the host's instance for this DM, if it holds one.
   const app = useWebxdcStore((state) => instanceForMessage(state, message.peerAccountId, deliveryId));
-  const saveYapp = useSaveYappMenuEntry(app);
+  // Save fetches the bundle first when this device does not hold it, as Open does.
+  const appBundle = app === undefined ? undefined : message.attachments.find((file) => file.contentId === app.bundleContentId);
+  const saveYapp = useSaveYappMenuEntry(app, appBundle === undefined ? null
+    : { chat: { kind: "dm", peerAccountId: message.peerAccountId, name: peerName }, bundle: appBundle });
   const delivery = useSyncExternalStore(
     deliveryStore.subscribe,
     () => deliveryStore.get(deliveryId),
@@ -1187,18 +1190,17 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   // A mini app's bundle shows as its card, never as a file.
-  const bundle = app === undefined ? undefined : message.attachments.find((file) => file.contentId === app.bundleContentId);
   const files = message.attachments.filter(
-    (file) => file !== bundle && file !== thumbnailFile
+    (file) => file !== appBundle && file !== thumbnailFile
       && !isOrphanPreviewThumbnail(file, message.linkPreview),
   );
-  const appCard = app === undefined || bundle === undefined ? null : (
+  const appCard = app === undefined || appBundle === undefined ? null : (
     <WebxdcCard
       instance={app}
       chat={{ kind: "dm", peerAccountId: message.peerAccountId, name: peerName }}
       selfName={selfName}
       senderName={own ? selfName : peerName}
-      bundle={bundle}
+      bundle={appBundle}
     />
   );
   const shown = message.poll == null

@@ -21,8 +21,11 @@ export function viewRect(box: { left: number; top: number; width: number; height
   return rect.width >= 1 && rect.height >= 1 ? rect : null;
 }
 
+/** What fetches a Yapp's bundle: the instance, its chat and the bundle's file in the message. */
+export type WebxdcBundleSource = Pick<WebxdcRunner, "instance" | "chat" | "bundle">;
+
 /** Make sure the bundle is on this device; throws the download's code when it is not. */
-async function ensureBundle(runner: WebxdcRunner): Promise<void> {
+export async function ensureWebxdcBundle(runner: WebxdcBundleSource): Promise<void> {
   const accountId = webxdcStore.getState().accountId;
   if (accountId === null) throw { code: "account_switching" };
   if (runner.chat.kind !== "dm" || !("deliveryId" in runner.instance)) {
@@ -60,14 +63,14 @@ async function ensureBundle(runner: WebxdcRunner): Promise<void> {
  * more if the host still reports it missing (another device's copy finished in between).
  */
 export async function openRunner(runner: WebxdcRunner, rect: WebxdcRect): Promise<WebxdcStatus> {
-  if (runner.bundle.state !== "available") await ensureBundle(runner);
+  if (runner.bundle.state !== "available") await ensureWebxdcBundle(runner);
   // One app per window: whatever ran before (the app this one replaces) closes first.
   await webxdcClose();
   try {
     return await webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash);
   } catch (error) {
     if (commandErrorCode(error) !== "webxdc_bundle_missing") throw error;
-    await ensureBundle(runner);
+    await ensureWebxdcBundle(runner);
     return webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash);
   }
 }

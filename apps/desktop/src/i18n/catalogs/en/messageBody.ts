@@ -38,11 +38,12 @@ export const messageBodyMessages = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Space invitation",
-    kind: (kind: "invite" | "join") => (kind === "invite" ? "Personal invite link" : "Space join link"),
+    kind: (kind: "invite" | "join" | "code") =>
+      kind === "invite" ? "Personal invite link" : kind === "join" ? "Space join link" : "Space code link",
     waiting: "Looking up this invitation…",
     members: (count: number) => (count === 1 ? "1 member" : `${count} members`),
     online: (count: number) => `${count} online`,
-    invitedBy: (name: string, kind: "invite" | "join") =>
+    invitedBy: (name: string, kind: "invite" | "join" | "code") =>
       kind === "invite" ? `Invited by ${name}` : `Shared by ${name}`,
     needsApproval: "Joining needs approval",
     expires: (when: string) => `Expires ${when}`,

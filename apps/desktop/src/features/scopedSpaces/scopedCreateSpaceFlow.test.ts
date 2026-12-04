@@ -79,7 +79,7 @@ describe("spaceNameError", () => {
 });
 
 describe("the form's steps", () => {
-  it("offers Invite only first, and starts every opening with it and nothing else", () => {
+  it("offers Invite only first, and starts every opening on Ask to join and nothing else", () => {
     expect(SCOPED_ADMISSIONS).toEqual(["invite_only", "approval", "open"]);
     const edited = stateAfter([
       { kind: "name", value: "Hikes" },
@@ -88,7 +88,7 @@ describe("the form's steps", () => {
     ]);
     expect(edited).toMatchObject({ name: "Hikes", admission: "open", icon: ICON });
     expect(stateAfter([{ kind: "open" }], edited)).toEqual(CREATE_SPACE_START);
-    expect(CREATE_SPACE_START.admission).toBe("invite_only");
+    expect(CREATE_SPACE_START.admission).toBe("approval");
   });
 
   it("clears a field's error once that field changes", () => {
@@ -173,14 +173,14 @@ describe("attemptCreateSpace", () => {
     expect(setAvatar).not.toHaveBeenCalled();
     expect(attempt).toEqual({
       kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "invite_only", iconSet: false },
+      progress: { spaceId: SPACE_ID, admission: "approval", iconSet: false },
       defaultChannelsErrorCode: null,
       admissionError: null,
       iconError: null,
     });
   });
 
-  it.each(["approval", "open"] as const)("sets the join policy to %s right after the Space", async (admission) => {
+  it.each(["invite_only", "open"] as const)("sets the join policy to %s right after the Space", async (admission) => {
     const attempt = await attemptCreateSpace(filled({ admission }), enCatalog);
 
     expect(setPolicy).toHaveBeenCalledTimes(1);
@@ -223,11 +223,11 @@ describe("attemptCreateSpace", () => {
 
   it("reports why the first channels are missing, once, and still goes on", async () => {
     create.mockResolvedValue({ ok: true, spaceId: SPACE_ID, defaultChannelsErrorCode: "scoped_internal" });
-    const first = await attemptCreateSpace(filled({ admission: "approval" }), enCatalog);
+    const first = await attemptCreateSpace(filled({ admission: "invite_only" }), enCatalog);
     expect(first).toMatchObject({
       kind: "created",
       defaultChannelsErrorCode: "scoped_internal",
-      progress: { admission: "approval" },
+      progress: { admission: "invite_only" },
     });
     // The next press has the Space already: it neither makes one nor reports the channels again.
     const again = await attemptCreateSpace(
@@ -244,7 +244,7 @@ describe("attemptCreateSpace", () => {
 
     expect(attempt).toEqual({
       kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "invite_only", iconSet: true },
+      progress: { spaceId: SPACE_ID, admission: "approval", iconSet: true },
       defaultChannelsErrorCode: null,
       admissionError: FORM.admissionSaveFailed(TEXT.errorMessage("scoped_not_member")),
       iconError: null,
@@ -253,11 +253,11 @@ describe("attemptCreateSpace", () => {
 
   it("shows a failed icon at the icon field, keeping the admission that was set", async () => {
     setAvatar.mockResolvedValue({ ok: false, errorCode: "scoped_invalid_input" });
-    const attempt = await attemptCreateSpace(filled({ admission: "approval", icon: ICON }), enCatalog);
+    const attempt = await attemptCreateSpace(filled({ admission: "invite_only", icon: ICON }), enCatalog);
 
     expect(attempt).toEqual({
       kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "approval", iconSet: false },
+      progress: { spaceId: SPACE_ID, admission: "invite_only", iconSet: false },
       defaultChannelsErrorCode: null,
       admissionError: null,
       iconError: FORM.iconSaveFailed(TEXT.errorMessage("scoped_invalid_input")),
