@@ -52,3 +52,15 @@ describe("a mute or deafen badge on a voice card", () => {
     expect(badge).toMatch(/max-block-size:\s*max\(\d+px,\s*5\d%\)/);
   });
 });
+
+describe("the voice-only strip that scrolls sideways", () => {
+  it("fades the edge that has more tiles, like the focus strip", () => {
+    for (const edge of ["[data-overflow-end]", "[data-overflow-start]",
+      "[data-overflow-start][data-overflow-end]"]) {
+      const selector = `.call-grid[data-voice-strip="scroll"]${edge}`;
+      const at = media.indexOf(`  ${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      expect(media.slice(at, media.indexOf("}", at)), selector).toMatch(/mask-image:linear-gradient\(to right/);
+    }
+  });
+});

@@ -366,6 +366,18 @@
     padding-block-end:var(--hub-space-1);
   }
   .call-grid[data-voice-strip="scroll"] > .call-tile { scroll-snap-align:start; }
+  /* The overflow itself is the affordance, as in the focus strip: an edge fade that follows the
+   * sideways scroll, so the cut tile reads as "more this way". */
+  .call-grid[data-voice-strip="scroll"][data-overflow-end] {
+    mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent 100%);
+  }
+  .call-grid[data-voice-strip="scroll"][data-overflow-start] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 100%);
+  }
+  .call-grid[data-voice-strip="scroll"][data-overflow-start][data-overflow-end] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,
+      #000 calc(100% - 28px),transparent 100%);
+  }
   .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar { block-size:6px; }
   .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar-thumb {
     border-radius:var(--hub-radius-pill);
