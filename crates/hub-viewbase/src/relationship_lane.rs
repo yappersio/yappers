@@ -15,7 +15,10 @@ use hub_core::{
 use hub_crypto::verify_relationship_event_signature;
 
 use crate::{
-    governance::{CompleteGovernance, DeviceGenerationState, FreezeConstraint, FreezeRestatement},
+    governance::{
+        CompleteGovernance, DeviceGenerationState, FreezeConstraint, FreezeRestatement,
+        GovernanceReduction,
+    },
     manifest_catalog::ManifestCatalog,
 };
 mod authorization;
@@ -421,6 +424,7 @@ pub fn reduce_relationship_lane(
             input.selector,
             generation,
             &accepted_governance,
+            input.governance.reduction(),
             input.manifests,
         );
         match selected {
@@ -579,13 +583,21 @@ fn select_copy(
     selector: RelationshipLaneSelector,
     generation: Option<&DeviceGenerationState>,
     accepted_governance: &BTreeSet<GovernanceOpId>,
+    reduction: &GovernanceReduction,
     manifests: &ManifestCatalog,
 ) -> Candidate {
     copies.sort_by_key(|event| copy_rank(event));
     let mut buffered = None;
     let mut rejected: Option<RelationshipLaneRejectionReason> = None;
     for event in copies {
-        match validate_copy(event, selector, generation, accepted_governance, manifests) {
+        match validate_copy(
+            event,
+            selector,
+            generation,
+            accepted_governance,
+            reduction,
+            manifests,
+        ) {
             Ok(()) => return Candidate::Valid(event.clone()),
             Err(CopyFailure::Buffered(reason)) => {
                 buffered.get_or_insert((event.clone(), reason));
@@ -621,6 +633,7 @@ fn validate_copy(
     selector: RelationshipLaneSelector,
     generation: Option<&DeviceGenerationState>,
     accepted_governance: &BTreeSet<GovernanceOpId>,
+    reduction: &GovernanceReduction,
     manifests: &ManifestCatalog,
 ) -> Result<(), CopyFailure> {
     event.validate_integrity().map_err(|_| {
@@ -641,6 +654,7 @@ fn validate_copy(
         body.author_manifest_id,
         generation,
         accepted_governance,
+        reduction,
         manifests,
     )?;
     verify_signature_once(signing_key, event)

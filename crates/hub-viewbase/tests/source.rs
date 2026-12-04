@@ -1,5 +1,5 @@
 mod governance {
-    pub use hub_viewbase::{CompleteGovernance, DeviceGenerationState};
+    pub use hub_viewbase::{CompleteGovernance, DeviceGenerationState, GovernanceReduction};
 }
 
 mod manifest_catalog {
@@ -491,6 +491,69 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
             .iter()
             .any(|item| { item.reason == hub_viewbase::SourceRejectionReason::InvalidSignature })
     );
+}
+
+/// Blocker 2, option C: a source operation naming a manifest below the base checkpoint gets the
+/// same verdict on a checkpoint-only holder (no such manifest) and on a full-history holder
+/// (which still holds it): both check the author against the checkpoint's generation table.
+#[test]
+fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_source_operation() {
+    let fixture = TrustedFixture::new();
+    let first = fixture.operation(1, None, 10);
+    let second = fixture.operation(2, Some(id(&first)), 11);
+    let mut forged = fixture.operation(3, Some(id(&second)), 12);
+    forged.device_signature = Ed25519Signature::from_bytes([3; 64]);
+    let operations = [first.clone(), second.clone(), forged.clone()];
+    let account = fixture.root.account_id();
+    let device = fixture.device.device_id();
+    let before = reduce_trusted_source(
+        account,
+        device,
+        1,
+        &fixture.governance,
+        &operations,
+        &fixture.catalog,
+    )
+    .unwrap();
+
+    let parts =
+        hub_viewbase::sign_governance_checkpoint(&fixture.root, &fixture.governance).unwrap();
+    let mut full_history = vec![fixture.authorize.clone()];
+    full_history.extend(parts.iter().cloned());
+    let full = validate_complete_governance(account, &full_history).unwrap();
+    let pruned = validate_complete_governance(account, &parts).unwrap();
+    let on_full =
+        reduce_trusted_source(account, device, 1, &full, &operations, &fixture.catalog).unwrap();
+    let checkpoint_only = reduce_trusted_source(
+        account,
+        device,
+        1,
+        &pruned,
+        &operations,
+        &ManifestCatalog::new(),
+    )
+    .unwrap();
+    assert_eq!(public_accepted(&before), vec![id(&first), id(&second)]);
+    assert_eq!(public_accepted(&on_full), public_accepted(&before));
+    assert_eq!(public_accepted(&checkpoint_only), public_accepted(&on_full));
+    assert_eq!(public_rejected(&checkpoint_only), vec![id(&forged)]);
+    assert_eq!(public_rejected(&on_full), public_rejected(&checkpoint_only));
+}
+
+fn public_accepted(result: &hub_viewbase::SourceReduction) -> Vec<OperationId> {
+    result
+        .accepted()
+        .iter()
+        .map(|item| item.operation().unsigned.operation_id)
+        .collect()
+}
+
+fn public_rejected(result: &hub_viewbase::SourceReduction) -> Vec<OperationId> {
+    result
+        .rejected()
+        .iter()
+        .map(|item| item.operation_id)
+        .collect()
 }
 
 fn accepted_ids(result: &SourceReduction) -> Vec<OperationId> {

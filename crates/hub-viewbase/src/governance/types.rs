@@ -114,6 +114,10 @@ pub struct GovernanceReduction {
     /// holder drop the operations below it. Until then an operation concurrent with the base may
     /// still arrive from a device that held it, and it names parents below the base.
     pub prunable_base: Option<GovernanceOpId>,
+    /// The base checkpoint and the accepted operations that descend from it; empty without a
+    /// base. The same set on a device that holds the whole history and on one that holds only
+    /// the base and above, so [`Self::below_base`] classifies a manifest alike on both.
+    pub above_base: BTreeSet<GovernanceOpId>,
     /// Chained commitment to the accepted operations (the base's covered digest, then the
     /// sorted ids above it): the `covered_digest` a checkpoint over these heads states.
     pub accepted_digest: [u8; 32],
@@ -123,6 +127,57 @@ pub struct GovernanceReduction {
 }
 
 impl GovernanceReduction {
+    /// Whether a manifest over `heads` is below the base checkpoint (Blocker 2, option C): the
+    /// account's governance has a base and some head is not the base or above it. A device that
+    /// holds only the base and above cannot derive such a manifest, so every holder checks a
+    /// record naming it against the checkpoint ([`Self::checkpoint_author`]) instead, whatever
+    /// older history it still holds: a checkpoint-only device and a full-history device reach
+    /// the same verdict. A record naming a manifest the reader does not know at all is below the
+    /// base too once a base exists: every manifest at or above it is derivable.
+    #[must_use]
+    pub fn below_base(&self, heads: &[GovernanceOpId]) -> bool {
+        self.base_checkpoint.is_some() && heads.iter().any(|head| !self.above_base.contains(head))
+    }
+
+    /// The author of a record checked against the base checkpoint (Blocker 2, option C): the
+    /// generation's keys from the reduced generation table (the checkpoint's table carried up),
+    /// once it was authorized without an open conflict and activated where it must be. `None`
+    /// for a generation the table does not hold or never let sign. Whether it was still active
+    /// at the record's cutoff is the caller's: [`CheckpointAuthor::freezes`] are the
+    /// generation's freezes (the same the lane and Space freeze rules already read).
+    #[must_use]
+    pub fn checkpoint_author(
+        &self,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Option<CheckpointAuthor<'_>> {
+        let state = self
+            .devices
+            .iter()
+            .find(|device| device.device_id == device_id)?
+            .generations
+            .iter()
+            .find(|state| state.device_generation == device_generation)?;
+        let authorization = state.authorization.as_ref()?;
+        if state.selected_authorization_id.is_none()
+            || (state.conflicting_authorizations && !state.conflict_resolved)
+            || (state.requires_activation && state.activation_id.is_none())
+        {
+            return None;
+        }
+        Some(CheckpointAuthor {
+            entry: ActiveDeviceEntry {
+                device_id,
+                device_generation,
+                signing_public_key: authorization.signing_public_key,
+                encryption_public_key: authorization.encryption_public_key,
+                iroh_endpoint_id: authorization.iroh_endpoint_id,
+            },
+            freezes: &state.freezes,
+            restatements: &state.restatements,
+            active_now: state.active,
+        })
+    }
     /// Whether the account holds an operation this build cannot read and may not ignore. Its
     /// authority stays at what this build can read: the account needs a newer app.
     #[must_use]
@@ -130,6 +185,32 @@ impl GovernanceReduction {
         self.rejected
             .iter()
             .any(|node| node.reason == GovernanceRejectionReason::NeedsNewerApp)
+    }
+}
+
+/// The author of a record below the base checkpoint, read from the generation table
+/// ([`GovernanceReduction::checkpoint_author`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointAuthor<'a> {
+    /// The generation's keys as its selected authorization stated them.
+    pub entry: ActiveDeviceEntry,
+    /// The generation's freezes: a removal and the cutoffs it states.
+    pub freezes: &'a [FreezeConstraint],
+    /// The freezes a later removal restated for it.
+    pub restatements: &'a [FreezeRestatement],
+    /// Whether the generation is active at the current heads.
+    pub active_now: bool,
+}
+
+impl CheckpointAuthor<'_> {
+    /// Whether the generation was still active at `at_ms`: no freeze revoked it at or before
+    /// that instant. The wall-clock cutoff for records that carry no lane sequence (receipts,
+    /// packets); lane events use the freezes' `frozen_seq` through their lane rules.
+    #[must_use]
+    pub fn active_at_ms(&self, at_ms: u64) -> bool {
+        self.freezes
+            .iter()
+            .all(|freeze| freeze.revoked_at_ms > at_ms)
     }
 }
 
@@ -176,6 +257,7 @@ impl CompleteGovernance {
                 accepted_count: 0,
                 base_checkpoint: None,
                 prunable_base: None,
+                above_base: BTreeSet::new(),
                 accepted_digest: [0; 32],
                 removed_generations: BTreeMap::new(),
                 manifest: Ok(manifest),

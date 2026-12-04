@@ -327,11 +327,14 @@ pub(crate) fn reduce_covered_source_generation(
                 .find(|generation| generation.device_generation == device_generation)
         })
         .ok_or(SourceReduceError::UnknownDeviceGeneration)?;
-    let accepted_governance: BTreeSet<_> = governance
-        .accepted
-        .iter()
-        .map(|node| node.governance_op_id)
-        .collect();
+    let accepted_governance = SourceGovernance {
+        accepted: governance
+            .accepted
+            .iter()
+            .map(|node| node.governance_op_id)
+            .collect(),
+        reduction: governance,
+    };
     let mut reduction = reduce_covered_with_lookup_and_limits(
         account_id,
         device_id,
@@ -355,7 +358,7 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     generation: &DeviceGenerationState,
     operations: &[SignedOp],
     manifests: &impl ManifestLookup,
-    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    accepted_governance: Option<&SourceGovernance<'_>>,
     limits: SourceLimits,
 ) -> Result<SourceReduction, SourceReduceError> {
     reduce_covered_with_lookup_and_limits(
@@ -371,6 +374,13 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     )
 }
 
+/// The governance a source operation's author is checked against: its accepted operations and,
+/// for a manifest below a base checkpoint, the checkpoint's generation table (Blocker 2, C).
+pub(crate) struct SourceGovernance<'a> {
+    pub(crate) accepted: BTreeSet<GovernanceOpId>,
+    pub(crate) reduction: &'a crate::governance::GovernanceReduction,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reduce_covered_with_lookup_and_limits(
     account_id: AccountId,
@@ -378,7 +388,7 @@ fn reduce_covered_with_lookup_and_limits(
     generation: &DeviceGenerationState,
     operations: &[SignedOp],
     manifests: &impl ManifestLookup,
-    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    accepted_governance: Option<&SourceGovernance<'_>>,
     limits: SourceLimits,
     covered: Option<AccountCheckpointCoveredHead>,
     admission: SourceAdmission<'_>,
@@ -460,7 +470,7 @@ fn validate_and_dedupe(
     device_generation: u32,
     operations: &[SignedOp],
     manifests: &impl ManifestLookup,
-    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    accepted_governance: Option<&SourceGovernance<'_>>,
     admission: SourceAdmission<'_>,
 ) -> BTreeMap<OperationId, Status> {
     let mut grouped: BTreeMap<OperationId, Vec<&SignedOp>> = BTreeMap::new();
@@ -525,7 +535,7 @@ fn validate_operation(
     device_generation: u32,
     operation: &SignedOp,
     manifests: &impl ManifestLookup,
-    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    accepted_governance: Option<&SourceGovernance<'_>>,
     admission: SourceAdmission<'_>,
 ) -> Result<(), Status> {
     let body = &operation.unsigned.id_body;
@@ -542,10 +552,35 @@ fn validate_operation(
         return Err(Status::Rejected(SourceRejectionReason::InvalidOperation));
     }
 
-    let Some(manifest) = manifests.manifest(body.author_manifest_id) else {
-        return Err(Status::Buffered(SourceBufferReason::MissingManifest {
-            manifest_id: body.author_manifest_id,
-        }));
+    let known = manifests
+        .manifest(body.author_manifest_id)
+        .filter(|manifest| {
+            !accepted_governance.is_some_and(|governance| {
+                governance
+                    .reduction
+                    .below_base(manifest.id_body.governance_heads.as_slice())
+            })
+        });
+    let checkpoint = accepted_governance
+        .map(|governance| governance.reduction)
+        .filter(|reduction| reduction.base_checkpoint.is_some());
+    let Some(manifest) = known else {
+        let Some(reduction) = checkpoint else {
+            return Err(Status::Buffered(SourceBufferReason::MissingManifest {
+                manifest_id: body.author_manifest_id,
+            }));
+        };
+        // A manifest below the base checkpoint (Blocker 2, option C): every holder checks the
+        // author against the checkpoint's generation table, whatever older history it holds;
+        // the generation's freezes still bound the operation (`apply_freezes`).
+        let author = reduction
+            .checkpoint_author(device_id, device_generation)
+            .ok_or(Status::Rejected(
+                SourceRejectionReason::DeviceNotActiveInManifest,
+            ))?;
+        return admission
+            .verify(author.entry.signing_public_key, operation)
+            .map_err(|()| Status::Rejected(SourceRejectionReason::InvalidSignature));
     };
     if manifest.manifest_id != body.author_manifest_id
         || manifest.id_body.account_id != account_id
@@ -553,13 +588,13 @@ fn validate_operation(
     {
         return Err(Status::Rejected(SourceRejectionReason::InvalidManifest));
     }
-    if accepted_governance.is_some_and(|accepted| {
+    if accepted_governance.is_some_and(|governance| {
         manifest
             .id_body
             .governance_heads
             .as_slice()
             .iter()
-            .any(|head| !accepted.contains(head))
+            .any(|head| !governance.accepted.contains(head))
     }) {
         return Err(Status::Rejected(
             SourceRejectionReason::ManifestOutsideGovernance,

@@ -204,6 +204,7 @@ fn validate(
         ManifestId::from_bytes(anchor),
         generation,
         &accepted_governance,
+        governance.reduction(),
         input.manifests,
     )
     .map_err(author_failure)?;
@@ -212,7 +213,23 @@ fn validate(
             RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
         ));
     }
-    if let Some(bytes) = &request.ext.direct_card {
+    // A request naming a manifest below the base checkpoint carries a card of that manifest,
+    // which no holder can derive any more (Blocker 2, option C): its author passed the
+    // checkpoint's generation table above and the request signature covers the card bytes, so
+    // every holder leaves the card unchecked alike.
+    let below_base = governance.reduction().below_base(
+        input
+            .manifests
+            .manifest(ManifestId::from_bytes(anchor))
+            .map_or(&[][..], |manifest| {
+                manifest.id_body.governance_heads.as_slice()
+            }),
+    ) || (governance.reduction().base_checkpoint.is_some()
+        && input
+            .manifests
+            .manifest(ManifestId::from_bytes(anchor))
+            .is_none());
+    if let Some(bytes) = request.ext.direct_card.as_ref().filter(|_| !below_base) {
         let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())
             .map_err(canonical_failure)?;
         let manifest = input

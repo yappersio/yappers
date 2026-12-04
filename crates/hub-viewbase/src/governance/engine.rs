@@ -214,6 +214,9 @@ fn finish_reduction<F: Family>(
         accepted_count,
         base_checkpoint: base.map(|(id, _)| id),
         prunable_base,
+        above_base: base
+            .map(|_| counted.iter().copied().collect())
+            .unwrap_or_default(),
         accepted_digest: chain_digest(base.map(|(_, seed)| seed.covered_digest), counted),
         removed_generations,
     })
@@ -697,6 +700,7 @@ pub(super) struct SemanticReduction<A> {
     pub(super) accepted_count: usize,
     pub(super) base_checkpoint: Option<GovernanceOpId>,
     pub(super) prunable_base: Option<GovernanceOpId>,
+    pub(super) above_base: BTreeSet<GovernanceOpId>,
     pub(super) accepted_digest: [u8; 32],
     pub(super) removed_generations: BTreeMap<DeviceId, BTreeSet<u32>>,
 }

@@ -80,28 +80,43 @@ pub fn verify_scoped_support_signature<'a>(
     {
         return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
     }
-    let manifest = authority
+    let reduction = authority.governance().reduction();
+    let known = authority
         .manifests()
         .manifest(body.author_manifest_id)
-        .ok_or(ScopedSupportSignatureError::MissingManifest {
+        .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
+    let signing_public_key = if let Some(manifest) = known {
+        if manifest.id_body.account_id != body.author_account_id {
+            return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
+        }
+        // AcceptedRoomAccountAuthority constructed this catalog from a complete
+        // root-governance anchor and validated each historical ancestor manifest.
+        // active_device here means present in THAT manifest, not active today.
+        authority
+            .manifests()
+            .active_device(
+                body.author_account_id,
+                body.author_manifest_id,
+                body.author_device_id,
+                body.author_device_generation,
+            )
+            .ok_or(ScopedSupportSignatureError::DeviceNotInManifest)?
+            .signing_public_key
+    } else if reduction.base_checkpoint.is_some() {
+        // A manifest below the base checkpoint (Blocker 2, option C): every holder checks the
+        // author against the checkpoint's generation table, whatever older history it holds;
+        // whether it was still active then is `verify_signed_before_device_removal`'s.
+        reduction
+            .checkpoint_author(body.author_device_id, body.author_device_generation)
+            .ok_or(ScopedSupportSignatureError::DeviceNotInManifest)?
+            .entry
+            .signing_public_key
+    } else {
+        return Err(ScopedSupportSignatureError::MissingManifest {
             manifest_id: body.author_manifest_id,
-        })?;
-    if manifest.id_body.account_id != body.author_account_id {
-        return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
-    }
-    // AcceptedRoomAccountAuthority constructed this catalog from a complete
-    // root-governance anchor and validated each historical ancestor manifest.
-    // active_device here means present in THAT manifest, not active today.
-    let device = authority
-        .manifests()
-        .active_device(
-            body.author_account_id,
-            body.author_manifest_id,
-            body.author_device_id,
-            body.author_device_generation,
-        )
-        .ok_or(ScopedSupportSignatureError::DeviceNotInManifest)?;
-    verify_room_scoped_operation_signature(device.signing_public_key, operation)
+        });
+    };
+    verify_room_scoped_operation_signature(signing_public_key, operation)
         .map_err(|_| ScopedSupportSignatureError::InvalidSignature)?;
     Ok(VerifiedScopedSupportSignature {
         operation,

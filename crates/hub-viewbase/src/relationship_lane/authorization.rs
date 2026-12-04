@@ -15,6 +15,7 @@ pub(super) fn authorize_author(
     anchor: ManifestId,
     generation: Option<&DeviceGenerationState>,
     accepted_governance: &BTreeSet<GovernanceOpId>,
+    reduction: &GovernanceReduction,
     manifests: &ManifestCatalog,
 ) -> Result<Ed25519PublicKey, CopyFailure> {
     if generation.is_none() {
@@ -22,11 +23,27 @@ pub(super) fn authorize_author(
             RelationshipLaneBufferReason::GovernanceUnavailable,
         ));
     }
-    let manifest = manifests.manifest(anchor).ok_or(CopyFailure::Buffered(
-        RelationshipLaneBufferReason::MissingManifest {
-            manifest_id: anchor,
-        },
-    ))?;
+    let known = manifests
+        .manifest(anchor)
+        .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
+    let Some(manifest) = known else {
+        if reduction.base_checkpoint.is_none() {
+            return Err(CopyFailure::Buffered(
+                RelationshipLaneBufferReason::MissingManifest {
+                    manifest_id: anchor,
+                },
+            ));
+        }
+        // A manifest below the base checkpoint (Blocker 2, option C): every holder checks the
+        // author against the checkpoint's generation table, whatever older history it holds.
+        // The generation's freezes still bound the event through the lane rules.
+        return reduction
+            .checkpoint_author(selector.device_id, selector.device_generation)
+            .map(|author| author.entry.signing_public_key)
+            .ok_or(CopyFailure::Rejected(
+                RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
+            ));
+    };
     if manifest.id_body.account_id != selector.event_account
         || manifest
             .id_body
