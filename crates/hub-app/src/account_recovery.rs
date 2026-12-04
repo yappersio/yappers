@@ -1154,8 +1154,10 @@ mod tests {
                 .iter()
                 .map(|operation| operation.unsigned.governance_op_id)
                 .collect::<BTreeSet<_>>();
+            // The second device prunes as its SEEN lands; take its ops from there.
             let full = governance_of(&second, account_id);
             let mut operations = governance_of(&first, account_id);
+            let before = operations.len();
             operations.extend(
                 full.iter()
                     .filter(|operation| {
@@ -1169,7 +1171,7 @@ mod tests {
             let pruned = load_current_governance(first.store(), account_id).unwrap();
             assert!(pruned.complete().reduction().prunable_base.is_some());
             assert!(
-                pruned.operations().len() < full.len(),
+                pruned.operations().len() < before,
                 "the holder pruned below its checkpoint"
             );
             let first_identity = first.store().local_identity().unwrap().unwrap();
@@ -1232,5 +1234,225 @@ mod tests {
         assert_same_authority([&first, &second], account_id);
         assert_eq!(governance_of(&first, account_id).len(), held);
         assert_eq!(governance_of(&second, account_id).len(), held);
+    }
+
+    /// Friend-held restore from a friend whose peer store pruned the account below a
+    /// checkpoint: the friend held the whole history, then took the checkpointed one and
+    /// pruned. What it serves is checkpoint-rooted, and a word restore authorizes over its heads
+    /// (one root: the restoring device brings no genesis of its own), so the restore installs.
+    #[test]
+    fn a_friend_that_pruned_its_copy_below_a_checkpoint_still_restores_the_account() {
+        use hub_core::{
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
+            governance::{DeviceActivatedPayload, GovernanceRefs},
+            hub_card::HubCardUnsigned,
+            manifest_authority::ManifestAuthorityCommitment,
+        };
+        let dirs = [
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        ];
+        let source = HubApp::open(Some(dirs[0].path())).unwrap();
+        let friend = HubApp::open(Some(dirs[1].path())).unwrap();
+        let target = HubApp::open(Some(dirs[2].path())).unwrap();
+        let identity = seeded(&source).account().identity();
+        let account_id = identity.account_id();
+        let friend_account = friend
+            .create_account(crate::InitialVaultProtector::Password(&VaultPassword::new(
+                "friend password",
+            )))
+            .unwrap()
+            .account()
+            .identity()
+            .account_id();
+        let cycles = device_cycles(&source, account_id, 40);
+        let mut operations = governance_of(&source, account_id);
+        operations.extend(cycles);
+        commit_governance(&source, account_id, &operations);
+        let full = governance_of(&source, account_id);
+        // The friend holds the whole history first.
+        friend
+            .store()
+            .peer_governance()
+            .merge_verified_closure(friend_account, account_id, &full)
+            .unwrap();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let unlocked = source
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), 1000)
+            .unwrap();
+        let snapshot = load_current_governance(source.store(), account_id).unwrap();
+        assert!(
+            crate::governance_checkpoint_writer::write_checkpoint_if_due(
+                &root,
+                unlocked.signing_device(),
+                source.store(),
+                &snapshot,
+            )
+            .unwrap()
+        );
+        source
+            .rebuild_current_account_authority(account_id)
+            .unwrap();
+        source.rebuild_account_view(account_id).unwrap();
+        let pruned = governance_of(&source, account_id);
+        assert!(pruned.len() < full.len(), "the source pruned");
+        // Then it takes the checkpointed closure and prunes its own copy below the base.
+        friend
+            .store()
+            .peer_governance()
+            .merge_verified_closure(friend_account, account_id, &pruned)
+            .unwrap();
+        let held = friend
+            .store()
+            .peer_governance()
+            .snapshot(friend_account, account_id)
+            .unwrap()
+            .unwrap()
+            .operations;
+        assert_eq!(
+            held.iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect::<Vec<_>>(),
+            pruned
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect::<Vec<_>>(),
+            "the friend's copy is the pruned closure"
+        );
+
+        // A word restore reads it (the snapshot the friend's service builds) and installs.
+        let authority = hub_viewbase::validate_complete_governance(account_id, &held)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap();
+        let manifest = authority.manifest().clone();
+        target
+            .import_account(
+                MNEMONIC,
+                crate::InitialVaultProtector::Password(&VaultPassword::new(PASSWORD)),
+            )
+            .unwrap();
+        let pending = target.store().pending_restore_material().unwrap().unwrap();
+        let card = unlocked
+            .signing_device()
+            .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id,
+                rotation_epoch: 1,
+                signer_device_id: identity.device_id(),
+                signer_device_generation: identity.device_generation(),
+                signer_public_key: unlocked.signing_device().signing_key().public_key(),
+                iroh_endpoint_id: identity.iroh_endpoint_id(),
+                route: None,
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                inline_manifest_proof: None,
+            })
+            .unwrap();
+        let read = RecoveryReadSnapshot {
+            version: WireVersion::new(),
+            request_id: [185; 16],
+            account_id,
+            service_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
+            claimant_endpoint_id: pending.status().endpoint_id,
+            nonce: pending.nonce(),
+            commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &held)
+                .unwrap(),
+            manifest: manifest.clone(),
+            card,
+            routes: RecoveryRoutes::new(vec![]).unwrap(),
+            ext: Default::default(),
+        };
+        let history = target
+            .store()
+            .prepare_account_restore_history(&read, &held)
+            .unwrap();
+        let restored = target
+            .store()
+            .vault()
+            .unlock_device_password(
+                hub_store::VaultKey::new(account_id, hub_crypto::VaultRecordKind::Device),
+                &VaultPassword::new(PASSWORD),
+                1001,
+            )
+            .unwrap();
+        let device = restored.device();
+        let height = held
+            .iter()
+            .map(|operation| operation.unsigned.id_body.logical_height)
+            .max()
+            .unwrap();
+        let authorization = root
+            .authorize_pending_device_payload(
+                DeviceAuthorizedPayload {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    signing_public_key: device.signing_key().public_key(),
+                    encryption_public_key: device.encryption_key().public_key(),
+                    iroh_endpoint_id: pending.status().endpoint_id,
+                },
+                manifest.id_body.governance_heads.clone(),
+                height + 1,
+            )
+            .unwrap();
+        let activation = device
+            .signing_key()
+            .activate_device(
+                DeviceActivatedPayload {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    account_id,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    authorization_op_id: authorization.unsigned.governance_op_id,
+                    bootstrap_hash: hub_core::governance::derive_device_restore_install_hash(
+                        &authorization,
+                        &read.commitment,
+                    )
+                    .unwrap(),
+                },
+                GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
+                height + 2,
+            )
+            .unwrap();
+        target
+            .store()
+            .finalize_account_restore(
+                pending.status().attempt_generation,
+                &history,
+                &authorization,
+                &activation,
+                restored.opened_binding().unwrap(),
+                1002,
+            )
+            .unwrap();
+        assert_eq!(
+            target
+                .activate_local_account()
+                .unwrap()
+                .unwrap()
+                .account_id(),
+            account_id
+        );
+        let installed = load_current_governance(target.store(), account_id).unwrap();
+        assert!(installed.complete().reduction().base_checkpoint.is_some());
+        assert_eq!(
+            installed
+                .complete()
+                .authority_snapshot()
+                .unwrap()
+                .manifest()
+                .id_body
+                .active_devices
+                .len(),
+            2
+        );
     }
 }
