@@ -305,20 +305,30 @@ pub(super) enum ManifestRelation {
 }
 
 /// Whether `older`'s manifest lies below the base checkpoint `newer`'s pruned closure is rooted
-/// at (option C): `newer` no longer reaches its heads, and its generation (the accepted count
-/// it derives from) is at most what that checkpoint covers. Such a manifest precedes `newer`;
-/// pruning removes only the base's ancestors.
+/// at (option C): `newer` no longer reaches its heads, its generation (the accepted count it
+/// derives from) is at most what that checkpoint covers, and it is one the covered history
+/// derived (m1): every device generation it lists is one the checkpoint's table authorizes with
+/// the same keys, and at the checkpoint's own count its heads are the covered heads. Such a
+/// manifest precedes `newer`; pruning removes only the base's ancestors. A fork's manifest (a
+/// device the main line never authorized, or other heads at the same count) is not.
 fn below_base(older: &CardAuthority, newer: &CardAuthority) -> bool {
-    newer.base_count.is_some_and(|covered| {
-        older.manifest.id_body.generation <= covered
-            && older
-                .manifest
-                .id_body
-                .governance_heads
-                .as_slice()
-                .iter()
-                .any(|head| !newer.reachable.contains(head))
-    })
+    let Some(base) = &newer.base else {
+        return false;
+    };
+    let body = &older.manifest.id_body;
+    let heads = body.governance_heads.as_slice();
+    body.generation <= base.count
+        && heads.iter().any(|head| !newer.reachable.contains(head))
+        && body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| base.devices.contains(&super::base_device_digest(entry)))
+        && (body.generation != base.count || {
+            let mut heads = heads.to_vec();
+            heads.sort_unstable();
+            heads == base.covered_heads
+        })
 }
 
 /// Compares complete authenticated governance heads, independently of routing hints.
