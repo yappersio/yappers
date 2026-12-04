@@ -18,8 +18,12 @@ import { setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 /** Who can join a new Space, in the order the cards show them. */
 export const SCOPED_ADMISSIONS: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
 
-/** What every new Space starts with: only people with an invite join it. */
-export const DEFAULT_ADMISSION: ScopedJoinPolicy = "invite_only";
+/**
+ * What every new Space starts with (the host's create sets it too): people ask to join, by an
+ * invite or by the Space's code or link, so every new Space can be shared by a code (owner
+ * 2026-12-04). Invite-only takes no code at all.
+ */
+export const DEFAULT_ADMISSION: ScopedJoinPolicy = "approval";
 
 /** A Space name is at most this many UTF-8 bytes on the wire (`ROOM_NAME_BYTES`). */
 export const SPACE_NAME_MAX_BYTES = 128;
