@@ -1040,6 +1040,9 @@
   /* .sb-list: the channels fade 28 px above the footer */
   .hub-scope-shell.hub-part-nav-content {
     mask-image: var(--hub-paint-skins-shell-horizon-38);
+    /* The fade covers the last 28 px of the scroller: that much room after the last item lets it
+       scroll clear of the fade and the voice panel below, instead of staying half hidden. */
+    padding-block-end: 28px;
   }
 
   /* .me and .vdock: the footer's cards sit in the column's shared inset (spaces.css). */

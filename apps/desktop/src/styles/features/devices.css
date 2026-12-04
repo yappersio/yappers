@@ -207,6 +207,15 @@
 }
 .devices-network-readout > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .devices-network-readout > span:last-child { flex: none; }
+/* The map card is narrow beside the side column: the heading, its actions and the readout wrap
+   onto a second line instead of ending in an ellipsis ("Device…", "You · Caner's …"). */
+.hub-scope-home-panel[data-panel="device-map"] .hub-scope-home-panel.hub-part-header { flex-wrap: wrap; }
+.hub-scope-home-panel[data-panel="device-map"] .hub-scope-home-panel.hub-part-title {
+  flex: 1 1 9rem; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere;
+}
+.hub-scope-home-panel[data-panel="device-map"] .hub-scope-home-panel.hub-part-meta { margin-inline-start: auto; }
+.devices-network-readout { flex-wrap: wrap; row-gap: 0; }
+.devices-network-readout > span { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .devices-network-readout b { color: var(--hub-text-primary); font-weight: var(--hub-type-strong-weight); }
 .devices-network-activity {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
