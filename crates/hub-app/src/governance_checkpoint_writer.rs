@@ -285,6 +285,29 @@ fn checkpoint_seen_due(
     .map(Some)
 }
 
+/// F2: whether a words restore's mailbox re-read (`fresh`, read right before the commit) is to
+/// be selected over its first read (`first`): it validates and accepts strictly more governance
+/// operations. Both counts start from a checkpoint's stated count, so a checkpoint-rooted read
+/// compares with a full one. A checkpoint the account's devices wrote while the restore gathered
+/// then roots the restored device's authorization, so a device that already dropped what it
+/// covers still merges it; a replayed older record never wins.
+pub(crate) fn prefer_reread(
+    account_id: AccountId,
+    first: &[GovernanceEnvelope],
+    fresh: &[GovernanceEnvelope],
+) -> bool {
+    let count = |operations: &[GovernanceEnvelope]| {
+        validate_complete_governance(account_id, operations)
+            .ok()
+            .map(|complete| complete.reduction().accepted_count)
+    };
+    match (count(first), count(fresh)) {
+        (Some(first), Some(fresh)) => fresh > first,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
 /// After a words restore installed this device: closes the account's governance when due,
 /// then rebuilds the account's current authority over it. A failure is logged and changes
 /// nothing; the restore stands either way.
@@ -308,5 +331,204 @@ pub(crate) fn checkpoint_after_restore(
         }
         Ok(false) => {}
         Err(error) => tracing::info!(%error, "restore: no governance checkpoint was written"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{GovernanceOpId, IrohEndpointId},
+    };
+    use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                            abandon abandon abandon about";
+
+    struct Pattern(u8);
+    impl EntropySource for Pattern {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    fn root() -> RootSigningKey {
+        AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap()
+    }
+
+    fn device(seed: u8) -> DeviceKeyBundle {
+        DeviceKeyBundle::generate(1, &mut Pattern(seed)).unwrap()
+    }
+
+    fn ids(operations: &[GovernanceEnvelope]) -> Vec<GovernanceOpId> {
+        operations
+            .iter()
+            .map(|operation| operation.unsigned.governance_op_id)
+            .collect()
+    }
+
+    /// `count` authorize + revoke cycles of other devices over `history`'s heads.
+    fn extend(root: &RootSigningKey, history: &mut Vec<GovernanceEnvelope>, count: u8, seed: u8) {
+        for marker in 0..count {
+            let complete = validate_complete_governance(root.account_id(), history).unwrap();
+            let heads = complete.reduction().governance_heads.clone();
+            let height = history
+                .iter()
+                .map(|operation| operation.unsigned.id_body.logical_height)
+                .max()
+                .unwrap()
+                + 1;
+            let other = device(seed.wrapping_add(marker));
+            let authorize = root
+                .authorize_device(
+                    &other,
+                    IrohEndpointId::from_bytes([marker.wrapping_add(seed); 32]),
+                    GovernanceRefs::new(heads).unwrap(),
+                    height,
+                )
+                .unwrap();
+            let revoke = root
+                .revoke_device(
+                    other.device_id(),
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(vec![authorize.unsigned.governance_op_id]).unwrap(),
+                    height + 1,
+                )
+                .unwrap();
+            history.push(authorize);
+            history.push(revoke);
+        }
+    }
+
+    /// F2: a words restore read a stale source, then -- in the re-read before its commit -- a
+    /// fresher one rooted at a checkpoint the account's devices wrote meanwhile and pruned
+    /// below. The commit selects the re-read, so the authorization descends from that
+    /// checkpoint and a pruned device merges it; one over the stale heads is refused there.
+    #[test]
+    fn a_restore_that_reread_a_newer_checkpoint_authorizes_over_it() {
+        let root = root();
+        let account = root.account_id();
+        let live = device(1);
+        let mut stale = vec![
+            root.authorize_device(
+                &live,
+                IrohEndpointId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        extend(&root, &mut stale, 2, 10);
+        let mut moved = stale.clone();
+        extend(&root, &mut moved, 2, 20);
+        let complete = validate_complete_governance(account, &moved).unwrap();
+        let parts = sign_governance_checkpoint(&root, &complete).unwrap();
+        let last = parts.last().unwrap();
+        let seen = checkpoint_seen(
+            &live,
+            account,
+            last.unsigned.governance_op_id,
+            vec![last.unsigned.governance_op_id],
+            last.unsigned.id_body.logical_height,
+        )
+        .unwrap();
+        let mut fresh = parts.clone();
+        fresh.push(seen);
+
+        // A device that dropped everything below the checkpoint.
+        let directory = tempfile::tempdir().unwrap();
+        let pruned = Store::open(Some(directory.path())).unwrap();
+        let fresh_complete = validate_complete_governance(account, &fresh).unwrap();
+        let fresh_heads = fresh_complete.reduction().governance_heads.clone();
+        pruned
+            .governance()
+            .merge_closure(&fresh, &fresh_heads)
+            .unwrap();
+
+        // The commit selects the re-read: it accepts strictly more; a replayed older record
+        // (the stale read offered as the re-read) never wins.
+        assert!(prefer_reread(account, &stale, &fresh));
+        assert!(!prefer_reread(account, &fresh, &stale));
+        assert!(!prefer_reread(account, &fresh, &fresh));
+
+        let restored = device(90);
+        let authorize = |operations: &[GovernanceEnvelope]| {
+            let complete = validate_complete_governance(account, operations).unwrap();
+            let height = complete
+                .reduction()
+                .accepted
+                .iter()
+                .map(|node| node.logical_height)
+                .max()
+                .unwrap()
+                + 1;
+            root.authorize_device(
+                &restored,
+                IrohEndpointId::from_bytes([90; 32]),
+                GovernanceRefs::new(complete.reduction().governance_heads.clone()).unwrap(),
+                height,
+            )
+            .unwrap()
+        };
+        // Over the stale read (the old behaviour) the pruned device cannot merge it.
+        assert!(
+            pruned
+                .governance()
+                .append(&authorize(&stale), &fresh_heads)
+                .is_err()
+        );
+        pruned
+            .governance()
+            .append(&authorize(&fresh), &fresh_heads)
+            .unwrap();
+        assert!(ids(&stale).iter().all(|id| !fresh_heads.contains(id)));
+    }
+
+    /// The words-restore wiring's writer: over a long own history it closes the governance with
+    /// a checkpoint the restored (only live) device saw, and the history below it is dropped.
+    #[test]
+    fn the_restore_writer_closes_a_long_history() {
+        let root = root();
+        let account = root.account_id();
+        let live = device(1);
+        let mut history = vec![
+            root.authorize_device(
+                &live,
+                IrohEndpointId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        extend(&root, &mut history, 40, 30);
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+        let heads = validate_complete_governance(account, &history)
+            .unwrap()
+            .reduction()
+            .governance_heads
+            .clone();
+        app.store()
+            .governance()
+            .merge_closure(&history, &heads)
+            .unwrap();
+
+        checkpoint_after_restore(&app, &root, &live, account);
+
+        let snapshot = load_current_governance(app.store(), account).unwrap();
+        assert!(snapshot.complete().reduction().base_checkpoint.is_some());
+        assert!(snapshot.operations().len() < history.len());
+        // Idempotent: nothing is due right after the checkpoint.
+        checkpoint_after_restore(&app, &root, &live, account);
+        let again = load_current_governance(app.store(), account).unwrap();
+        assert_eq!(again.frontier(), snapshot.frontier());
     }
 }

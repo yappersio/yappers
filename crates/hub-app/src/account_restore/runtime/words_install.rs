@@ -18,6 +18,9 @@ pub(super) struct Sources {
     pub(super) mailbox: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
     /// Complete authenticated friend histories, bounded to eight.
     pub(super) histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
+    /// F2: the mailbox read again right before the commit, preferred when it selects a strictly
+    /// longer governance (a checkpoint that landed while the restore gathered).
+    pub(super) reread: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
 }
 /// Selects only a nonempty set of complete sources; partial stages remain local.
 pub(super) fn gathered(
@@ -30,7 +33,11 @@ pub(super) fn gathered(
         .is_some_and(|source| !source.candidates.is_empty())
         || !histories.is_empty()
     {
-        Ok(Sources { mailbox, histories })
+        Ok(Sources {
+            mailbox,
+            histories,
+            reread: None,
+        })
     } else {
         Err(error.unwrap_or(Reason::HistoryNotFound))
     }
@@ -168,6 +175,36 @@ fn install(
             .map_err(reason)?
         }
         Err(error) => return Err(reason(error)),
+    };
+    // F2: the re-read wins only when its selection holds strictly more accepted governance.
+    let selected = match input.sources.reread.take() {
+        Some(fresh) => {
+            let (histories, _) = prepare(&input.sources.histories);
+            match select_restore_history(
+                app.store(),
+                input.status.account_id,
+                RestoreHistorySources {
+                    mailbox: fresh.candidates,
+                    histories,
+                },
+                false,
+                binding(),
+                pins,
+            ) {
+                Ok(fresh)
+                    if crate::governance_checkpoint_writer::prefer_reread(
+                        input.status.account_id,
+                        selected.history.governance(),
+                        fresh.history.governance(),
+                    ) =>
+                {
+                    tracing::info!("restore: the mailbox re-read holds newer governance");
+                    fresh
+                }
+                _ => selected,
+            }
+        }
+        None => selected,
     };
     // Rank 35, path 1: the Spaces only the records this selection installs carry.
     let recovered_spaces = selected
