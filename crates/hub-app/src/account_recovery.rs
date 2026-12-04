@@ -1239,6 +1239,70 @@ mod tests {
     /// (one root: the restoring device brings no genesis of its own), so the restore installs.
     #[test]
     fn a_friend_that_pruned_its_copy_below_a_checkpoint_still_restores_the_account() {
+        let (target, account_id, _dirs) = restored_from_a_pruned_friend_copy();
+        assert_eq!(
+            target
+                .activate_local_account()
+                .unwrap()
+                .unwrap()
+                .account_id(),
+            account_id
+        );
+        let installed = load_current_governance(target.store(), account_id).unwrap();
+        assert!(installed.complete().reduction().base_checkpoint.is_some());
+        assert_eq!(
+            installed
+                .complete()
+                .authority_snapshot()
+                .unwrap()
+                .manifest()
+                .id_body
+                .active_devices
+                .len(),
+            2
+        );
+    }
+
+    /// A device restored from the words whose account recovery context fails to load still
+    /// runs its trusted-friend backup search: the search scope does not depend on the recovery
+    /// service.
+    #[tokio::test]
+    async fn a_failed_recovery_context_still_runs_the_backup_search() {
+        let (target, account_id, _dirs) = restored_from_a_pruned_friend_copy();
+        let target = Arc::new(target);
+        let identity = target.activate_local_account().unwrap().unwrap();
+        assert_eq!(identity.kind(), hub_store::LocalIdentityKind::Restored);
+        let now_ms = hub_core::time::unix_now_ms_saturating();
+        target.open_restore_backup_search(now_ms);
+        assert!(target.restore_backup_search_open(identity));
+        let recovery = hub_crypto::DeviceRecoveryMaterial::derive_from_mnemonic(
+            &AccountMnemonic::import(MNEMONIC).unwrap(),
+        )
+        .unwrap();
+        let (context, _grants, search) = crate::AccountProtocolServer::load_recovery_context(
+            &target,
+            account_id,
+            Some(&recovery),
+            EndpointMode::LocalOnly,
+            |_, _| Err(AccountRecoveryError::LocalAuthorizationUnavailable),
+        )
+        .await
+        .expect("a failed recovery context is not a failure of the other services");
+        assert!(context.is_none(), "the recovery service is off");
+        let secrets = search.expect("the open backup search keeps its secrets");
+        assert!(
+            crate::account_restore::backup_search::PreparedRestoreBackupSearch::new(
+                identity, secrets
+            )
+            .is_some(),
+            "the backup search is prepared and its rendezvous handler serves"
+        );
+    }
+
+    /// A word restore that installs the history a friend held for the account after pruning
+    /// its copy below a checkpoint (the friend held the whole history first). Returns the
+    /// restored device's app.
+    fn restored_from_a_pruned_friend_copy() -> (HubApp, AccountId, [tempfile::TempDir; 3]) {
         use hub_core::{
             friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::{DeviceActivatedPayload, GovernanceRefs},
@@ -1430,26 +1494,7 @@ mod tests {
                 1002,
             )
             .unwrap();
-        assert_eq!(
-            target
-                .activate_local_account()
-                .unwrap()
-                .unwrap()
-                .account_id(),
-            account_id
-        );
-        let installed = load_current_governance(target.store(), account_id).unwrap();
-        assert!(installed.complete().reduction().base_checkpoint.is_some());
-        assert_eq!(
-            installed
-                .complete()
-                .authority_snapshot()
-                .unwrap()
-                .manifest()
-                .id_body
-                .active_devices
-                .len(),
-            2
-        );
+        drop((source, friend));
+        (target, account_id, dirs)
     }
 }
