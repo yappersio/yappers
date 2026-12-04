@@ -26,7 +26,7 @@ use std::{
 };
 
 /// The only image format this build writes and opens.
-pub(crate) const CURRENT_FORMAT: u32 = 2;
+pub(crate) const CURRENT_FORMAT: u32 = 1;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
