@@ -75,7 +75,7 @@ export function LinkPreviewsView({
       <div data-scope="link-trust" data-part="root"
         className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-root"
       >
-        <p data-scope="link-trust" data-part="title" data-type="body"
+        <p data-scope="link-trust" data-part="title" data-type="row-title"
           className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-title"
         >
           {text.trustedTitle}

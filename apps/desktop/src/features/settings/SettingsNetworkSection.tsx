@@ -55,7 +55,7 @@ import {
   type RelayStatusLine,
   withRelayScheme,
 } from "./relaySettingsModel";
-import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
+import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar, SettingsTabs } from "./SettingsPage";
 import { SettingsServerLinkGroup } from "./SettingsServerLinkGroup";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
@@ -519,6 +519,8 @@ export function NetworkSettingsView({
       description={text.description}
       info={<HubTermTip term="relay" />}
     >
+      <SettingsTabs label={text.title} tabs={[
+      { id: "relays", label: text.title, content: <>
       {loading && settings === null && loadError === null && (
         <SettingsLoading label={messages.common.loading} />
       )}
@@ -636,7 +638,9 @@ export function NetworkSettingsView({
           />
         </form>
       )}
-      {settings !== null && serverLink}
+      </> },
+      ...(settings !== null ? [{ id: "server", label: messages.settings.tabServer, content: serverLink }] : []),
+      ]} />
     </SettingsPage>
   );
 }

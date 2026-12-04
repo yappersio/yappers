@@ -19,7 +19,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
-import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from "./SettingsPage";
 import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { isIosRuntime } from "../../shared/platform/iosRuntime";
 import { IOSNotificationSettings } from "../../shared/platform/IOSNotificationSettings";
@@ -74,12 +74,22 @@ export function SettingsNotificationsView({
   const { messages } = useI18n();
   const text = messages.notifications;
   const mobile = isMobileRuntime();
+  const doNotDisturb = (
+    <HubSwitch
+      checked={preferences.doNotDisturb}
+      label={text.doNotDisturb}
+      description={mobile ? text.mobileDoNotDisturbDescription : text.doNotDisturbDescription}
+      onCheckedChange={(doNotDisturb) => onUpdate({ doNotDisturb })}
+    />
+  );
 
   return (
     <SettingsPage
       titleId="settings-notifications-title"
       title={text.title}
     >
+      <SettingsTabs label={text.title} tabs={[
+      { id: "alerts", label: messages.settings.tabAlerts, content: <>
       <InboxCategorySettings />
       {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
@@ -97,9 +107,14 @@ export function SettingsNotificationsView({
           description={text.showContentDescription}
           onCheckedChange={(showContent) => onUpdate({ showContent })}
         />
+        {doNotDisturb}
       </SettingsGroup>}
 
+      {mobile && <SettingsGroup>{doNotDisturb}</SettingsGroup>}
       {isAndroidRuntime() && <MobileHapticSettings />}
+      <SettingsYappNotificationsGroup />
+      </> },
+      { id: "sounds", label: messages.settings.tabSounds, content: <>
 
       <SettingsGroup title={text.soundsGroup}>
         <HubSwitch
@@ -160,17 +175,8 @@ export function SettingsNotificationsView({
         />
       </SettingsGroup>
 
-      <SettingsGroup>
-        <HubSwitch
-          checked={preferences.doNotDisturb}
-          label={text.doNotDisturb}
-          description={mobile ? text.mobileDoNotDisturbDescription : text.doNotDisturbDescription}
-          onCheckedChange={(doNotDisturb) => onUpdate({ doNotDisturb })}
-        />
-      </SettingsGroup>
-
-      <SettingsYappNotificationsGroup />
-
+      </> },
+      ]} />
     </SettingsPage>
   );
 }

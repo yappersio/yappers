@@ -113,14 +113,14 @@ export function ScopedVoiceMicTestControls({
       <div data-scope="voice-mic-test" data-part="level"
         className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-level"
       >
-        <span data-scope="voice-mic-test" data-part="level-label" data-type="body"
+        <span data-scope="voice-mic-test" data-part="level-label" data-type="row-title"
           className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-level-label"
         >
           {text.micLevel}
         </span>
         {meter}
         {line !== null && (
-          <p data-scope="voice-mic-test" data-part="status" role="status"
+          <p data-scope="voice-mic-test" data-part="status" role="status" data-type="caption"
             className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-status"
           >
             {line}

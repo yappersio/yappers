@@ -1347,12 +1347,12 @@
 .hub-scope-voice-mic-test.hub-part-level,
 .hub-scope-voice-mic-test.hub-part-sensitivity {
   display: grid;
-  gap: 8px;
+  gap: var(--hub-space-2);
   min-width: 0;
 }
 
 .hub-scope-voice-mic-test.hub-part-level-label {
-  color: var(--hub-text-secondary);
+  color: var(--hub-text-primary);
 }
 
 /* The meter is thick enough to read, and the threshold line stands out of it. */
