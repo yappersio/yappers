@@ -207,11 +207,56 @@ impl StickerPackFolders {
         let _guard = received_lock();
         let (id, created) = self.write_sticker_file(bytes)?;
         let marks = self.received_marks().join(hex(&id));
-        if marks.join(RECEIVED_ORIGIN).exists() {
+        if marks.join(RECEIVED_ORIGIN).exists() || marks.join(RECEIVED_PENDING).exists() {
             touch(&marks.join(RECEIVED_ADOPTED))?;
             remove_if_present(&marks.join(RECEIVED_ORIGIN))?;
+            remove_if_present(&marks.join(RECEIVED_PENDING))?;
         }
         Ok((id, created))
+    }
+
+    /// Stores canonical sticker `bytes` while the person previews it as their own (the add
+    /// sticker dialog), answering the id, whether this call wrote the file, and whether the
+    /// file was the received messages' alone until now (`pending`).
+    ///
+    /// The preview does not make the file the person's: it stays the messages' while they need
+    /// it, held from the sweep meanwhile. A confirmed save stores it again
+    /// ([`Self::store_personal_sticker`]); a cancel deletes it when the preview wrote it or it
+    /// was pending ([`Self::remove_sticker`], which hands a pending file back to its messages).
+    pub fn preview_personal_sticker(
+        &self,
+        bytes: &[u8],
+    ) -> std::io::Result<([u8; 32], bool, bool)> {
+        let _guard = received_lock();
+        let (id, created) = self.write_sticker_file(bytes)?;
+        let marks = self.received_marks().join(hex(&id));
+        let pending = marks.join(RECEIVED_ORIGIN).exists();
+        if pending {
+            touch(&marks.join(RECEIVED_PENDING))?;
+            remove_if_present(&marks.join(RECEIVED_ORIGIN))?;
+        }
+        Ok((
+            id,
+            created,
+            pending || marks.join(RECEIVED_PENDING).exists(),
+        ))
+    }
+
+    /// Stores canonical sticker `bytes` a Space's sticker message shows. The Space holds the
+    /// file from then on: no personal delete removes it ([`Self::remove_sticker`]).
+    pub fn write_space_sticker(&self, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
+        let _guard = received_lock();
+        let (id, _) = self.write_sticker_file(bytes)?;
+        self.release_from_received(&id)?;
+        let held = self.space_marks();
+        std::fs::create_dir_all(&held)?;
+        touch(&held.join(hex(&id)))?;
+        Ok(id)
+    }
+
+    /// Where the marks of stickers a Space sticker message shows live, one empty file per id.
+    fn space_marks(&self) -> PathBuf {
+        self.stickers.with_file_name("stickers-space")
     }
 
     /// Runs `write`, which puts stickers `ids` into this folder (a catalog pack moved in from
@@ -255,7 +300,8 @@ impl StickerPackFolders {
     fn release_from_received(&self, id: &[u8; 32]) -> std::io::Result<()> {
         let marks = self.received_marks().join(hex(id));
         remove_if_present(&marks.join(RECEIVED_ORIGIN))?;
-        remove_if_present(&marks.join(RECEIVED_ADOPTED))
+        remove_if_present(&marks.join(RECEIVED_ADOPTED))?;
+        remove_if_present(&marks.join(RECEIVED_PENDING))
     }
 
     /// Where the marks of stickers received messages need live, beside the sticker folder
@@ -335,9 +381,17 @@ impl StickerPackFolders {
         let _guard = received_lock();
         let marks = self.received_marks().join(hex(id));
         if has_delivery_marks(&marks) {
-            if marks.join(RECEIVED_ADOPTED).exists() {
+            if marks.join(RECEIVED_ADOPTED).exists() || marks.join(RECEIVED_PENDING).exists() {
                 touch(&marks.join(RECEIVED_ORIGIN))?;
                 remove_if_present(&marks.join(RECEIVED_ADOPTED))?;
+                remove_if_present(&marks.join(RECEIVED_PENDING))?;
+            }
+            return Ok(false);
+        }
+        // A Space sticker message still shows it: only the personal entry goes.
+        if self.space_marks().join(hex(id)).exists() {
+            if marks.exists() {
+                std::fs::remove_dir_all(&marks)?;
             }
             return Ok(false);
         }
@@ -465,7 +519,8 @@ impl StickerPackFolders {
     /// caller holds the sticker lock.
     fn settle_marks(&self, id: &[u8; 32]) -> std::io::Result<bool> {
         let marks = self.received_marks().join(hex(id));
-        if !marks.exists() || has_delivery_marks(&marks) {
+        // A file the person is previewing waits for the save or the cancel.
+        if !marks.exists() || has_delivery_marks(&marks) || marks.join(RECEIVED_PENDING).exists() {
             return Ok(false);
         }
         let owned = marks.join(RECEIVED_ORIGIN).exists();
@@ -647,6 +702,9 @@ fn hex(bytes: &[u8; 32]) -> String {
 const RECEIVED_ORIGIN: &str = "origin";
 /// The mark that the person stored as their own a file that was the received messages' alone.
 const RECEIVED_ADOPTED: &str = "adopted";
+/// The mark that the person is previewing as their own a file that was the received messages'
+/// alone: neither theirs nor the person's until the save or the cancel.
+const RECEIVED_PENDING: &str = "pending";
 
 /// One lock for every process's view of the received-sticker marks and the files they keep:
 /// a mark and its write, and a check and its removal, never interleave.
@@ -699,7 +757,7 @@ fn has_delivery_marks(marks: &Path) -> bool {
     })
 }
 
-/// A delivery mark's id: lowercase hex, never the `origin` or `adopted` mark.
+/// A delivery mark's id: lowercase hex, never the `origin`, `adopted` or `pending` mark.
 fn decode_delivery(text: &str) -> Option<Vec<u8>> {
     data_encoding::HEXLOWER
         .decode(text.as_bytes())

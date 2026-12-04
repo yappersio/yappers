@@ -32,6 +32,12 @@ pub fn store_local_sticker(app: &HubApp, bytes: &[u8]) -> std::io::Result<[u8; 3
     StickerPackFolders::of(app).write_sticker(bytes)
 }
 
+/// Keeps a Space sticker message's checked `bytes` in the shared store
+/// ([`StickerPackFolders::write_space_sticker`]).
+pub(crate) fn store_space_sticker(app: &HubApp, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
+    StickerPackFolders::of(app).write_space_sticker(bytes)
+}
+
 /// Keeps the checked sticker `bytes` of the received message delivered as `delivery` in the
 /// shared store while that message needs it ([`StickerPackFolders::write_received_sticker`]).
 pub(crate) fn store_received_sticker(

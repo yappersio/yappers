@@ -301,6 +301,54 @@ fn a_personal_save_racing_a_sweep_keeps_the_sticker() {
     }
 }
 
+/// Coordinator follow-up 1: a personal delete keeps a file a Space sticker still shows; only
+/// the personal entry goes.
+#[test]
+fn a_personal_delete_keeps_a_file_a_space_sticker_shows() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let bytes = sticker(24, 31);
+    let id = folders.write_space_sticker(&bytes).unwrap();
+    folders.store_personal_sticker(&bytes).unwrap();
+    assert!(!folders.remove_sticker(&id).unwrap());
+    assert_eq!(folders.sticker(&id, bytes.len()), Some(bytes));
+}
+
+/// Coordinator follow-up 2: the add-sticker preview of a sticker only received messages hold
+/// does not make it the person's own. A cancel (delete when the preview wrote the file or it
+/// was pending) hands it back, so it goes when its message does; a confirmed save keeps it.
+#[test]
+fn a_cancelled_preview_leaves_a_received_sticker_to_its_message() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let cancelled = sticker(24, 41);
+    let saved = sticker(24, 42);
+    let cancelled_id = folders
+        .write_received_sticker(&cancelled, &[1; 16])
+        .unwrap();
+    let saved_id = folders.write_received_sticker(&saved, &[2; 16]).unwrap();
+
+    let (id, created, pending) = folders.preview_personal_sticker(&cancelled).unwrap();
+    assert_eq!((id, created), (cancelled_id, false));
+    // The dialog's cancel: delete what the preview wrote or took from the messages.
+    if created || pending {
+        assert!(
+            !folders.remove_sticker(&id).unwrap(),
+            "its message still needs it"
+        );
+    }
+    let (id, _, pending) = folders.preview_personal_sticker(&saved).unwrap();
+    assert!(pending);
+    // The dialog's save: stored as the person's own.
+    folders.store_personal_sticker(&saved).unwrap();
+    assert_eq!(id, saved_id);
+
+    // Both messages expire.
+    assert_eq!(folders.sweep_received(|_| false).unwrap(), 1);
+    assert_eq!(folders.sticker(&cancelled_id, cancelled.len()), None);
+    assert_eq!(folders.sticker(&saved_id, saved.len()), Some(saved));
+}
+
 #[test]
 fn only_public_pack_items_are_served() {
     let root = tempfile::tempdir().unwrap();

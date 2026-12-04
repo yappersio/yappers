@@ -200,13 +200,33 @@ pub struct ExpressionsStickerDto {
 /// A sticker the renderer stored for a moment (a forward, a picked picture
 /// before Save) and whether this store wrote its file. The sticker folder is
 /// shared by personal, received, pack and Space stickers, so the renderer
-/// deletes a file afterwards only when `created`.
+/// deletes a file afterwards only when `created`, or when `pending` (a preview
+/// of a file only received messages held, which the delete hands back to them).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredStickerDto {
     #[serde(flatten)]
     sticker: ExpressionsStickerDto,
     created: bool,
+    pending: bool,
+}
+
+fn stored_sticker_dto(
+    sticker: &hub_app::ImportedSticker,
+    created: bool,
+    pending: bool,
+) -> StoredStickerDto {
+    StoredStickerDto {
+        sticker: ExpressionsStickerDto {
+            sticker_id: encode_id(&sticker.sticker_id),
+            title: sticker.title.as_str().to_owned(),
+            width: sticker.width,
+            height: sticker.height,
+            encoded_bytes: sticker.bytes.len() as u64,
+        },
+        created,
+        pending,
+    }
 }
 
 /// One live item of a Space's sticker pack.
@@ -608,6 +628,24 @@ impl DesktopState {
         self.store_sticker(&sticker)
     }
 
+    /// [`Self::expressions_store_sticker`] for a preview before Save (the add sticker dialog):
+    /// a file only received messages hold is not made the person's own until a store without
+    /// preview confirms it (`pending`).
+    pub fn expressions_preview_sticker(
+        &self,
+        bytes: &[u8],
+    ) -> Result<StoredStickerDto, DesktopStateError> {
+        if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
+        }
+        let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
+        let (_, created, pending) = self
+            .sticker_folders()
+            .preview_personal_sticker(&sticker.bytes)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        Ok(stored_sticker_dto(&sticker, created, pending))
+    }
+
     /// Writes one canonical sticker to this account's sticker directory,
     /// once per identity, and says whether this call wrote the file.
     fn store_sticker(
@@ -619,16 +657,7 @@ impl DesktopState {
             .sticker_folders()
             .store_personal_sticker(&sticker.bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        Ok(StoredStickerDto {
-            sticker: ExpressionsStickerDto {
-                sticker_id: encode_id(&sticker.sticker_id),
-                title: sticker.title.as_str().to_owned(),
-                width: sticker.width,
-                height: sticker.height,
-                encoded_bytes: sticker.bytes.len() as u64,
-            },
-            created,
-        })
+        Ok(stored_sticker_dto(sticker, created, false))
     }
 
     /// Stores a whole verified catalog pack or none of it: every new blob is

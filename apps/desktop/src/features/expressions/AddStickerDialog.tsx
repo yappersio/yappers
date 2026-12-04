@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   expressionsDelete,
@@ -68,6 +68,16 @@ export function saveAddedSticker(
 }
 
 /**
+ * Ends a preview the dialog will not save: deletes a converted file it wrote, or hands a file
+ * only received messages held back to them (`pending`), unless a personal pack already holds it.
+ */
+function discardPreview(sticker: StoredSticker | null): void {
+  if (sticker === null || !(sticker.created || sticker.pending)) return;
+  const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker.stickerId);
+  if (!held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
+}
+
+/**
  * Add sticker: pick a picture with the WebView's own file input (desktop and
  * phone alike); a still picture or an SVG is cropped square first
  * (`stickerPicture.ts`), an animation goes as it is. The host converts it into
@@ -93,6 +103,8 @@ export function AddStickerDialog({
   const text = messages.expressions;
   const packs = usePersonalStickers((state) => state.document.packs);
   const [sticker, setSticker] = useState<StoredSticker | null>(null);
+  /** The bytes of the sticker previewed, stored again (confirmed) on Save. */
+  const previewBytes = useRef<Uint8Array | null>(null);
   const [picture, setPicture] = useState<StickerSource | null>(null);
   const [title, setTitle] = useState("");
   const [keywords, setKeywords] = useState("");
@@ -120,12 +132,9 @@ export function AddStickerDialog({
 
   useEffect(() => {
     if (sticker === null) return undefined;
-    return () => {
-      // Closing the dialog any way but Save deletes a converted file it wrote and no pack holds
-      // (the sticker folder is shared with received, pack and Space stickers).
-      const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker.stickerId);
-      if (sticker.created && !held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
-    };
+    // Closing the dialog any way but Save ends the preview (the sticker folder is shared with
+    // received, pack and Space stickers).
+    return () => discardPreview(sticker);
   }, [sticker]);
 
   const reset = () => {
@@ -136,8 +145,7 @@ export function AddStickerDialog({
     setNewPackName("");
   };
   const cancel = () => {
-    const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker?.stickerId);
-    if (sticker !== null && sticker.created && !held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
+    discardPreview(sticker);
     reset();
     onClose();
   };
@@ -145,11 +153,9 @@ export function AddStickerDialog({
     toast.show({ tone: "danger", title: commandErrorMessage(locale, commandErrorCode(error)), owner: "expressions" });
   const store = async (bytes: Uint8Array) => {
     const previous = sticker;
-    const stored = await expressionsStoreSticker(bytes);
-    const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === previous?.stickerId);
-    if (previous !== null && previous.created && !held && previous.stickerId !== stored.stickerId) {
-      void expressionsDelete(previous.stickerId).catch(() => undefined);
-    }
+    const stored = await expressionsStoreSticker(bytes, { preview: true });
+    if (previous !== null && previous.stickerId !== stored.stickerId) discardPreview(previous);
+    previewBytes.current = bytes;
     setSticker(stored);
   };
   const pick = async (files: FileList) => {
@@ -179,6 +185,9 @@ export function AddStickerDialog({
       title,
       emojiKeywords(keywords),
     );
+    // Saved: a file only received messages held becomes the person's own.
+    const bytes = previewBytes.current;
+    if (sticker.pending && bytes !== null) void expressionsStoreSticker(bytes).catch(failed);
     reset();
     onClose();
   };

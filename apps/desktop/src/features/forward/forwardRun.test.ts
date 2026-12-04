@@ -32,7 +32,7 @@ function payload(): ForwardPayload {
 }
 
 function stored(created: boolean) {
-  return { stickerId: STICKER_ID, title: "", width: 64, height: 64, encodedBytes: 10, created };
+  return { stickerId: STICKER_ID, title: "", width: 64, height: 64, encodedBytes: 10, created, pending: false };
 }
 
 beforeEach(() => {
