@@ -67,7 +67,8 @@ impl DeviceSigningKey {
         self.0.sign(message)
     }
 
-    /// This signing surface is deliberately limited to DEVICE_ACTIVATED.
+    /// This device's activation; with [`Self::sign_checkpoint_seen`] the only governance
+    /// operations a device signs.
     pub fn activate_device(
         &self,
         payload: hub_core::governance::DeviceActivatedPayload,
@@ -95,7 +96,46 @@ impl DeviceSigningKey {
         };
         let governance_op_id = derive_governance_op_id(&id_body)
             .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-        crate::signing::sign_device_activation(
+        crate::signing::sign_device_governance(
+            &self.0,
+            GovernanceUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                governance_op_id,
+                id_body,
+            },
+        )
+    }
+
+    /// Signs this device generation's `CHECKPOINT_SEEN` over `parents`, its current governance
+    /// heads (which descend from the checkpoint the payload names).
+    pub fn sign_checkpoint_seen(
+        &self,
+        payload: &hub_core::governance::GovernanceCheckpointSeenPayload,
+        parents: hub_core::governance::GovernanceRefs,
+        logical_height: u64,
+    ) -> Result<hub_core::governance::GovernanceEnvelope, CryptoError> {
+        use hub_core::governance::{
+            GovernanceActionPayload, GovernanceOpIdBody, GovernanceUnsigned,
+            derive_governance_op_id,
+        };
+        let action_payload = GovernanceActionPayload::new(
+            hub_core::codec::encode_canonical_body(payload)
+                .map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
+        )
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
+            version: hub_core::wire::WireVersion::new(),
+            account_id: payload.account_id,
+            parents,
+            logical_height,
+            action_kind: hub_core::wire::GovernanceActionKind::CHECKPOINT_SEEN,
+            action_schema_version: 1,
+            action_payload,
+        };
+        let governance_op_id = derive_governance_op_id(&id_body)
+            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+        crate::signing::sign_device_governance(
             &self.0,
             GovernanceUnsigned {
                 version: hub_core::wire::WireVersion::new(),

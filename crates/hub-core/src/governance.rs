@@ -2,6 +2,12 @@
 
 mod authorization;
 pub use authorization::{AuthorizationExtensions, DeviceAuthorizedPayload};
+mod checkpoint;
+pub use checkpoint::{
+    CheckpointAuthorizationBytes, CheckpointDevice, CheckpointFreeze, CheckpointGeneration,
+    CheckpointRestatement, GOVERNANCE_AUTHORIZATION_BYTES, GOVERNANCE_CHECKPOINT_SEEN_BYTES,
+    GovernanceCheckpointPayload, GovernanceCheckpointSeenPayload,
+};
 mod current;
 pub use current::{
     GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSemantics,
@@ -17,8 +23,8 @@ use crate::{
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, ManifestId, OperationId, ScopeId},
     limits::{
-        GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_CHECKPOINT_PART_BYTES,
+        GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
     message::MessageType,
     validation::require_nonzero,
@@ -30,7 +36,9 @@ use crate::{
 
 pub type GovernanceRefs = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type DomainOperationPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
-pub type GovernanceActionPayload = BoundedBytes<GOVERNANCE_ACTION_PAYLOAD_BYTES>;
+/// Bounded by the largest action, a checkpoint part; every other action is held to
+/// [`GOVERNANCE_ACTION_PAYLOAD_BYTES`] by `GovernanceOpIdBody::validate_shape`.
+pub type GovernanceActionPayload = BoundedBytes<GOVERNANCE_CHECKPOINT_PART_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRevokedWithLanesPayload {

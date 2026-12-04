@@ -248,24 +248,17 @@ fn validate_prepared_sender_authority(
         .current()
         .ok_or(InboxStoreError::PreparedAuthorityUnavailable)?
         .manifest();
-    let historical = evaluation.historical().manifest();
+    // The evaluation bound the named sender manifest, or the base checkpoint below which it
+    // lies, and resolved the author from it (Blocker 2, option C).
+    let historical_signer = evaluation.historical_author();
     if current.id_body.account_id != envelope.from_account
-        || historical.id_body.account_id != envelope.from_account
-        || historical.manifest_id != envelope.sender_manifest_id
+        || evaluation.historical().account_id() != envelope.from_account
+        || historical_signer.device_id != envelope.from_device
+        || historical_signer.device_generation != envelope.from_device_generation
     {
         return Err(InboxStoreError::PreparedAuthorityMismatch);
     }
     let current_signer = current
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == envelope.from_device
-                && entry.device_generation == envelope.from_device_generation
-        })
-        .ok_or(InboxStoreError::PreparedAuthoritySignerChanged)?;
-    let historical_signer = historical
         .id_body
         .active_devices
         .as_slice()

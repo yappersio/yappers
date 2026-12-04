@@ -38,6 +38,8 @@ const TAG_OUTCOME: u8 = 16;
 const TAG_GUARD_KEY: u8 = 17;
 const TAG_GUARD_EXPECTED: u8 = 18;
 const TAG_GUARD_PROPOSED: u8 = 19;
+const TAG_PRUNE_COUNT: u8 = 20;
+const TAG_PRUNE_ITEM: u8 = 21;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedGovernanceOperation {
@@ -88,6 +90,10 @@ pub struct PreparedGovernanceDelta {
     derived_encoded_bytes: usize,
     validated_authority: GovernanceAuthoritySnapshot,
     outcome: GovernanceDeltaApplyOutcome,
+    /// MAJOR 4: the operations below the resulting closure's prunable base, read from the
+    /// reduction this preparation already did, so applying it never validates the account's
+    /// whole governance again.
+    prune: Vec<GovernanceOpId>,
     digest: [u8; 32],
     _seal: PreparedGovernanceDeltaSeal,
 }
@@ -352,15 +358,11 @@ fn prepare_in_read(
         .iter()
         .map(|operation| (operation.unsigned.governance_op_id, operation.clone()))
         .collect::<BTreeMap<_, _>>();
-    if matches!(
-        kind,
-        PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
-    ) && all_by_id
+    let omitted = all_by_id
         .keys()
-        .any(|operation_id| !incoming_by_id.contains_key(operation_id))
-    {
-        return Err(GovernanceDeltaPrepareError::CurrentConflict);
-    }
+        .filter(|operation_id| !incoming_by_id.contains_key(operation_id))
+        .copied()
+        .collect::<Vec<_>>();
     for operation in incoming_by_id.values() {
         match all_by_id.get(&operation.unsigned.governance_op_id) {
             // Finding #5: a re-signed copy (same body, same signer) of a stored operation is the
@@ -378,6 +380,23 @@ fn prepare_in_read(
     if !complete.reduction().rejected.is_empty() {
         return Err(GovernanceDeltaPrepareError::InvalidClosure);
     }
+    // A full closure may omit only stored operations below the union's base checkpoint: it was
+    // pruned there, and this store prunes there when it applies.
+    if matches!(
+        kind,
+        PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
+    ) && !omitted.is_empty()
+    {
+        let above = complete
+            .reduction()
+            .base_checkpoint
+            .map(|base| super::descendants_and_self(&all, base))
+            .ok_or(GovernanceDeltaPrepareError::CurrentConflict)?;
+        if omitted.iter().any(|id| above.contains(id)) {
+            return Err(GovernanceDeltaPrepareError::CurrentConflict);
+        }
+    }
+    let prune = super::below_prunable_base(&complete, &all);
     let authority = complete
         .authority_snapshot()
         .map_err(|_| GovernanceDeltaPrepareError::InvalidClosure)?;
@@ -445,8 +464,22 @@ fn prepare_in_read(
             }
         } else if expected.is_none() {
             return Err(GovernanceDeltaPrepareError::Corrupt);
+        } else if matches!(
+            kind,
+            PreparedKind::FullClosure | PreparedKind::EmptyAccountInstall
+        ) {
+            // A stored operation below the base the closure omits: kept as it is, then pruned.
+            operation_rows.push(RawGuard {
+                key: key.clone(),
+                expected: expected.clone(),
+                proposed: expected.clone(),
+            });
         }
         for parent in operation.unsigned.id_body.parents.as_slice() {
+            // A base checkpoint's covered parents are not stored: nothing to mark.
+            if !all_by_id.contains_key(parent) {
+                continue;
+            }
             let parent_key = operation_key(account_id, *parent);
             let expected = referenced_table
                 .get(parent_key.as_slice())?
@@ -499,6 +532,7 @@ fn prepare_in_read(
         derived_encoded_bytes,
         validated_authority: authority,
         outcome,
+        prune,
         digest: [0; 32],
         _seal: PreparedGovernanceDeltaSeal,
     };
@@ -547,6 +581,12 @@ fn apply_prepared_in_write(
     apply_raw_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.frontier)?;
     crate::account_evidence::touch_account_in_write(write, prepared.account_id)
         .map_err(GovernanceDeltaApplyError::Store)?;
+    super::prune_operations_in_write(write, prepared.account_id, &prepared.prune).map_err(
+        |error| match error {
+            GovernanceStoreError::Store(error) => GovernanceDeltaApplyError::Store(error),
+            _ => GovernanceDeltaApplyError::InvalidPrepared,
+        },
+    )?;
     Ok(GovernanceDeltaApplyOutcome::Applied)
 }
 
@@ -771,6 +811,10 @@ fn prepared_digest(prepared: &PreparedGovernanceDelta) -> Result<[u8; 32], ()> {
             GovernanceDeltaApplyOutcome::AlreadyCurrent => 1,
         }],
     )?;
+    digest_count(&mut hasher, TAG_PRUNE_COUNT, prepared.prune.len())?;
+    for operation_id in &prepared.prune {
+        digest_field(&mut hasher, TAG_PRUNE_ITEM, operation_id.as_bytes())?;
+    }
     Ok(*hasher.finalize().as_bytes())
 }
 

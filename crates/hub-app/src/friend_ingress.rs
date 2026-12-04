@@ -29,7 +29,7 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, WorkParams, decrypt_verified_packet, verify_friend_request_work,
+    DeviceKeyBundle, WorkParams, decrypt_verified_packet_from_author, verify_friend_request_work,
     verify_governance_operation_crypto, verify_manifest_authority_binding_signature,
     verify_manifest_governance_proof, verify_receipt_for_manifest,
 };
@@ -561,10 +561,10 @@ impl FriendRequestIngress {
                     now_ms,
                 )?
             }
-            _ => decrypt_verified_packet(
+            _ => decrypt_verified_packet_from_author(
                 &self.recipient,
                 &self.recipient_manifest,
-                prepared_authority.evaluation().historical().manifest(),
+                prepared_authority.evaluation().historical_author(),
                 envelope,
                 now_ms,
             )?,

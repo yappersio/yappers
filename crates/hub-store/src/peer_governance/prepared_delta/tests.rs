@@ -1254,7 +1254,8 @@ fn prepared_containment_comparisons_stay_linear_for_large_interleaved_closures()
     let proposed = fixture.long_chain(1024);
 
     super::reset_prepared_validation_activity();
-    let contained = super::contained_operation_ids(&durable, &proposed).unwrap();
+    let (contained, removed) = super::contained_operation_ids(&durable, &proposed, false).unwrap();
+    assert!(removed.is_empty());
     let activity = super::prepared_validation_activity();
 
     assert_eq!(contained.len(), durable.len());

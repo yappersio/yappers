@@ -460,6 +460,45 @@ fn governance_account_mismatch_is_hard_error() {
     );
 }
 
+/// Blocker 2, option C: an event naming a manifest below the base checkpoint gets the same
+/// verdict on a device that holds only the checkpoint (and so cannot derive that manifest) and on
+/// one that still holds the whole history and the manifest: both check the author against the
+/// checkpoint's generation table.
+#[test]
+fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_lane_event() {
+    let fixture = Fixture::new();
+    let first = fixture.event(1, None, 1);
+    let second = fixture.event(2, Some(id(&first)), 2);
+    let mut forged = fixture.event(2, Some(id(&first)), 3);
+    forged.device_signature = tamper(forged.device_signature);
+    let events = [first.clone(), second.clone(), forged.clone()];
+    let before = fixture.reduce(&events, &[], &fixture.governance);
+
+    let parts =
+        hub_viewbase::sign_governance_checkpoint(&fixture.root, &fixture.governance).unwrap();
+    let mut full_history = vec![fixture.authorize.clone()];
+    full_history.extend(parts.iter().cloned());
+    let full = validate_complete_governance(fixture.root.account_id(), &full_history).unwrap();
+    let pruned = validate_complete_governance(fixture.root.account_id(), &parts).unwrap();
+    assert!(full.reduction().base_checkpoint.is_some());
+    assert_eq!(full.reduction().above_base, pruned.reduction().above_base);
+
+    let on_full = fixture.reduce(&events, &[], &full);
+    let checkpoint_only = reduce_relationship_lane(RelationshipLaneInput {
+        selector: fixture.selector(),
+        governance: &pruned,
+        events: &events,
+        freeze_openings: &[],
+        manifests: &ManifestCatalog::new(),
+    })
+    .unwrap();
+    assert_eq!(accepted_ids(&before), vec![id(&first), id(&second)]);
+    assert_eq!(accepted_ids(&on_full), accepted_ids(&before));
+    assert_eq!(accepted_ids(&checkpoint_only), accepted_ids(&on_full));
+    assert_eq!(checkpoint_only.rejected(), on_full.rejected());
+    assert!(checkpoint_only.buffered().is_empty());
+}
+
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,

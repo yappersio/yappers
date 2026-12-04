@@ -819,15 +819,22 @@ fn reconstruct_current_lane(
             .map_err(|_| RelationshipPublicationError::HistoricalManifestUnavailable)?
             .manifest()
             .clone();
-        if historical_manifest.manifest_id != body.author_manifest_id {
+        // Blocker 2, option C: a target naming a manifest below the peer's base checkpoint was
+        // carried with checkpoint-rooted evidence, and the lane reducer checks its author against
+        // the checkpoint; only a manifest at or above the base enters the catalog.
+        let reduction = governance.reduction();
+        if historical_manifest.manifest_id == body.author_manifest_id {
+            if !reduction.below_base(historical_manifest.id_body.governance_heads.as_slice()) {
+                catalog
+                    .validate_and_insert_from_trusted_anchor(
+                        &historical_manifest,
+                        current_manifest.manifest_id,
+                    )
+                    .map_err(|_| RelationshipPublicationError::TargetAuthorityChanged)?;
+            }
+        } else if reduction.base_checkpoint.is_none() {
             return Err(RelationshipPublicationError::TargetAuthorityChanged);
         }
-        catalog
-            .validate_and_insert_from_trusted_anchor(
-                &historical_manifest,
-                current_manifest.manifest_id,
-            )
-            .map_err(|_| RelationshipPublicationError::TargetAuthorityChanged)?;
     }
     let proof_lane = reduce_relationship_lane(RelationshipLaneInput {
         selector,
@@ -859,13 +866,23 @@ fn reconstruct_current_lane(
     for event in &events {
         let anchor = event.unsigned.id_body.author_manifest_id;
         if catalog.manifest(anchor).is_none() {
+            let reduction = governance.reduction();
             let manifest = store
                 .manifests()
                 .get_trusted(peer_account, anchor)
                 .map_err(|_| RelationshipPublicationError::PeerGovernanceUnavailable)?
-                .ok_or(RelationshipPublicationError::PeerGovernanceUnavailable)?;
-            catalog
-                .validate_and_insert_from_trusted_anchor(&manifest, current_manifest.manifest_id)?;
+                .filter(|manifest| {
+                    !reduction.below_base(manifest.id_body.governance_heads.as_slice())
+                });
+            match manifest {
+                Some(manifest) => catalog.validate_and_insert_from_trusted_anchor(
+                    &manifest,
+                    current_manifest.manifest_id,
+                )?,
+                // Below the base checkpoint: the lane reducer checks it against the checkpoint.
+                None if reduction.base_checkpoint.is_some() => {}
+                None => return Err(RelationshipPublicationError::PeerGovernanceUnavailable),
+            }
         }
     }
     let lane = if extends_proof {

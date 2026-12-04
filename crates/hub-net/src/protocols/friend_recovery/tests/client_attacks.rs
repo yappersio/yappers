@@ -192,3 +192,54 @@ async fn critical_outcome_envelope_never_becomes_a_known_not_found() {
         Err(RecoveryReadError::Unavailable)
     ));
 }
+
+/// A history larger than one read may hold is refused from the snapshot's declared size, before
+/// any page is read, instead of failing after a long transfer.
+#[tokio::test]
+async fn a_declared_history_over_the_read_limit_is_refused_before_any_page() {
+    let f = Fixture::new();
+    let original = frames(&f);
+    let snapshot_bytes = hub_core::codec::encode_wire_frame(original.first().unwrap())
+        .unwrap()
+        .len();
+    let started = std::time::Instant::now();
+    let result = read(&f, original.clone(), snapshot_bytes + 1).await;
+    assert!(
+        matches!(
+            result,
+            Err(RecoveryReadError::HistoryTooLarge { declared, limit: 1 }) if declared > 1
+        ),
+        "{:?}",
+        result.err()
+    );
+
+    // A hostile friend declaring a huge history: refused at once, nothing retained.
+    let mut snapshot: RecoveryReadSnapshot =
+        decode_canonical_body(original.first().unwrap().payload.as_slice()).unwrap();
+    // Over this read's limit, within what the commitment's shape admits (512 MB).
+    let declared = MAX_FRIEND_RECOVERY_BYTES as u32 * 4;
+    snapshot.commitment.aggregate_closure_byte_count = declared;
+    let lying = vec![frame(FriendRecoveryKind::SNAPSHOT, [1; 16], &snapshot).unwrap()];
+    let result = read(&f, lying, MAX_FRIEND_RECOVERY_BYTES).await;
+    assert!(
+        matches!(
+            result,
+            Err(RecoveryReadError::HistoryTooLarge { declared, .. }) if declared == u64::from(MAX_FRIEND_RECOVERY_BYTES as u32 * 4)
+        ),
+        "{:?}",
+        result.err()
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// What one friend read may make a restoring device hold stays one authority-exchange direction.
+#[test]
+fn one_friend_read_retains_at_most_sixty_four_mebibytes() {
+    assert_eq!(MAX_FRIEND_RECOVERY_BYTES, 64 * 1024 * 1024);
+    assert_eq!(
+        FriendRecoveryClient::new()
+            .with_response_byte_limit(usize::MAX)
+            .response_limit,
+        MAX_FRIEND_RECOVERY_BYTES
+    );
+}

@@ -304,6 +304,33 @@ pub(super) enum ManifestRelation {
     Incomparable,
 }
 
+/// Whether `older`'s manifest lies below the base checkpoint `newer`'s pruned closure is rooted
+/// at (option C): `newer` no longer reaches its heads, its generation (the accepted count it
+/// derives from) is at most what that checkpoint covers, and it is one the covered history
+/// derived (m1): every device generation it lists is one the checkpoint's table authorizes with
+/// the same keys, and at the checkpoint's own count its heads are the covered heads. Such a
+/// manifest precedes `newer`; pruning removes only the base's ancestors. A fork's manifest (a
+/// device the main line never authorized, or other heads at the same count) is not.
+fn below_base(older: &CardAuthority, newer: &CardAuthority) -> bool {
+    let Some(base) = &newer.base else {
+        return false;
+    };
+    let body = &older.manifest.id_body;
+    let heads = body.governance_heads.as_slice();
+    body.generation <= base.count
+        && heads.iter().any(|head| !newer.reachable.contains(head))
+        && body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| base.devices.contains(&super::base_device_digest(entry)))
+        && (body.generation != base.count || {
+            let mut heads = heads.to_vec();
+            heads.sort_unstable();
+            heads == base.covered_heads
+        })
+}
+
 /// Compares complete authenticated governance heads, independently of routing hints.
 pub(super) fn manifest_relation(
     existing: &StoredCard,
@@ -320,14 +347,16 @@ pub(super) fn manifest_relation(
         .governance_heads
         .as_slice()
         .iter()
-        .all(|head| proposed_authority.reachable.contains(head));
+        .all(|head| proposed_authority.reachable.contains(head))
+        || below_base(&existing.authority, proposed_authority);
     let proposed_is_ancestor = proposed_authority
         .manifest
         .id_body
         .governance_heads
         .as_slice()
         .iter()
-        .all(|head| existing.authority.reachable.contains(head));
+        .all(|head| existing.authority.reachable.contains(head))
+        || below_base(proposed_authority, &existing.authority);
     match (existing_is_ancestor, proposed_is_ancestor) {
         (true, false) => ManifestRelation::ExistingAncestor,
         (false, true) => ManifestRelation::ProposedAncestor,
@@ -354,7 +383,7 @@ pub(super) fn reachable_governance(
             continue;
         }
         let operation = operations.get(&operation_id)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Some(reachable)
 }

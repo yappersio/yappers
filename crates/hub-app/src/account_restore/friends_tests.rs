@@ -1840,3 +1840,50 @@ async fn a_hint_for_an_older_locator_is_refused_as_undelivered() {
     holder.close().await;
     claimant.close().await;
 }
+
+/// A device whose account recovery context fails to load still hands its friends their restore
+/// grants: the grant scope does not depend on the recovery service. Only missing recovery
+/// material turns every scope off.
+#[tokio::test]
+async fn a_failed_recovery_context_still_issues_restore_grants() {
+    let Friends { alice, bob } = friends().await;
+    // The app password holds Alice's root open, as after her password entry.
+    assert!(
+        alice
+            .app
+            .hold_app_password_root(alice_root(&alice))
+            .is_none()
+    );
+    let recovery = hub_crypto::DeviceRecoveryMaterial::derive_from_mnemonic(
+        &AccountMnemonic::import(ALICE_WORDS).unwrap(),
+    )
+    .unwrap();
+    let (context, grants, _search) = crate::AccountProtocolServer::load_recovery_context(
+        &alice.app,
+        alice.account_id,
+        Some(&recovery),
+        hub_net::EndpointMode::LocalOnly,
+        |_, _| Err(crate::account_recovery::AccountRecoveryError::LocalAuthorizationUnavailable),
+    )
+    .await
+    .expect("a failed recovery context is not a failure of the other services");
+    assert!(context.is_none(), "the recovery service is off");
+    let mut issuer = grants.expect("the restore grants are still due and signed");
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    assert_eq!(queued.len(), 1);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert!(held_by_bob(&bob, &alice).is_some(), "Bob holds the grant");
+    // Without the vault's recovery material none of the three can run.
+    assert!(
+        crate::AccountProtocolServer::load_recovery_context(
+            &alice.app,
+            alice.account_id,
+            None,
+            hub_net::EndpointMode::LocalOnly,
+            crate::account_recovery::AccountRecoveryContext::load,
+        )
+        .await
+        .is_err()
+    );
+    alice.app.close_root_action();
+}

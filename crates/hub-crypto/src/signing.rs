@@ -97,8 +97,8 @@ use hub_core::{
     },
     ids::AccountId,
     manifest::{
-        DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
-        DeviceRouteEnvelope, DeviceRouteUnsigned,
+        ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
+        DeviceManifestCheckpointUnsigned, DeviceRouteEnvelope, DeviceRouteUnsigned,
     },
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned,
@@ -205,6 +205,9 @@ pub(crate) fn sign_root_governance(
     if unsigned
         .id_body
         .is_known_action(hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED)
+        || unsigned
+            .id_body
+            .is_known_action(hub_core::wire::GovernanceActionKind::CHECKPOINT_SEEN)
     {
         return Err(CryptoError::InvalidProtocolBody);
     }
@@ -243,11 +246,16 @@ pub fn verify_root_governance(
     )
 }
 
-pub(crate) fn sign_device_activation(
+/// Signs a device governance operation: an activation or a checkpoint seen.
+pub(crate) fn sign_device_governance(
     signing_key: &SigningSecret,
     unsigned: GovernanceUnsigned,
 ) -> Result<GovernanceEnvelope, CryptoError> {
-    if unsigned.id_body.action_kind != hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED {
+    if !matches!(
+        unsigned.id_body.action_kind,
+        hub_core::wire::GovernanceActionKind::DEVICE_ACTIVATED
+            | hub_core::wire::GovernanceActionKind::CHECKPOINT_SEEN
+    ) {
         return Err(CryptoError::InvalidProtocolBody);
     }
     unsigned
@@ -644,8 +652,26 @@ pub fn verify_receipt_for_manifest(
                 && device.device_generation == receipt.unsigned.receiving_device_generation
         })
         .ok_or(CryptoError::SelectorMismatch)?;
+    verify_receipt_signature(device, receipt)
+}
+
+/// Verifies a receipt signed by `author`, the receiving device's entry an artifact authority
+/// evaluation resolved: from the named recipient manifest, or from the receiver's base governance
+/// checkpoint when that manifest is below it (Blocker 2, option C).
+pub fn verify_receipt_signature(
+    author: &ActiveDeviceEntry,
+    receipt: &Receipt,
+) -> Result<VerifiedReceipt, CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if author.device_id != receipt.unsigned.receiving_device
+        || author.device_generation != receipt.unsigned.receiving_device_generation
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
     verify_canonical(
-        device.signing_public_key,
+        author.signing_public_key,
         SignatureDomain::Receipt,
         &receipt.unsigned,
         receipt.device_signature,

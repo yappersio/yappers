@@ -283,18 +283,29 @@ impl AccountProtocolServer {
         Ok((server, runtime))
     }
 
-    /// The recovery service's context from the device vault's derived material (SEC-2), and the
-    /// restore rendezvous grants due this session: signed with the root the app password already
-    /// opened, or else, off a local-only network, with a keystore-sealed root opened for them
-    /// alone while one is due ([`Self::keystore_root_grants`]).
-    async fn load_recovery_context(
+    /// The services the device vault's derived recovery material (SEC-2) runs, each in its own
+    /// failure scope: the account recovery service's context (`None`, logged, when this device
+    /// cannot offer recovery; `load_context` is [`AccountRecoveryContext::load`] outside tests),
+    /// the restore rendezvous grants due this session and the open backup search's secrets. A
+    /// recovery context that fails to load never turns the grants or the search off. Grants are
+    /// signed with the root the app password already opened, or else, off a local-only network,
+    /// with a keystore-sealed root opened for them alone while one is due
+    /// ([`Self::keystore_root_grants`]).
+    pub(crate) async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
         recovery: Option<&hub_crypto::DeviceRecoveryMaterial>,
         mode: EndpointMode,
+        load_context: impl FnOnce(
+            &HubApp,
+            hub_crypto::AccountRecoveryMaterial,
+        ) -> Result<
+            AccountRecoveryContext,
+            crate::account_recovery::AccountRecoveryError,
+        >,
     ) -> Result<
         (
-            AccountRecoveryContext,
+            Option<AccountRecoveryContext>,
             Option<crate::account_restore::friends::GrantIssuer>,
             Option<Arc<hub_crypto::RestoreRendezvousSecrets>>,
         ),
@@ -336,7 +347,17 @@ impl AccountProtocolServer {
                         .is_some_and(|status| status.phase != crate::AccountRestorePhase::Ready)
             })
             .map(|_| Arc::new(recovery.restore_rendezvous()));
-        Ok((AccountRecoveryContext::load(app, material)?, grants, search))
+        let context = match load_context(app, material) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "account network: the account recovery service is off on this device"
+                );
+                None
+            }
+        };
+        Ok((context, grants, search))
     }
 
     /// The grants due on a device whose root the OS keystore seals (no app password), signed
@@ -414,14 +435,17 @@ impl AccountProtocolServer {
                     node.identity().account_id(),
                     recovery_material.as_ref(),
                     mode,
+                    AccountRecoveryContext::load,
                 )
                 .await
                 {
-                    Ok((context, grants, search)) => (Some(context), grants, search),
+                    Ok(services) => services,
+                    // Without the vault's recovery material (or with another account's) none of
+                    // the three can run.
                     Err(error) => {
                         tracing::warn!(
                             ?error,
-                            "account network: the account recovery service is off on this device"
+                            "account network: the recovery material is unavailable on this device"
                         );
                         (None, None, None)
                     }

@@ -68,6 +68,16 @@ pub fn verify_mailbox_governance_operation(
                 .map(|_| ())
                 .map_err(|_| CryptoError::InvalidProtocolBody)
         }
+        GovernanceActionKind::CHECKPOINT => decode_canonical_body::<
+            hub_core::governance::GovernanceCheckpointPayload,
+        >(body.action_payload.as_slice())
+        .map(|_| ())
+        .map_err(|_| CryptoError::InvalidProtocolBody),
+        GovernanceActionKind::CHECKPOINT_SEEN => decode_canonical_body::<
+            hub_core::governance::GovernanceCheckpointSeenPayload,
+        >(body.action_payload.as_slice())
+        .map(|_| ())
+        .map_err(|_| CryptoError::InvalidProtocolBody),
         _ => Err(CryptoError::InvalidProtocolBody),
     }
 }

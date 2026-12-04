@@ -17,6 +17,8 @@ const FRIEND_FALLBACK_WINDOW: Duration = Duration::from_secs(10);
 const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a finished restore read waits for friends' backup copies still arriving.
 const BACKUP_DRAIN: Duration = Duration::from_secs(5);
+/// F2: the bound on the mailbox re-read right before the restore commits.
+const MAILBOX_REREAD: Duration = Duration::from_secs(10);
 /// How long other friends may still answer after the first verified friend history, never
 /// past the locator's lifetime; every complete reached history contributes.
 const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
@@ -378,7 +380,28 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         }
         backups.abort_all();
         while backups.join_next().await.is_some() {}
-        result
+        // F2: the first mailbox read may predate a checkpoint the account's devices wrote and
+        // then pruned below while this restore gathered. Read the mailbox once more right before
+        // the commit signs anything; the commit prefers that read when it selects a strictly
+        // longer governance (`prefer_reread`), so a replayed older record never wins. A failed
+        // or slow re-read keeps the first.
+        match result {
+            Ok(mut sources) if sources.mailbox.is_some() => {
+                let reread = tokio::time::timeout(MAILBOX_REREAD, async {
+                    let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
+                    crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores, None)
+                        .await
+                })
+                .await;
+                if let Ok(Ok(fresh)) = reread
+                    && !fresh.candidates.is_empty()
+                {
+                    sources.reread = Some(fresh);
+                }
+                Ok(sources)
+            }
+            other => other,
+        }
     }; // Dropping the losing read settles its owned request lease first.
     if let Some(early_locator) = early_locator {
         early_locator.abort();

@@ -41,7 +41,7 @@ use state::{
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
 const DETACHED_AUTHORITY_TAG: u8 = 1;
-const DETACHED_AUTHORITY_HEADER_BYTES: usize = 1 + AccountId::BYTE_LEN + 4 + 4;
+const DETACHED_AUTHORITY_HEADER_BYTES: usize = 1 + AccountId::BYTE_LEN + 4 + 4 + 4;
 const KEY_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4 + 32;
 const CARD_KEY_DOMAIN: &str = "hub.hub-card-cache-key.v1";
 const CURRENT_DESCRIPTOR_VERSION: u16 = 1;
@@ -78,7 +78,13 @@ const MAX_STORED_HUB_CARD_BYTES: usize = VALUE_HEADER_BYTES
     + HUB_CARD_NETWORK_BODY_BYTES
     + DETACHED_AUTHORITY_HEADER_BYTES
     + DEVICE_MANIFEST_BODY_BYTES
-    + MAX_PEER_GOVERNANCE_RECORDS * 32;
+    + MAX_PEER_GOVERNANCE_RECORDS * 32
+    + CARD_BASE_MAX_BYTES;
+/// The pruned base a detached authority row carries: its covered heads and one digest per device
+/// generation of its table, each with a length prefix.
+const CARD_BASE_MAX_BYTES: usize =
+    4 + hub_core::limits::GOVERNANCE_HEADS_PARENTS * 32 + 4 + MAX_PEER_GOVERNANCE_RECORDS * 32;
+const CARD_BASE_DEVICE_DOMAIN: &str = "hub.hub-card-base-device.v1";
 
 /// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
@@ -1014,6 +1020,120 @@ struct CardAuthority {
     local_account: Option<AccountId>,
     pub(super) manifest: DeviceManifest,
     pub(super) reachable: BTreeSet<GovernanceOpId>,
+    /// When the authority's closure is pruned below a base checkpoint (a checkpoint none of
+    /// whose parents it holds): what a manifest below that base is checked against before it
+    /// orders as this one's ancestor (option C; `state::manifest_relation`).
+    pub(super) base: Option<CardBase>,
+}
+
+/// The base checkpoint a pruned closure is rooted at, as much of it as an older manifest's card
+/// is checked against (m1): a manifest below the base must be one the covered history derived,
+/// never a fork's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CardBase {
+    /// The accepted operations the checkpoint covers: the generation of the manifest over its
+    /// covered heads.
+    pub(super) count: u32,
+    /// The checkpoint's first part's parents, sorted: the covered history's heads.
+    pub(super) covered_heads: Vec<GovernanceOpId>,
+    /// Every device generation the checkpoint's table states an authorization for, as the
+    /// [`base_device_digest`] of the manifest entry that authorization derives.
+    pub(super) devices: BTreeSet<[u8; 32]>,
+}
+
+/// Commits to a manifest's active device entry: device, generation and keys.
+pub(super) fn base_device_digest(entry: &hub_core::manifest::ActiveDeviceEntry) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(CARD_BASE_DEVICE_DOMAIN);
+    hasher.update(entry.device_id.as_bytes());
+    hasher.update(&entry.device_generation.to_be_bytes());
+    hasher.update(entry.signing_public_key.as_bytes());
+    hasher.update(entry.encryption_public_key.as_bytes());
+    hasher.update(entry.iroh_endpoint_id.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// The base checkpoint of a pruned closure (its root checkpoint, a checkpoint none of whose
+/// parents it holds, with every part after it), or `None` when the closure holds its whole
+/// history. Also `None` when its parts or table do not read: a card below it then never orders
+/// as this closure's ancestor (fails closed to a conflict).
+fn pruned_base(operations: &[GovernanceEnvelope]) -> Option<CardBase> {
+    use hub_core::governance::{DeviceAuthorizedPayload, GovernanceCheckpointPayload};
+    let held = operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    let parts = operations
+        .iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.action_kind
+                == hub_core::wire::GovernanceActionKind::CHECKPOINT
+        })
+        .filter_map(|operation| {
+            decode_canonical_body::<GovernanceCheckpointPayload>(
+                operation.unsigned.id_body.action_payload.as_slice(),
+            )
+            .ok()
+            .map(|payload| (operation, payload))
+        })
+        .collect::<Vec<_>>();
+    let (first, first_payload) = parts
+        .iter()
+        .filter(|(operation, _)| {
+            !operation
+                .unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .any(|parent| held.contains(parent))
+        })
+        .max_by_key(|(_, payload)| payload.base_accepted_count)?;
+    let mut covered_heads = first.unsigned.id_body.parents.as_slice().to_vec();
+    covered_heads.sort_unstable();
+    let mut devices = BTreeSet::new();
+    let (mut current, mut payload) = (first.unsigned.governance_op_id, first_payload);
+    loop {
+        for device in payload.devices.as_slice() {
+            for (index, generation) in device.generations.as_slice().iter().enumerate() {
+                let Some(bytes) = &generation.authorization else {
+                    continue;
+                };
+                let authorization =
+                    decode_canonical_body::<DeviceAuthorizedPayload>(bytes.as_slice()).ok()?;
+                let device_generation = u32::try_from(index + 1).ok()?;
+                if authorization.device_id != device.device_id
+                    || authorization.device_generation != device_generation
+                {
+                    return None;
+                }
+                devices.insert(base_device_digest(&hub_core::manifest::ActiveDeviceEntry {
+                    device_id: device.device_id,
+                    device_generation,
+                    signing_public_key: authorization.signing_public_key,
+                    encryption_public_key: authorization.encryption_public_key,
+                    iroh_endpoint_id: authorization.iroh_endpoint_id,
+                }));
+            }
+        }
+        if !payload.more_parts {
+            break;
+        }
+        // The next part names this one alone and states the same count and digest.
+        let (next, next_payload) = parts.iter().find(|(operation, next)| {
+            operation.unsigned.id_body.parents.as_slice() == [current]
+                && next.base_accepted_count == first_payload.base_accepted_count
+                && next.covered_digest == first_payload.covered_digest
+        })?;
+        (current, payload) = (next.unsigned.governance_op_id, next_payload);
+    }
+    if devices.len() > MAX_PEER_GOVERNANCE_RECORDS {
+        return None;
+    }
+    Some(CardBase {
+        count: first_payload.base_accepted_count,
+        covered_heads,
+        devices,
+    })
 }
 
 #[derive(Default)]
@@ -2107,6 +2227,7 @@ fn card_authority(card: &HubCard) -> Option<CardAuthority> {
         local_account: None,
         manifest,
         reachable,
+        base: pruned_base(proof.governance_operations.as_slice()),
     })
 }
 
@@ -2143,12 +2264,13 @@ fn detached_authority(
         let operation = operations
             .get(&operation_id)
             .ok_or(HubCardStoreError::AuthorityMismatch)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Ok(CardAuthority {
         local_account: Some(local_account),
         manifest: manifest.clone(),
         reachable,
+        base: pruned_base(governance),
     })
 }
 
@@ -2165,6 +2287,7 @@ fn detached_authority_from_validated_closure(
         local_account: Some(local_account),
         manifest: governance.manifest().clone(),
         reachable: governance.operation_ids().iter().copied().collect(),
+        base: pruned_base(governance.operations()),
     })
 }
 
@@ -2249,6 +2372,7 @@ fn validate_bootstrap_contact_validated(
         local_account: None,
         manifest: governance.manifest().clone(),
         reachable: governance.operation_ids().iter().copied().collect(),
+        base: pruned_base(governance.operations()),
     }))
 }
 
@@ -2749,9 +2873,16 @@ fn encode_detached_value(
     let reachable_len =
         u32::try_from(authority.reachable.len()).map_err(|_| HubCardStoreError::InvalidCard)?;
     let mut encoded = encode_value(canonical)?;
+    let base_len = authority.base.as_ref().map_or(0, |base| {
+        8 + 32 * (base.covered_heads.len() + base.devices.len())
+    });
+    if base_len > CARD_BASE_MAX_BYTES {
+        return Err(HubCardStoreError::InvalidCard);
+    }
     let suffix_len = DETACHED_AUTHORITY_HEADER_BYTES
         .checked_add(manifest.len())
         .and_then(|length| length.checked_add(authority.reachable.len().checked_mul(32)?))
+        .and_then(|length| length.checked_add(base_len))
         .ok_or(HubCardStoreError::InvalidCard)?;
     if encoded
         .len()
@@ -2765,9 +2896,29 @@ fn encode_detached_value(
     encoded.extend_from_slice(local_account.as_bytes());
     encoded.extend_from_slice(&manifest_len.to_be_bytes());
     encoded.extend_from_slice(&reachable_len.to_be_bytes());
+    // 0: the closure holds its whole history; else the pruned base's count plus one.
+    let base = authority
+        .base
+        .as_ref()
+        .map_or(Some(0), |base| base.count.checked_add(1))
+        .ok_or(HubCardStoreError::InvalidCard)?;
+    encoded.extend_from_slice(&base.to_be_bytes());
     encoded.extend_from_slice(&manifest);
     for operation_id in &authority.reachable {
         encoded.extend_from_slice(operation_id.as_bytes());
+    }
+    // A pruned base: its covered heads, then its device digests, each with its count.
+    if let Some(base) = &authority.base {
+        let length =
+            |count: usize| u32::try_from(count).map_err(|_| HubCardStoreError::InvalidCard);
+        encoded.extend_from_slice(&length(base.covered_heads.len())?.to_be_bytes());
+        for head in &base.covered_heads {
+            encoded.extend_from_slice(head.as_bytes());
+        }
+        encoded.extend_from_slice(&length(base.devices.len())?.to_be_bytes());
+        for device in &base.devices {
+            encoded.extend_from_slice(device);
+        }
     }
     Ok(encoded)
 }

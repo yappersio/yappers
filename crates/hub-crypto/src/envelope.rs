@@ -396,7 +396,33 @@ pub fn decrypt_verified_packet(
     envelope: &PacketEnvelope,
     now_ms: u64,
 ) -> Result<VerifiedPacket, CryptoError> {
-    let plaintext = decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)?;
+    validate_manifest(sender_manifest)?;
+    let author = require_envelope_context(sender_manifest, recipient_manifest, envelope)?;
+    decrypt_verified_packet_from_author(recipient, recipient_manifest, author, envelope, now_ms)
+}
+
+/// Opens a packet whose author an artifact authority evaluation already resolved: the author's
+/// entry from the named sender manifest, or from the sender's base governance checkpoint when
+/// that manifest is below it (Blocker 2, option C). The sender account and manifest were bound
+/// by that evaluation; this checks the recipient side, the author selector and the signature.
+pub fn decrypt_verified_packet_from_author(
+    recipient: &DeviceKeyBundle,
+    recipient_manifest: &DeviceManifest,
+    author: &ActiveDeviceEntry,
+    envelope: &PacketEnvelope,
+    now_ms: u64,
+) -> Result<VerifiedPacket, CryptoError> {
+    validate_manifest(recipient_manifest)?;
+    if envelope.to_account != recipient_manifest.id_body.account_id
+        || envelope.recipient_manifest_id != recipient_manifest.manifest_id
+        || author.device_id != envelope.from_device
+        || author.device_generation != envelope.from_device_generation
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    require_bundle_entry(recipient, recipient_manifest)?;
+    verify_packet_signature(author.signing_public_key, envelope)?;
+    let plaintext = open_recipient_slot(recipient, envelope)?;
     if envelope
         .expires_at_ms
         .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
@@ -412,6 +438,7 @@ pub fn decrypt_verified_packet(
     })
 }
 
+#[cfg(any(test, feature = "internal-test-hooks"))]
 fn decrypt_packet_inner(
     recipient: &DeviceKeyBundle,
     recipient_manifest: &DeviceManifest,

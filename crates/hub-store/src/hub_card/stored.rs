@@ -68,6 +68,14 @@ pub(super) fn decode_stored_value(
     let local_account = AccountId::from_bytes(input.array()?);
     let manifest_len = input.u32()?;
     let reachable_len = input.u32()?;
+    let base_count = input
+        .u32()?
+        .checked_sub(1)
+        .map(|count| {
+            u32::try_from(count)
+                .map_err(|_| HubCardStoreError::Corrupt("HubCard base count is invalid"))
+        })
+        .transpose()?;
     if manifest_len > DEVICE_MANIFEST_BODY_BYTES || reachable_len > MAX_PEER_GOVERNANCE_RECORDS {
         return Err(HubCardStoreError::Corrupt(
             "HubCard detached authority bounds are invalid",
@@ -80,29 +88,44 @@ pub(super) fn decode_stored_value(
             "HubCard detached authority scope is invalid",
         ));
     }
-    let expected =
-        reachable_len
-            .checked_mul(GovernanceOpId::BYTE_LEN)
-            .ok_or(HubCardStoreError::Corrupt(
-                "HubCard detached authority length is invalid",
-            ))?;
-    if input.0.len() != expected {
+    let reachable = sorted_ids(&mut input, reachable_len)?;
+    let base = match base_count {
+        None => None,
+        Some(count) => {
+            let heads_len = input.u32()?;
+            if heads_len > hub_core::limits::GOVERNANCE_HEADS_PARENTS {
+                return Err(HubCardStoreError::Corrupt(
+                    "HubCard detached base bounds are invalid",
+                ));
+            }
+            let covered_heads = sorted_ids(&mut input, heads_len)?.into_iter().collect();
+            let devices_len = input.u32()?;
+            if devices_len > MAX_PEER_GOVERNANCE_RECORDS {
+                return Err(HubCardStoreError::Corrupt(
+                    "HubCard detached base bounds are invalid",
+                ));
+            }
+            let mut devices = BTreeSet::new();
+            for _ in 0..devices_len {
+                let digest = input.array::<32>()?;
+                if devices.last().is_some_and(|last| *last >= digest) {
+                    return Err(HubCardStoreError::Corrupt(
+                        "HubCard detached base digests are not sorted and unique",
+                    ));
+                }
+                devices.insert(digest);
+            }
+            Some(CardBase {
+                count,
+                covered_heads,
+                devices,
+            })
+        }
+    };
+    if !input.0.is_empty() {
         return Err(HubCardStoreError::Corrupt(
             "HubCard detached authority length is invalid",
         ));
-    }
-    let mut reachable = BTreeSet::new();
-    let mut previous = None;
-    for _ in 0..reachable_len {
-        let operation_id = GovernanceOpId::from_bytes(input.array()?);
-        if previous.is_some_and(|previous| previous >= operation_id)
-            || !reachable.insert(operation_id)
-        {
-            return Err(HubCardStoreError::Corrupt(
-                "HubCard detached governance ids are not sorted and unique",
-            ));
-        }
-        previous = Some(operation_id);
     }
     Ok((
         card,
@@ -110,8 +133,27 @@ pub(super) fn decode_stored_value(
             local_account: Some(local_account),
             manifest,
             reachable,
+            base,
         }),
     ))
+}
+
+/// `count` governance ids, strictly ascending.
+fn sorted_ids(
+    input: &mut Cursor<'_>,
+    count: usize,
+) -> Result<BTreeSet<GovernanceOpId>, HubCardStoreError> {
+    let mut ids = BTreeSet::new();
+    for _ in 0..count {
+        let operation_id = GovernanceOpId::from_bytes(input.array()?);
+        if ids.last().is_some_and(|last| *last >= operation_id) {
+            return Err(HubCardStoreError::Corrupt(
+                "HubCard detached governance ids are not sorted and unique",
+            ));
+        }
+        ids.insert(operation_id);
+    }
+    Ok(ids)
 }
 
 /// Decodes a local card value, rejecting trailing authority or malformed framing.

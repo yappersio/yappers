@@ -6,8 +6,8 @@
 use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceEnvelope,
-    ids::{DeviceId, GovernanceOpId, IrohEndpointId},
-    manifest::DeviceManifest,
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
+    manifest::{ActiveDeviceEntry, DeviceManifest},
     manifest_authority::{ManifestAuthorityCommitment, derive_receipt_authority_subject_id},
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -18,7 +18,8 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    verify_current_carriage_proof_signature, verify_packet_signature, verify_receipt_for_manifest,
+    VerifiedReceipt, verify_current_carriage_proof_signature, verify_packet_signature,
+    verify_receipt_signature,
 };
 
 use crate::{GovernanceCas, ValidatedGovernanceClosure, ValidatedGovernanceClosureError};
@@ -260,6 +261,7 @@ pub enum PacketCarriagePolicy {
 #[derive(Clone, Debug)]
 pub struct PreparedArtifactAuthorityEvaluation {
     historical: ValidatedGovernanceClosure,
+    historical_author: ActiveDeviceEntry,
     current: Option<ValidatedGovernanceClosure>,
     governance_cas: GovernanceCas,
 }
@@ -268,6 +270,15 @@ impl PreparedArtifactAuthorityEvaluation {
     #[must_use]
     pub const fn historical(&self) -> &ValidatedGovernanceClosure {
         &self.historical
+    }
+
+    /// The artifact author's entry the signature was verified with: from the named manifest, or
+    /// from the base checkpoint's generation table when that manifest is below it
+    /// ([`historical_author`]). Readers check the author with this, never by looking the named
+    /// manifest up in [`Self::historical`].
+    #[must_use]
+    pub const fn historical_author(&self) -> &ActiveDeviceEntry {
+        &self.historical_author
     }
 
     #[must_use]
@@ -336,13 +347,13 @@ pub fn evaluate_portable_packet_artifact_authority(
     if current.account_id() != packet.from_account {
         return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
     }
-    let historical = evaluate_historical_packet_ingress(
+    let (historical, author) = evaluate_historical_packet_ingress(
         packet,
         ArtifactSubject::packet(packet.packet_id),
         historical,
     )?;
-    stable_packet_signer(packet, &historical, current)?;
-    prepare_evaluation(historical, current.clone(), durable)
+    stable_packet_signer(packet, &author, current)?;
+    prepare_evaluation(historical, author, current.clone(), durable)
 }
 
 /// Validates immutable packet authorship under the selected historical authority only.
@@ -360,7 +371,7 @@ fn evaluate_packet_ingress(
     durable_governance: Option<&ValidatedGovernanceClosure>,
     policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
-    let historical =
+    let (historical, author) =
         evaluate_historical_packet_ingress(packet, validated.subject(), validated.historical())?;
 
     let current_closure = validated
@@ -374,7 +385,7 @@ fn evaluate_packet_ingress(
         return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
     }
     let current = current_closure.clone();
-    let current_signer = stable_packet_signer(packet, &historical, &current)?;
+    let current_signer = stable_packet_signer(packet, &author, &current)?;
     if current_proof.unsigned.signer_device_id != packet.from_device
         || current_proof.unsigned.signer_device_generation != packet.from_device_generation
     {
@@ -383,20 +394,14 @@ fn evaluate_packet_ingress(
     verify_current_carriage_proof_signature(current_signer.signing_public_key, current_proof)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
     validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
-    prepare_evaluation(historical, current, durable_governance)
+    prepare_evaluation(historical, author, current, durable_governance)
 }
 
 fn stable_packet_signer<'a>(
     packet: &PacketEnvelope,
-    historical: &ValidatedGovernanceClosure,
+    old: &ActiveDeviceEntry,
     current: &'a ValidatedGovernanceClosure,
-) -> Result<&'a hub_core::manifest::ActiveDeviceEntry, ArtifactAuthorityEvaluationError> {
-    let old = active_device(
-        historical.manifest(),
-        packet.from_device,
-        packet.from_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
+) -> Result<&'a ActiveDeviceEntry, ArtifactAuthorityEvaluationError> {
     let current = active_device(
         current.manifest(),
         packet.from_device,
@@ -413,28 +418,62 @@ fn evaluate_historical_packet_ingress(
     packet: &PacketEnvelope,
     subject: ArtifactSubject,
     historical: &ValidatedGovernanceClosure,
-) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityEvaluationError> {
+) -> Result<(ValidatedGovernanceClosure, ActiveDeviceEntry), ArtifactAuthorityEvaluationError> {
     packet
         .validate_integrity()
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
     if subject != ArtifactSubject::packet(packet.packet_id) {
         return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
     }
-    let historical_commitment = historical.manifest_authority_commitment();
-    if historical_commitment.account_id != packet.from_account
-        || historical_commitment.target_manifest_id != packet.sender_manifest_id
-    {
-        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
-    }
-    let historical_signer = active_device(
-        historical.manifest(),
+    let author = historical_author(
+        historical,
+        packet.from_account,
+        packet.sender_manifest_id,
         packet.from_device,
         packet.from_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
-    verify_packet_signature(historical_signer.signing_public_key, packet)
+        packet.created_at_ms,
+    )?;
+    verify_packet_signature(author.signing_public_key, packet)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifactSignature)?;
-    Ok(historical.clone())
+    Ok((historical.clone(), author))
+}
+
+/// The author of an artifact under its carried historical evidence (Blocker 2, option C).
+///
+/// Evidence that commits to the manifest the artifact names checks the author against that
+/// manifest. Evidence rooted at a base governance checkpoint may commit to a later manifest: a
+/// holder that pruned below the checkpoint cannot rebuild the named one, so a full-history and a
+/// checkpoint-only sender both carry checkpoint-rooted evidence for it, and every receiver checks
+/// the author against the checkpoint's generation table -- the generation's keys from its
+/// selected authorization, still active at the artifact's own instant (`at_ms`: a packet's
+/// `created_at_ms`, a receipt's `received_at_ms`). Any other evidence that does not commit to
+/// the named manifest is refused.
+fn historical_author(
+    historical: &ValidatedGovernanceClosure,
+    account_id: AccountId,
+    named_manifest_id: ManifestId,
+    device_id: DeviceId,
+    device_generation: u32,
+    at_ms: u64,
+) -> Result<ActiveDeviceEntry, ArtifactAuthorityEvaluationError> {
+    let commitment = historical.manifest_authority_commitment();
+    if commitment.account_id != account_id {
+        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
+    }
+    if commitment.target_manifest_id == named_manifest_id {
+        return active_device(historical.manifest(), device_id, device_generation)
+            .cloned()
+            .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing);
+    }
+    let reduction = historical.complete_governance().reduction();
+    if reduction.base_checkpoint.is_none() {
+        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
+    }
+    reduction
+        .checkpoint_author(device_id, device_generation)
+        .filter(|author| author.active_at_ms(at_ms))
+        .map(|author| author.entry)
+        .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)
 }
 
 fn validate_packet_carriage_endpoint(
@@ -451,11 +490,12 @@ fn validate_packet_carriage_endpoint(
     }
 }
 
-/// Validates receipt authorship without packet relationship or durable frontier.
+/// Validates receipt authorship without packet relationship or durable frontier: the verified
+/// receipt and the receiving device's entry it was verified with ([`historical_author`]).
 pub fn evaluate_standalone_receipt_authorship(
     receipt: &Receipt,
     validated: &ValidatedArtifactGovernance,
-) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityEvaluationError> {
+) -> Result<(VerifiedReceipt, ActiveDeviceEntry), ArtifactAuthorityEvaluationError> {
     receipt
         .validate_shape()
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
@@ -466,32 +506,28 @@ pub fn evaluate_standalone_receipt_authorship(
     if validated.subject() != subject {
         return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
     }
-    let historical_closure = validated.historical();
-    let historical_commitment = historical_closure.manifest_authority_commitment();
-    if historical_commitment.account_id != receipt.unsigned.receiver_account
-        || historical_commitment.target_manifest_id != receipt.unsigned.recipient_manifest_id
-    {
-        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
-    }
-    let historical = historical_closure.clone();
-    active_device(
-        historical.manifest(),
+    let author = historical_author(
+        validated.historical(),
+        receipt.unsigned.receiver_account,
+        receipt.unsigned.recipient_manifest_id,
         receipt.unsigned.receiving_device,
         receipt.unsigned.receiving_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
-    verify_receipt_for_manifest(receipt, historical.manifest())
+        receipt.unsigned.received_at_ms,
+    )?;
+    let verified = verify_receipt_signature(&author, receipt)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifactSignature)?;
-    Ok(historical)
+    Ok((verified, author))
 }
 
 fn prepare_evaluation(
     historical: ValidatedGovernanceClosure,
+    historical_author: ActiveDeviceEntry,
     current: ValidatedGovernanceClosure,
     durable_governance: Option<&ValidatedGovernanceClosure>,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     Ok(PreparedArtifactAuthorityEvaluation {
         historical,
+        historical_author,
         governance_cas: prepare_governance_cas(durable_governance, &current)?,
         current: Some(current),
     })
@@ -511,7 +547,7 @@ fn active_device(
     manifest: &DeviceManifest,
     device_id: DeviceId,
     generation: u32,
-) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
+) -> Option<&ActiveDeviceEntry> {
     manifest
         .id_body
         .active_devices
@@ -520,10 +556,7 @@ fn active_device(
         .find(|entry| entry.device_id == device_id && entry.device_generation == generation)
 }
 
-fn stable_device_authority_eq(
-    historical: &hub_core::manifest::ActiveDeviceEntry,
-    current: &hub_core::manifest::ActiveDeviceEntry,
-) -> bool {
+fn stable_device_authority_eq(historical: &ActiveDeviceEntry, current: &ActiveDeviceEntry) -> bool {
     historical == current
 }
 
@@ -972,6 +1005,105 @@ mod tests {
             assert_eq!(
                 immutable_failure_class(&historical_error),
                 immutable_failure_class(&full_error)
+            );
+        }
+    }
+
+    /// Blocker 2, option C: an old packet and an old receipt naming a manifest below the base
+    /// checkpoint. A full-history sender carries the exact old closure or the checkpoint-rooted
+    /// current one; a pruned sender can carry only the latter. Every receiver gives each the same
+    /// verdict, with the same author entry, and refuses a forged signature on every path.
+    #[test]
+    fn a_checkpoint_only_and_a_full_history_sender_get_the_same_verdict_on_old_artifacts() {
+        let fixture = Fixture::new(MNEMONIC);
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([first.unsigned.governance_op_id]), 1);
+        let old = vec![first.clone()];
+        let packet = signed_packet(&fixture, &old);
+        let named = ValidatedGovernanceClosure::validate(fixture.account(), old.iter().cloned())
+            .unwrap()
+            .manifest()
+            .clone();
+        assert_eq!(packet.sender_manifest_id, named.manifest_id);
+
+        let complete = crate::validate_complete_governance(
+            fixture.account(),
+            &[first.clone(), second.clone()],
+        )
+        .unwrap();
+        let parts = crate::sign_governance_checkpoint(&fixture.root, &complete).unwrap();
+        let mut full_history = vec![first, second];
+        full_history.extend(parts.iter().cloned());
+        let exact = evidence_for(fixture.account(), &old);
+        let full = evidence_for(fixture.account(), &full_history);
+        let pruned = evidence_for(fixture.account(), &parts);
+        assert_ne!(full.commitment.target_manifest_id, named.manifest_id);
+        assert_eq!(
+            full.commitment.target_manifest_id,
+            pruned.commitment.target_manifest_id
+        );
+
+        let packet_subject = ArtifactSubject::packet(packet.packet_id);
+        let packet_verdict = |packet: &PacketEnvelope, evidence: &ArtifactAuthorityEvidence| {
+            let (carrier, finalized) =
+                finalized_evidence(packet_subject, evidence.clone(), None, true);
+            let historical =
+                ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
+            evaluate_historical_packet_ingress(packet, packet_subject, historical.historical())
+                .map(|(_, author)| author)
+        };
+        let author = packet_verdict(&packet, &exact).unwrap();
+        assert_eq!(packet_verdict(&packet, &full), Ok(author.clone()));
+        assert_eq!(packet_verdict(&packet, &pruned), Ok(author.clone()));
+        let mut forged = packet.clone();
+        forged.device_signature = tamper(forged.device_signature);
+        for evidence in [&exact, &full, &pruned] {
+            assert_eq!(
+                packet_verdict(&forged, evidence),
+                Err(ArtifactAuthorityEvaluationError::InvalidArtifactSignature)
+            );
+        }
+        // Evidence that neither names the manifest nor is checkpoint-rooted stays refused.
+        let unrelated = evidence_for(fixture.account(), &fixture.chain(3));
+        assert_eq!(
+            packet_verdict(&packet, &unrelated),
+            Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch)
+        );
+
+        let receiver = device(1);
+        let receipt = receiver
+            .sign_receipt(hub_core::receipt::ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: DeliveryId::from_bytes([73; 16]),
+                delivery_revision: 0,
+                packet_id: PacketId::from_bytes([74; 32]),
+                sender_account: Fixture::new(FOREIGN_MNEMONIC).account(),
+                receiver_account: fixture.account(),
+                receiving_device: receiver.device_id(),
+                receiving_device_generation: receiver.generation(),
+                recipient_manifest_id: named.manifest_id,
+                receipt_seq: 1,
+                status: hub_core::wire::ReceiptStatus::RECEIVED,
+                received_at_ms: 5,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let receipt_verdict = |receipt: &Receipt, evidence: &ArtifactAuthorityEvidence| {
+            let subject =
+                ArtifactSubject::receipt(derive_receipt_authority_subject_id(receipt).unwrap());
+            let (carrier, finalized) = finalized_evidence(subject, evidence.clone(), None, true);
+            let validated = ValidatedArtifactGovernance::validate(&carrier, &finalized).unwrap();
+            evaluate_standalone_receipt_authorship(receipt, &validated).map(|(_, author)| author)
+        };
+        assert_eq!(receipt_verdict(&receipt, &exact), Ok(author.clone()));
+        assert_eq!(receipt_verdict(&receipt, &full), Ok(author.clone()));
+        assert_eq!(receipt_verdict(&receipt, &pruned), Ok(author));
+        let mut forged = receipt;
+        forged.device_signature = tamper(forged.device_signature);
+        for evidence in [&exact, &full, &pruned] {
+            assert_eq!(
+                receipt_verdict(&forged, evidence),
+                Err(ArtifactAuthorityEvaluationError::InvalidArtifactSignature)
             );
         }
     }
