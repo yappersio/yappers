@@ -764,11 +764,18 @@ pub(super) async fn wait_host_call(
             Ok(value) => return Ok(value),
             Err(code) if code == "unknown_method" || code == "host_unavailable" => {
                 if Instant::now() >= deadline {
-                    return Err(format!("the host call stayed {code}"));
+                    return Err(format!(
+                        "the host call {method}({params}) on {instance} stayed {code}"
+                    ));
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            Err(code) => return Err(format!("the host call refused {code}")),
+            // Names the call, so a run log says which one the bot refused.
+            Err(code) => {
+                return Err(format!(
+                    "the host call {method}({params}) on {instance} refused {code}"
+                ));
+            }
         }
     }
 }

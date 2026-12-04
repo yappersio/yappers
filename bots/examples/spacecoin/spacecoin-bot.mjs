@@ -14,13 +14,15 @@
 // the card's lines name no one.
 //
 // kv layout (per Space; nothing published carries an account id):
-//   sc:<space>            the Space's config, card, feed (a few recent lines), seq
-//   sc:<space>:w:<instance>:<addr>   which account a card address (wallet code: its first 8) is
-//   sc:<space>:a:<acct>   one member's account: balance, elma, last claim, card address, name
-//   sc:i:<instance>       which Space a card belongs to
-//   scj:<space>           a change of several accounts, written first as one record (journal)
+// A key is at most 128 bytes (the host's limit), so a Space is named by the first 24 hex
+// characters of its id (<s>) and a card instance by its first 16 (<inst>):
+//   sc:<s>                the Space's config, card, feed (a few recent lines), seq
+//   sc:<s>:w:<inst>:<addr>   which account a card address (wallet code: its first 12) is
+//   sc:<s>:a:<acct>       one member's account: balance, elma, last claim, card address, name
+//   sc:i:<instance>       which Space a card belongs to (the full ids)
+//   scj:<s>               a change of several accounts, written first as one record (journal)
 //   scp:<nonce>           a confirmation waiting for its member (the AI's card or the Yapp's
-//                         transfer); scpi:<space>:<acct> its id: one per member, a newer one
+//                         transfer); scpi:<s>:<acct> its id: one per member, a newer one
 //                         replaces it, expired ones are swept at every new one
 
 import { randomBytes } from "node:crypto";
@@ -113,23 +115,28 @@ bot.onComponent("sc:", async (interaction) => {
 // ---------------------------------------------------------------------------------------------
 // Storage
 
+/** The start of an id that names it in a kv key (idempotent: a short id stays as it is). */
+function short(id, length = 24) {
+  return String(id).slice(0, length);
+}
+
 function spaceKey(space) {
-  return `sc:${space}`;
+  return `sc:${short(space)}`;
 }
 function accountKey(space, account) {
-  return `sc:${space}:a:${account}`;
+  return `sc:${short(space)}:a:${account}`;
 }
 function instanceKey(instance) {
   return `sc:i:${instance}`;
 }
 function journalKey(space) {
-  return `scj:${space}`;
+  return `scj:${short(space)}`;
 }
 function pendingKey(nonce) {
   return `scp:${nonce}`;
 }
 function pendingIndexKey(space, account) {
-  return `scpi:${space}:${account}`;
+  return `scpi:${short(space)}:${account}`;
 }
 
 async function loadSpace(space) {
@@ -162,7 +169,7 @@ async function saveAccount(space, account, record) {
 }
 
 function walletKey(space, instance, addr) {
-  return `sc:${space}:w:${instance}:${addr}`;
+  return `sc:${short(space)}:w:${short(instance, 16)}:${addr}`;
 }
 
 /** One queue per key; several keys are taken in sorted order, so two calls never deadlock. */

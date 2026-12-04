@@ -350,9 +350,11 @@ impl Ctx<'_> {
     /// Spacecoin held by the bot: members ask its methods and get only their own figures.
     async fn spacecoin_bot(&self, coin: &LoadedBot) -> Result<Value, String> {
         let kv = coin.bot.host().kv();
-        let space_key = format!("sc:{}", self.space);
-        let member_key = format!("sc:{}:a:{}", self.space, self.member_id);
-        let owner_key = format!("sc:{}:a:{}", self.space, self.owner_id);
+        // The bot names a Space by its id's first 24 characters (kv keys are at most 128 bytes).
+        let short = &self.space[..24];
+        let space_key = format!("sc:{short}");
+        let member_key = format!("sc:{short}:a:{}", self.member_id);
+        let owner_key = format!("sc:{short}:a:{}", self.owner_id);
         self.send(&self.owner, "/coin start").await?;
         let record = wait_key(kv, &space_key, |record| record["message_id"].is_string()).await?;
         let instance = record["instance"]

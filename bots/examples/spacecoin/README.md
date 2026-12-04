@@ -13,10 +13,12 @@ way `chess-rules.mjs` is shared by chess-bot):
 
 `/coin start` posts the card; the bot is the deployer and the holder.
 
-- The ledger lives in the bot's kv, per Space: `sc:<space>` (config, the card, a few recent
-  lines, seq), `sc:<space>:a:<account>` (balance, elma, last claim, the member's card address
-  and name) and `sc:<space>:w:<instance>:<addr>` (which account a card address is). A change of
-  two accounts (a transfer) is first written as one journal record (`scj:<space>`); a restart
+- The ledger lives in the bot's kv, per Space. A kv key is at most 128 bytes, so `<s>` is the
+  first 24 hex characters of the Space id and `<inst>` the first 16 of the card instance:
+  `sc:<s>` (config, the card, a few recent lines, seq), `sc:<s>:a:<account>` (balance, elma,
+  last claim, the member's card address and name) and `sc:<s>:w:<inst>:<addr>` (which account a
+  card address is). A change of two accounts (a transfer) is first written as one journal
+  record (`scj:<s>`); a restart
   finishes a journal it finds. Every change takes the Space's lock and its accounts' locks
   (sorted, so concurrent calls never double-spend).
 - The card calls the bot's declared methods and the bot answers the caller alone: `info` (its
@@ -45,7 +47,7 @@ way `chess-rules.mjs` is shared by chess-bot):
   with Confirm and Cancel that only that member can press, once, within 10 minutes. Such a
   command takes account ids only, never a mention of the asking message; the host already
   refused any argument the member did not write or mention.
-- A member has at most one waiting confirmation (`scpi:<space>:<account>` names it), the AI's
+- A member has at most one waiting confirmation (`scpi:<s>:<account>` names it), the AI's
   card or the card's transfer alike: a newer one replaces the older, and every new one first
   sweeps the expired ones. Two presses at once decide once; a card's token is confirmed only by
   the card, a button's only by the button.
