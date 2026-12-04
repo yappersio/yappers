@@ -43,8 +43,19 @@ describe("the account switcher rows", () => {
     expect(description(entry())).toBeUndefined();
   });
 
-  it("keeps attention and setup ahead of the count", () => {
+  it("keeps attention ahead of the count", () => {
     expect(description(entry({ state: "attention", unreadCount: 4 }))).toBe("Needs attention");
-    expect(description(entry({ state: "setup", unreadCount: 4 }))).toBe("Not set up yet");
+  });
+
+  it("leaves a never-onboarded slot out, as the picker does", () => {
+    const rows = accountMenuItems({
+      entries: [entry({ slot: "1".repeat(16) }), entry({ slot: "2".repeat(16), state: "setup", accountId: null, label: "" })],
+      text: enCatalog.accounts,
+      icon: () => null,
+      onSelect: () => undefined,
+    });
+    const group = rows[0];
+    expect(group.kind === "group" ? group.items.map((row) => row.id) : []).toEqual([`account-${"1".repeat(16)}`]);
+    expect(accountMenuItems({ entries: [entry({ state: "setup", accountId: null })], text: enCatalog.accounts, icon: () => null, onSelect: () => undefined })).toEqual([]);
   });
 });
