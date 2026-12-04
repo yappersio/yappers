@@ -71,7 +71,7 @@ fn input<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, C
 }
 
 /// A 48 x 48 opaque PNG whose colours follow `seed`, so two seeds import as two stickers.
-fn seeded_png(seed: u64) -> Result<Vec<u8>, CmdError> {
+pub(super) fn seeded_png(seed: u64) -> Result<Vec<u8>, CmdError> {
     let [r, g, b, ..] = seed.to_le_bytes();
     let picture = image::RgbaImage::from_fn(48, 48, |x, y| {
         let shade = u8::try_from((x + y) % 48).unwrap_or(0);

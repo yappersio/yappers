@@ -13,6 +13,8 @@ mod bloat;
 mod busy;
 mod commands;
 mod covers;
+mod features;
+pub use features::SPACE_LINK_PREFIX;
 mod expressions;
 mod faults;
 mod hosted;

@@ -32,6 +32,14 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     };
     for index in 0..if rank == 18 {
         1
+    } else if matches!(rank, 79 | 85) {
+        // 79: the owner, the code joiner, the link joiner and the refused one. 85: the group
+        // owner, its member and the two accounts the member invites.
+        4
+    } else if matches!(rank, 81 | 83 | 86 | 89) {
+        // 81 and 86: the hub, the sender and the third party. 83: the owner, the member and
+        // the outsider. 89: the owner, the honest member and the flooder.
+        3
     } else if rank == 4 {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 35 {
@@ -98,7 +106,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || rank == 18
             || (index == 1 && rank == 57)
             || (index == 0 && matches!(rank, 31 | 32 | 71))
-            || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45 | 55))
+            || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45 | 55 | 88))
             || (index == 1 && rank == 55)
             || (index == 1
                 && matches!(
@@ -312,6 +320,7 @@ mod isolation_tests {
             .chain(50..=56)
             .chain([58, 59, 60, 61, 63, 65, 68])
             .chain([70, 71, 72, 73, 74, 75])
+            .chain(78..=90)
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -498,6 +507,43 @@ mod isolation_tests {
             let plan = fixture_plan(&base, rank);
             assert_eq!(plan.accounts.len(), 2, "rank {rank}");
             assert_eq!(plan.friendships.len(), 1, "rank {rank}");
+        }
+    }
+
+    #[test]
+    fn the_new_feature_fixtures_have_the_accounts_their_probes_read() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let shape = |rank: u8| -> Vec<usize> {
+            fixture_plan(&base, rank)
+                .accounts
+                .iter()
+                .map(|account| account.devices.len())
+                .collect()
+        };
+        for (rank, devices) in [
+            (78, vec![1, 1]),
+            (79, vec![1, 1, 1, 1]),
+            (80, vec![1, 1]),
+            (81, vec![1, 1, 1]),
+            (82, vec![1, 1]),
+            (83, vec![1, 1, 1]),
+            (84, vec![1, 1]),
+            (85, vec![1, 1, 1, 1]),
+            (86, vec![1, 1, 1]),
+            (87, vec![1, 1]),
+            (88, vec![2, 1]),
+            (89, vec![1, 1, 1]),
+            (90, vec![1, 1]),
+        ] {
+            assert_eq!(shape(rank), devices, "rank {rank}");
+            let plan = fixture_plan(&base, rank);
+            assert_eq!(plan.friendships.len(), devices.len() - 1, "rank {rank}");
+            assert!(
+                plan.friendships
+                    .iter()
+                    .all(|friendship| friendship.requester == plan.accounts[0].id),
+                "rank {rank}"
+            );
         }
     }
 

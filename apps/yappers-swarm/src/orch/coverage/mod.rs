@@ -20,21 +20,26 @@ mod catch_up;
 mod clock_skew;
 mod clock_skew_grid;
 mod covers;
+mod creation_flood;
 mod demotion;
 mod device_remove;
 mod dm_history;
 mod dm_poke;
+mod dm_reaction_sets;
 mod download_lifecycle;
 mod enrollment;
 mod expressions;
 mod fixture;
+mod forward;
 mod friends;
 mod governance;
+mod group_admin;
 mod groups;
 mod hidden;
 mod history;
 mod join_usable;
 mod lifetime_stress;
+mod link_previews;
 mod link_v5;
 mod load;
 mod mailbox;
@@ -44,6 +49,7 @@ mod mailbox_switch;
 mod messages;
 mod moderation_pack;
 mod multi_device;
+mod my_yapps;
 mod offline_signup;
 mod onboarding;
 mod ownership;
@@ -58,13 +64,20 @@ mod relay_route;
 mod remote_control;
 mod restore;
 mod safety_words;
+mod search;
 mod seeder;
 mod soundboard;
+mod space_admin;
+mod space_avatar;
+mod space_codes;
 mod space_flood;
 mod spaces;
 mod spam_stress;
 mod sticker_packs;
+mod sticker_sources;
+mod storage;
 mod threads;
+mod voice_reports;
 mod webxdc_lane;
 mod yapp_gate;
 mod yappers_server;
@@ -254,7 +267,8 @@ async fn poll(
                     | 61
                     | 64
                     | 69
-                    | 70..=75,
+                    | 70..=75
+                    | 78..=90,
                 ]
             ) {
                 180
@@ -310,6 +324,11 @@ pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) ->
     }
     None
 }
+
+/// The prefix of a probe's error that is a skip, not a failure: a service the probe needs is
+/// missing where it runs (the mailbox's link preview service, say). The rank is recorded skipped
+/// with the rest as its reason.
+pub(super) const SKIPPED: &str = "skipped: ";
 
 fn skip_reason(rank: u8) -> Option<String> {
     match rank {
@@ -492,6 +511,23 @@ pub async fn run(
             exec.log
                 .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
         }
+        // A probe whose service is missing says so (`skipped: ...`) rather than passing.
+        if let Err(detail) = &result
+            && let Some(reason) = detail.strip_prefix(SKIPPED)
+        {
+            ledger::lock(&exec.ledger).coverage.insert(
+                *rank,
+                ledger::CoverageOutcome::Skipped {
+                    reason: reason.to_owned(),
+                },
+            );
+            exec.log.write(&json!({
+                "event":"coverage_skipped",
+                "rank":rank,
+                "reason":reason,
+            }));
+            continue;
+        }
         let outcome = match &result {
             Ok(()) => ledger::CoverageOutcome::Passed,
             Err(detail) => ledger::CoverageOutcome::Failed {
@@ -643,6 +679,19 @@ coverage_ranks! {
         .await
         .map_err(|_| "coverage rank 75 (bot-crons) timed out".to_owned())?,
     76 => covers::run(exec).await,
+    78 => link_previews::run(exec).await,
+    79 => space_codes::run(exec).await,
+    80 => space_avatar::run(exec).await,
+    81 => my_yapps::run(exec).await,
+    82 => space_admin::run(exec).await,
+    83 => search::run(exec).await,
+    84 => storage::run(exec).await,
+    85 => group_admin::run(exec).await,
+    86 => forward::run(exec).await,
+    87 => sticker_sources::run(exec).await,
+    88 => dm_reaction_sets::run(exec).await,
+    89 => creation_flood::run(exec).await,
+    90 => voice_reports::run(exec).await,
 }
 
 #[cfg(test)]
