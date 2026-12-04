@@ -8,7 +8,8 @@ import { useAppLockStore, appLockStore, appLockPhaseOf } from "../lock/appLockSt
 import { RecoveryWordsGrid } from "../recovery/RecoveryWordsGrid";
 import { RecoveryWordsStatus, useRecoveryWordsActions } from "../recovery/RecoveryWordsActions";
 import { SettingsRow } from "./SettingsPage";
-import { recoveryRevealError } from "./recoveryRevealError";
+import { revealRecoveryWordsSteps } from "./recoveryRevealError";
+import { toast } from "../../shared/ui/overlay/toast";
 
 export function RecoveryWordsRow({ accountId }: { accountId: string }) {
   const { messages, locale } = useI18n();
@@ -34,22 +35,22 @@ export function RecoveryWordsRow({ accountId }: { accountId: string }) {
       && appLockStore.getState().status?.seq === lockSeq;
     setBusy(true);
     try {
-      await confirm({
-        title: text.showWords,
-        description: text.showWordsWarning,
-        confirmLabel: text.showWords,
-        initialFocus: "cancel",
-        password: passwordSet ? { label: messages.lock.passwordLabel, revealLabel: messages.settings.accountBackupRevealPassword } : undefined,
-        target: { key: accountId, isCurrent },
-        action: async (signal, password) => {
-          try {
-            const revealed = await revealRecoveryWords(password, locale);
-            if (!signal.aborted && isCurrent()) setWords(revealed);
-            return { ok: true };
-          } catch (error) {
-            return { ok: false, message: recoveryRevealError(commandErrorCode(error), text) };
-          }
-        },
+      await revealRecoveryWordsSteps({
+        passwordSet,
+        askPassword: (action) => confirm({
+          title: text.showWords,
+          description: text.showWordsWarning,
+          confirmLabel: text.showWords,
+          initialFocus: "cancel",
+          password: { label: messages.lock.passwordLabel, revealLabel: messages.settings.accountBackupRevealPassword },
+          target: { key: accountId, isCurrent },
+          action,
+        }),
+        reveal: (password) => revealRecoveryWords(password, locale),
+        show: (revealed) => { if (isCurrent()) setWords(revealed); },
+        fail: (message) => { if (isCurrent()) toast.show({ tone: "danger", title: message }); },
+        errorCode: commandErrorCode,
+        text,
       });
     } finally {
       if (active.current) setBusy(false);
