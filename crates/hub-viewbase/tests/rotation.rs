@@ -2664,6 +2664,7 @@ fn read_receipts_setting(view: &View) -> Option<bool> {
                     .as_ref()
                     .map(|replaced| replaced.as_slice().to_vec())
                     .unwrap_or_default(),
+                adopts: receipts.ext.adopts,
                 enabled: receipts.enabled,
             }),
             _ => None,
@@ -2675,8 +2676,8 @@ fn read_receipts_setting(view: &View) -> Option<bool> {
 }
 
 /// H22: a revoked device's own feature declaration never pins it, and its read-receipt setting,
-/// the account's newest, is re-signed at the sibling's time before the writer retires: the account
-/// keeps the setting.
+/// the account's newest, is re-signed by the sibling before the writer retires, at the original's
+/// time and naming the original it adopts: the account keeps the setting.
 #[test]
 fn a_revoked_devices_declaration_is_dropped_and_its_newest_setting_kept() {
     let mut world = World::new(2);
@@ -2726,6 +2727,20 @@ fn a_revoked_devices_declaration_is_dropped_and_its_newest_setting_kept() {
         remaining[0].rotate(&world);
         let view = settle(&world, remaining, &[]);
         assert_eq!(read_receipts_setting(&view), Some(false));
+        assert!(
+            view.reduction
+                .domain()
+                .decoded
+                .iter()
+                .any(|operation| matches!(
+                    operation.body(),
+                    DecodedDomainBody::ReadReceipts(receipts)
+                        if receipts.ext.adopts == Some(frozen.unsigned.operation_id)
+                            && operation.operation().unsigned.id_body.created_at_ms
+                                == frozen.unsigned.id_body.created_at_ms
+                )),
+            "the copy names its original and keeps its time"
+        );
         let checkpoint = view.rotating().unwrap().checkpoint();
         assert!(
             checkpoint

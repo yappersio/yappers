@@ -399,8 +399,8 @@ fn copy_key(operation: &SignedOp) -> Option<(&[u8], u64)> {
 
 /// H22: the account's read-receipt setting among `settings`, chosen as every device chooses it
 /// (A8, [`hub_core::read_receipts::choose`]: a replaced choice never wins, then the highest
-/// revision, the later signed time, the greater operation id). A retirement adoption re-signs the
-/// chosen one with the same body one millisecond later, so its copy outranks the original.
+/// revision, the later signed time, the greater operation id). A retirement adoption's copy of
+/// the chosen one names it (`adopts`), so the copy stands for the original.
 fn chosen_read_receipts<'a>(
     settings: impl IntoIterator<Item = (&'a SignedOp, hub_core::read_receipts::ReadReceipts)>,
 ) -> Option<OperationId> {
@@ -416,6 +416,7 @@ fn chosen_read_receipts<'a>(
                 .as_ref()
                 .map(|replaced| replaced.as_slice().to_vec())
                 .unwrap_or_default(),
+            adopts: receipts.ext.adopts,
             enabled: receipts.enabled,
         })
         .collect();
@@ -827,9 +828,9 @@ pub struct RetirementAdoption {
     /// The original account-operation payload bytes, re-signed unchanged unless `relists` says
     /// otherwise.
     pub payload: Vec<u8>,
-    /// The signed time of the copy: the original's, so the copy decides state exactly like it;
-    /// one millisecond later for the account-wide read-receipt setting, so the live copy is the
-    /// newest setting instead of the revoked writer's (same value, same order against the rest).
+    /// The signed time of the copy: the original's, so the copy decides state exactly like it.
+    /// A copy of the account-wide read-receipt setting also names its original (`adopts`), so
+    /// the live copy stands for the revoked writer's setting.
     pub created_at_ms: u64,
     /// For a relisting Joined record's copy, the Left copy its `relists_left` names
     /// ([`Self::payload_after`]).
@@ -857,6 +858,20 @@ impl RetirementAdoption {
                 .ok()?;
         encode_canonical_body(&payload).ok()
     }
+}
+
+/// H22: the read-receipt setting `bytes` re-signed as the copy of `original`: the same choice,
+/// naming the original it adopts. `None` when the payload does not decode.
+fn adopting_read_receipts(bytes: &[u8], original: OperationId) -> Option<Vec<u8>> {
+    let mut payload = decode_canonical_body::<AccountOperationPayload>(bytes).ok()?;
+    let mut receipts = decode_canonical_body::<hub_core::read_receipts::ReadReceipts>(
+        payload.operation_body.as_slice(),
+    )
+    .ok()?;
+    receipts.ext.adopts = Some(original);
+    payload.operation_body =
+        hub_core::domain::AccountOperationBody::new(encode_canonical_body(&receipts).ok()?).ok()?;
+    encode_canonical_body(&payload).ok()
 }
 
 /// What a record competes with in the folds: Joined and Left records within their incarnation,
@@ -1040,17 +1055,20 @@ pub fn retirement_adoptions(
             });
             continue;
         }
-        let created_at_ms = if kind == Some(AccountOperationKind::READ_RECEIPTS) {
-            original.saturating_add(1)
-        } else {
-            original
-        };
-        if ties(key, created_at_ms, id) {
+        if ties(key, original, id) {
             continue;
         }
+        let payload = if kind == Some(AccountOperationKind::READ_RECEIPTS) {
+            let Some(payload) = adopting_read_receipts(bytes, id) else {
+                continue;
+            };
+            payload
+        } else {
+            bytes.to_vec()
+        };
         plans.push(RetirementAdoption {
-            payload: bytes.to_vec(),
-            created_at_ms,
+            payload,
+            created_at_ms: original,
             relists: AdoptionRelists::Unchanged,
         });
     }

@@ -33,6 +33,7 @@ pub(crate) fn read_receipt_choices<'a>(
                         .as_ref()
                         .map(|replaced| replaced.as_slice().to_vec())
                         .unwrap_or_default(),
+                    adopts: receipts.ext.adopts,
                     enabled: receipts.enabled,
                 })
             }
