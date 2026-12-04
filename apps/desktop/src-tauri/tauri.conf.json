@@ -78,7 +78,8 @@
       }
     },
     "resources": {
-      "operator/": ""
+      "operator/": "",
+      "assets/soundboard/": "soundboard/"
     }
   },
   "plugins": {

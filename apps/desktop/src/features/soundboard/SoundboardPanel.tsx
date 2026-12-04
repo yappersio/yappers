@@ -26,7 +26,7 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 import { VOLUME_STEP_PERCENT } from "../scopedSpaces/scopedVoicePeerVolumes";
-import { DEFAULT_SOUND_PACK, freesoundPage, type DefaultSoundManifestEntry } from "./defaultPack";
+import { DEFAULT_SOUND_PACK } from "./defaultPack";
 import {
   defaultTiles,
   favouriteTiles,
@@ -364,12 +364,6 @@ function SoundTileView({ tile, state, previewing, focusable, wait, text, actions
   );
 }
 
-function creditLine(entry: DefaultSoundManifestEntry, text: SoundboardText): string {
-  const credit = entry.credit;
-  if (credit.kind === "freesound") return text.creditFreesound(credit.author, freesoundPage(credit.soundNumber));
-  return credit.kind === "ownRecording" ? text.creditOwnRecording : text.creditOwnSynthesis;
-}
-
 function SoundCredits({ text, onBack }: { text: SoundboardText; onBack(): void }) {
   return (
     <div className="soundboard-credits">
@@ -379,7 +373,7 @@ function SoundCredits({ text, onBack }: { text: SoundboardText; onBack(): void }
           <li key={entry.id}>
             <span className="soundboard-credit-emoji" aria-hidden="true">{entry.emoji}</span>
             <span className="soundboard-credit-name">{text.default[entry.key]}</span>
-            <span className="soundboard-credit-line">{creditLine(entry, text)}</span>
+            <span className="soundboard-credit-line">{text.creditOriginal}</span>
           </li>
         ))}
       </ul>
