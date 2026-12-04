@@ -62,6 +62,20 @@ describe("what the filter makes of an outgoing text", () => {
   });
 });
 
+describe("a check that is slow", () => {
+  it("counts as not made once its budget is spent, so the send goes on and the backend decides", async () => {
+    vi.useFakeTimers();
+    try {
+      const never = () => new Promise<ScopedOutgoingTextCheck>(() => undefined);
+      const verdict = screenOutgoingText("a".repeat(64), "hello", never, [], 400);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(await verdict).toEqual({ kind: "unchecked" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the composer's screen", () => {
   function mount(check: (spaceId: string, text: string) => Promise<ScopedOutgoingTextCheck>) {
     let screen: (text: string) => Promise<OutgoingVerdict | "busy"> = () => Promise.resolve("busy");
