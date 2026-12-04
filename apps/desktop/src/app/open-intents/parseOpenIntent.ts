@@ -1,4 +1,4 @@
-import { parseInviteInput, PERMANENT_CODE_PREFIX, shareCodeFromLink } from "../../features/shortCodes/shortCode";
+import { isSpaceShareLink, parseInviteInput, PERMANENT_CODE_PREFIX, shareCodeFromLink } from "../../features/shortCodes/shortCode";
 import type {
   AppOpenIntent,
   OpenIntentParseError,
@@ -26,8 +26,11 @@ const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 /** The site card's own cap on the fragment text it reads. */
 const SHARE_LINK_MAX_CODE_CHARS = 9_000;
-/** A shared link always rides in `https://yapp.contact/#`; the OS delivers it as it stands. */
-const SHARE_LINK_HTTPS = /^https:\/\/yapp\.contact\/#/iu;
+/**
+ * A shared link always rides in `https://yapp.contact/#`, or for a Space code
+ * `https://yapp.contact/space#`; the OS delivers it as it stands.
+ */
+const SHARE_LINK_HTTPS = /^https:\/\/yapp\.contact\/(?:space\/?)?#/iu;
 /** The three long invite prefixes, read in any case and canonicalized below. */
 const LONG_INVITE_PREFIX = /^(hubfriend1|yapinvite1|yapjoin1):/iu;
 /** A daily code's 10 Crockford characters, as the site card and the backend read them. */
@@ -77,11 +80,26 @@ export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | nu
 }
 
 /**
+ * What a `spaces/join` link value joins (pure): a long invite or join link as
+ * it stands, or a Space code (`YAPPERS:` lookup or `XXXXX-XXXXX` short code) in
+ * its canonical form, which the join screen looks up on Join. Null otherwise.
+ */
+function spaceJoinLink(value: string): string | null {
+  if (classifyScopedSpaceLink(value) !== null) return value;
+  const input = parseInviteInput(value);
+  if (input.kind !== "code") return null;
+  return input.code.startsWith(PERMANENT_CODE_PREFIX) || SHORT_CODE_BODY.test(input.code.replace(/-/gu, ""))
+    ? input.code
+    : null;
+}
+
+/**
  * The `yappers://` link a shared `https://yapp.contact/#<code>` link opens
  * (pure): the fragment is classified exactly as the site card and the app's
  * own code parsers classify it, and an empty, oversized or hostile fragment
- * opens nothing. The scheme, host and long-invite prefixes are read in any
- * case. Null when `text` is no `https://yapp.contact/#` link.
+ * opens nothing. A code under `https://yapp.contact/space#` joins a Space; one
+ * under the bare `#` adds a friend. The scheme, host and long-invite prefixes
+ * are read in any case. Null when `text` is no such link.
  */
 export function openIntentFromShareLink(text: string): string | null {
   // A larger input cannot be this link with a fragment this app opens; refuse
@@ -112,7 +130,9 @@ export function openIntentFromShareLink(text: string): string | null {
   if (!input.code.startsWith(PERMANENT_CODE_PREFIX) && !SHORT_CODE_BODY.test(input.code.replace(/-/gu, ""))) {
     return null;
   }
-  return `yappers://people/add?invite=${encodeURIComponent(input.code)}`;
+  return isSpaceShareLink(trimmed)
+    ? `yappers://spaces/join?link=${encodeURIComponent(input.code)}`
+    : `yappers://people/add?invite=${encodeURIComponent(input.code)}`;
 }
 
 export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
@@ -267,10 +287,8 @@ function routeIntent(
   if (host === "spaces") {
     if (path.length === 1 && path[0] === "join") {
       const value = query.get("link");
-      const link = value === undefined ? null : (shareCodeFromLink(value) ?? value);
-      if (query.size !== 1 || link === null || classifyScopedSpaceLink(link) === null) {
-        return failure("invalid-query");
-      }
+      const link = value === undefined ? null : spaceJoinLink(shareCodeFromLink(value) ?? value);
+      if (query.size !== 1 || link === null) return failure("invalid-query");
       return { ok: true, intent: { kind: "join-space", link } };
     }
     return failure("unsupported-destination");

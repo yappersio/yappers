@@ -18,7 +18,9 @@
 // a long invite exactly as it stands. A fragment never reaches a server, so
 // Space names and device addresses stay out of server logs. Nothing is
 // percent-encoded: every character of every code form is one a fragment
-// carries as it is.
+// carries as it is. A Space code is shared as `https://yapp.contact/space#`
+// instead: a friend code and a Space code look alike, so the path tells the
+// page and the app that the code joins a Space.
 
 /** A short code's length, shown as two groups of 5. */
 export const SHORT_CODE_LENGTH = 10;
@@ -30,11 +32,14 @@ export const PERMANENT_CODE_PREFIX = "YAPPERS:";
 export const SHARE_LINK_HOST = "yapp.contact";
 /** Its link spelling: the raw code rides in the fragment, which no server receives. */
 const SHARE_LINK_PREFIX = `https://${SHARE_LINK_HOST}/#`;
+/** A Space code's link spelling: the `/space` page, the code still in the fragment. */
+const SPACE_SHARE_LINK_PREFIX = `https://${SHARE_LINK_HOST}/space#`;
 /** The base32 body's length: 128 bits. */
 export const PERMANENT_CODE_BODY_LENGTH = 26;
 /** 26 base32 characters whose last leaves the two unused bits zero. */
 const LOOKUP_BODY = /^[A-Z2-7]{25}[AEIMQUY4]$/u;
-const SHARE_LINK = /^(?:https?:\/\/)?yapp\.contact\/#(.*)$/iu;
+const SHARE_LINK = /^(?:https?:\/\/)?yapp\.contact\/(?:space\/?)?#(.*)$/iu;
+const SPACE_SHARE_LINK = /^(?:https?:\/\/)?yapp\.contact\/space\/?#/iu;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 /** Whether `body` is a lookup code's 26-character base32 body (pure). */
@@ -53,6 +58,19 @@ export function shareLinkFor(code: string): string {
     ? code.slice(PERMANENT_CODE_PREFIX.length)
     : code;
   return `${SHARE_LINK_PREFIX}${body}`;
+}
+
+/**
+ * The link a Space code (a lookup code, or a long invite or join link) is shared as (pure):
+ * `https://yapp.contact/space#<raw code>`, spelled as {@link shareLinkFor} spells the fragment.
+ */
+export function spaceShareLinkFor(code: string): string {
+  return `${SPACE_SHARE_LINK_PREFIX}${shareLinkFor(code).slice(SHARE_LINK_PREFIX.length)}`;
+}
+
+/** Whether `text` is a `yapp.contact/space` link: its code joins a Space (pure). */
+export function isSpaceShareLink(text: string): boolean {
+  return SPACE_SHARE_LINK.test(text.trim());
 }
 
 /**

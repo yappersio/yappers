@@ -17,7 +17,7 @@ import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubBut
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
-import { shareLinkFor } from "../shortCodes/shortCode";
+import { spaceShareLinkFor } from "../shortCodes/shortCode";
 import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
 import { expiryTimerDelay, remainingTime } from "./inviteShare";
@@ -165,7 +165,7 @@ export function InviteCodeView({
             </HubButton>
           </div>
         </div>
-        <HubQrFrame value={shareLinkFor(code)} label={text.qr(code)} size={INVITE_QR_SIZE} />
+        <HubQrFrame value={spaceShareLinkFor(code)} label={text.qr(code)} size={INVITE_QR_SIZE} />
       </div>
       <p data-scope="invite-code" data-part="message" role="status"
         className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
@@ -182,7 +182,7 @@ export function InviteCodeView({
         >
           {link.phase === "ready" ? (
             <HubCopyField
-              value={shareLinkFor(link.text)}
+              value={spaceShareLinkFor(link.text)}
               label={text.linkLabel}
               copyLabel={messages.scopedSpaces.copyLink}
               copiedLabel={text.copied}
@@ -421,7 +421,7 @@ export function SpaceInviteCode({
             spaceName !== "" ? spaceName : text.thisSpace,
             code.code,
             spaces.joinWithLink,
-            long === null ? null : shareLinkFor(long),
+            long === null ? null : spaceShareLinkFor(long),
           );
         })
       }

@@ -5,7 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { FullLinkDisclosure } from "../people/PermanentFriendCodeQr";
-import { shareLinkFor } from "../shortCodes/shortCode";
+import { spaceShareLinkFor } from "../shortCodes/shortCode";
 
 /**
  * The text a join link is shared by (pure use of the bridge): its `yapp.contact` link, built from
@@ -18,10 +18,10 @@ export async function joinLinkShareText(
   longLink: () => Promise<string | null>,
 ): Promise<string | null> {
   try {
-    return shareLinkFor((await spaceJoinLinkCode(spaceId, linkOperationId)).code);
+    return spaceShareLinkFor((await spaceJoinLinkCode(spaceId, linkOperationId)).code);
   } catch {
     const long = await longLink();
-    return long === null ? null : shareLinkFor(long);
+    return long === null ? null : spaceShareLinkFor(long);
   }
 }
 
@@ -69,7 +69,7 @@ export function JoinLinkCodeField({
   }, [spaceId, linkOperationId]);
 
   if (state.phase === "loading") return <HubSkeleton shape="rect" />;
-  const value = shareLinkFor(state.phase === "ready" ? state.code : linkText);
+  const value = spaceShareLinkFor(state.phase === "ready" ? state.code : linkText);
   return (
     <>
       <HubCopyField

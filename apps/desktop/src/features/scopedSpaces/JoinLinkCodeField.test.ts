@@ -21,13 +21,13 @@ describe("the text a join link is shared by", () => {
       expiresAtMs: null,
     });
     await expect(joinLinkShareText(SPACE, LINK, async () => "yapjoin1:long"))
-      .resolves.toBe(`https://yapp.contact/#${BODY}`);
+      .resolves.toBe(`https://yapp.contact/space#${BODY}`);
   });
 
   it("falls back to the long link when no code can be made", async () => {
     vi.mocked(spaceJoinLinkCode).mockRejectedValue({ code: "code_unreachable" });
     await expect(joinLinkShareText(SPACE, LINK, async () => "yapjoin1:long"))
-      .resolves.toBe("https://yapp.contact/#yapjoin1:long");
+      .resolves.toBe("https://yapp.contact/space#yapjoin1:long");
     await expect(joinLinkShareText(SPACE, LINK, async () => null)).resolves.toBeNull();
   });
 });

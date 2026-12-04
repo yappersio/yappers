@@ -130,3 +130,29 @@ describe("the https share link to app open intent", () => {
     expect(openIntentFromShareLink("yappers://devices")).toBeNull();
   });
 });
+
+describe("a yapp.contact/space link", () => {
+  const BODY = "TGNFCE2KQSKDO7UTNMP23SIEUM";
+  it("opens Join a Space for a lookup code or a short code, never Add friend", () => {
+    expect(openIntentFromShareLink(`https://yapp.contact/space#${BODY}`))
+      .toBe(`yappers://spaces/join?link=${encodeURIComponent(`YAPPERS:${BODY}`)}`);
+    expect(openIntentFromShareLink(`https://yapp.contact/space/#YAPPERS:${BODY}`))
+      .toBe(`yappers://spaces/join?link=${encodeURIComponent(`YAPPERS:${BODY}`)}`);
+    expect(openIntentFromShareLink("https://yapp.contact/space#7k2p9qxmab"))
+      .toBe(`yappers://spaces/join?link=${encodeURIComponent("7K2P9-QXMAB")}`);
+    // The bare fragment stays a friend link.
+    expect(openIntentFromShareLink(`https://yapp.contact/#${BODY}`))
+      .toBe(`yappers://people/add?invite=${encodeURIComponent(`YAPPERS:${BODY}`)}`);
+  });
+
+  it("parses into a join-space intent carrying the code", () => {
+    for (const [link, code] of [
+      [`https://yapp.contact/space#${BODY}`, `YAPPERS:${BODY}`],
+      ["https://yapp.contact/space#7K2P9-QXMAB", "7K2P9-QXMAB"],
+      [`yappers://spaces/join?link=YAPPERS%3A${BODY}`, `YAPPERS:${BODY}`],
+    ] as const) {
+      expect(parseOpenIntent(link)).toEqual({ ok: true, intent: { kind: "join-space", link: code } });
+    }
+    expect(parseOpenIntent("yappers://spaces/join?link=hello").ok).toBe(false);
+  });
+});
