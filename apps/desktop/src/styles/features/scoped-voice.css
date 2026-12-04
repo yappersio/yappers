@@ -987,6 +987,10 @@
   place-items: center;
   inline-size: 34px;
   block-size: 34px;
+  /* The badge rides the avatar's corner and never covers more than about half of it: a narrow
+   * card scales the avatar down (cqi) and a look's fixed badge would hide its initials. */
+  max-inline-size: max(20px, 52%);
+  max-block-size: max(20px, 52%);
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-shadow-raised);

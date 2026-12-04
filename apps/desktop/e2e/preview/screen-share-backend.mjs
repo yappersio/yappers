@@ -527,6 +527,22 @@ export function screenShareBackend(context, options = {}) {
     }, period);
   }
 
+  // The names a call stage must hold: plain, very long, right-to-left, emoji, CJK, no spaces.
+  const CALL_NAMES = ["Aiko Tanaka", "Kenji Sato", "Elif Demir", "Mert Kaya",
+    "Şule İrem Yılmaz Öztürk"];
+  const STRESS_NAMES = ["Aiko Tanaka",
+    "Maximilian-Alexander von Hohenzollern-Sigmaringen der Dritte",
+    "محمد عبد الرحمن الأنصاري",
+    "דניאל כהן-ברקאי",
+    "🎮 Pixel Queen 👑🔥",
+    "田中太郎さんの非常に長い名前",
+    "Wolfeschlegelsteinhausenbergerdorff",
+    "Al"];
+  const callName = (kind, index) => {
+    const names = kind === "stress" ? STRESS_NAMES : CALL_NAMES;
+    return names[index % names.length];
+  };
+
   const commands = {
     preview_call_media(args) {
       context.state.voice.pushToTalk = args.ptt === true;
@@ -548,8 +564,16 @@ export function screenShareBackend(context, options = {}) {
       for (const member of members) {
         if (!space.members.some(existing => existing.accountId === member.accountId)) space.members.push(member);
       }
+      if (args.names === "stress") {
+        // A card names a friend by their contact name, so the stress names ride on Space members
+        // who are no contact: their Space name is what every view then shows.
+        const base = members[0];
+        members.splice(0, members.length, ...members.map((_, index) => ({ ...structuredClone(base),
+          accountId: hexId(`stress-member:${index}`), roleIds: [],
+          displayName: callName("stress", index) })));
+      }
       channel.participants = members.map((m, i) => ({ accountId: m.accountId,
-        deviceId: hexId(`camera:${m.accountId}`), displayName: ["Aiko Tanaka", "Kenji Sato", "Elif Demir", "Mert Kaya", "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk"][i % 5], muted: i === 2, deafened: false, video: i < args.cameras,
+        deviceId: hexId(`camera:${m.accountId}`), displayName: callName(args.names, i), muted: i === 2, deafened: false, video: i < args.cameras,
         sinceMs: Date.now() - 120_000 + i * 100, via: i % 2 ? "relayed" : "direct" }));
       if (args.joined !== false) {
         const previous = context.state.voice.channel;

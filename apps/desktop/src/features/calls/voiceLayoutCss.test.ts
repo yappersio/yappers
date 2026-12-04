@@ -1,0 +1,66 @@
+// Structural guards for the voice-layout audit: the rules that keep a name, a bar and a badge
+// from covering a face in the call stage's smallest tiles. Read from the CSS, because the
+// failure is geometry no unit of the model can see.
+
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+let media = "";
+let skin = "";
+let scoped = "";
+
+beforeAll(async () => {
+  const { readFileSync } = await vi.importActual<{
+    readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  media = read("./call-media.css");
+  skin = read("../../styles/skins/voice.css");
+  scoped = read("../../styles/features/scoped-voice.css");
+});
+
+/** The first rule block that starts with `selector` (after a newline), as its declarations. */
+function rule(css: string, selector: string): string {
+  const start = css.indexOf(`\n${selector} {`);
+  const at = start >= 0 ? start : css.indexOf(`\n  ${selector} {`);
+  expect(at, selector).toBeGreaterThan(-1);
+  return css.slice(at, css.indexOf("}", at));
+}
+
+describe("a crowded call's small grid tile", () => {
+  it("reserves the name's band under the avatar so the circle is never half hidden", () => {
+    const body = rule(skin, ".call-grid > .call-tile .call-tile-avatar");
+    expect(body).toMatch(/padding-block-end:\s*var\(--hub-space-8\)/);
+    const avatar = rule(skin,
+      ".call-grid > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root");
+    const min = Number(/clamp\((\d+)px/.exec(avatar)?.[1]);
+    // The smallest tile a 25-person call gets is about 128 x 72 px: the avatar plus the 32 px
+    // band must fit its height.
+    expect(min + 32).toBeLessThanOrEqual(72);
+  });
+});
+
+describe("a watched screen in a narrow tile", () => {
+  it("lifts the name above the control bar instead of under its keys", () => {
+    expect(media).toMatch(
+      /@container \(max-inline-size:\d+px\) \{\s*\.call-tile:has\(> \.call-tile-bar\) \.call-tile-label \{\s*inset-block-end:calc\(var\(--hub-control-md\)/);
+  });
+});
+
+describe("a mute or deafen badge on a voice card", () => {
+  it("never covers more than about half of a small avatar", () => {
+    const badge = rule(scoped, ".hub-scope-voice-tile.hub-part-badge");
+    expect(badge).toMatch(/max-inline-size:\s*max\(\d+px,\s*5\d%\)/);
+    expect(badge).toMatch(/max-block-size:\s*max\(\d+px,\s*5\d%\)/);
+  });
+});
+
+describe("the voice-only strip that scrolls sideways", () => {
+  it("fades the edge that has more tiles, like the focus strip", () => {
+    for (const edge of ["[data-overflow-end]", "[data-overflow-start]",
+      "[data-overflow-start][data-overflow-end]"]) {
+      const selector = `.call-grid[data-voice-strip="scroll"]${edge}`;
+      const at = media.indexOf(`  ${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      expect(media.slice(at, media.indexOf("}", at)), selector).toMatch(/mask-image:linear-gradient\(to right/);
+    }
+  });
+});

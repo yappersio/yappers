@@ -85,7 +85,8 @@ export type PreviewStep =
   | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number;
       readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean;
       readonly joined?: boolean; readonly screen?: boolean; readonly screens?: number;
-      readonly states?: readonly string[]; readonly screenState?: string }
+      readonly states?: readonly string[]; readonly screenState?: string;
+      readonly names?: "stress" }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "resize-call-panel"; readonly width: number; readonly height: number }
   | { readonly kind: "ensure-context-open" }
@@ -412,20 +413,33 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           incoming.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
           throw new Error("Incoming group consent covers phone header");
         }
-        const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
-        if (surface) {
-          const bounds = surface.getBoundingClientRect();
-          const scrolling = surface.hasAttribute("data-grid-scroll") ||
-            surface.querySelector('[data-voice-strip="scroll"]') !== null;
-          const focused = surface.hasAttribute("data-focus");
-          const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
-            ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
-          for (const tile of tiles) {
-            const rect = tile.getBoundingClientRect();
-            if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
-              throw new Error("Camera tile or pager clipped");
+        // The grid takes its measured px sizes a frame or two after a seed, while the stage's
+        // opening slide settles: the clip is judged on the settled stage, not on that first paint.
+        const clipDeadline = performance.now() + 4_000;
+        while (true) {
+          const surface = document.querySelector<HTMLElement>(
+            '[data-expanded="true"] .call-surface');
+          let clipped: string | null = null;
+          if (surface) {
+            const bounds = surface.getBoundingClientRect();
+            const scrolling = surface.hasAttribute("data-grid-scroll") ||
+              surface.querySelector('[data-voice-strip="scroll"]') !== null;
+            const focused = surface.hasAttribute("data-focus");
+            const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
+              ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
+            for (const tile of tiles) {
+              const rect = tile.getBoundingClientRect();
+              if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
+                clipped = `Camera tile or pager clipped: ${tile.className} bottom ` +
+                  `${Math.round(rect.bottom)}/${Math.round(bounds.bottom)} right ` +
+                  `${Math.round(rect.right)}/${Math.round(bounds.right)}`;
+                break;
+              }
             }
           }
+          if (clipped === null) break;
+          if (performance.now() >= clipDeadline) throw new Error(clipped);
+          await new Promise(resolve => window.setTimeout(resolve, 100));
         }
         // The call's size: a strip keeps the chat's composer under it, the large stage hides the
         // chat, and the size key names itself with a tooltip.
@@ -510,7 +524,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras,
           groupId, joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt,
           screen: step.screen, screens: step.screens, states: step.states,
-          screenState: step.screenState,
+          screenState: step.screenState, names: step.names,
         }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;

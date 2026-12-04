@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, pressOnTileBar, callStripFit, screenTileState, stageHoldKey,
+  CALL_GRID_MIN_TILE_WIDTH, CALL_TILE_ASPECT, callGridFit, callGridTileSize, callStageLayout, callStageTiles, pressOnTileBar, callStripFit, screenTileState, stageHoldKey,
   stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
@@ -405,5 +405,48 @@ describe("the avatar of a camera-off tile beside a focused picture", () => {
     const focus = sizeOf(".call-focus-frame > .call-tile .call-tile-avatar > " +
       ".hub-scope-avatar.hub-part-root");
     expect(focus.scale).toBeLessThan(56.25 - 16);
+  });
+});
+
+/** The stage boxes the voice-layout audit checks: the room the call bar leaves in each window. */
+const STAGE_BOXES: ReadonlyArray<readonly [string, number, number]> = [
+  ["1024x700", 700, 420], ["1440x900", 1100, 600], ["1920x1080", 1500, 760],
+  ["900x1400", 560, 1000],
+];
+
+describe("every grid tile at the audited window sizes", () => {
+  for (const [label, width, height] of STAGE_BOXES) {
+    for (const count of [1, 2, 3, 4, 6, 9, 12, 16]) {
+      for (const aspect of [CALL_TILE_ASPECT, 1]) {
+        it(`${count} tiles of ${aspect === 1 ? "1:1" : "16:9"} in ${label} keep their shape in the box`, () => {
+          const fit = callGridFit(count, width, height, 8, aspect);
+          const size = callGridTileSize(fit, width, height, 8, aspect)!;
+          expect(size).not.toBeNull();
+          // Shape: within one px of the aspect (the sizes are whole px).
+          expect(Math.abs(size.width / size.height - aspect)).toBeLessThan(0.05);
+          // Every row of the grid fits the width; a non-scrolling grid fits the height too.
+          expect(size.width * fit.columns + 8 * (fit.columns - 1)).toBeLessThanOrEqual(width + 0.5);
+          if (!fit.scroll) {
+            expect(size.height * fit.rows + 8 * (fit.rows - 1)).toBeLessThanOrEqual(height + 0.5);
+          } else {
+            expect(size.height).toBeLessThanOrEqual(height);
+          }
+          // Readable: no tile under a face and a name (96 px wide) for up to 12 people.
+          if (count <= 12) expect(size.width).toBeGreaterThanOrEqual(CALL_GRID_MIN_TILE_WIDTH);
+          // No empty column: every column of the grid holds a tile.
+          expect(fit.columns).toBeLessThanOrEqual(count);
+        });
+      }
+    }
+  }
+});
+
+describe("a crowded call keeps readable tiles", () => {
+  it("never packs a 25-person call into tiles under the readable width", () => {
+    for (const [, width, height] of STAGE_BOXES) {
+      const fit = callGridFit(25, width, height);
+      const size = callGridTileSize(fit, width, height)!;
+      expect(size.width, `${width}x${height}`).toBeGreaterThanOrEqual(CALL_GRID_MIN_TILE_WIDTH);
+    }
   });
 });

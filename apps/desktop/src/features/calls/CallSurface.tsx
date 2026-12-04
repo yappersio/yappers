@@ -18,6 +18,7 @@ import {
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
+import { useStripWheel } from "./stripWheel";
 import {
   useMediaVersion, useShareState,
 } from "../screenShare/useScreenShare";
@@ -215,6 +216,9 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
   const surfaceBox = useBoxSize(surfaceNode);
   const beside = !mobile && (strip || surfaceBox.width > 1000);
   const stripEdges = useStripOverflow(stripNode);
+  const gridEdges = useStripOverflow(gridNode, layout.grid.length);
+  useStripWheel(stripNode);
+  useStripWheel(gridNode);
   const stripBox = useBoxSize(stripNode);
   const stripColumns = stripColumnCount(stripBox.width);
   // A compact Canvas panel has no room for a grid beside a live screen: the open screen fills it.
@@ -352,6 +356,8 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
         data-audio-only={audioOnly || undefined}
         data-sized={tileSize !== null || undefined}
         data-voice-strip={voiceStrip ? stripFit.scroll ? "scroll" : "wrap" : undefined}
+        data-overflow-start={(voiceStrip && gridEdges.start) || undefined}
+        data-overflow-end={(voiceStrip && gridEdges.end) || undefined}
         data-scroll={(!voiceStrip && fit.scroll) || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
@@ -400,7 +406,7 @@ function useBoxSize(node: HTMLElement | null) {
  * Which ends of a strip overflow, for its edge fades: it follows a resize (a panel grows, the
  * narrow stage stacks the strip) and its own scrolling, and goes quiet at the end it reached.
  */
-function useStripOverflow(node: HTMLElement | null) {
+function useStripOverflow(node: HTMLElement | null, count?: number) {
   const [edges, setEdges] = useState({ start: false, end: false });
   useEffect(() => {
     if (node === null) return undefined;
@@ -421,7 +427,8 @@ function useStripOverflow(node: HTMLElement | null) {
       observer.disconnect();
       node.removeEventListener("scroll", update);
     };
-  }, [node]);
+    // `count`: a tile joining or leaving changes the overflow without resizing the box.
+  }, [node, count]);
   return edges;
 }
 

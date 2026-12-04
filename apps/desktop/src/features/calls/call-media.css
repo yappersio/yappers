@@ -366,6 +366,18 @@
     padding-block-end:var(--hub-space-1);
   }
   .call-grid[data-voice-strip="scroll"] > .call-tile { scroll-snap-align:start; }
+  /* The overflow itself is the affordance, as in the focus strip: an edge fade that follows the
+   * sideways scroll, so the cut tile reads as "more this way". */
+  .call-grid[data-voice-strip="scroll"][data-overflow-end] {
+    mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent 100%);
+  }
+  .call-grid[data-voice-strip="scroll"][data-overflow-start] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 100%);
+  }
+  .call-grid[data-voice-strip="scroll"][data-overflow-start][data-overflow-end] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,
+      #000 calc(100% - 28px),transparent 100%);
+  }
   .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar { block-size:6px; }
   .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar-thumb {
     border-radius:var(--hub-radius-pill);
@@ -859,6 +871,13 @@
    * pointer in every look and engine. */
   .call-tile-bar {
     z-index:var(--hub-layer-local-tooltip);
+  }
+  /* A watched screen in a tile too narrow for the name and the bar side by side (a focused share
+   * over a half-height stage): the name rides above the bar, never under its keys. */
+  @container (max-inline-size:560px) {
+    .call-tile:has(> .call-tile-bar) .call-tile-label {
+      inset-block-end:calc(var(--hub-control-md) + 3 * var(--hub-space-2));
+    }
   }
   .call-tile-controls {
     inset-inline-start:50%;
