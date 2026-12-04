@@ -43,9 +43,11 @@ describe("the default pack manifest", () => {
     expect(defaultSoundEntry(15)).toBeNull();
   });
 
-  it("credits only Creative Commons 0 uploads or our own work", () => {
-    const own = DEFAULT_SOUND_PACK.filter((entry) => entry.credit.kind !== "freesound").map((entry) => entry.key);
-    expect(own).toEqual(["sadTrombone", "recordScratch", "bonk", "wow", "laughTrack", "drumroll"]);
+  it("lists every default sound once, with an emoji and no third-party credit", () => {
+    for (const entry of DEFAULT_SOUND_PACK) {
+      expect(entry.emoji.length).toBeGreaterThan(0);
+      expect(Object.keys(entry).sort()).toEqual(["emoji", "id", "key"]);
+    }
   });
 });
 

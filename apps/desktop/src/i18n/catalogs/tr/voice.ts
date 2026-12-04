@@ -263,10 +263,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
     more: "Ses paneli seçenekleri",
     credits: "Ses künyesi",
     backToSounds: "Seslere dön",
-    creditFreesound: (author: string | null, page: string) =>
-      author === null ? `CC0, ${page}` : `CC0, ${author}, ${page}`,
-    creditOwnRecording: "Kendi kaydımız",
-    creditOwnSynthesis: "Kendimiz ürettik",
+    creditOriginal: "Özgün çalışma, CC0",
     grid: "Sesler",
     play: (name: string) => `Çal: ${name}`,
     preview: (name: string) => `Önce dinle: ${name}`,
