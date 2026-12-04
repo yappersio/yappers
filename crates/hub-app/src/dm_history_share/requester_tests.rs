@@ -886,6 +886,17 @@ async fn an_old_grant_is_gone_after_unfriend_then_refriend() {
         .remove_friend(&friend.device, requester.account, now)
         .unwrap();
     friend.app.rebuild_account_view(friend.account).unwrap();
+    // Rule 2.1: a request to a friend is refused, so the requester ends its side too before
+    // it asks again (it never received the friend's removal here).
+    requester
+        .app
+        .friend_private_decisions()
+        .remove_friend(&requester.device, friend.account, now)
+        .unwrap();
+    requester
+        .app
+        .rebuild_account_view(requester.account)
+        .unwrap();
     befriend_all_at(&requester, &[&friend], now + 1);
     let server = FriendServer::start(&friend);
     let mut client = super::serve_tests::ShareClient::connect(&requester, &friend).await;
