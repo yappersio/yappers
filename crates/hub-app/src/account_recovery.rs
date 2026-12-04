@@ -430,14 +430,17 @@ fn merge_operations(
     Ok(())
 }
 
+/// Whether this device's generation is authorized to take part in recovery: the reduction
+/// selected an active, unconflicted authorization for it, and the device either still holds
+/// that operation or, once it was pruned below the base checkpoint, the checkpoint states it
+/// (the option C rule: [`hub_viewbase::GovernanceReduction::checkpoint_author`]).
 fn selected_authorization(
     governance: &GovernanceSnapshot,
     device_id: DeviceId,
     device_generation: u32,
-) -> Result<GovernanceEnvelope, AccountRecoveryError> {
-    let selected = governance
-        .complete()
-        .reduction()
+) -> Result<(), AccountRecoveryError> {
+    let reduction = governance.complete().reduction();
+    let selected = reduction
         .devices
         .iter()
         .find(|device| device.device_id == device_id)
@@ -450,12 +453,21 @@ fn selected_authorization(
         .filter(|generation| generation.active && !generation.conflicting_authorizations)
         .and_then(|generation| generation.selected_authorization_id)
         .ok_or(AccountRecoveryError::LocalAuthorizationUnavailable)?;
-    governance
+    let held = governance
         .operations()
         .iter()
-        .find(|operation| operation.unsigned.governance_op_id == selected)
-        .cloned()
-        .ok_or(AccountRecoveryError::LocalAuthorizationUnavailable)
+        .any(|operation| operation.unsigned.governance_op_id == selected);
+    let stated = || {
+        reduction.base_checkpoint.is_some()
+            && reduction
+                .checkpoint_author(device_id, device_generation)
+                .is_some_and(|author| author.active_now)
+    };
+    if held || stated() {
+        Ok(())
+    } else {
+        Err(AccountRecoveryError::LocalAuthorizationUnavailable)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
