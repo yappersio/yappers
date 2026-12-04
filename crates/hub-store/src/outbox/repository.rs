@@ -530,13 +530,13 @@ impl<'store> OutboxRepository<'store> {
             )?;
         }
         // Hostile audit of land/c2 (B2.4): an automatic delivery replaces the one of its kind
-        // pending to the same peer, and fits the peer's automatic share.
+        // pending to the same peer, so at most one per kind is ever pending to a peer.
         let automatic = AutomaticKind::of(
             envelope.content_type.as_str(),
             effects.is_some_and(|effects| effects.resync_answer),
         );
         if let Some(kind) = automatic {
-            self.make_automatic_room_in_write(&write, sender.account_id, to_account, kind)?;
+            self.replace_pending_automatic_in_write(&write, sender.account_id, to_account, kind)?;
         }
 
         let delivery;
@@ -1690,11 +1690,24 @@ impl<'store> OutboxRepository<'store> {
         let canonical_receipt = encode_canonical_body(receipt)?;
         // A late receipt (never-brick R4) is checked against the peer's current manifest, read
         // with its frontier guard before the write so the write only compares the frontier.
-        let late_guard = match &authority {
-            ReceiptSettlementAuthority::Historical(_) => self.late_receipt_guard(receipt)?,
-            ReceiptSettlementAuthority::Current(_) => None,
+        // Review minor (land/c2): whether the delivery was given up is read again inside the
+        // write; one given up between the two reads is read once more with its guard, so a
+        // real receipt racing the give-up sweep is never refused for want of one.
+        let historical = matches!(authority, ReceiptSettlementAuthority::Historical(_));
+        let mut late_guard = if historical {
+            self.late_receipt_guard(receipt)?
+        } else {
+            None
         };
-        let write = crate::durable_write(&self.store.database())?;
+        let mut write = crate::durable_write(&self.store.database())?;
+        if historical
+            && late_guard.is_none()
+            && delivery_given_up_in_write(&write, receipt.unsigned.delivery_id)?
+        {
+            drop(write);
+            late_guard = self.late_receipt_guard(receipt)?;
+            write = crate::durable_write(&self.store.database())?;
+        }
         let outcome = apply_receipt_in_write(
             &write,
             receipt,
@@ -1814,6 +1827,17 @@ impl<'store> OutboxRepository<'store> {
                     meta.active_revision,
                     now_ms,
                 )?;
+                // A friend decision a newer one replaced takes the ticket exchange waiting on
+                // it along: that exchange is never sent before its decision.
+                if envelope.kind == PacketKind::FRIEND_DECISION {
+                    crate::mailbox::send_intent::cancel_follow_ups_in_write(
+                        write,
+                        meta.sender.account_id,
+                        delivery_id,
+                        now_ms,
+                    )
+                    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+                }
             }
             prune_terminal_history(
                 write,
@@ -2188,10 +2212,9 @@ fn automatic_key(local: AccountId, peer: AccountId, kind: AutomaticKind) -> [u8;
 
 impl OutboxRepository<'_> {
     /// Cancels the delivery of `kind` still pending from `local` to `peer`, which a newer one
-    /// replaces, then refuses the new one unless fewer than [`AUTOMATIC_PENDING_PER_PEER`]
-    /// automatic deliveries stay pending to that peer; a re-sync answer is never refused.
-    /// Reads at most one row per kind.
-    fn make_automatic_room_in_write(
+    /// replaces: each automatic kind is latest-state per peer, so a peer holds at most one
+    /// pending delivery of each and never fills the shared queue. Reads one row.
+    fn replace_pending_automatic_in_write(
         &self,
         write: &redb::WriteTransaction,
         local: AccountId,
@@ -2231,26 +2254,21 @@ impl OutboxRepository<'_> {
                 .open_table(schema::OUTBOX_AUTOMATIC)?
                 .remove(automatic_key(local, peer, kind).as_slice())?;
         }
-        if kind == AutomaticKind::ResyncAnswer {
-            return Ok(());
-        }
-        let mut automatic = 0;
-        for other in [
-            AutomaticKind::ProfileCard,
-            AutomaticKind::ProfileCardAsk,
-            AutomaticKind::ResyncAnswer,
-        ] {
-            if let Some(id) = held(other)?
-                && pending(id)?
-            {
-                automatic += 1;
-            }
-        }
-        if automatic >= AUTOMATIC_PENDING_PER_PEER {
-            return Err(OutboxStoreError::CountQuotaExceeded);
-        }
         Ok(())
     }
+}
+
+/// Whether the delivery `delivery_id` is given up as not delivered, read inside `write`.
+fn delivery_given_up_in_write(
+    write: &redb::WriteTransaction,
+    delivery_id: DeliveryId,
+) -> Result<bool, OutboxStoreError> {
+    Ok(write
+        .open_table(schema::OUTBOX)?
+        .get(delivery_id.as_bytes().as_slice())?
+        .map(|meta| decode_meta(meta.value()))
+        .transpose()?
+        .is_some_and(|meta| meta.state == OutboxState::DeadLetter))
 }
 
 /// The digest a given-up delivery keeps of its last revision's packet and recipient manifest.

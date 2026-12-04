@@ -22,12 +22,6 @@ const ATTEMPT_BYTES: usize = 2 + 8 + 8;
 /// bound: live -- pending deliveries; given up as not delivered after 30 days, or cancelled on
 /// unfriend (R4/ST-04).
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
-/// Hostile audit of land/c2 (B2.4): the most automatic deliveries (answers this device's user
-/// did not write: profile cards, profile-card asks and friend re-sync answers) pending to one
-/// peer, counted by kind in [`crate::schema::OUTBOX_AUTOMATIC`], so one peer never fills the
-/// shared [`MAX_PENDING_DELIVERIES`]. Each kind is latest-state -- a newer one replaces the one
-/// pending -- so the share is a backstop; a re-sync answer always replaces, never waits.
-pub const AUTOMATIC_PENDING_PER_PEER: usize = 16;
 /// bound: live -- pending deliveries; given up as not delivered after 30 days, or cancelled on
 /// unfriend (R4/ST-04).
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
