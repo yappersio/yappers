@@ -270,6 +270,85 @@ export const VOICE_SCENARIOS = [
     { kind: "wait-for", selector: '[data-workspace-window="window-1"] .workspace-voice [role="status"]' },
   ] },
 
+  // Voice-layout audit: every state with names that stress a tile (long, right-to-left, emoji,
+  // CJK, no break point, two letters), at the sizes the audit asks for.
+  ...[3, 6, 12].map(people => ({ id: `vl-group-${people}`, world: "default", route: "/messages", steps: [
+    { kind: "seed-call-media", cameras: 0, roster: people - 1, group: true, names: "stress" },
+    { kind: "assert-call-roster", count: people },
+    { kind: "wait", ms: 500 },
+  ] })),
+  ...[3, 6, 12].map(people => ({ id: `vl-group-cams-${people}`, world: "default", route: "/messages", steps: [
+    { kind: "seed-call-media", cameras: Math.floor(people / 2), roster: people - 1, group: true, names: "stress" },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "wait", ms: 500 },
+  ] })),
+  ...[1, 4, 9, 25].map(people => ({ id: `vl-stage-${people}`, world: "voice-connected",
+    route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 0, roster: people - 1, names: "stress" },
+      { kind: "assert-call-roster", count: people },
+      { kind: "wait", ms: 600 },
+    ] })),
+  ...[1, 4, 9, 25].map(people => ({ id: `vl-stage-away-${people}`, world: "default",
+    route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 0, roster: people, joined: false, names: "stress" },
+      { kind: "ensure-context-closed" },
+      { kind: "wait", ms: 700 },
+    ] })),
+  ...[1, 4, 9, 25].map(people => ({ id: `vl-stage-cams-${people}`, world: "voice-connected",
+    route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: Math.max(1, Math.floor(people / 3)), roster: people - 1, names: "stress" },
+      { kind: "wait-for", selector: LIVE_CAMERA },
+      { kind: "wait", ms: 600 },
+    ] })),
+  // The direct call's states, behind Aiko's chat lock: ringing out, ringing in, a share to watch.
+  { id: "vl-dm-ringing-out", world: "dm-call-ringing-out", route: AIKO_ROUTE, steps: [
+    { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
+    { kind: "click-target", selector: "[data-locked-chat-gate] button" },
+    { kind: "wait", ms: 3_000 },
+  ] },
+  { id: "vl-dm-incoming", world: "dm-call-incoming", route: AIKO_ROUTE, steps: [
+    { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
+    { kind: "click-target", selector: "[data-locked-chat-gate] button" },
+    { kind: "wait", ms: 3_000 },
+  ] },
+  { id: "vl-dm-screen", world: "screen-share-dm", route: AIKO_ROUTE, steps: [
+    ...OPEN_AIKO_CHAT, { kind: "wait", ms: 800 },
+  ] },
+  { id: "vl-dm-screen-watching", world: "screen-share-dm", route: AIKO_ROUTE, steps: [
+    ...OPEN_AIKO_CHAT,
+    { kind: "click-target", selector: 'button.hub-scope-live-badge[data-mode="watch"], [data-call-part="watch"]' },
+    { kind: "wait", ms: 2_500 },
+  ] },
+  { id: "vl-dm-screen-large", world: "screen-share-dm", route: AIKO_ROUTE, steps: [
+    ...OPEN_AIKO_CHAT,
+    { kind: "click-target", selector: 'button.hub-scope-live-badge[data-mode="watch"], [data-call-part="watch"]' },
+    { kind: "wait", ms: 2_000 },
+    { kind: "ensure-call-size", large: true },
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "vl-screen-strip", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 8, screen: true, names: "stress" },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
+    { kind: "wait-for", selector: FOCUS_SCREEN },
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "vl-screen-strip-many", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 5, roster: 24, screen: true, names: "stress" },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
+    { kind: "wait-for", selector: FOCUS_SCREEN },
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "vl-screen-large", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 8, screen: true, names: "stress" },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
+    { kind: "wait-for", selector: FOCUS_SCREEN },
+    { kind: "ensure-call-size", large: true },
+    { kind: "wait", ms: 600 },
+  ] },
+
   {
     id: "voice-stage-not-joined",
     world: "default",

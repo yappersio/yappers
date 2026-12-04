@@ -85,7 +85,8 @@ export type PreviewStep =
   | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number;
       readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean;
       readonly joined?: boolean; readonly screen?: boolean; readonly screens?: number;
-      readonly states?: readonly string[]; readonly screenState?: string }
+      readonly states?: readonly string[]; readonly screenState?: string;
+      readonly names?: "stress" }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "resize-call-panel"; readonly width: number; readonly height: number }
   | { readonly kind: "ensure-context-open" }
@@ -510,7 +511,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras,
           groupId, joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt,
           screen: step.screen, screens: step.screens, states: step.states,
-          screenState: step.screenState,
+          screenState: step.screenState, names: step.names,
         }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;
