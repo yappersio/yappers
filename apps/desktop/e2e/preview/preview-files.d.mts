@@ -8,3 +8,6 @@ export function previewWav(): Uint8Array;
 
 /** The plaintext the preview command answers for an attachment named `fileName`. */
 export function previewFileBytes(fileName: string): ArrayBuffer;
+
+/** The native thumbnail answer for an attachment named `fileName`: raw PNG bytes, or none (empty). */
+export function previewThumbnail(fileName: string, bytes: number): ArrayBuffer;

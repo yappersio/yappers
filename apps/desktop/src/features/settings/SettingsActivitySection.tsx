@@ -17,6 +17,7 @@ import {
   customActivityKey,
   type CustomActivity,
 } from "../../bridge/activityStatusBridge";
+import type { ProfileSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { activityText } from "../../shared/presence/presenceActivity";
@@ -28,6 +29,7 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { ProfileSummary } from "../profile/ProfileSummary";
 import { useScopedSpaceListOwner } from "../scopedSpaces/useScopedSpaceListOwner";
 import {
   activityStatusStore,
@@ -35,7 +37,14 @@ import {
 } from "../activityStatus/activityStatusStore";
 import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
-export function SettingsActivitySection({ accountId }: { accountId: string }) {
+export function SettingsActivitySection({
+  accountId,
+  profile,
+}: {
+  accountId: string;
+  /** The account's own profile, drawn in the preview as the card other people see. */
+  profile: ProfileSnapshot | null;
+}) {
   const { messages } = useI18n();
   const text = messages.presence.activitySettings;
   const phase = useActivityStatus((state) => state.phase);
@@ -69,6 +78,7 @@ export function SettingsActivitySection({ accountId }: { accountId: string }) {
           {shown !== null && (
             <ActivitySettingsView
               accountId={accountId}
+              profile={profile}
               settings={shown}
               saving={pending !== null}
               status={status}
@@ -91,6 +101,7 @@ export function SettingsActivitySection({ accountId }: { accountId: string }) {
 
 export function ActivitySettingsView({
   accountId,
+  profile,
   settings,
   saving,
   status,
@@ -100,6 +111,7 @@ export function ActivitySettingsView({
   onCheck,
 }: {
   accountId: string;
+  profile: ProfileSnapshot | null;
   settings: ActivitySettings;
   saving: boolean;
   status: ActivityStatusView | null;
@@ -197,22 +209,43 @@ export function ActivitySettingsView({
             description={text.musicDescription}
             onCheckedChange={(shareMusic) => onChange({ shareMusic })}
           />
-          <div data-scope="activity-settings" data-part="preview">
-            <p data-type="section-label">{text.preview}</p>
-            <p data-type="body">
-              {activity === null
-                ? text.previewNothing
-                : activityText(activity, messages.presence.activity)}
-            </p>
-            <p data-type="caption">{text.previewDescription}</p>
-            {status?.checkedAtMs != null && (
-              <p data-type="caption">
-                {text.lastChecked(new Intl.DateTimeFormat(localeTag, { timeStyle: "short" }).format(status.checkedAtMs))}
-              </p>
-            )}
-            <HubButton variant="secondary" size="sm" onClick={onCheck}>
-              {text.checkNow}
-            </HubButton>
+          {/* The card other people see now: the same profile card their popover draws, with
+              the activity line exactly as they read it; when it was checked and Check now are
+              the card's own footer. */}
+          <div data-scope="activity-settings" data-part="preview"
+            className="hub-has-scope hub-scope-activity-settings hub-has-part hub-part-preview"
+          >
+            <p data-type="section-label" id="activity-settings-preview-label">{text.previewCardLabel}</p>
+            <section data-scope="person-card" data-part="root" data-placement="popover"
+              aria-labelledby="activity-settings-preview-label"
+              className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
+            >
+              <ProfileSummary
+                scope="person-card"
+                accountId={accountId}
+                name={profile?.displayName.trim() || messages.common.unknownPeer}
+                presence="online"
+                status={profile?.status ?? null}
+                activity={activity === null ? null : activityText(activity, messages.presence.activity)}
+                about={profile?.about ?? null}
+                aboutLabel={messages.people.aboutLabel}
+                banner={profile?.banner}
+                bot={profile?.automated === true}
+                ai={profile?.aiOperated === true}
+              />
+              <div data-scope="activity-settings" data-part="preview-footer"
+                className="hub-has-scope hub-scope-activity-settings hub-has-part hub-part-preview-footer"
+              >
+                <span data-type="caption">
+                  {activity === null && <>{text.previewNothing} </>}
+                  {status?.checkedAtMs != null &&
+                    text.lastChecked(new Intl.DateTimeFormat(localeTag, { timeStyle: "short" }).format(status.checkedAtMs))}
+                </span>
+                <HubButton variant="secondary" size="sm" onClick={onCheck}>
+                  {text.checkNow}
+                </HubButton>
+              </div>
+            </section>
           </div>
         </SettingsGroup>
       )}

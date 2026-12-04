@@ -33,6 +33,7 @@ import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrac
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 
+import { TimelineStartDivider } from "../../shared/ui/composite/timeline/TimelineParts";
 import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
@@ -376,7 +377,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   }, [accountId]);
   const endEdit = useCallback(() => setEditingId(null), []);
 
-  // The channel's start (ScopedChannelStart, THEME2): the look's small mark and two short lines.
+  // An empty channel's start (ScopedChannelStart, THEME2): the look's small mark and two short
+  // lines. A history opens with the quiet start divider instead (owner 2026-12-04).
   const head = useMemo(
     () => (
       <ScopedChannelStart
@@ -387,6 +389,13 @@ export const ScopedChannelView = memo(function ScopedChannelView({
       />
     ),
     [channel.name, channelId, group, place, spaceId, spaceName],
+  );
+  const historyStart = useMemo(
+    () => (
+      <TimelineStartDivider name={channel.name}
+        phrase={group ? text.groupStartDivider : text.channelStartDivider} />
+    ),
+    [channel.name, group, text],
   );
 
   // An empty channel the reader can write in puts the caret in the composer.
@@ -489,7 +498,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             onReaderRow={readerRow}
             followToken={followToken}
             onReachNewest={markRead}
-            head={head}
+            head={historyStart}
             newDividerId={divider?.id ?? null}
             dividerRead={divider?.read ?? false}
             editingId={editingId}

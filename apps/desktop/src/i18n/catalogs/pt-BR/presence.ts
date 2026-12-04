@@ -53,7 +53,7 @@ export const presenceMessages = {
     addApp: "Adicionar aplicativo",
     removeApp: (name: string) => `Remover ${name}`,
     preview: "Prévia ao vivo",
-    previewDescription: "O que as outras pessoas veem agora.",
+    previewCardLabel: "O que os outros veem agora",
     previewNothing: "Nada agora.",
     previewOff: "O compartilhamento de atividade está desativado.",
     checkNow: "Verificar agora",

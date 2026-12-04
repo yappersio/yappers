@@ -1500,12 +1500,13 @@ impl AccountHost {
                 .as_mut()
                 .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
             // On the picker an existing empty slot is the account being added: the first
-            // start's slot must not be orphaned by its own Add account button.
+            // start's slot, or one whose first launch failed before onboarding finished, is
+            // resumed rather than orphaned by its own Add account button.
             let reuse = if picker {
                 slots
                     .accounts()
                     .iter()
-                    .find(|entry| entry.account_id.is_none() && entry.last_failure.is_none())
+                    .find(|entry| entry.account_id.is_none())
                     .map(|entry| entry.slot.clone())
             } else {
                 None
@@ -4111,8 +4112,8 @@ mod tests {
             fresh.use_sync_open();
             tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0))
                 .unwrap_or_else(|failure| panic!("step {step}: {failure:?}"));
-            // Both slots are still empty here, so the start shows the picker; the registry
-            // names A before step 7 and B after it.
+            // Both slots are still empty here, so the start resumes the active one; the
+            // registry names A before step 7 and B after it.
             let active = fresh
                 .slots
                 .lock_unpoisoned()
@@ -4315,17 +4316,81 @@ mod tests {
         drop(DesktopState::open(Some(a_dir.as_path())).unwrap());
     }
 
+    /// An empty data directory goes straight to onboarding: its one new slot opens at start,
+    /// and the page never starts on a picker that lists it as an unnamed account.
     #[test]
-    fn a_fresh_root_gets_one_slot_and_starts_on_the_picker() {
+    fn a_fresh_root_gets_one_slot_and_opens_it_for_onboarding() {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::open(root.path(), 7);
         let slot = tauri::async_runtime::block_on(host.prepare_startup_for_test(7)).unwrap();
-        assert_eq!(slot, None, "an empty slot is no account to open");
         assert_eq!(host.entries().unwrap().len(), 1);
         let setup = SlotId::parse(&host.entries().unwrap()[0].slot).unwrap();
+        assert_eq!(slot, Some(setup.clone()), "the never-onboarded slot opens");
         assert!(host.slot_dir(&setup).unwrap().is_dir());
-        assert_eq!(host.bind_ui(), (String::new(), 0));
-        assert!(matches!(host.active(), Err("account_no_open")));
+        assert!(!matches!(&*host.read(), Phase::Picker));
+    }
+
+    /// A first launch that failed before onboarding finished (`keystore_unavailable`) leaves a
+    /// slot with no account and its failure: the next start resumes it (a lasting failure
+    /// shows its own Retry screen), and with real accounts beside it the picker's Add account
+    /// resumes it instead of leaving it behind.
+    #[test]
+    fn a_slot_left_by_a_failed_first_launch_is_resumed_never_listed_as_an_account() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let setup = slot(&host, 0);
+        host.record_for_test(&setup, None, None, Some("keystore_unavailable"));
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(setup.clone()), "alone, it resumes at start");
+
+        let a = host.create_slot_for_test(0);
+        host.record_for_test(&a, Some(&"11".repeat(32)), Some("Ada"), None);
+        let b = host.create_slot_for_test(0);
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea"), None);
+        host.use_sync_open();
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None, "two accounts show the picker");
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        tauri::async_runtime::block_on(host.add_account_locked(&platform)).unwrap();
+        assert_eq!(
+            host.current_slot(),
+            Some(setup),
+            "Add account resumes the cut-short slot"
+        );
+        assert_eq!(host.entries().unwrap().len(), 3);
+    }
+
+    /// A never-onboarded slot whose first launch failed with `store_corrupt` is the one slot
+    /// the start opens (never the picker), the failure binds that slot at session zero with its
+    /// code, and the code is one the startup error screen answers with Retry and Start fresh.
+    #[test]
+    fn a_never_onboarded_corrupt_slot_opens_onto_the_retry_and_start_fresh_screen() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let setup = slot(&host, 0);
+        host.record_for_test(&setup, None, None, Some("store_corrupt"));
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(setup.clone()), "alone, it opens at start");
+        assert!(!matches!(&*host.read(), Phase::Picker));
+        // The open then fails the way the corrupt store does.
+        host.fail(Some(setup.clone()), DesktopStartupFailure::StoreCorrupt);
+        let (bound, session) = host.bind_ui();
+        assert_eq!(bound, setup.as_str());
+        assert_eq!(session, 0);
+        assert!(matches!(host.active(), Err("store_corrupt")));
+        // The screen's two answers: Retry is always offered; Start fresh needs this code to allow it.
+        assert!(DesktopStartupFailure::StoreCorrupt.allows_fresh_start());
+    }
+
+    /// A real account whose name is not loaded yet keeps its behaviour: alone it opens at start.
+    #[test]
+    fn a_real_account_without_its_name_yet_still_opens_at_start() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let setup = slot(&host, 0);
+        host.record_for_test(&setup, Some(&"11".repeat(32)), None, None);
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(setup));
     }
 
     /// The owner's startup rule: one marked slot opens directly, else one account opens
@@ -4422,19 +4487,23 @@ mod tests {
         assert_eq!(host.current_slot().unwrap(), b);
     }
 
-    /// Adding an account on the picker reuses the first start's empty slot instead of
-    /// orphaning it.
+    /// Adding an account on the picker reuses a waiting empty slot instead of orphaning it.
     #[test]
     fn the_pickers_add_account_opens_the_waiting_empty_slot() {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::open(root.path(), 0);
         host.use_sync_open();
-        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
         let setup = slot(&host, 0);
+        let a = host.create_slot_for_test(0);
+        host.record_for_test(&a, Some(&"11".repeat(32)), Some("Ada"), None);
+        let b = host.create_slot_for_test(0);
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea"), None);
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None, "two accounts show the picker");
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         tauri::async_runtime::block_on(host.add_account_locked(&platform)).unwrap();
         assert_eq!(host.current_slot(), Some(setup));
-        assert_eq!(host.entries().unwrap().len(), 1);
+        assert_eq!(host.entries().unwrap().len(), 3);
     }
 
     /// A routed wake while the picker is up still marks that slot; a wake with no tag cannot
@@ -4618,7 +4687,8 @@ mod tests {
         let fresh = AccountHost::open(root.path(), 0);
         fresh.use_sync_open();
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
-        assert_eq!(opened, None, "a fresh wiped slot holds no account yet");
+        let only = SlotId::parse(&fresh.entries().unwrap()[0].slot).unwrap();
+        assert_eq!(opened, Some(only), "a fresh wiped slot resumes onboarding");
         assert!(!a_dir.exists());
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
@@ -4780,7 +4850,8 @@ mod tests {
         let fresh = AccountHost::open(root.path(), 0);
         fresh.use_sync_open();
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
-        assert_eq!(opened, None);
+        let only = SlotId::parse(&fresh.entries().unwrap()[0].slot).unwrap();
+        assert_eq!(opened, Some(only), "the fresh slot resumes onboarding");
         assert!(!a_dir.exists());
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
@@ -4864,7 +4935,8 @@ mod tests {
 
         drop(held);
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
-        assert_eq!(opened, None);
+        let only = SlotId::parse(&fresh.entries().unwrap()[0].slot).unwrap();
+        assert_eq!(opened, Some(only), "the fresh slot resumes onboarding");
         assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
@@ -5074,7 +5146,11 @@ mod tests {
         drop(host);
         let fresh = AccountHost::open(root.path(), 0);
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
-        assert_eq!(opened, None);
+        assert_eq!(
+            opened,
+            Some(a.clone()),
+            "the one never-onboarded slot resumes"
+        );
         assert_eq!(fresh.entries().unwrap()[0].slot, a.as_str());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert!(fresh.entry_for_test(&b).is_none());

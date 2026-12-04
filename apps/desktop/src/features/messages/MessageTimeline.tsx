@@ -102,6 +102,7 @@ import {
   type OlderStatus,
   type TimelineGroupInfo,
 } from "../../shared/ui/composite/HubTimeline";
+import { TimelineStartDivider } from "../../shared/ui/composite/timeline/TimelineParts";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
@@ -496,7 +497,11 @@ export function MessageTimeline({
         groups={timelineGroups}
         groupKey={groupKey}
         renderGroup={renderGroup}
-        head={<ConversationStart peer={peer} empty={newestFirst.length === 0} />}
+        head={newestFirst.length === 0 ? (
+          <ConversationStart peer={peer} />
+        ) : (
+          <TimelineStartDivider name={peer.name} phrase={() => messages.messages.conversationStartDivider} />
+        )}
         hasOlder={nextBeforeSeq !== null}
         olderStatus={olderStatus}
         onLoadOlder={onLoadOlder}
@@ -583,15 +588,13 @@ function PlaceholderLine({
 }
 
 /**
- * The beginning of the conversation, once the oldest page is loaded: the
- * person, and what this history is -- the copy this device holds.
+ * An empty conversation's beginning: the person, and a hello. A conversation with messages opens
+ * with the quiet start divider instead (`TimelineStartDivider`).
  */
 function ConversationStart({
   peer,
-  empty,
 }: {
   peer: { accountId: string; name: string };
-  empty: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.messages;
@@ -616,7 +619,7 @@ function ConversationStart({
         data-type="caption"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-detail"
       >
-        {empty ? text.conversationStartEmpty : text.conversationStart}
+        {text.conversationStartEmpty}
       </p>
     </div>
   );

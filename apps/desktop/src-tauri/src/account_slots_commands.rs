@@ -66,12 +66,15 @@ impl AccountSlotEntry {
         inactive_eligible: bool,
         password_sealed: bool,
     ) -> Self {
-        let state = if entry.last_failure.is_some() {
-            "attention"
-        } else if entry.account_id.is_some() {
-            "ready"
-        } else {
+        // A slot that never held an account is still being set up, even when its first
+        // launch failed before onboarding finished: it is never a real account in need of
+        // attention.
+        let state = if entry.account_id.is_none() {
             "setup"
+        } else if entry.last_failure.is_some() {
+            "attention"
+        } else {
+            "ready"
         };
         Self {
             slot: entry.slot.clone(),
@@ -359,6 +362,13 @@ mod tests {
             AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false, false);
         assert_eq!(row.state, "attention");
         assert_eq!(row.last_failure.as_deref(), Some("store_corrupt"));
+
+        // A first launch that failed before onboarding finished is still a slot being set up,
+        // never an account in need of attention.
+        let mut cut_short = entry("0001020304050608", "");
+        cut_short.last_failure = Some("keystore_unavailable".to_owned());
+        let row = AccountSlotEntry::from_entry(&cut_short, "", false, false, false, false);
+        assert_eq!(row.state, "setup");
     }
 
     #[test]

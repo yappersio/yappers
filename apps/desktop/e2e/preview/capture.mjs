@@ -209,7 +209,7 @@ const SCENARIO_ROUTES = {
   onboarding: ["entry"],
   offline: ["home", "messages-aiko", "tokyo", "tokyo-general", "activity", "settings-mailbox"],
   "space-file-waiting": ["tokyo-general"],
-  "message-body": ["tokyo-message-lab"],
+  "message-body": ["tokyo-message-lab", "messages-elif"],
   startup: ["entry"],
   "startup-optimizing": ["entry"],
 };

@@ -83,7 +83,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   conversationWith: (name: string) => `${name} ile sohbet`,
   conversationActions: (name: string) => `${name} ile sohbet: diğer işlemler`,
   openProfile: (name: string) => `${name} kişisinin profili`,
-  conversationStart: "Bu cihazdaki sohbet burada başlıyor.",
+  conversationStartDivider: "Bu cihazdaki sohbetin başlangıcı",
   conversationStartEmpty:
     "Merhaba de.",
 

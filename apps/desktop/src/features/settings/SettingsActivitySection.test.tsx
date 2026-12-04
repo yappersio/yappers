@@ -7,7 +7,8 @@ import type {
   ActivityStatusView,
 } from "../../bridge/activityStatusBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, isChecked } from "../../test/markup";
+import type { ProfileSnapshot } from "../../bridge/backend";
+import { byRole, hasPart, isChecked, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import { ActivitySettingsView } from "./SettingsActivitySection";
 
 const OFF: ActivitySettings = {
@@ -32,11 +33,22 @@ const STATUS: ActivityStatusView = {
   activity: { kind: "playing", name: "Counter-Strike 2", startedAtMs: 1_800_000_000_000 },
 };
 
+const PROFILE = {
+  displayName: "Deniz",
+  about: null,
+  status: "Back at 6",
+  hasAvatar: false,
+  photoHash: null,
+  banner: null,
+  automated: false,
+} as unknown as ProfileSnapshot;
+
 function render(settings: ActivitySettings, status: ActivityStatusView | null = null, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <ActivitySettingsView
         accountId={"a".repeat(64)}
+        profile={PROFILE}
         settings={settings}
         saving={false}
         status={status}
@@ -69,6 +81,41 @@ describe("the activity settings", () => {
     expect(html).toContain("Live preview");
     expect(html).toContain("Playing Counter-Strike 2");
     expect(html).toContain("Checked");
+  });
+
+  // Owner 2026-12-04: the preview is the profile card other people see, with the activity line
+  // as they read it, and the check time and Check now as that card's own footer.
+  it("draws the live preview as the profile card others see, with its footer", () => {
+    const html = render(ON, STATUS);
+    const nodes: MarkupNode[] = [];
+    const visit = (node: MarkupNode) => {
+      nodes.push(node);
+      node.children.forEach(visit);
+    };
+    visit(parseMarkup(html));
+    const find = (scope: string, part: string) =>
+      nodes.find((node) => node.attrs["data-scope"] === scope && node.attrs["data-part"] === part);
+    const preview = find("activity-settings", "preview")!;
+    expect(textContent(preview)).toContain("What others see now");
+    const card = preview.children.find((node) => node.attrs["data-scope"] === "person-card")!;
+    expect(card.attrs["data-part"]).toBe("root");
+    const text = (scope: string, part: string) => {
+      const found: string[] = [];
+      const walk = (node: MarkupNode) => {
+        if (node.attrs["data-scope"] === scope && node.attrs["data-part"] === part) found.push(textContent(node));
+        node.children.forEach(walk);
+      };
+      walk(card);
+      return found;
+    };
+    expect(text("person-card", "name")).toEqual(["Deniz"]);
+    expect(text("person-card", "status")).toEqual(["Back at 6"]);
+    expect(text("person-card", "activity")).toEqual(["Playing Counter-Strike 2"]);
+    const footer = text("activity-settings", "preview-footer")[0]!;
+    expect(footer).toContain("Checked");
+    expect(footer).toContain("Check now");
+    expect(hasPart(html, "person-card", "identity")).toBe(true);
+    expect(render(ON, STATUS, "tr")).toContain("Başkalarının şu an gördüğü");
   });
 
   it("says nothing is shared instead of inventing an activity", () => {

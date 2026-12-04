@@ -33,7 +33,9 @@ export function accountMenuItems({
   icon,
   onSelect,
 }: AccountMenuRowsOptions): HubMenuEntry[] {
-  const rows = entries.filter((entry) => !onlyInactive || !entry.active);
+  // A slot that never held an account is onboarding still to come, never an unnamed row to pick
+  // (the picker leaves it out the same way).
+  const rows = entries.filter((entry) => entry.state !== "setup" && (!onlyInactive || !entry.active));
   if (rows.length === 0) return [];
   return [{
     kind: "group",
@@ -46,7 +48,6 @@ export function accountMenuItems({
         label,
         description: showState
           ? entry.state === "attention" ? text.row.attention
-            : entry.state === "setup" ? text.row.setup
             : entry.unreadCount > 0 ? text.picker.unread(entry.unreadCount)
             : entry.pushWaiting ? text.row.pushWaiting : undefined
           : undefined,

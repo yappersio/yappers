@@ -733,6 +733,36 @@
   inset-block: var(--hub-attachment-band-inset) auto;
 }
 .hub-scope-inline-attachment.hub-part-band > .hub-scope-space-attachment.hub-part-root { inline-size: 100%; }
+/* A picture or a video not shown yet (still to fetch, arriving, or failed) is one clean tile at
+ * its ratio: the well, the Play button while it can play, and the file's card as the tile's own
+ * footer along its lower edge -- the name and one caption line (size, share and speed), the
+ * action at the line's end, and the download as a slim bar on the tile's bottom edge. Once it is
+ * here the same tile plays or shows the picture, and the band goes back to its place. */
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band {
+  /* Inside the well's own edge, so the tile's frame runs round its footer too. */
+  inset: auto var(--hub-line-width, 0px) var(--hub-line-width, 0px);
+}
+/* The looks set the card's radius, shadow and edge as variables in the skins layer; the footer
+ * sets the properties themselves, so no look turns it back into a floating pill. */
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band
+  .hub-scope-attachment-card.hub-part-root[data-variant="band"] {
+  padding-block-end: var(--hub-space-1-5);
+  border-radius: 0;
+  box-shadow: none;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band
+  .hub-scope-attachment-card.hub-part-root[data-variant="band"]::before {
+  box-shadow: none;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band
+  .hub-scope-attachment-card.hub-part-progress {
+  inset-block-end: calc(-1 * var(--hub-space-1-5));
+}
+/* While it arrives the bar is the one progress mark: no Play floating over an empty well. */
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
+  > .hub-part-placeholder > .hub-part-play {
+  display: none;
+}
 /* A pointer sees a loaded picture at rest whole: its band shows on hover and focus. Touch keeps
  * it, and so does any file that is not simply on this device or has a note. A picture still
  * loading keeps its name, so a preview that never arrives is never a blank box; the no-flash

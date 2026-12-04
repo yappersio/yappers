@@ -42,7 +42,10 @@ export function AccountPicker({
   const picker = text.picker;
   const confirm = useConfirm();
   const stored = useAccounts();
-  const entries = given ?? stored.entries;
+  // A slot that never held an account is onboarding still to come, never an "Unnamed account"
+  // to pick: Add account resumes it (`add_account` reuses the waiting empty slot).
+  const listed = given ?? stored.entries;
+  const entries = listed === null ? null : listed.filter((entry) => entry.state !== "setup");
 
   useEffect(() => {
     if (given !== undefined) return undefined;
@@ -120,12 +123,7 @@ export function AccountPicker({
         >
           {entries.map((entry) => {
             const name = accountLabel(entry, text);
-            const state =
-              entry.state === "attention"
-                ? text.row.attention
-                : entry.state === "setup"
-                  ? text.row.setup
-                  : null;
+            const state = entry.state === "attention" ? text.row.attention : null;
             const unread = entry.unreadCount > 0 ? picker.unread(entry.unreadCount) : null;
             const lastUsedText =
               entry.lastActiveAtMs !== null

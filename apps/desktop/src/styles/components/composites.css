@@ -50,6 +50,17 @@
   overflow-anchor: none;
 }
 
+/* A history's start is one quiet divider line (owner 2026-12-04): no head padding around it, so it
+ * sits close under the header and right above the first message, with the date divider's inline
+ * edges and a tight block rhythm in every look. */
+.hub-scope-timeline.hub-part-head:has(> .hub-scope-timeline.hub-part-date-divider[data-kind="start"]) {
+  padding: 0;
+}
+
+.hub-scope-timeline.hub-part-head > .hub-scope-timeline.hub-part-date-divider[data-kind="start"] {
+  padding-block: var(--hub-space-2) var(--hub-space-1);
+}
+
 .hub-scope-timeline.hub-part-list {
   margin: 0;
   padding: 0;

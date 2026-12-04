@@ -499,7 +499,9 @@ impl AccountSlots {
     }
 
     /// The slot the next start opens directly: the single `autoOpen` slot, else the only
-    /// slot that holds an account, else none (the picker).
+    /// slot that holds an account, else, when no slot holds one, the never-onboarded slot
+    /// (the active one first), so a fresh install or a first launch cut short resumes its
+    /// onboarding instead of listing an unnamed account; else none (the picker).
     #[must_use]
     pub fn startup_slot(&self) -> Option<SlotId> {
         let marked = self
@@ -519,6 +521,13 @@ impl AccountSlots {
             .collect::<Vec<_>>();
         match ready.as_slice() {
             [entry] => SlotId::parse(&entry.slot).ok(),
+            [] => self
+                .registry
+                .accounts
+                .iter()
+                .find(|entry| entry.slot == self.registry.active)
+                .or_else(|| self.registry.accounts.first())
+                .and_then(|entry| SlotId::parse(&entry.slot).ok()),
             _ => None,
         }
     }
@@ -1723,8 +1732,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let first = slot(&slots.active().slot);
-        // One setup slot holds no account: the picker shows.
-        assert_eq!(slots.startup_slot(), None);
+        // One setup slot holds no account: it resumes its onboarding, never the picker.
+        assert_eq!(slots.startup_slot(), Some(first.clone()));
 
         slots
             .record_open(&first, Some(&"11".repeat(32)), Some("Ada"), None)

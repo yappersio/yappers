@@ -746,6 +746,34 @@
   background: var(--hub-surface-content-muted);
 }
 
+/* -- Activity: the live preview is the card other people see, as the profile preview is -- */
+
+.hub-scope-activity-settings.hub-part-preview {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-activity-settings.hub-part-preview > .hub-scope-person-card.hub-part-root {
+  inline-size: min(340px, 100%);
+  padding: var(--hub-space-4);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content-muted);
+}
+
+/* When it was checked and Check now: the card's own footer, under a quiet rule. */
+.hub-scope-activity-settings.hub-part-preview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: 1px solid var(--hub-border-quiet);
+  color: var(--hub-text-secondary);
+}
+
 /* -- Network: the custom relay fields -- */
 
 .hub-scope-settings-network.hub-part-fields {

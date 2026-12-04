@@ -47,7 +47,7 @@ export const presenceMessages: MessageCatalog["presence"] = {
     addApp: "Uygulama ekle",
     removeApp: (name: string) => `${name} kaldır`,
     preview: "Canlı önizleme",
-    previewDescription: "Diğer insanların şu anda gördüğü.",
+    previewCardLabel: "Başkalarının şu an gördüğü",
     previewNothing: "Şu anda bir şey yok.",
     previewOff: "Etkinlik paylaşımı kapalı.",
     checkNow: "Şimdi denetle",

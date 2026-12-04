@@ -77,6 +77,12 @@ function lab() {
   // S35-round 5: the same open card with and without a window, for the captures.
   add("aiko", 271, "With a window: yapinvite1:OPENkamakuratrip0009IIII");
   add("mert", 270, "From the join on: yapinvite1:OPENFROMGRANTkamakuratrip0008HHHH");
+  // A caption with a link over files: the caption sits above the files and the link gets the
+  // same preview a text-only message gets, received and sent.
+  add("kenji", 269, "The ferry thread is on https://x.com/jack", {
+    attachments: [file("uskudar-evening.jpg", "image/jpeg", 1_812_007)] });
+  add("deniz", 268, "The walk route, and the video: https://www.youtube.com/watch?v=dQw4w9WgXcQ", {
+    attachments: [file("balat-walk-route.pdf", "application/pdf", 802_118)] });
   return messages;
 }
 
@@ -117,9 +123,39 @@ export function withMessageLab(scenario, spaces) {
   );
 }
 
-/** The showcase conversation replaces Aiko's in the `message-body` world; the other friends keep theirs. */
+/** Captions with a link over files, newest in Elif's conversation (Aiko's is locked in the preview). */
+const CAPTION_LINK_DMS = [
+  ["in", 3, "The ferry thread is on https://x.com/jack",
+    [{ file: "uskudar-evening.jpg", type: "image/jpeg", bytes: 1_812_007, state: "available", failure: null }]],
+  ["out", 2, "The walk route, and the video: https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    [{ file: "balat-walk-route.pdf", type: "application/pdf", bytes: 802_118, state: "available", failure: null }]],
+  // A video and a file in every download state: not fetched yet (Download starts them), and failed.
+  ["in", 1, "The trailer and the photo archive", [
+    { file: "trailer.mp4", type: "video/mp4", bytes: 23_383_244, state: "not_downloaded", failure: null },
+    { file: "kadikoy-archive.zip", type: "application/zip", bytes: 18_403_221, state: "not_downloaded", failure: null },
+  ]],
+  ["in", 1, "And the ones that did not come through", [
+    { file: "trailer-cut.mp4", type: "video/mp4", bytes: 23_383_244, state: "failed", failure: "dm_attachment_sender_unreachable" },
+    { file: "kadikoy-notes.pdf", type: "application/pdf", bytes: 1_402_118, state: "failed", failure: "dm_attachment_sender_unreachable" },
+  ]],
+];
+
+/**
+ * The showcase conversation replaces Aiko's in the `message-body` world, and Elif's ends with
+ * captions over files; the other friends keep theirs.
+ */
 export function withMessageLabDm(scenario, directMessages) {
-  return scenario === "message-body"
-    ? { ...directMessages, [accountId("aiko")]: structuredClone(MESSAGE_LAB_DM) }
-    : directMessages;
+  if (scenario !== "message-body") return directMessages;
+  const elif = directMessages[accountId("elif")];
+  return {
+    ...directMessages,
+    [accountId("aiko")]: structuredClone(MESSAGE_LAB_DM),
+    ...(elif === undefined ? {} : {
+      [accountId("elif")]: {
+        ...elif,
+        readThrough: elif.messages.length + CAPTION_LINK_DMS.length,
+        messages: [...elif.messages, ...structuredClone(CAPTION_LINK_DMS)],
+      },
+    }),
+  };
 }
