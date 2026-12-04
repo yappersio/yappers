@@ -1050,14 +1050,15 @@ fn body_rules_fingerprint() -> String {
 /// `BODY_RULES_VERSION` moves with the decoder: any change to what a body
 /// may be changes this fingerprint, and the pin is updated only together
 /// with a bumped version, so an updated app fetches again what an older one
-/// could not read.
+/// could not read. Until the first release every version stays 1 and the
+/// pin moves alone (here for the link preview's extension field 34).
 #[test]
 fn body_rules_version_is_pinned_to_the_decoder() {
     assert_eq!(
         (BODY_RULES_VERSION, body_rules_fingerprint().as_str()),
         (
             1,
-            "d69dbcfbd51039f4e7e5fd0579d818341a216ca0959358426d2143aea89425f7"
+            "b41a82e070c938464369afdb5fccf6468fd61e56cb988474b3bcb238c9fe55c4"
         ),
         "the message body rules changed: bump BODY_RULES_VERSION and update this pin"
     );
