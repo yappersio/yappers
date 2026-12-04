@@ -460,7 +460,7 @@ impl Graph {
             }
             self.count_stub(chain, stub.body_bytes, true);
             if !replaced {
-                self.chain_stub_position(chain, stub.seq);
+                self.chain_stub_position(chain, stub.seq, stub.created_at_ms);
             }
             self.stubs.insert(
                 operation_id,

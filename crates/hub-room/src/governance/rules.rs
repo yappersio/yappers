@@ -5150,8 +5150,11 @@ impl<'a> Ctx<'a> {
         if matches!(record.action, Action::ChannelCreated(_))
             && self
                 .graph
-                .own_space_held(node)
-                .is_some_and(|(_, signed_at)| signed_at > floor)
+                .creation_floor
+                .get(&node)
+                .copied()
+                .or_else(|| self.graph.own_space_held(node).map(|(_, signed)| signed))
+                .is_some_and(|signed_at| signed_at > floor)
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
@@ -5585,10 +5588,13 @@ impl<'a> Ctx<'a> {
     }
 
     /// Review M1 (land/c2): whether `node` is a channel or category override of a role the
-    /// onboarding in force for it offers ([`Ctx::onboarding_in_force`]), allowing more than
+    /// latest onboarding in its causal past offers, allowing more than
     /// [`hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS`]: such an override has no
     /// effect, so a self-assigned role never gains more than taking part. One check per
-    /// override; an override within taking part reads nothing.
+    /// override; an override within taking part reads nothing. Review MAJOR 2: only versions in
+    /// the override's causal past count, never a concurrent one by its signed time, as
+    /// [`Ctx::onboarding_set`] reads only the overrides in its own past: either arrival order
+    /// gives one answer.
     fn widens_a_self_role(&self, node: NodeId) -> bool {
         let Some((
             hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id },
@@ -5601,7 +5607,17 @@ impl<'a> Ctx<'a> {
         if hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow) {
             return false;
         }
-        self.onboarding_in_force(node)
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        self.effective_of(subject)
+            .filter(|version| {
+                matches!(self.record(*version).action, Action::OnboardingSet(_))
+                    && self.graph.reaches_memo(node, *version)
+            })
+            .max_by_key(|version| {
+                let record = self.record(*version);
+                (record.body().created_at_ms, record.id())
+            })
             .is_some_and(|version| match &self.record(version).action {
                 Action::OnboardingSet(set) => set.enabled && set.self_assignable(role_id),
                 _ => false,
@@ -5783,6 +5799,12 @@ impl<'a> Ctx<'a> {
             Action::MessagePinned(pin) => self.pinned(node, pin.message_create_operation_id),
             Action::MessageUnpinned(unpin) => self.unpinned(node, unpin.pin_operation_id),
             Action::LossVoided(void) => self.loss_voided(node, void.loss_operation_id),
+            // B1.3: a step of its author's own Space chain, which needs what a creation does.
+            Action::CreationBucketOpened(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_CHANNELS,
+                ScopedRejectReason::ChannelCreatePermissionDenied,
+            ),
             Action::Denial(denial) => self.denial(
                 node,
                 denial.kind,
@@ -6116,23 +6138,27 @@ impl<'a> Ctx<'a> {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
             }
             // Hostile audit review of land/c2 (B1.3): at most a burst of creations of one
-            // bucket -- device, own Space-chain record its anchor holds, anchor day -- by (signed
-            // time, id) have effect, so a spread dated back over one old anchor gains no more
-            // than a burst. Read under the same rank watch; the fold has no anchors and counts
-            // the signed-time rate only.
+            // bucket -- device and the highest own Space-chain record its anchor holds -- by
+            // (signed time, id) have effect, so a spread dated back over one old anchor gains no
+            // more than a burst; an honest device opens a new bucket with a
+            // `CREATION_BUCKET_OPENED` record first. The Space's founder is never bucketed.
+            // Read under the same rank watch; the fold has no anchors and counts the
+            // signed-time rate only.
             let own = (record.body().created_at_ms, record.id());
-            if self
-                .graph
-                .creation_bucket
-                .get(&node)
-                .and_then(|bucket| self.graph.creation_buckets.get(bucket))
-                .is_some_and(|creations| {
-                    creations
-                        .range(..own)
-                        .rev()
-                        .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
-                        .is_some()
-                })
+            let founder = self.space()?.1;
+            if chain.account != founder
+                && self
+                    .graph
+                    .creation_bucket
+                    .get(&node)
+                    .and_then(|bucket| self.graph.creation_buckets.get(bucket))
+                    .is_some_and(|creations| {
+                        creations
+                            .range(..own)
+                            .rev()
+                            .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
+                            .is_some()
+                    })
             {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
             }

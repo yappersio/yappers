@@ -262,7 +262,8 @@ fn draft_writes(
         Action::MemberPurged(_)
         | Action::ContentPruned(_)
         | Action::LossVoided(_)
-        | Action::MemberTimedOut(_) => Vec::new(),
+        | Action::MemberTimedOut(_)
+        | Action::CreationBucketOpened(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
             channel_id: in_channel()?,
             field: ChannelField::SlowMode,

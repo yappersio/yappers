@@ -1338,15 +1338,16 @@ pub(super) fn state(
     with(app, room_id, |governance| Ok(governance.read()))
 }
 
-/// The newest signed time of `device`'s own Space chain in `room_id` that this device holds:
-/// a channel creation is never dated before it (hostile audit of land/c2), so a device whose
-/// clock was corrected back still creates.
-pub(super) fn own_space_newest_ms(
+/// Where `device`'s next channel creation in `room_id` stands at `at_ms` (hostile audit review
+/// of land/c2, B1.3): its own newest Space record's signed time, which a creation is never dated
+/// before, how full its creation bucket is, and whether the signed-time rate is reached.
+pub(super) fn own_creation_standing(
     app: &HubApp,
     room_id: RoomId,
     account_id: AccountId,
     device: &DeviceKeyBundle,
-) -> Result<Option<u64>, ScopedRoomError> {
+    at_ms: u64,
+) -> Result<hub_room::OwnCreationStanding, ScopedRoomError> {
     let chain = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
         &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
             version: hub_core::wire::WireVersion::new(),
@@ -1357,7 +1358,11 @@ pub(super) fn own_space_newest_ms(
         },
     )?;
     with(app, room_id, |governance| {
-        Ok(governance.evaluator.chain_latest_signed_ms(&chain))
+        Ok(governance.evaluator.own_creation_standing(
+            &chain,
+            (account_id, device.device_id(), device.generation()),
+            at_ms,
+        ))
     })
 }
 

@@ -1495,3 +1495,40 @@ fn acceptances_beyond_the_required_version_leave_one_record() {
     );
     assert!(!state.onboarding_pending(member.account_id(), ON_AT + 1_000 * STEP));
 }
+
+/// Review MAJOR 3 (land/c2, M1): an override that would let a role the onboarding offers do
+/// more than take part has no effect anywhere, so the client refuses it before signing, with a
+/// typed reason the UI words as "remove the role from onboarding first"; one within taking
+/// part, and the same wide override of a role not offered, are signed.
+#[test]
+fn a_wide_override_of_an_offered_role_is_refused_before_signing() {
+    let owner = TestAccount::create("ob-wide-override-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
+    let dwarf = role(&owner, room_id, "Dwarf", RoomPermissions::NONE, 2_100);
+    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    let target = |role_id| hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+        role_id,
+    };
+    let override_of = |role_id, allow, at_ms| {
+        owner.app.scoped_rooms().set_channel_permission_override(
+            owner.device(),
+            room_id,
+            channel_id,
+            target(role_id),
+            allow,
+            RoomPermissions::NONE,
+            at_ms,
+        )
+    };
+    assert!(matches!(
+        override_of(elf, RoomPermissions::PIN_MESSAGES, ON_AT + STEP),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingSelfRoleTooWide
+        ))
+    ));
+    override_of(elf, RoomPermissions::ADD_REACTIONS, ON_AT + 2 * STEP)
+        .expect("an override within taking part is signed");
+    override_of(dwarf, RoomPermissions::PIN_MESSAGES, ON_AT + 3 * STEP)
+        .expect("a role the onboarding does not offer may be widened");
+}

@@ -83,6 +83,7 @@ pub enum DecodedRoomScopedControlAction {
     ForumTagsSet(RoomForumTagsSetAction),
     OnboardingSet(Box<RoomOnboardingSetAction>),
     OnboardingAccepted(RoomOnboardingAcceptedAction),
+    CreationBucketOpened(RoomCreationBucketOpenedAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -375,6 +376,11 @@ impl RoomScopedControlAction {
     pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
     }
+    pub fn creation_bucket_opened(
+        body: &RoomCreationBucketOpenedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CREATION_BUCKET_OPENED, body)
+    }
     pub fn loss_voided(body: &RoomLossVoidedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::LOSS_VOIDED, body)
     }
@@ -627,6 +633,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::OnboardingAccepted)
             }
+            RoomScopedControlKind::CREATION_BUCKET_OPENED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::CreationBucketOpened)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -775,6 +785,8 @@ pub fn decode_room_scoped_control_action(
         // acceptance names a membership, never a channel.
         DecodedRoomScopedControlAction::OnboardingSet(_)
         | DecodedRoomScopedControlAction::OnboardingAccepted(_) => public,
+        // B1.3: a step of its author's own Space chain.
+        DecodedRoomScopedControlAction::CreationBucketOpened(_) => public,
         // ADR 0062 R3: a device's past fix is Space-wide; it names chains by scope id only.
         DecodedRoomScopedControlAction::DevicePastFixed(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)
