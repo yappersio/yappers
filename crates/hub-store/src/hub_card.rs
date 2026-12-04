@@ -82,6 +82,7 @@ const MAX_STORED_HUB_CARD_BYTES: usize = VALUE_HEADER_BYTES
     + CARD_BASE_MAX_BYTES;
 /// The pruned base a detached authority row carries: its covered heads and one digest per device
 /// generation of its table, each with a length prefix.
+/// bound: object -- the size of one item; nothing accumulates.
 const CARD_BASE_MAX_BYTES: usize =
     4 + hub_core::limits::GOVERNANCE_HEADS_PARENTS * 32 + 4 + MAX_PEER_GOVERNANCE_RECORDS * 32;
 const CARD_BASE_DEVICE_DOMAIN: &str = "hub.hub-card-base-device.v1";
