@@ -3094,9 +3094,28 @@
   padding-block: var(--hub-space-3);
 }
 
+/* The avatar centres above the name's band (the label sits at the tile's foot), so a small
+   16:9 tile of a crowded call (128 x 72 in a 25-person grid) never hides half of it under its name. */
+.call-grid > .call-tile .call-tile-avatar {
+  box-sizing: border-box;
+  padding-block-end: var(--hub-space-8);
+}
+
 .call-grid > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root {
-  inline-size: clamp(40px, 26cqi, 112px);
-  block-size: clamp(40px, 26cqi, 112px);
+  inline-size: clamp(28px, 26cqi, 112px);
+  block-size: clamp(28px, 26cqi, 112px);
+}
+
+/* A tile under 112 px wide is under 63 px tall: a slimmer name band and a smaller avatar. */
+@container (max-inline-size: 112px) {
+  .call-grid > .call-tile .call-tile-avatar {
+    padding-block-end: var(--hub-space-6);
+  }
+
+  .call-grid > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root {
+    inline-size: var(--hub-space-6);
+    block-size: var(--hub-space-6);
+  }
 }
 /* #199: the call grid and the one-to-one stage own their avatar's size. */
 .call-grid > .call-tile:only-child .call-tile-avatar > .hub-scope-avatar.hub-part-root {

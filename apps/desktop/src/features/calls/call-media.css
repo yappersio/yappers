@@ -860,6 +860,13 @@
   .call-tile-bar {
     z-index:var(--hub-layer-local-tooltip);
   }
+  /* A watched screen in a tile too narrow for the name and the bar side by side (a focused share
+   * over a half-height stage): the name rides above the bar, never under its keys. */
+  @container (max-inline-size:560px) {
+    .call-tile:has(> .call-tile-bar) .call-tile-label {
+      inset-block-end:calc(var(--hub-control-md) + 3 * var(--hub-space-2));
+    }
+  }
   .call-tile-controls {
     inset-inline-start:50%;
     inset-inline-end:auto;

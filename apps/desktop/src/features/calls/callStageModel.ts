@@ -346,6 +346,9 @@ export const CALL_AUDIO_TILE_ASPECT = 1;
 /** The grid's largest column cap; past it a tile would be a strip even in a wide, short box. */
 export const CALL_GRID_MAX_COLUMNS = 8;
 
+/** The narrowest a grid tile gets: a face and a short name still read at this width. */
+export const CALL_GRID_MIN_TILE_WIDTH = 96;
+
 export interface CallGridFit {
   columns: number;
   rows: number;
@@ -374,7 +377,7 @@ export function callGridFit(count: number, width: number, height: number, gap = 
   let last: CallGridFit | null = null;
   for (let columns = 1; columns <= Math.min(total, CALL_GRID_MAX_COLUMNS); columns += 1) {
     const tileWidth = (width - gap * (columns - 1)) / columns;
-    if (tileWidth < 64) continue;
+    if (tileWidth < CALL_GRID_MIN_TILE_WIDTH) continue;
     const rows = Math.ceil(total / columns);
     const block = rows * (tileWidth / tileAspect) + gap * (rows - 1);
     const candidate = { columns, rows, scroll: false };
