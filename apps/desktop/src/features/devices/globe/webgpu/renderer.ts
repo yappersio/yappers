@@ -112,6 +112,15 @@ function lookUniform(style: OrbitStyle, palette: OrbitPalette): LookUniform {
     warm: scale(accent, 0.4, 1), crt: 0, sky: scale(info, 0.22, 1), mode: 7, bloom: 0.12, pixel: 1 };
 }
 
+/**
+ * The highest device-pixel ratio the scene renders at. Threshold's 1-bit dot grid is drawn per
+ * device pixel; capped below the screen's ratio it would be scaled up by the browser and blur,
+ * so it alone renders at up to 2x.
+ */
+export function maxOrbitDpr(style: OrbitStyle): number {
+  return style === ORBIT_FAMILY.terminal ? 2 : 1.6;
+}
+
 interface Light {
   node: OrbitNode;
   orbit: Vec4;
@@ -143,9 +152,8 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
   let style = options.style, palette = options.palette;
   let look = lookUniform(style, palette);
   const { text } = options;
-  // Threshold's 1-bit dot grid is drawn per device pixel; capped below the screen's ratio it would
-  // be scaled up by the browser and blur, so it alone renders at up to 2x.
-  const maxDpr = style === ORBIT_FAMILY.terminal ? 2 : 1.6;
+  // The cap follows the current style: a switch to or from Threshold changes it (`setStyle`).
+  let maxDpr = maxOrbitDpr(style);
   let gpu: Gpu | undefined;
   let canvasSurface: Surface | undefined;
   let effects: ReturnType<typeof createEffects> | undefined;
@@ -418,10 +426,19 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
   return {
     setModel,
     setStyle(nextStyle, nextPalette) {
+      const previousMaxDpr = maxDpr;
       style = nextStyle; palette = nextPalette;
+      maxDpr = maxOrbitDpr(style);
       look = lookUniform(style, palette);
       if (effects !== undefined) setLook(effects, look);
       push();
+      if (maxDpr !== previousMaxDpr && gpu !== undefined && canvasSurface !== undefined) {
+        // The surface fixed its ratio range when it was made: make it again for the new cap,
+        // then size the targets to it.
+        canvasSurface.dispose();
+        canvasSurface = surface(gpu, canvas, { dpr: [1, maxDpr] });
+        measure();
+      }
     },
     packet,
     destroy,
