@@ -64,8 +64,23 @@ mod platform {
     const AUTHORIZED: isize = 3;
 
     pub(super) async fn request(kind: MediaAccessKind) -> MediaAccess {
+        // Nothing Objective-C lives across the await: the future stays `Send`.
+        let answer = match ask(kind) {
+            Ok(answer) => answer,
+            Err(decided) => return decided,
+        };
+        match answer.await {
+            Ok(true) => MediaAccess::Granted,
+            Ok(false) => MediaAccess::Denied,
+            Err(_) => MediaAccess::Unknown,
+        }
+    }
+
+    /// The grant already decided, or the system's prompt opened with the
+    /// channel its answer comes back on.
+    fn ask(kind: MediaAccessKind) -> Result<oneshot::Receiver<bool>, MediaAccess> {
         let Some(device) = AnyClass::get(c"AVCaptureDevice") else {
-            return MediaAccess::Unknown;
+            return Err(MediaAccess::Unknown);
         };
         // SAFETY: AVFoundation's constant media types, alive for the process.
         let media_type: &'static NSString = unsafe {
@@ -79,10 +94,10 @@ mod platform {
         let status: isize =
             unsafe { msg_send![device, authorizationStatusForMediaType: media_type] };
         match status {
-            AUTHORIZED => return MediaAccess::Granted,
+            AUTHORIZED => return Err(MediaAccess::Granted),
             NOT_DETERMINED => {}
             // Denied or restricted: only System Settings can change it.
-            _ => return MediaAccess::Denied,
+            _ => return Err(MediaAccess::Denied),
         }
         let (reply, answer) = oneshot::channel::<bool>();
         let reply = Mutex::new(Some(reply));
@@ -97,11 +112,7 @@ mod platform {
         let () = unsafe {
             msg_send![device, requestAccessForMediaType: media_type, completionHandler: &*handler]
         };
-        match answer.await {
-            Ok(true) => MediaAccess::Granted,
-            Ok(false) => MediaAccess::Denied,
-            Err(_) => MediaAccess::Unknown,
-        }
+        Ok(answer)
     }
 }
 
