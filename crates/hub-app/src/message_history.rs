@@ -2059,7 +2059,10 @@ pub(crate) fn open_archived(
                 poll: body.ext.poll.is_some(),
                 forwarded: body.ext.forwarded.is_some(),
                 // A text DM carries no file, so no thumbnail.
-                link_preview: body.ext.link_preview.filter(|preview| preview.thumbnail.is_none()),
+                link_preview: body
+                    .ext
+                    .link_preview
+                    .filter(|preview| preview.thumbnail.is_none()),
                 text: body.text.into_inner(),
                 attachments: Vec::new(),
                 gif: None,

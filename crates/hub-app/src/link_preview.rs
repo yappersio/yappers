@@ -60,7 +60,10 @@ impl HubApp {
         };
         let providers = self.mailbox_providers().unwrap_or_default();
         let mut hosts = Vec::new();
-        for store in providers.into_iter().filter_map(|provider| catalog.get(provider)) {
+        for store in providers
+            .into_iter()
+            .filter_map(|provider| catalog.get(provider))
+        {
             for endpoint in store.endpoints() {
                 if hosts
                     .iter()

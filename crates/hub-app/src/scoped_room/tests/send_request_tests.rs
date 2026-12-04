@@ -84,7 +84,8 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             None,
             &[],
             first,
-            2_000, None,
+            2_000,
+            None,
         )
         .unwrap();
     assert!(sent.authored);
@@ -105,7 +106,8 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             None,
             &[],
             first,
-            3_000, None,
+            3_000,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -131,7 +133,8 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             None,
             &[],
             first,
-            4_100, None,
+            4_100,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -158,7 +161,8 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
             None,
             &[],
             second,
-            4_200, None,
+            4_200,
+            None,
         )
         .unwrap();
     assert!(reply.authored);
@@ -183,7 +187,8 @@ fn a_space_message_for_a_send_request_commits_once_across_restarts() {
         None,
         &[],
         first,
-        4_300, None,
+        4_300,
+        None,
     );
     assert!(
         matches!(elsewhere, Err(ScopedRoomError::SendRequestMismatch)),
@@ -228,7 +233,8 @@ fn a_receipt_answer_sends_no_mention_notice_again() {
             None,
             &mentions,
             request,
-            2_000, None,
+            2_000,
+            None,
         )
         .unwrap();
     assert!(first.authored);
@@ -249,7 +255,8 @@ fn a_receipt_answer_sends_no_mention_notice_again() {
             None,
             &mentions,
             request,
-            3_000, None,
+            3_000,
+            None,
         )
         .unwrap();
     assert!(!again.authored);

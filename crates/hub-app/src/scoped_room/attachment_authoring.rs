@@ -585,7 +585,8 @@ impl ScopedRoomUseCases {
             ..preview.clone()
         });
         staged.completes = request;
-        let result = self.commit_staged_attachments(device, &mut staged, text, refs, reply_to, now_ms);
+        let result =
+            self.commit_staged_attachments(device, &mut staged, text, refs, reply_to, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
         let sent = match result {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(

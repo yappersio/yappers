@@ -463,7 +463,8 @@ pub use dm_attachments::{
     export_direct_message_attachment_with_protection, finish_direct_message_sticker_send,
     inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments, stage_direct_message_link_thumbnail, stage_direct_message_sticker,
+    stage_direct_message_attachments, stage_direct_message_link_thumbnail,
+    stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,

@@ -1439,7 +1439,8 @@ fn automod_counts_the_people_and_roles_references_name() {
             channel_id,
             text,
             &refs,
-            base + 3 * MINUTE_MS, None,
+            base + 3 * MINUTE_MS,
+            None,
         )
         .expect("send a message")
         .operation_id;
@@ -1464,7 +1465,8 @@ fn automod_counts_the_people_and_roles_references_name() {
                     ..*reference
                 })
                 .collect::<Vec<_>>(),
-            base + 4 * MINUTE_MS, None,
+            base + 4 * MINUTE_MS,
+            None,
         )
         .expect("send a message")
         .operation_id;
