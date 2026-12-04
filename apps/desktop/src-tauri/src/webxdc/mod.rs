@@ -77,6 +77,9 @@ pub(crate) struct WebxdcStatus {
     pub(crate) reason: Option<&'static str>,
     /// A stable code for a reason the user can fix (`webview_outdated`).
     pub(crate) reason_code: Option<&'static str>,
+    /// Why the last open could not start the view (the self-test's reason, or
+    /// the engine's error), shown under the pane's error; `None` once one opens.
+    pub(crate) failure_detail: Option<String>,
     /// The engine-level block this platform installs, in one line.
     pub(crate) network_block: &'static str,
     pub(crate) open: bool,
@@ -127,6 +130,7 @@ impl WebxdcStatus {
             platform: platform_name(),
             reason: None,
             reason_code: None,
+            failure_detail: None,
             network_block: "none",
             open: false,
             visible: false,
@@ -172,6 +176,7 @@ pub(crate) fn base_status() -> WebxdcStatus {
     status.available = availability.available;
     status.reason = availability.reason;
     status.reason_code = availability.code;
+    status.failure_detail = runner::failure_detail();
     status.self_test = runner::self_test_passed();
     status.network_block = if availability.available {
         runner::network_block()
@@ -1157,8 +1162,9 @@ async fn open_impl(
     state: &Active,
     input: OpenInput,
 ) -> Result<WebxdcStatus, CommandError> {
-    if !runner::availability().available {
-        return Err(CommandError::from_code("webxdc_unavailable"));
+    let availability = runner::availability();
+    if !availability.available {
+        return Err(availability.open_error());
     }
     if status_slot().runner.is_open() {
         return Err(CommandError::from_code("webxdc_busy"));

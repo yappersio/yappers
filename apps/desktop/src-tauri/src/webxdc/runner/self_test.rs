@@ -2,9 +2,13 @@
 //! view of exactly the app configuration loads a built-in page that checks,
 //! from its main frame, a src-less iframe and an `about:blank` iframe, that
 //! WebRTC and camera/microphone capture are absent or throw, and that the
-//! prelude's resource-hint block is live in that realm. Any usable one,
-//! a missing frame, a malformed report or a timeout closes the feature for
-//! the rest of the process (`webxdc_unavailable`).
+//! prelude's resource-hint block is live in that realm. Any usable one, a
+//! missing frame or a malformed report closes the feature for the rest of the
+//! process (`webxdc_engine_check_failed`). A check that could not finish (the
+//! view did not build, closed or did not report in time) refuses that open
+//! (`webxdc_engine_check_unfinished`) and runs again on the next one: no app
+//! opens before a pass either way (owner bug 2026-12-04, where one slow first
+//! start turned Yapps off until a restart, as "not available on this platform").
 
 use std::{
     collections::BTreeMap,
@@ -33,41 +37,93 @@ const CAPABILITIES: [&str; 5] = [
     "resourceHints",
 ];
 
-/// How long the page may take to report before the test fails closed.
-const REPORT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the page may take to report before this open fails closed. Each
+/// run builds a fresh engine profile, which a cold first start can be slow at.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const FAILED_REASON: &str = "Yapps are off until Yappers restarts: the web view's built-in check found WebRTC, \
      camera/microphone access or network hints reachable (or could not finish), so no app may open.";
 
-/// The process-wide verdict: set once, by the first open.
-static VERDICT: tokio::sync::OnceCell<Result<(), String>> = tokio::sync::OnceCell::const_new();
+/// The process-wide verdict: set by the first run that finished, never by one
+/// that could not finish. Opens run one at a time (the runner's operation
+/// gate), so two runs never race to set it.
+static VERDICT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 
-/// Whether the self-test ran in this process and failed.
+/// Why the self-test refused an open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    /// What was reachable, or what kept the check from finishing.
+    pub(super) reason: String,
+    /// The page reported and something was reachable (or the report was
+    /// malformed): Yapps stay off for the process. `false`: the check did not
+    /// finish, and the next open runs it again.
+    pub(super) definitive: bool,
+}
+
+impl Failure {
+    fn unfinished(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            definitive: false,
+        }
+    }
+}
+
+fn verdict_slot() -> std::sync::MutexGuard<'static, Option<Result<(), String>>> {
+    VERDICT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the self-test finished in this process and failed.
 pub(super) fn failed() -> bool {
     passed() == Some(false)
 }
 
-/// The verdict once the self-test ran: `Some(true)` passed.
+/// The verdict once a self-test finished: `Some(true)` passed.
 pub(super) fn passed() -> Option<bool> {
-    VERDICT.get().map(Result::is_ok)
+    verdict_slot().as_ref().map(Result::is_ok)
 }
 
-/// Run the self-test once per process and answer its verdict.
-pub(super) async fn ensure(app: &AppHandle) -> Result<(), String> {
-    VERDICT
-        .get_or_init(|| async {
-            let verdict = run(app).await;
-            match &verdict {
-                Ok(()) => tracing::info!("the mini app engine self-test passed"),
-                Err(reason) => tracing::warn!(
-                    %reason,
-                    "the mini app engine self-test failed; mini apps stay off for this process"
-                ),
-            }
-            verdict
-        })
-        .await
-        .clone()
+/// Why the finished self-test failed, for the status the pane shows.
+pub(super) fn failed_reason() -> Option<String> {
+    verdict_slot()
+        .as_ref()
+        .and_then(|verdict| verdict.as_ref().err().cloned())
+}
+
+/// Answer the process's verdict, running the self-test while none is held.
+pub(super) async fn ensure(app: &AppHandle) -> Result<(), Failure> {
+    if let Some(verdict) = verdict_slot().clone() {
+        return verdict.map_err(|reason| Failure {
+            reason,
+            definitive: true,
+        });
+    }
+    let outcome = run(app).await;
+    record(outcome)
+}
+
+/// Keep a finished run's verdict; leave an unfinished one unrecorded.
+fn record(outcome: Result<(), Failure>) -> Result<(), Failure> {
+    match &outcome {
+        Ok(()) => {
+            tracing::info!("the mini app engine self-test passed");
+            *verdict_slot() = Some(Ok(()));
+        }
+        Err(failure) if failure.definitive => {
+            tracing::warn!(
+                reason = %failure.reason,
+                "the mini app engine self-test failed; mini apps stay off for this process"
+            );
+            *verdict_slot() = Some(Err(failure.reason.clone()));
+        }
+        Err(failure) => tracing::warn!(
+            reason = %failure.reason,
+            "the mini app engine self-test could not finish; the next open runs it again"
+        ),
+    }
+    outcome
 }
 
 /// The one-shot channel the self-test page reports through.
@@ -96,14 +152,14 @@ impl ReportSender {
     }
 }
 
-async fn run(app: &AppHandle) -> Result<(), String> {
+async fn run(app: &AppHandle) -> Result<(), Failure> {
     let result = run_in(app).await;
     // Close the throwaway view whatever happened, then drop its profile.
     super::view::close_self_test(app).await;
     result
 }
 
-async fn run_in(app: &AppHandle) -> Result<(), String> {
+async fn run_in(app: &AppHandle) -> Result<(), Failure> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let request = ViewRequest {
         // One logical pixel in the corner: the view must be live for every
@@ -120,12 +176,19 @@ async fn run_in(app: &AppHandle) -> Result<(), String> {
         host: Arc::new(Mutex::new(HostState::default())),
         ipc: ViewIpc::SelfTest(ReportSender::new(sender)),
     };
-    super::view::build_self_test(app, request).await?;
+    super::view::build_self_test(app, request)
+        .await
+        .map_err(|error| {
+            Failure::unfinished(format!("the self-test view could not be built: {error}"))
+        })?;
     let report = tokio::time::timeout(REPORT_TIMEOUT, receiver)
         .await
-        .map_err(|_| "the self-test page did not report in time".to_owned())?
-        .map_err(|_| "the self-test view closed before it reported".to_owned())?;
-    verdict(&report)
+        .map_err(|_| Failure::unfinished("the self-test page did not report in time"))?
+        .map_err(|_| Failure::unfinished("the self-test view closed before it reported"))?;
+    verdict(&report).map_err(|reason| Failure {
+        reason,
+        definitive: true,
+    })
 }
 
 #[derive(Deserialize)]
@@ -186,6 +249,32 @@ mod tests {
         });
         edit(&mut value);
         value.to_string()
+    }
+
+    #[test]
+    fn only_a_finished_check_is_kept_for_the_process() {
+        *verdict_slot() = None;
+        let unfinished = record(Err(Failure::unfinished("slow first start")));
+        assert!(unfinished.is_err());
+        assert_eq!(
+            passed(),
+            None,
+            "an unfinished check runs again on the next open"
+        );
+        assert!(!failed());
+        let reachable = Failure {
+            reason: "reachable in the app view: blank.getUserMedia=usable".to_owned(),
+            definitive: true,
+        };
+        assert!(record(Err(reachable.clone())).is_err());
+        assert_eq!(passed(), Some(false));
+        assert!(failed());
+        assert_eq!(failed_reason().as_deref(), Some(reachable.reason.as_str()));
+        *verdict_slot() = None;
+        assert!(record(Ok(())).is_ok());
+        assert_eq!(passed(), Some(true));
+        assert_eq!(failed_reason(), None);
+        *verdict_slot() = None;
     }
 
     #[test]

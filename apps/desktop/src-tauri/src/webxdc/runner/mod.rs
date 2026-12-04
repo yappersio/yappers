@@ -84,6 +84,10 @@ pub(crate) struct Availability {
 /// updating Android System WebView from Google Play fixes it.
 pub(crate) const WEBVIEW_OUTDATED: &str = "webview_outdated";
 
+/// The engine self-test found WebRTC, capture or network hints reachable in the
+/// app view: Yapps stay off until Yappers restarts (`self_test.rs`).
+pub(crate) const ENGINE_CHECK_FAILED: &str = "engine_check_failed";
+
 /// Android: the system is older than Android 11, which a Yapp's out-of-process view needs
 /// (`WebxdcRunnerPlugin.kt`); nothing the person can update in an app store fixes it.
 pub(crate) const ANDROID_OUTDATED: &str = "android_outdated";
@@ -106,10 +110,11 @@ impl Availability {
     }
 
     /// The error an open answers while the runner is unavailable.
-    fn open_error(&self) -> CommandError {
+    pub(crate) fn open_error(&self) -> CommandError {
         match self.code {
             Some(WEBVIEW_OUTDATED) => CommandError::from_code("webxdc_webview_outdated"),
             Some(ANDROID_OUTDATED) => CommandError::from_code("webxdc_android_outdated"),
+            Some(ENGINE_CHECK_FAILED) => CommandError::from_code("webxdc_engine_check_failed"),
             _ => CommandError::from_code("webxdc_unavailable"),
         }
     }
@@ -120,9 +125,35 @@ impl Availability {
 pub(crate) fn availability() -> Availability {
     let platform = view::availability();
     if platform.available && self_test::failed() {
-        return Availability::no(self_test::FAILED_REASON);
+        return Availability {
+            code: Some(ENGINE_CHECK_FAILED),
+            ..Availability::no(self_test::FAILED_REASON)
+        };
     }
     platform
+}
+
+/// Why the last open could not start the Yapp's view, in the engine's own
+/// words, for the pane to show under its error (owner bug 2026-12-04: a
+/// failed start said only "not available on this platform"). Cleared by an
+/// open that succeeds.
+static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+fn note_failure(detail: Option<String>) {
+    *LAST_FAILURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = detail;
+}
+
+/// The last open's failure detail: the self-test's finished verdict when it
+/// failed, else what the last open met.
+pub(crate) fn failure_detail() -> Option<String> {
+    self_test::failed_reason().or_else(|| {
+        LAST_FAILURE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    })
 }
 
 /// Whether the engine self-test passed in this process; `None` before the
@@ -250,9 +281,14 @@ impl RunnerSlot {
         }
         // Fail closed: no app opens in this process until a throwaway view of
         // the same configuration proved WebRTC and capture unreachable.
-        if let Err(reason) = self_test::ensure(app).await {
-            tracing::warn!(%reason, "a mini app was refused: the engine self-test failed in this process");
-            return Err(availability().open_error());
+        if let Err(failure) = self_test::ensure(app).await {
+            tracing::warn!(reason = %failure.reason, "a mini app was refused: the engine self-test did not pass");
+            note_failure(Some(failure.reason));
+            return Err(CommandError::from_code(if failure.definitive {
+                "webxdc_engine_check_failed"
+            } else {
+                "webxdc_engine_check_unfinished"
+            }));
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
@@ -358,8 +394,10 @@ impl RunnerSlot {
             .await
             .map_err(|error| {
                 tracing::warn!(%error, "the mini app view could not be built");
+                note_failure(Some(error));
                 CommandError::from_code("webxdc_open_failed")
             })?;
+        note_failure(None);
         // The lock can fire while the build runs. The operation gate keeps its
         // hide behind this open, so hide before answering instead of leaving
         // the child over the lock screen.
@@ -1165,6 +1203,26 @@ mod tests {
             Availability::no("no").open_error().code(),
             "webxdc_unavailable"
         );
+    }
+
+    /// Owner bug 2026-12-04: a failed engine check names itself, never "not
+    /// available on this platform", and the pane can show what the engine said.
+    #[test]
+    fn a_failed_engine_check_answers_its_own_error_and_its_detail() {
+        let failed = Availability {
+            available: false,
+            reason: Some(self_test::FAILED_REASON),
+            code: Some(ENGINE_CHECK_FAILED),
+        };
+        assert_eq!(failed.open_error().code(), "webxdc_engine_check_failed");
+        note_failure(Some("the self-test page did not report in time".to_owned()));
+        if !self_test::failed() {
+            assert_eq!(
+                failure_detail().as_deref(),
+                Some("the self-test page did not report in time")
+            );
+        }
+        note_failure(None);
     }
 
     #[test]

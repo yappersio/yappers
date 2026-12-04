@@ -120,6 +120,11 @@ export const WEBXDC_SCENARIOS = [
   // S5: a group or Space text channel's app, its card in #general and its pane.
   { id: "webxdc-card-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: SHOW_CARDS },
   { id: "webxdc-pane-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: OPEN_APP },
+  // Owner bug 2026-12-04: a start the engine check could not finish says so, with the engine's words.
+  { id: "webxdc-pane-engine-check", world: "default", route: TOKYO_GENERAL_ROUTE, params: { webxdc: "engine-check" }, steps: [
+    ...SHOW_CARDS, ...OPEN_APP_ONLY.slice(0, 2),
+    { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-part=failed-detail]" },
+  ] },
   { id: "webxdc-pane-space", world: "default", route: KENJI_ROUTE, steps: [
     ...OPEN_APP_ONLY,
     { kind: "navigate", route: TOKYO_GENERAL_ROUTE },

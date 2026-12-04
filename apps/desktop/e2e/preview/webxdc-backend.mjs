@@ -217,6 +217,10 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
   // `?webxdc=webview-outdated`: an Android whose System WebView is too old for the app view.
   const outdated = params.get("webxdc") === "webview-outdated";
   const available = params.get("webxdc") !== "unavailable" && !outdated;
+  // `?webxdc=engine-check`: the engine self-test could not finish (owner bug 2026-12-04); the open
+  // is refused with its own code and the status carries what the engine said.
+  const engineCheck = params.get("webxdc") === "engine-check";
+  let failureDetail = null;
   let ipConfirmed = params.get("catalog") === "confirmed";
   // Round B: My Yapps starts with one Yapp from the catalog and one from a file (`?myYapps=none`: empty).
   let myYapps = params.get("myYapps") === "none" ? [] : [
@@ -252,6 +256,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       platform: "windows",
       reason: available ? null : "unavailable",
       reasonCode: outdated ? "webview_outdated" : null,
+      failureDetail,
       networkBlock: available ? "proxy" : "none",
       open: open !== null,
       visible: open !== null && visible,
@@ -402,6 +407,10 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     },
     webxdc_open: ({ request }) => {
       if (!available) refuse("webxdc_unavailable");
+      if (engineCheck) {
+        failureDetail = "the self-test page did not report in time";
+        refuse("webxdc_engine_check_unfinished");
+      }
       if (open !== null) refuse("webxdc_busy");
       const { x, y, width, height } = request;
       open = { instance: find(request.instance), rect: { x, y, width, height } };

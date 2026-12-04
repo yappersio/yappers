@@ -291,6 +291,8 @@ export interface WebxdcStatus {
   available: boolean;
   /** A reason the user can fix: `webview_outdated` (Android System WebView too old). */
   reasonCode: string | null;
+  /** Why the last open could not start the view, in the engine's words; `null` once one opens. */
+  failureDetail: string | null;
   open: boolean;
   visible: boolean;
   instance: string | null;
@@ -377,6 +379,8 @@ export function parseWebxdcStatus(value: unknown): WebxdcStatus {
   const dto = record(value, "Mini app status");
   assertBoolean(dto.available, "Mini app available");
   if (dto.reasonCode !== null) assertText(dto.reasonCode, "Mini app unavailable reason");
+  const failureDetail = dto.failureDetail ?? null;
+  if (failureDetail !== null) assertText(failureDetail, "Mini app failure detail");
   assertBoolean(dto.open, "Mini app open");
   assertBoolean(dto.visible, "Mini app visible");
   if (dto.instance !== null) assertHexId(dto.instance, "Mini app status instance");
@@ -386,6 +390,7 @@ export function parseWebxdcStatus(value: unknown): WebxdcStatus {
   return {
     available: dto.available,
     reasonCode: dto.reasonCode as string | null,
+    failureDetail: failureDetail as string | null,
     open: dto.open,
     visible: dto.visible,
     instance: dto.instance as string | null,
