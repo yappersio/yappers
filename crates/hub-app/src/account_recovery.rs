@@ -365,12 +365,9 @@ fn merge_fragment(
         device_id: header.device_id,
         device_generation: header.device_generation,
         endpoint: header.endpoint_id,
-        keys: authorization.as_ref().map(|payload| {
-            (
-                payload.signing_public_key.clone(),
-                payload.encryption_public_key.clone(),
-            )
-        }),
+        keys: authorization
+            .as_ref()
+            .map(|payload| (payload.signing_public_key, payload.encryption_public_key)),
     };
     if authorization.is_none() {
         // A claim without its AUTHORIZE: the claimant pruned it below its base checkpoint, and
