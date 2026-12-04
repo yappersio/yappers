@@ -156,7 +156,28 @@ const ROUTES = {
       "desktop",
       "devices",
       "about",
+      "accounts",
+      "activity",
+      "chat",
+      "stickers",
+      "bots",
+      "workspaces",
+      "diagnostics",
+      "help",
     ].map((section) => [`settings-${section}`, `/settings/${section}`]),
+  ),
+  // The inner tabs of a long settings page (`?tab=`, SettingsTabs); the first tab is the bare page.
+  ...Object.fromEntries(
+    [
+      ["privacy", "previews"],
+      ["privacy", "security"],
+      ["appearance", "home"],
+      ["appearance", "rendering"],
+      ["contribution", "data"],
+      ["contribution", "downloads"],
+      ["notifications", "sounds"],
+      ["network", "server"],
+    ].map(([section, tab]) => [`settings-${section}-${tab}`, `/settings/${section}?tab=${tab}`]),
   ),
 };
 
@@ -918,23 +939,24 @@ async function capture(browser, group, options, defects, notes) {
     // Account activation may settle after the first route request. Bare route captures must
     // prove the requested screen, never silently save Home under a different filename.
     const expectedRoute = new URL(first.url).searchParams.get("route");
+    const expectedPath = expectedRoute?.split("?")[0] ?? null;
     const entry = SCENARIO_CATALOGUE[first.scenario];
     // A bare phone route must prove the product shell, not the chat-mode gate.
     if (options.mobile && expectedRoute && !entry?.steps?.length) {
       await page.locator("[data-mobile-shell]").waitFor({ state: "visible", timeout: READY_TIMEOUT_MS });
     }
-    if (expectedRoute && !entry?.steps?.length && first.scenario !== "onboarding") {
+    if (expectedPath && !entry?.steps?.length && first.scenario !== "onboarding") {
       const actualRoute = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
-      if (actualRoute && actualRoute !== expectedRoute) {
+      if (actualRoute && actualRoute !== expectedPath) {
         await page.evaluate(route => window.__HUB_PREVIEW__.navigate(route), expectedRoute);
         await page.waitForTimeout(options.settleMs);
       }
       const reached = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
       // Settings and Messages have intentional default-section redirects.
-      if (reached && reached !== expectedRoute &&
-          !(expectedRoute === "/settings" && reached.startsWith("/settings/")) &&
-          !(expectedRoute === "/messages" && reached.startsWith("/messages/")) &&
-          !(/^\/spaces\/[^/]+$/.test(expectedRoute) && reached.startsWith(`${expectedRoute}/channels/`))) {
+      if (reached && reached !== expectedPath &&
+          !(expectedPath === "/settings" && reached.startsWith("/settings/")) &&
+          !(expectedPath === "/messages" && reached.startsWith("/messages/")) &&
+          !(/^\/spaces\/[^/]+$/.test(expectedPath) && reached.startsWith(`${expectedPath}/channels/`))) {
         errors.push(`Expected route ${expectedRoute}, reached ${reached}`);
       }
     }
