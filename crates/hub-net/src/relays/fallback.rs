@@ -326,6 +326,9 @@ impl Driver {
                             .defaults
                             .get(&url)
                             .or_else(|| self.custom_map.get(&url));
+                        // Test-only: the swarm's direct path mode adds no relay.
+                        #[cfg(feature = "swarm-hooks")]
+                        let config = config.filter(|_| crate::swarm_hooks::relays_allowed());
                         if let Some(config) = config {
                             self.endpoint.insert_relay(url, config).await;
                         }

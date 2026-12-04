@@ -556,6 +556,20 @@ impl DesktopState {
             let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
             self.store_sticker(&sticker)?;
         }
+        // The pack holds every sticker it lists, also those already here only because a
+        // received message showed them (not fetched again): deleting that message must not
+        // take a file the copied pack still shows.
+        let listed: Vec<[u8; 32]> = copied
+            .manifest
+            .unsigned
+            .stickers
+            .as_slice()
+            .iter()
+            .map(|entry| entry.sticker_id)
+            .collect();
+        self.sticker_folders()
+            .hold_stickers(&listed, || Ok(()))
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         peers
             .local
             .keep_copied_manifest(&copied.manifest_bytes)

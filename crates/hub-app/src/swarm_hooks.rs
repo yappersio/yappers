@@ -25,6 +25,10 @@
 //! - [`SKIP_NEWCOMER_CONTENT`]: newcomer probation's refusal of links, more
 //!   than `NEWCOMER_MENTIONS` mentions and attachments (`probation`).
 //!   Readers mark such a message `newcomer` and show it accordingly.
+//! - [`SKIP_CREATION_LIMITS`]: a channel creation's signed-time rate
+//!   refusal and the creation bucket an honest device opens before it fills
+//!   (`scoped_room::create_channel`). Readers leave the creations past the
+//!   bucket ineffective (`hub_room::governance`).
 //! - [`SKIP_NEWCOMER_FRIEND_REQUEST`]: newcomer probation's refusal of a
 //!   friend request to a Space member who is not a friend
 //!   (`AccountShortCodeClient::member_friend_invite`). The member's device
@@ -51,9 +55,16 @@ pub const SKIP_NEWCOMER_FRIEND_REQUEST: u8 = 1 << 2;
 /// Skip a Yapp live session's own byte bucket (`scoped_room::app_live`): a
 /// hostile sender over its budget, which every receiver must drop.
 pub const SKIP_REALTIME_BUCKET: u8 = 1 << 3;
+/// Skip a channel creation's own limits (`ScopedRoomUseCases::create_channel`): the signed-time
+/// rate refusal and the `CREATION_BUCKET_OPENED` record an honest device signs before its
+/// creation bucket fills. A flood past the bucket, which every receiver must leave ineffective.
+pub const SKIP_CREATION_LIMITS: u8 = 1 << 4;
 /// Every switch.
-pub const ALL: u8 =
-    SKIP_PACING | SKIP_NEWCOMER_CONTENT | SKIP_NEWCOMER_FRIEND_REQUEST | SKIP_REALTIME_BUCKET;
+pub const ALL: u8 = SKIP_PACING
+    | SKIP_NEWCOMER_CONTENT
+    | SKIP_NEWCOMER_FRIEND_REQUEST
+    | SKIP_REALTIME_BUCKET
+    | SKIP_CREATION_LIMITS;
 
 static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
 /// Signed relationship events authored by this process. Probes use it as a
@@ -740,6 +751,31 @@ pub fn effective_space_relays(
 mod network_restart;
 pub(crate) use network_restart::fail_network_start;
 pub use network_restart::{arm_network_start_failure, network_start_attempts};
+
+/// The ciphertext blob of `room`'s current Space avatar as this device's governance shows it,
+/// lowercase hex; `None` while the Space has none.
+pub fn space_avatar_blob(
+    app: &crate::HubApp,
+    room: hub_core::ids::RoomId,
+) -> Result<Option<String>, String> {
+    let state = crate::scoped_room::governance_state_for_hooks(app, room)?;
+    Ok(state.space_avatar().map(|current| {
+        data_encoding::HEXLOWER.encode(current.avatar.ciphertext_blob_hash.as_bytes())
+    }))
+}
+
+/// Whether this device's blob store still holds the ciphertext blob `hash` (lowercase hex).
+pub fn blob_held(app: &crate::HubApp, hash: &str) -> Result<bool, String> {
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(hash.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| "invalid blob hash".to_owned())?;
+    app.store()
+        .physical_blobs()
+        .is_held(hub_store::PhysicalBlobKey::from_bytes(bytes))
+        .map_err(|error| error.to_string())
+}
 
 #[cfg(test)]
 mod tests {

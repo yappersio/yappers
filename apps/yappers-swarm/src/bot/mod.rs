@@ -13,6 +13,8 @@ mod bloat;
 mod busy;
 mod commands;
 mod covers;
+mod features;
+pub use features::SPACE_LINK_PREFIX;
 mod expressions;
 mod faults;
 mod hosted;
@@ -90,6 +92,10 @@ pub fn main_entry() -> ExitCode {
         return ExitCode::from(2);
     }
     install_panic_hook(args.name.clone());
+    if let Err(error) = inline_mailbox_catalog(&args) {
+        eprintln!("yappers-bot: {error}");
+        return ExitCode::from(2);
+    }
     // The in-process gateway probe builds reqwest clients, which carry no TLS provider of their own.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -116,7 +122,9 @@ pub fn main_entry() -> ExitCode {
     if let Some(password) = std::env::var_os("HUB_SWARM_DATA_KEY_PASSWORD") {
         let _ = std::fs::create_dir_all(&args.data_dir);
         let password = hub_crypto::VaultPassword::new(password.to_string_lossy().into_owned());
-        if let Err(error) = hub_store::data_key::unlock_or_create_with_password(&args.data_dir, &password) {
+        if let Err(error) =
+            hub_store::data_key::unlock_or_create_with_password(&args.data_dir, &password)
+        {
             eprintln!("yappers-bot: data key: {error}");
             return ExitCode::from(2);
         }
@@ -126,6 +134,45 @@ pub fn main_entry() -> ExitCode {
     #[cfg(feature = "mem-profile")]
     mem_profile::write(&profile);
     code
+}
+
+/// The environment variable a remote bot's mailbox catalog arrives in, as the file's text:
+/// the orchestrator's catalog file is on another machine (`orch::procs`).
+pub const MAILBOX_CATALOG_INLINE_ENV: &str = "HUB_SWARM_MAILBOX_CATALOG_INLINE";
+
+/// Writes an inlined mailbox catalog next to the data directory and points
+/// `HUB_MAILBOX_CATALOG` at it, before any thread starts.
+fn inline_mailbox_catalog(args: &BotArgs) -> Result<(), String> {
+    let Ok(text) = std::env::var(MAILBOX_CATALOG_INLINE_ENV) else {
+        return Ok(());
+    };
+    let folder = args.data_dir.parent().unwrap_or(&args.data_dir);
+    std::fs::create_dir_all(folder).map_err(|error| format!("catalog folder: {error}"))?;
+    let path = folder.join("mailbox-catalog.json");
+    std::fs::write(&path, text).map_err(|error| format!("catalog file: {error}"))?;
+    // SAFETY: called from `main_entry` before the runtime or any other thread starts, so no
+    // other thread reads or writes the environment at the same time.
+    unsafe {
+        std::env::set_var("HUB_MAILBOX_CATALOG", &path);
+        std::env::remove_var(MAILBOX_CATALOG_INLINE_ENV);
+    }
+    Ok(())
+}
+
+/// The path mode from the environment (`hub_net::swarm_hooks::PATH_MODE_ENV`), and the
+/// sampler that keeps the path ledger's byte counts current.
+fn install_path_mode() -> Result<(), String> {
+    use hub_net::swarm_hooks::{PATH_MODE_ENV, PathMode, sample_paths, set_path_mode};
+    let name = std::env::var(PATH_MODE_ENV).unwrap_or_default();
+    let mode = PathMode::parse(&name).ok_or_else(|| format!("unknown path mode `{name}`"))?;
+    set_path_mode(mode);
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            sample_paths();
+        }
+    });
+    Ok(())
 }
 
 fn init_logging(args: &BotArgs) -> std::io::Result<()> {
@@ -262,6 +309,10 @@ pub type CmdResult = Result<Value, CmdError>;
 
 async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     let out = Output::new();
+    if let Err(error) = install_path_mode() {
+        out.event(&json!({ "event": protocol::EVENT_FATAL, "error": error }));
+        return ExitCode::from(3);
+    }
     if let Err(error) = hub_desktop_lib::runtime_mailbox::configure_hints() {
         out.event(&json!({ "event": protocol::EVENT_FATAL, "error": error }));
         return ExitCode::from(3);

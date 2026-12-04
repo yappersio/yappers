@@ -1,0 +1,32 @@
+[
+  {
+    "name": "pc",
+    "kind": "local",
+    "weight": 1
+  },
+  {
+    "name": "linux",
+    "kind": "ssh",
+    "ssh": "user@192.168.1.17",
+    "exe": "~/yappers-coord/target/release/yappers-bot",
+    "data_root": "~/yappers-coord/runs",
+    "weight": 1,
+    "env": {
+      "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+      "XDG_RUNTIME_DIR": "/run/user/1000",
+      "HUB_SWARM_DATA_KEY_PASSWORD": "swarm-across-machines"
+    }
+  },
+  {
+    "name": "mac",
+    "kind": "ssh",
+    "ssh": "user@192.168.1.19",
+    "exe": "~/yappers-coord/target/release/yappers-bot",
+    "data_root": "~/yappers-coord/runs",
+    "weight": 1,
+    "launch_prefix": "caffeinate -s",
+    "env": {
+      "HUB_SWARM_DATA_KEY_PASSWORD": "swarm-across-machines"
+    }
+  }
+]

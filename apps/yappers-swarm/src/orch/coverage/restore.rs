@@ -79,15 +79,12 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             if file {
                 online(exec, &b, false).await?;
             }
-            let archived = slot.data_dir.with_extension(if file {
+            slot.move_data_aside(if file {
                 "before-file-restore"
             } else {
                 "before-buddy-restore"
-            });
-            if archived.exists() {
-                return Err("restore archive already exists".into());
-            }
-            std::fs::rename(&slot.data_dir, &archived).map_err(|e| e.to_string())?;
+            })
+            .await?;
             online(exec, &a, true).await?;
             let input = json!({"accountId":aid,"file":file});
             call(exec, source, "restore_begin", input).await?;
@@ -184,7 +181,7 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
         }
         online(exec, &b, true).await?;
     }
-    std::fs::remove_file(slot.work_dir.join("recovery-words")).map_err(|e| e.to_string())?;
+    slot.remove_work_file("recovery-words").await?;
     if failures.is_empty() {
         Ok(())
     } else {

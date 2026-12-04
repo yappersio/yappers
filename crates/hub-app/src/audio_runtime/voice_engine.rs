@@ -604,6 +604,11 @@ impl VoiceEngine {
         self.sender.set_redundancy(redundancy)
     }
 
+    /// Whether the shared sender's frames carry redundancy (RED) now.
+    pub(super) fn redundancy_on(&self) -> bool {
+        self.sender.redundancy_on()
+    }
+
     /// The shared encoder's settings now.
     pub(super) const fn encoder_settings(&self) -> hub_audio::EncoderSettings {
         self.sender.encoder_settings()

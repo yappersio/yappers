@@ -1,0 +1,14 @@
+{
+  "seed": 11,
+  "people": { "multi_device": 2, "devices_per_multi": 3, "two_accounts": 1, "single": 3 },
+  "friends": { "per_account": 3.0, "declines": 1, "late_share": 0.2 },
+  "dms": { "messages": 60, "attachment_prob": 0.2, "attachment_max_bytes": 4194304 },
+  "spaces": { "count": 2, "member_share": 0.8, "messages": 60, "attachment_prob": 0.15, "role_changes": 1 },
+  "activity": { "duration_s": 240, "max_concurrent_actions": 8 },
+  "churn": { "device_share": 0.25, "min_offline_s": 30, "max_offline_s": 90, "kill_share": 0.5 },
+  "convergence": { "timeout_s": 480, "poll_s": 15 },
+  "mirror": { "enabled": false },
+  "coverage": [36, 37, 45, 44, 9, 20, 38, 16, 17, 18, 22, 24, 35, 32, 33, 47, 54, 93],
+  "coverage_spread": true,
+  "network": { "mailbox": "production", "pkarr": "public", "path_mode": "default" }
+}

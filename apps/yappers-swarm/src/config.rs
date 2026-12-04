@@ -44,6 +44,11 @@ pub struct Config {
     /// placed by the hosts' weights from the seed.
     #[serde(default)]
     pub host_pins: BTreeMap<String, String>,
+    /// The devices across machines suite: every coverage device not pinned in `host_pins`
+    /// goes to a host by its account and device number (`orch::hosts::spread_pin`), so one
+    /// account's devices, and a restorer and its original, sit on different machines.
+    #[serde(default)]
+    pub coverage_spread: bool,
     pub people: PeopleConfig,
     pub friends: FriendsConfig,
     pub dms: DmConfig,
@@ -258,6 +263,10 @@ pub struct NetworkConfig {
     pub bot_log_filter: String,
     /// Sets `HUB_TRACE_LATENCY` for the bots (latency trace lines in their logs).
     pub trace_latency: bool,
+    /// Which paths the bots' connections may take (`hub_net::swarm_hooks::PathMode`):
+    /// `default` (the product's), `relay` (every byte through a relay) or `direct` (no relay
+    /// at all). Every rank and the base run fail when a byte went the other way.
+    pub path_mode: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -361,6 +370,7 @@ impl Default for Config {
             pairing_approval_retry: true,
             seed: 1,
             host_pins: BTreeMap::new(),
+            coverage_spread: false,
             people: PeopleConfig::default(),
             friends: FriendsConfig::default(),
             dms: DmConfig::default(),
@@ -516,6 +526,7 @@ impl Default for NetworkConfig {
                 .to_owned()
                 + ",mainline=error",
             trace_latency: false,
+            path_mode: "default".to_owned(),
         }
     }
 }

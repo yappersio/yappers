@@ -160,7 +160,159 @@ pub struct BotSlot {
     api_refused: AtomicBool,
 }
 
+/// Where a stopped bot's files are, for the probes that act on them as a person's machine
+/// would (moving a data folder aside, deleting a file): on this machine, or over ssh on its
+/// host. Every operation names paths inside the slot's own folders.
 impl BotSlot {
+    /// The data directory as the bot itself sees it (the remote path on an ssh host).
+    #[must_use]
+    pub fn bot_data_dir(&self) -> String {
+        self.remote.as_ref().map_or_else(
+            || self.data_dir.display().to_string(),
+            |paths| paths.data_dir.clone(),
+        )
+    }
+
+    fn bot_work_dir(&self) -> String {
+        self.remote.as_ref().map_or_else(
+            || self.work_dir.display().to_string(),
+            |paths| paths.work_dir.clone(),
+        )
+    }
+
+    /// Runs `words` on the slot's ssh host, with `stdin` as its input.
+    async fn remote(&self, words: &[&str], stdin: Option<&[u8]>) -> Result<(), String> {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let line = hosts::ssh_command(&self.host, &words)?;
+        let mut command = tokio::process::Command::new(&line.program);
+        command
+            .args(&line.args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|error| format!("ssh: {error}"))?;
+        if let (Some(bytes), Some(mut input)) = (stdin, child.stdin.take()) {
+            input
+                .write_all(bytes)
+                .await
+                .map_err(|error| format!("ssh stdin: {error}"))?;
+            drop(input);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+            .await
+            .map_err(|_| format!("ssh {words:?} timed out"))?
+            .map_err(|error| format!("ssh: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "ssh {words:?} on `{}` failed: {}",
+                self.host.name,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+
+    /// Moves the stopped bot's data directory aside to `<data>.<suffix>` (refused when that
+    /// exists), as a lost device or a moved-aside store leaves it; the next start finds none.
+    /// Answers the moved path as the bot sees it.
+    pub async fn move_data_aside(&self, suffix: &str) -> Result<String, String> {
+        if self.host.is_ssh() {
+            let from = self.bot_data_dir();
+            let to = format!("{from}.{suffix}");
+            self.remote(
+                &[
+                    "sh",
+                    "-c",
+                    "test ! -e \"$2\" && mv \"$1\" \"$2\"",
+                    "move",
+                    &from,
+                    &to,
+                ],
+                None,
+            )
+            .await?;
+            Ok(to)
+        } else {
+            let to = self.data_dir.with_extension(suffix);
+            if to.exists() {
+                return Err(format!("{} already exists", to.display()));
+            }
+            std::fs::rename(&self.data_dir, &to).map_err(|error| error.to_string())?;
+            Ok(to.display().to_string())
+        }
+    }
+
+    /// Writes `bytes` to `name` inside the (created if missing) data directory.
+    pub async fn write_data_file(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.host.is_ssh() {
+            let folder = self.bot_data_dir();
+            self.remote(
+                &[
+                    "sh",
+                    "-c",
+                    "mkdir -p \"$1\" && cat > \"$1/$2\"",
+                    "write",
+                    &folder,
+                    name,
+                ],
+                Some(bytes),
+            )
+            .await
+        } else {
+            std::fs::create_dir_all(&self.data_dir).map_err(|error| error.to_string())?;
+            std::fs::write(self.data_dir.join(name), bytes).map_err(|error| error.to_string())
+        }
+    }
+
+    /// Stamps the stopped bot's store as a build of `version` wrote it (`store_stamp`): on an
+    /// ssh host through the `yappers-swarm` binary beside its bot binary.
+    pub async fn stamp_store(&self, version: u64) -> Result<(), String> {
+        if self.host.is_ssh() {
+            let exe = self.host.exe.as_deref().ok_or("ssh host without exe")?;
+            let tool = exe.rsplit_once('/').map_or_else(
+                || "yappers-swarm".to_owned(),
+                |(folder, _)| format!("{folder}/yappers-swarm"),
+            );
+            let store = format!("{}/hub.redb", self.bot_data_dir());
+            let version = version.to_string();
+            self.remote(
+                &[
+                    &tool,
+                    "--write-store-stamp",
+                    &store,
+                    "--schema-version",
+                    &version,
+                    "--min-reader",
+                    &version,
+                ],
+                None,
+            )
+            .await
+        } else {
+            crate::store_stamp::write(
+                &self.data_dir.join("hub.redb"),
+                Some(version),
+                Some(version),
+            )
+        }
+    }
+
+    /// Deletes `name` from the work directory.
+    pub async fn remove_work_file(&self, name: &str) -> Result<(), String> {
+        if self.host.is_ssh() {
+            let folder = self.bot_work_dir();
+            self.remote(&["rm", "-f", &format!("{folder}/{name}")], None)
+                .await
+        } else {
+            std::fs::remove_file(self.work_dir.join(name)).map_err(|error| error.to_string())
+        }
+    }
+
     #[must_use]
     pub fn status(&self) -> Status {
         *self.status.borrow()
@@ -368,6 +520,12 @@ impl Fleet {
         Self::new(launch, devices, events)
     }
 
+    /// Some bot of this fleet's run is on another machine.
+    #[must_use]
+    pub fn remote(&self) -> bool {
+        self.launch.hosts.remote()
+    }
+
     #[must_use]
     pub fn slot(&self, id: &str) -> Option<Arc<BotSlot>> {
         self.bots.get(id).cloned()
@@ -405,7 +563,23 @@ impl Fleet {
             slot.restarts.fetch_add(1, Ordering::AcqRel);
         }
         let mut env: BTreeMap<String, String> = self.launch.env.iter().cloned().collect();
+        // The run's mailbox catalog is a file on this machine: a remote bot gets its text
+        // and writes it beside its own data (`bot::MAILBOX_CATALOG_INLINE_ENV`). A run-owned
+        // coverage catalog wins over a host's own setting.
+        let inline_catalog = slot
+            .host
+            .is_ssh()
+            .then(|| env.get("HUB_MAILBOX_CATALOG").cloned())
+            .flatten()
+            .filter(|path| std::path::Path::new(path).is_file())
+            .map(std::fs::read_to_string)
+            .transpose()
+            .map_err(|error| format!("mailbox catalog for a remote bot: {error}"))?;
         env.extend(slot.host.env.clone());
+        if let Some(text) = inline_catalog {
+            env.remove("HUB_MAILBOX_CATALOG");
+            env.insert(crate::bot::MAILBOX_CATALOG_INLINE_ENV.to_owned(), text);
+        }
         let mut command = if slot.host.is_ssh() {
             let paths = slot.remote.clone().ok_or("remote slot without paths")?;
             let mut args = vec![

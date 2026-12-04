@@ -50,6 +50,9 @@ pub enum LiveAudioSessionEnd {
     Left,
     Deadline,
     AuthorityChanged,
+    /// The link failed: the peer's side closed it first or the transport broke. Its report
+    /// is still logged, as the one a broken call is told by.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

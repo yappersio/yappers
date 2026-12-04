@@ -30,6 +30,14 @@
 //!   runs on one machine, so without it two privacy-mode bots always find
 //!   each other's LAN path (owner decision 2026-11-13) and a probe of the
 //!   relay route could never see one.
+//! - A path mode for cross-machine runs ([`PathMode`], [`PATH_MODE_ENV`]): `relay` binds every
+//!   public endpoint as a relay-only one with no local-network socket, so every byte goes
+//!   through a relay; `direct` binds no relay and adds none later (last resort, fallback), so
+//!   every byte goes direct. `default` is the product's behaviour.
+//! - A path ledger ([`path_ledger`]): every connection a bound endpoint accepts or opens, with
+//!   the path its handshake selected and, sampled by [`sample_paths`], the bytes each of its
+//!   paths carried, by class (direct on the local network, direct over the internet, or a
+//!   relay host), so a run proves which way its bytes went.
 
 use std::{
     collections::BTreeSet,
@@ -305,9 +313,220 @@ impl EndpointHooks for DenyHook {
             }
         } else {
             remember(connection);
+            note_path_connection(connection);
             AfterHandshakeOutcome::Accept
         }
     }
+}
+
+/// The environment variable a bot's path mode comes from: `default`, `relay` or `direct`.
+pub const PATH_MODE_ENV: &str = "HUB_SWARM_PATH_MODE";
+
+/// Which paths this process's endpoints may use (see the module doc).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathMode {
+    #[default]
+    Default,
+    /// Relays only: no direct path is published, dialed or bound.
+    Relay,
+    /// Direct only: no relay is bound or added.
+    Direct,
+}
+
+impl PathMode {
+    /// The mode a name stands for; `None` for an unknown name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "" | "default" => Some(Self::Default),
+            "relay" => Some(Self::Relay),
+            "direct" => Some(Self::Direct),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Relay => "relay",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+static PATH_MODE: Mutex<PathMode> = Mutex::new(PathMode::Default);
+
+/// Sets the path mode for every endpoint bound from now on (and every relay added later).
+pub fn set_path_mode(mode: PathMode) {
+    *PATH_MODE.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+}
+
+/// The path mode now.
+#[must_use]
+pub fn path_mode() -> PathMode {
+    *PATH_MODE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a relay may be added to an endpoint now (never in the direct path mode).
+#[must_use]
+pub fn relays_allowed() -> bool {
+    path_mode() != PathMode::Direct
+}
+
+/// One path of one connection as the ledger keeps it.
+#[derive(Clone, Debug, Default)]
+struct LedgerPath {
+    class: String,
+    bytes: u64,
+    selected: bool,
+}
+
+/// One connection in the ledger: its remote, its weak handle while it lives, and its paths
+/// by remote address.
+struct LedgerConnection {
+    remote: [u8; 32],
+    handle: Option<WeakConnectionHandle>,
+    selected_at_handshake: String,
+    paths: std::collections::BTreeMap<String, LedgerPath>,
+}
+
+/// Every connection observed, at most [`LEDGER_CONNECTIONS`]; the oldest closed ones go first.
+static LEDGER: Mutex<Vec<(usize, LedgerConnection)>> = Mutex::new(Vec::new());
+const LEDGER_CONNECTIONS: usize = 4096;
+
+fn path_class(address: &iroh::TransportAddr) -> String {
+    match address {
+        iroh::TransportAddr::Ip(socket) => {
+            if is_lan(socket.ip()) {
+                "direct-lan".to_owned()
+            } else {
+                "direct-internet".to_owned()
+            }
+        }
+        iroh::TransportAddr::Relay(url) => format!(
+            "relay:{}",
+            url.host_str().unwrap_or("unknown").trim_end_matches('.')
+        ),
+        _ => "other".to_owned(),
+    }
+}
+
+fn is_lan(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Reads `connection`'s paths into its ledger entry: the largest byte count seen per path.
+fn read_paths(entry: &mut LedgerConnection, connection: &Connection) {
+    for path in connection.paths().iter() {
+        let key = format!("{:?}", path.remote_addr());
+        let stats = path.stats();
+        let bytes = stats.udp_tx.bytes.saturating_add(stats.udp_rx.bytes);
+        let held = entry.paths.entry(key).or_insert_with(|| LedgerPath {
+            class: path_class(path.remote_addr()),
+            ..LedgerPath::default()
+        });
+        held.bytes = held.bytes.max(bytes);
+        held.selected |= path.is_selected();
+    }
+}
+
+/// Records a connection as its handshake completed (the hook of every bound endpoint).
+fn note_path_connection(connection: &Connection) {
+    let selected = connection
+        .paths()
+        .iter()
+        .find(|path| path.is_selected())
+        .map_or_else(|| "none".to_owned(), |path| path_class(path.remote_addr()));
+    let mut entry = LedgerConnection {
+        remote: *connection.remote_id().as_bytes(),
+        handle: Some(connection.weak_handle()),
+        selected_at_handshake: selected,
+        paths: std::collections::BTreeMap::new(),
+    };
+    read_paths(&mut entry, connection);
+    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = connection.stable_id();
+    if ledger
+        .iter()
+        .any(|(held, entry)| *held == id && entry.handle.is_some())
+    {
+        return;
+    }
+    if ledger.len() >= LEDGER_CONNECTIONS
+        && let Some(closed) = ledger.iter().position(|(_, entry)| entry.handle.is_none())
+    {
+        ledger.remove(closed);
+    }
+    if ledger.len() < LEDGER_CONNECTIONS {
+        ledger.push((id, entry));
+    }
+}
+
+/// Samples every live connection's path bytes; a closed one keeps its last sample.
+pub fn sample_paths() {
+    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    for (_, entry) in ledger.iter_mut() {
+        let Some(handle) = entry.handle.clone() else {
+            continue;
+        };
+        match handle.upgrade() {
+            Some(connection) if connection.close_reason().is_none() => {
+                read_paths(entry, &connection);
+            }
+            Some(connection) => {
+                read_paths(entry, &connection);
+                entry.handle = None;
+            }
+            None => entry.handle = None,
+        }
+    }
+}
+
+/// One connection as [`path_ledger`] answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerEntry {
+    /// The remote endpoint, lowercase hex.
+    pub remote: String,
+    /// The class of the path its handshake selected (`none` when none was).
+    pub handshake: String,
+    pub live: bool,
+    /// Each path: its class, the bytes it carried both ways, and whether it was ever selected.
+    pub paths: Vec<(String, u64, bool)>,
+}
+
+/// Every connection the ledger holds, after a fresh sample.
+#[must_use]
+pub fn path_ledger() -> Vec<LedgerEntry> {
+    sample_paths();
+    let ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    ledger
+        .iter()
+        .map(|(_, entry)| LedgerEntry {
+            remote: entry
+                .remote
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            handshake: entry.selected_at_handshake.clone(),
+            live: entry.handle.is_some(),
+            paths: entry
+                .paths
+                .values()
+                .map(|path| (path.class.clone(), path.bytes, path.selected))
+                .collect(),
+        })
+        .collect()
 }
 
 /// Bounded loopback hints for isolated multi-process mailbox tests; hints grant no service trust.

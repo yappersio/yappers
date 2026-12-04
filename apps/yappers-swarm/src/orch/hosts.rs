@@ -253,6 +253,12 @@ impl Hosts {
         self.hosts.iter().any(HostConfig::is_remote)
     }
 
+    /// The hosts' names in the hosts file's order.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.hosts.iter().map(|host| host.name.clone()).collect()
+    }
+
     /// Places every device, pinned ones first, the rest by weight from
     /// `seed`. The per-host counts follow the weights by largest remainder;
     /// the seeded shuffle decides which device goes where.
@@ -1159,5 +1165,50 @@ mod tests {
         .unwrap();
         assert!(!fake.remote());
         assert_eq!(fake.check_network(&loopback), Ok(()));
+    }
+}
+
+/// The devices across machines suite's host for a coverage device `covRR-aA-dN` (or a spare
+/// `-rN`): its account number plus its device position (`dN` is N-1, `rN` is N), around the
+/// `hosts` in order. So an account's devices sit on different machines, consecutive accounts
+/// start on different ones, and a spare restorer is never on its original's machine. Rank 47's
+/// second account shares its host account's machine (its store is opened there). `None` for
+/// any other id.
+#[must_use]
+pub fn spread_pin(device: &str, hosts: &[String]) -> Option<String> {
+    if hosts.is_empty() {
+        return None;
+    }
+    let rest = device.strip_prefix("cov")?;
+    let (rank, rest) = rest.split_once("-a")?;
+    let rank: u8 = rank.parse().ok()?;
+    let (account, slot) = rest.split_once('-')?;
+    let mut account: usize = account.parse().ok()?;
+    let position = if let Some(number) = slot.strip_prefix('d') {
+        number.parse::<usize>().ok()?.checked_sub(1)?
+    } else {
+        slot.strip_prefix('r')?.parse::<usize>().ok()?
+    };
+    if rank == 47 && account == 2 {
+        account = 1;
+    }
+    Some(hosts[(account + position) % hosts.len()].clone())
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::spread_pin;
+
+    #[test]
+    fn an_accounts_devices_and_its_restorers_spread_over_the_hosts() {
+        let hosts = ["pc", "linux", "mac"].map(str::to_owned).to_vec();
+        let pin = |device: &str| spread_pin(device, &hosts).unwrap();
+        assert_eq!(pin("cov45-a0-d1"), "pc");
+        assert_eq!(pin("cov45-a0-d2"), "linux");
+        assert_eq!(pin("cov45-a1-d1"), "linux");
+        assert_eq!(pin("cov93-a0-r1"), "linux");
+        assert_eq!(pin("cov93-a0-r2"), "mac");
+        assert_eq!(pin("cov47-a2-d1"), pin("cov47-a1-d1"));
+        assert!(spread_pin("a00-d1", &hosts).is_none());
     }
 }

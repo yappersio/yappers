@@ -15,27 +15,34 @@ mod app_mirror;
 mod app_room;
 mod ban_invites;
 mod bot_crons;
+mod bots_ai;
 mod bots_e2e;
 mod calls;
 mod catch_up;
 mod clock_skew;
 mod clock_skew_grid;
 mod covers;
+mod creation_flood;
+mod cross_restore;
 mod demotion;
 mod device_remove;
 mod dm_history;
 mod dm_poke;
+mod dm_reaction_sets;
 mod download_lifecycle;
 mod enrollment;
 mod expressions;
 mod fixture;
+mod forward;
 mod friends;
 mod governance;
+mod group_admin;
 mod groups;
 mod hidden;
 mod history;
 mod join_usable;
 mod lifetime_stress;
+mod link_previews;
 mod link_v5;
 mod load;
 mod mailbox;
@@ -45,10 +52,12 @@ mod mailbox_switch;
 mod messages;
 mod moderation_pack;
 mod multi_device;
+mod my_yapps;
 mod offline_signup;
 mod onboarding;
 mod ownership;
 mod pairing;
+pub(super) mod paths;
 mod polls;
 mod pressure;
 mod push;
@@ -59,14 +68,22 @@ mod relay_route;
 mod remote_control;
 mod restore;
 mod safety_words;
+mod search;
 mod seeder;
 mod soundboard;
+mod space_admin;
+mod space_avatar;
+mod space_codes;
 mod space_flood;
 mod spaces;
 mod spam_stress;
 mod sticker_packs;
+mod sticker_sources;
+mod storage;
 mod threads;
+mod voice_reports;
 mod webxdc_lane;
+mod yapp_crowd;
 mod yapp_gate;
 mod yappers_server;
 mod yappers_server_samples;
@@ -255,7 +272,8 @@ async fn poll(
                     | 61
                     | 64
                     | 69
-                    | 70..=75,
+                    | 70..=75
+                    | 78..=93,
                 ]
             ) {
                 180
@@ -295,9 +313,18 @@ pub(super) fn refused(result: Result<Value, String>) -> Result<String, String> {
     }
 }
 
-/// Ranks whose accounts and mailbox traffic must stay on stores this run
-/// owns, never the configured operator mailbox.
-pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) -> Option<String> {
+/// Ranks whose accounts and mailbox traffic must stay on stores this run owns, never the
+/// configured operator mailbox; for a run whose bots span machines (`remote`) the run-owned
+/// stores still serve them (their catalog travels to each host, `orch::procs`), while the base
+/// run uses the operator mailbox, as a multi-host run must.
+pub(super) fn run_owned_store_guard_on(
+    rank: u8,
+    config: &crate::config::Config,
+    remote: bool,
+) -> Option<String> {
+    if remote && matches!(rank, 16..=18 | 22 | 24 | 54) {
+        return None;
+    }
     if rank == 54 && config.network.mailbox.starts_with("file:") {
         return None;
     }
@@ -311,6 +338,23 @@ pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) ->
     }
     None
 }
+
+/// The ranks that run with bots on other machines (`--hosts`): each acts only through bot
+/// commands and the slots' own file operations (`orch::procs::BotSlot`), never on a local
+/// path a remote bot cannot see. The devices across machines suite runs these.
+pub(crate) const REMOTE_SAFE: &[u8] = &[
+    9, 16, 17, 18, 20, 22, 24, 32, 33, 35, 36, 37, 38, 44, 45, 47, 54, 93,
+];
+
+/// The coverage fixture's device ids for `rank` under `base`, so a hosts file can pin them.
+pub(crate) fn fixture_devices(base: &crate::orch::plan::Plan, rank: u8) -> Vec<String> {
+    fixture::fixture_devices(base, rank)
+}
+
+/// The prefix of a probe's error that is a skip, not a failure: a service the probe needs is
+/// missing where it runs (the mailbox's link preview service, say). The rank is recorded skipped
+/// with the rest as its reason.
+pub(super) const SKIPPED: &str = "skipped: ";
 
 fn skip_reason(rank: u8) -> Option<String> {
     match rank {
@@ -337,7 +381,8 @@ pub async fn run(
             });
             continue;
         }
-        if let Some(detail) = run_owned_store_guard(*rank, &exec.config) {
+        let remote = exec.fleet.remote();
+        if let Some(detail) = run_owned_store_guard_on(*rank, &exec.config, remote) {
             findings.push(Finding {
                 category: format!("coverage_rank_{rank}"),
                 hard: true,
@@ -366,7 +411,7 @@ pub async fn run(
         let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70 | 71 | 73)
             && !external_mailbox
         {
-            if exec.config.network.mailbox != "local" {
+            if exec.config.network.mailbox != "local" && !remote {
                 findings.push(Finding {
                     category: format!("coverage_rank_{rank}"),
                     hard: true,
@@ -455,6 +500,20 @@ pub async fn run(
                     Err(error) => Err(format!("fixture: {error}")),
                     Ok(()) => run_rank(probe, *rank, gateway, stores.as_mut()).await,
                 };
+                // The path proof: what every probe device's connections did, judged by the
+                // run's path mode; a forbidden path fails the rank.
+                let devices: Vec<String> =
+                    probe.fleet.slots().map(|slot| slot.id.clone()).collect();
+                let paths = paths::collect(probe, &devices, &exec.config.network.path_mode).await;
+                let result = match result {
+                    Ok(()) if !paths.violations.is_empty() => Err(format!(
+                        "{} forbidden paths, first: {} {}",
+                        paths.violations.len(),
+                        paths.violations[0].0,
+                        paths.violations[0].1
+                    )),
+                    other => other,
+                };
                 probe.stop_probes();
                 probe.fleet.stop_all(true).await;
                 let path = probe
@@ -470,6 +529,10 @@ pub async fn run(
                     .parent()
                     .unwrap()
                     .join(format!("coverage-{rank}-ledger.json"));
+                let _ = std::fs::write(
+                    path.with_file_name(format!("coverage-{rank}-paths.json")),
+                    serde_json::to_vec_pretty(&paths.evidence).unwrap_or_default(),
+                );
                 let evidence = serde_json::to_vec_pretty(&*ledger::lock(&probe.ledger))
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
@@ -492,6 +555,23 @@ pub async fn run(
         {
             exec.log
                 .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
+        }
+        // A probe whose service is missing says so (`skipped: ...`) rather than passing.
+        if let Err(detail) = &result
+            && let Some(reason) = detail.strip_prefix(SKIPPED)
+        {
+            ledger::lock(&exec.ledger).coverage.insert(
+                *rank,
+                ledger::CoverageOutcome::Skipped {
+                    reason: reason.to_owned(),
+                },
+            );
+            exec.log.write(&json!({
+                "event":"coverage_skipped",
+                "rank":rank,
+                "reason":reason,
+            }));
+            continue;
         }
         let outcome = match &result {
             Ok(()) => ledger::CoverageOutcome::Passed,
@@ -647,6 +727,26 @@ coverage_ranks! {
     77 => tokio::time::timeout(bots_e2e::TIMEOUT, bots_e2e::run(exec))
         .await
         .map_err(|_| "coverage rank 77 (bots-e2e) timed out".to_owned())?,
+    78 => link_previews::run(exec).await,
+    79 => space_codes::run(exec).await,
+    80 => space_avatar::run(exec).await,
+    81 => my_yapps::run(exec).await,
+    82 => space_admin::run(exec).await,
+    83 => search::run(exec).await,
+    84 => storage::run(exec).await,
+    85 => group_admin::run(exec).await,
+    86 => forward::run(exec).await,
+    87 => sticker_sources::run(exec).await,
+    88 => dm_reaction_sets::run(exec).await,
+    89 => creation_flood::run(exec).await,
+    90 => voice_reports::run(exec).await,
+    91 => tokio::time::timeout(bots_ai::TIMEOUT, bots_ai::run(exec))
+        .await
+        .map_err(|_| "coverage rank 91 (bots-ai) timed out".to_owned())?,
+    92 => tokio::time::timeout(yapp_crowd::TIMEOUT, yapp_crowd::run(exec))
+        .await
+        .map_err(|_| "coverage rank 92 (yapp-crowd) timed out".to_owned())?,
+    93 => cross_restore::run(exec).await,
 }
 
 #[cfg(test)]
@@ -674,18 +774,18 @@ mod tests {
         assert_eq!(config.network.mailbox, "production");
         for rank in [31, 70, 71, 73] {
             assert!(
-                super::run_owned_store_guard(rank, &config).is_some(),
+                super::run_owned_store_guard_on(rank, &config, false).is_some(),
                 "rank {rank} accepted the production mailbox"
             );
         }
         config.network.mailbox = "local".to_owned();
         for rank in [31, 70, 71, 73] {
             assert!(
-                super::run_owned_store_guard(rank, &config).is_none(),
+                super::run_owned_store_guard_on(rank, &config, false).is_none(),
                 "rank {rank} refused the run-owned mailbox"
             );
         }
         config.network.mailbox = "file:operator.json".to_owned();
-        assert!(super::run_owned_store_guard(71, &config).is_some());
+        assert!(super::run_owned_store_guard_on(71, &config, false).is_some());
     }
 }

@@ -124,6 +124,47 @@ pub async fn fetch_outgoing_link_preview(
     None
 }
 
+/// Swarm only: asks each of `hosts` once for `url`'s preview and answers what each said: the
+/// outcome byte of an answer, or the error that ended the ask, so a probe tells a host without
+/// the preview service from one that answered.
+#[cfg(feature = "swarm-hooks")]
+pub async fn probe_link_preview_hosts(
+    endpoint: &IrohEndpoint,
+    hosts: &[PreviewHost],
+    url: &str,
+) -> Vec<Result<u8, String>> {
+    let mut answers = Vec::new();
+    for host in hosts {
+        let mut request_id = [0_u8; 16];
+        if OsEntropy.fill(&mut request_id).is_err() {
+            answers.push(Err("entropy".to_owned()));
+            continue;
+        }
+        let Ok(url) = BoundedString::new(url.to_owned()) else {
+            answers.push(Err("url".to_owned()));
+            continue;
+        };
+        let request = LinkPreviewRequest {
+            version: WireVersion::new(),
+            request_id,
+            url,
+            ext: OpaqueExtensions::default(),
+        };
+        let _trust = hub_net::trust_relays_for_attempt(
+            endpoint.id(),
+            host.endpoint,
+            host.relays.iter().cloned(),
+        );
+        answers.push(
+            hub_net::protocols::link_preview::fetch_link_preview(endpoint, host.address(), request)
+                .await
+                .map(|response| response.outcome.0)
+                .map_err(|error| error.to_string()),
+        );
+    }
+    answers
+}
+
 /// The preview a service's answer makes: its texts cleaned again, and its image decoded and
 /// re-encoded here, so nothing the host sent reaches a message unchecked. An image larger than a
 /// thumbnail is not decoded at all ([`hub_link_preview::reencode_thumbnail`]).
