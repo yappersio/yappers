@@ -126,9 +126,17 @@ fn message_codes_are_explicit_and_closed() {
         MessageType::from_code(0x0035),
         Some(MessageType::BotAddResponse)
     );
+    assert_eq!(
+        MessageType::from_code(0x0036),
+        Some(MessageType::LinkPreviewRequest)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0037),
+        Some(MessageType::LinkPreviewResponse)
+    );
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x36];
+    let invalid_postcard_code = [0x38];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is

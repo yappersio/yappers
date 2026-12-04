@@ -2504,5 +2504,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::BotAddPreviewResponse => crate::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES,
         MessageType::BotAddRequest => crate::bot_add::BOT_ADD_REQUEST_BYTES,
         MessageType::BotAddResponse => crate::bot_add::BOT_ADD_RESPONSE_BYTES,
+        MessageType::LinkPreviewRequest => crate::link_preview::LINK_PREVIEW_REQUEST_BODY_BYTES,
+        MessageType::LinkPreviewResponse => crate::link_preview::LINK_PREVIEW_RESPONSE_BODY_BYTES,
     }
 }

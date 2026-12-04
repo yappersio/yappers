@@ -256,6 +256,9 @@ extensions! {
         /// The author forwarded this DM from another chat: a display-only label, never the
         /// original author or chat. Even: an older build shows the DM without the label.
         32 => forwarded: (),
+        /// The preview of a link in the text, built by the sender (`crate::link_preview`). A
+        /// text DM's preview carries no thumbnail. Even: an older build shows the text alone.
+        34 => link_preview: crate::link_preview::LinkPreview,
     }
 }
 
@@ -695,6 +698,10 @@ extensions! {
         /// The author forwarded this DM from another chat: a display-only label, never the
         /// original author or chat. Even: an older build shows the DM without the label.
         32 => forwarded: (),
+        /// The preview of a link in the caption, built by the sender (`crate::link_preview`);
+        /// its thumbnail names one of the files. Even: an older build shows the caption and the
+        /// thumbnail as a plain image.
+        34 => link_preview: crate::link_preview::LinkPreview,
     }
 }
 
