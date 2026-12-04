@@ -461,6 +461,17 @@ async fn replaced_and_cleared_avatars_are_released() {
             .expect("owner sets an avatar");
         hashes.push(held_hash(&owner).expect("avatar set"));
     }
+    // The uploader's replaced avatar waits until its replacement settles,
+    // timed from when the replacement landed here, never from its (here
+    // backdated) signed time.
+    assert!(
+        is_held(&owner, hashes[0]),
+        "kept while the replacement settles"
+    );
+    super::space_covers::release_settled_image_uploads(
+        &owner.app,
+        super::space_covers_tests::after_the_loss_window(),
+    );
     assert!(
         !is_held(&owner, hashes[0]),
         "the replaced avatar is released"
