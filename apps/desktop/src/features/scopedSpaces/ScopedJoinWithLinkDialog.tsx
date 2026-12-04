@@ -243,8 +243,9 @@ export async function attemptScopedJoin(
  * Space opens with its portal's route. A request that waits for approval
  * closes the dialog with a toast: it waits in the Spaces list (#35). An empty
  * field and a code's own failures sit in the field's own line, every other
- * error in the feedback slot. The preview is a p2p look that loads only when
- * the reader taps Load preview (`userAsked`); Join never waits for it, and
+ * error in the feedback slot. The preview is a p2p look that goes out by itself,
+ * unasked and M-06-safe, once a code rests (`scopedJoinPreview.ts`), or on the reader's own Load
+ * preview (`userAsked`); Join never waits for it, and
  * the preview region says what holds it back (previews off, Private mode, a
  * failure). While the network starts, the preview of a code
  * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
@@ -320,12 +321,18 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
   // A preview that failed while the network started is read again once it runs.
   const network = useNetworkPhase();
   const previewAccess = usePreviewAccess();
+  // A pasted or deep-linked code is looked at on its own (unasked, M-06-safe, debounced) unless
+  // previews are off or Private mode is on.
+  useEffect(() => {
+    query.setAuto(previewAccess === "allowed");
+    return () => query.setAuto(false);
+  }, [query, previewAccess]);
   const wasConnecting = useRef(network === "connecting");
   useEffect(() => {
     const was = wasConnecting.current;
     wasConnecting.current = network === "connecting";
     if (was && network !== "connecting" && query.getSnapshot().phase === "failed") {
-      void query.refresh();
+      void query.retryLast();
     }
   }, [network, query]);
   const answer = preview.phase === "ready" ? preview.answer : null;

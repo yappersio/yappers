@@ -21,7 +21,8 @@ export type JoinPreviewNoticeKind =
 
 /**
  * What the join screen says about its preview, and the one action it offers (pure). The preview
- * loads only when asked (Load preview, Try again), and Join never waits for it: every state that
+ * looks by itself, unasked and M-06-safe; Load preview (needsClick, user-asked) and Try again are
+ * the reader's own looks. Join never waits for it: every state that
  * is not a final verdict says the reader can still join. Private mode and previews turned off
  * offer no action, since the host would refuse the look.
  */
@@ -43,7 +44,7 @@ export function joinPreviewNotice(
     case "ready":
       switch (preview.answer?.status) {
         case "needsClick":
-          return access === "allowed" ? { kind: "failed", action: "retry" } : { kind: blocked, action: null };
+          return access === "allowed" ? { kind: "notLoaded", action: "load" } : { kind: blocked, action: null };
         case "unreachable":
         case "needsUpdate":
           return { kind: "stillJoin", action: null };
@@ -88,8 +89,8 @@ export function ScopedJoinPreviewView({
   const text = messages.messageBody.invite;
   const noticeText = messages.scopedSpaces.joinPreviewNotice;
   const notice = joinPreviewNotice(preview, access);
-  const answered = preview.phase === "ready" && notice?.kind !== "failed" && notice?.kind !== "privateMode" &&
-    notice?.kind !== "previewsOff";
+  const answered = preview.phase === "ready" && notice?.kind !== "failed" && notice?.kind !== "notLoaded" &&
+    notice?.kind !== "privateMode" && notice?.kind !== "previewsOff";
   const facts = inviteCardFacts(preview.phase === "ready" && preview.answer !== null
     ? { kind: "answer", preview: preview.answer } : preview.phase === "failed"
       ? { kind: "failed" } : { kind: "waiting" });

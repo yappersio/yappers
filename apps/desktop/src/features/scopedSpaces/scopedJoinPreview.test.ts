@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
-import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, type JoinPreviewState } from "./scopedJoinPreview";
+import { createScopedJoinPreview, JOIN_PREVIEW_DEBOUNCE_MS, joinPreviewInput, joinPreviewShowsHistory, type JoinPreviewState } from "./scopedJoinPreview";
 
 const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: "a".repeat(64),
   linkKind: "join", linkText: "yapjoin1:AAAA", hintedName: null,
@@ -44,12 +44,44 @@ describe("join dialog preview ownership", () => {
     expect(joinPreviewInput(`yappers://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
     expect(joinPreviewInput("x".repeat(16_385))).toBeNull();
   });
-  it("never loads on its own: typing or pasting a whole code dials nothing", async () => {
+  it("never loads on its own while the automatic look is off", async () => {
     const { controller, load } = setup("");
     controller.setInput("7K2P"); await vi.advanceTimersByTimeAsync(1_000);
     controller.setInput("7k2p9qxmab"); await vi.advanceTimersByTimeAsync(1_000);
     expect(load).not.toHaveBeenCalled();
     expect(controller.getSnapshot()).toMatchObject({ phase: "idle", answer: null });
+    controller.stop();
+  });
+  it("looks by itself once a whole code rests: debounced, fresh and never user-asked", async () => {
+    const { controller, load, pending } = setup("");
+    controller.setAuto(true);
+    controller.setInput("7k2p9qxma"); await vi.advanceTimersByTimeAsync(100);
+    controller.setInput("7k2p9qxmab"); await vi.advanceTimersByTimeAsync(JOIN_PREVIEW_DEBOUNCE_MS - 1);
+    expect(load).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P9-QXMAB", true, false);
+    pending[0]!.resolve(answer("Book club")); await Promise.resolve(); await Promise.resolve();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "ready" });
+    controller.stop();
+  });
+  it("looks at a deep-linked code on start, and not at an incomplete one", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(() => new Promise<ScopedJoinPreview>(() => undefined));
+    const mk = (input: string) => {
+      const c = createScopedJoinPreview({ current: () => true, cache: { load, peek: () => null } }, input);
+      c.setAuto(true); c.start(); return c;
+    };
+    const partial = mk("7K2P"); await vi.advanceTimersByTimeAsync(1_000);
+    expect(load).not.toHaveBeenCalled();
+    const whole = mk("7K2P9-QXMAB"); await vi.advanceTimersByTimeAsync(JOIN_PREVIEW_DEBOUNCE_MS);
+    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P9-QXMAB", true, false);
+    partial.stop(); whole.stop();
+  });
+  it("switching the automatic look off cancels one that is waiting", async () => {
+    const { controller, load } = setup();
+    controller.setAuto(true); await vi.advanceTimersByTimeAsync(JOIN_PREVIEW_DEBOUNCE_MS - 10);
+    controller.setAuto(false); await vi.advanceTimersByTimeAsync(1_000);
+    expect(load).not.toHaveBeenCalled();
     controller.stop();
   });
   it("loads only when asked, fresh and as user-asked", async () => {

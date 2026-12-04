@@ -235,9 +235,12 @@ describe("the join screen's preview states (Join never depends on a preview)", (
     expect(html).toContain(notice.failed);
     expect(byRole(html, "button", notice.retry)).not.toBeNull();
     expect(joinEnabled(html)).toBe(true);
-    // The old dead end: a link the backend would not dial unasked.
+  });
+
+  it("an automatic look that finds needsClick offers Load preview, and Join is enabled", () => {
     const unasked = show(preview("needsClick"));
-    expect(unasked).toContain(notice.failed);
+    expect(unasked).toContain(notice.notLoaded);
+    expect(byRole(unasked, "button", notice.load)).not.toBeNull();
     expect(unasked).not.toContain(enCatalog.messageBody.invite.loadHint);
     expect(joinEnabled(unasked)).toBe(true);
   });
