@@ -131,12 +131,17 @@
   .hub-scope-channel-header.hub-part-heading {
     display: flex; flex: 1;
     align-items: center; gap: var(--hub-space-4); }
-  .hub-scope-channel-header.hub-part-title-row { flex: 0 1 auto; min-inline-size: 0; }
+  /* Terminal keeps the topic inline after the name, on the title's own line. */
+  .hub-scope-channel-header.hub-part-title-row,
+  .hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
+    flex: 1 1 auto; min-inline-size: 0;
+    grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+    grid-template-rows: auto; row-gap: 0; }
   .hub-scope-channel-header.hub-part-topic {
-    display: block; flex: 1;
+    grid-area: 1 / 3; display: block;
     min-inline-size: 0; overflow: hidden;
     white-space: nowrap; text-overflow: ellipsis;
-    margin: 0; color: var(--hub-text-secondary); }
+    margin: 0 0 0 var(--hub-space-2); color: var(--hub-text-secondary); }
   /* Pending history keeps its announcement without three placeholder rows. */
   .hub-scope-timeline.hub-part-older[data-state="loading"] { block-size: 0; padding: 0; }
   .hub-scope-timeline.hub-part-older[data-state="loading"] .hub-part-older-skeleton {

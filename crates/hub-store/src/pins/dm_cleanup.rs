@@ -22,6 +22,9 @@ const DELIVERY: u8 = 8;
 const READY: &[u8] = &[9];
 const REPAIR: u8 = 10;
 const DIRTY_CURSOR: u8 = 11;
+/// An incoming DM whose archived files went (account, delivery): the received-sticker marks the
+/// app keeps for that delivery are swept by id, never by scanning every mark.
+const REMOVED_INCOMING: u8 = 12;
 const PAGE: usize = 64;
 
 pub fn dm_pin_owner(direction: LocalMessageDirection, content: ContentId) -> ContentPinOwnerId {
@@ -187,6 +190,12 @@ pub(crate) fn archive_removed(
             false,
         )?;
     }
+    if direction == LocalMessageDirection::Incoming {
+        table.insert(
+            key(REMOVED_INCOMING, &[account.as_bytes(), delivery.as_bytes()]).as_slice(),
+            [].as_slice(),
+        )?;
+    }
     dirty(&mut table, account, hash, content)
 }
 pub(crate) fn pending_files(
@@ -302,6 +311,40 @@ impl ContentPinRepository<'_> {
         )?
         .is_empty())
     }
+    /// Takes up to `limit` incoming DMs of `account` whose archived files went since the last
+    /// take, oldest key first, and answers whether more are left. Nothing is written when none
+    /// is waiting.
+    pub fn take_removed_incoming_dm_deliveries(
+        &self,
+        account: AccountId,
+        limit: usize,
+    ) -> Result<(Vec<DeliveryId>, bool), ContentPinStoreError> {
+        let prefix = key(REMOVED_INCOMING, &[account.as_bytes()]);
+        {
+            let read = self.store.database().begin_read()?;
+            let table = read.open_table(schema::DM_FILE_REFERENCES)?;
+            if prefix_rows(&table, &prefix, None, 1)?.is_empty() {
+                return Ok((Vec::new(), false));
+            }
+        }
+        let write = crate::durable_write(&self.store.database())?;
+        let mut deliveries = Vec::new();
+        let more;
+        {
+            let mut table = write.open_table(schema::DM_FILE_REFERENCES)?;
+            let rows = prefix_rows(&table, &prefix, None, limit.saturating_add(1))?;
+            more = rows.len() > limit;
+            for (row, _) in rows.iter().take(limit) {
+                table.remove(row.as_slice())?;
+                if let Ok(delivery) = <[u8; 16]>::try_from(&row[prefix.len()..]) {
+                    deliveries.push(DeliveryId::from_bytes(delivery));
+                }
+            }
+        }
+        write.commit()?;
+        Ok((deliveries, more))
+    }
+
     /// The process content-admission barrier must be exclusively idle for this write.
     /// No source fingerprint or unrelated pin/outbox row is read.
     pub fn reconcile_dm_cleanup(
@@ -650,6 +693,44 @@ mod tests {
         );
         drop(table);
         write.commit().unwrap();
+    }
+
+    /// Review M1: an incoming DM's archived files going queues that delivery (and only an
+    /// incoming one), taken a page at a time.
+    #[test]
+    fn a_removed_incoming_dm_is_queued_by_delivery() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([3; 32]);
+        let content = ContentId::from_bytes([7; 32]);
+        let hash = CiphertextBlobHash::from_bytes([8; 32]);
+        let write = store.database().begin_write().unwrap();
+        for (delivery, direction) in [
+            (1_u8, LocalMessageDirection::Incoming),
+            (2, LocalMessageDirection::Outgoing),
+            (3, LocalMessageDirection::Incoming),
+        ] {
+            let delivery = DeliveryId::from_bytes([delivery; 16]);
+            archive_ref(&write, account, delivery, hash, content, direction).unwrap();
+            archive_removed(&write, account, delivery, hash, content, direction).unwrap();
+        }
+        write.commit().unwrap();
+        let pins = store.content_pins();
+        assert_eq!(
+            pins.take_removed_incoming_dm_deliveries(account, 1)
+                .unwrap(),
+            (vec![DeliveryId::from_bytes([1; 16])], true)
+        );
+        assert_eq!(
+            pins.take_removed_incoming_dm_deliveries(account, 1)
+                .unwrap(),
+            (vec![DeliveryId::from_bytes([3; 16])], false)
+        );
+        assert_eq!(
+            pins.take_removed_incoming_dm_deliveries(account, 1)
+                .unwrap(),
+            (Vec::new(), false)
+        );
     }
 
     #[test]

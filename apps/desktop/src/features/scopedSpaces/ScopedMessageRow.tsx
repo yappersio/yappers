@@ -44,6 +44,7 @@ import { composerReplies, useCanReply } from "../composer/replyStore";
 
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { WebxdcCard } from "../webxdc/WebxdcCard";
+import { useSaveYappMenuEntry } from "../webxdc/SaveYappAction";
 import { useChannelApp } from "../webxdc/webxdcStore";
 import { ScopedReactionBar } from "./ScopedReactionBar";
 import { PollCard, spacePollVoters } from "../messageBody/PollCard";
@@ -194,6 +195,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const carriesBundle = message.content.kind === "available"
     && message.content.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc"));
   const app = useChannelApp(spaceId, channelId, message.createOperationId, carriesBundle && pendingId === null);
+  const saveYapp = useSaveYappMenuEntry(app);
   const reply =
     message.replyTo !== null && live ? (
       <SpaceReplyQuote reply={message.replyTo} naming={naming} />
@@ -520,6 +522,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         confirm, messages.forward),
     });
   }
+  if (saveYapp !== null) menuItems.push(saveYapp);
   if (pending === undefined) {
     menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
   }

@@ -113,6 +113,9 @@ export const TOKYO_MESSAGES = {
     ["mert", 900, "Afuri in Ebisu at 2am is a religious experience"],
     ["aiko", 600, "Omoide Yokocho for yakitori after karaoke"],
     ["aiko", 45, "@Deniz you still owe us that simit place recommendation"],
+    // A member mention with a stable reference (#220): "@Sofi" was Sofia's name when it was
+    // written; the chip shows her current name and opens her profile.
+    ["kenji", 30, "@Sofi Tsuta opens at 11, be there early", { mentions: [["sofia", "@Sofi"]] }],
   ],
   announcements: [
     ["aiko", 9000, "Welcome to Tokyo Crew! Read #rules-and-faq before posting"],

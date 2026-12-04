@@ -115,6 +115,7 @@ import {
 import { DeliveryIndicator, useDeliveryActions, type DeliveryActions } from "./DeliveryIndicator";
 import { BotBadge } from "../people/BotBadge";
 import { WebxdcCard } from "../webxdc/WebxdcCard";
+import { useSaveYappMenuEntry } from "../webxdc/SaveYappAction";
 import { instanceForMessage, useWebxdcConversation, useWebxdcStore } from "../webxdc/webxdcStore";
 import {
   dayDividerFormat,
@@ -483,9 +484,14 @@ export function MessageTimeline({
   // is tinted).
   const mentionNames = useMemo(() => [selfName, peer.name], [peer.name, selfName]);
   const mentionSelf = useMemo(() => [selfName], [selfName]);
+  const mentionMemberName = useCallback(
+    (id: string) => (id === accountId ? selfName : id === peer.accountId ? peer.name : undefined),
+    [accountId, peer.accountId, peer.name, selfName],
+  );
 
   return (
-    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
+    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}
+      memberName={mentionMemberName} onOpenMember={openAuthor}>
       <HubTimeline
         groups={timelineGroups}
         groupKey={groupKey}
@@ -673,6 +679,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const deliveryId = message.deliveryId;
   // A mini app message (note 33, S4): the host's instance for this DM, if it holds one.
   const app = useWebxdcStore((state) => instanceForMessage(state, message.peerAccountId, deliveryId));
+  const saveYapp = useSaveYappMenuEntry(app);
   const delivery = useSyncExternalStore(
     deliveryStore.subscribe,
     () => deliveryStore.get(deliveryId),
@@ -1035,6 +1042,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
           confirm, messages.forward),
       });
     }
+    if (saveYapp !== null) items.push(saveYapp);
     items.push({
       id: "info",
       label: text.messageInfo,

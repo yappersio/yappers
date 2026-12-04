@@ -366,7 +366,7 @@ impl ScopedRoomUseCases {
         if !sticker_bytes_match_marker(&bytes, &marker) {
             return Err(ScopedRoomError::ExpressionsUnavailable);
         }
-        if let Err(error) = crate::store_local_sticker(&self.app, &bytes) {
+        if let Err(error) = crate::sticker_store::store_space_sticker(&self.app, &bytes) {
             tracing::warn!(?error, "a checked Space sticker was not kept locally");
         }
         Ok((bytes, marker))

@@ -128,7 +128,10 @@ pub async fn chat_lock_set(
         // A notice for this chat was delivered with its text before the lock; the lock covers
         // the window, not the OS notification centre. Clear every delivered notice rather than
         // guess a platform's per-conversation tag for a locked Space's channels.
+        #[cfg(desktop)]
         crate::system_notification::retract_all(&app);
+        #[cfg(mobile)]
+        crate::push_commands::clear_delivered_notifications();
     }
     arm_idle_close(&app, &state);
     emit(&app, &state, &status);

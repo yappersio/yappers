@@ -3,9 +3,14 @@
 # the way deploy/selfhost/install.sh (checksums) and deploy/server/install.sh (signature) do.
 #
 #   fetch-release.sh sums NAME DEST    NAME-linux-<arch> from the release, checked against its
-#                                      SHA256SUMS (hub-mailbox, iroh-relay, hub-push-gateway)
+#                                      SHA256SUMS, whose SHA256SUMS.sig is checked first with the
+#                                      update public key (hub-mailbox, iroh-relay,
+#                                      hub-push-gateway; needs OpenSSL 3)
 #   fetch-release.sh signed DEST       yappers-server-<arch>-unknown-linux-gnu, checked against
 #                                      its .sig with the update public key (needs OpenSSL 3)
+#
+# Both read the release's VERSION file, which the signatures cover, and refuse a release whose
+# VERSION is not the requested tag: a signed file of another release never passes for this one.
 #
 # Environment: VERSION (release tag such as v0.0.2), TARGETARCH (amd64 or arm64, set by
 # buildx) and optionally RELEASES_REPO. The default below is the one place the Docker images
@@ -41,12 +46,60 @@ base="https://github.com/$RELEASES_REPO/releases/download/$VERSION"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# OpenSSL 3, which verifies Ed25519.
+need_openssl() {
+    command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is needed to verify $1"
+    case $(openssl version) in
+        'OpenSSL 3.'* | 'OpenSSL 4.'*) ;;
+        *) fail "OpenSSL 3 is needed to verify $1" ;;
+    esac
+}
+
+# The release's VERSION, without its leading v, which must be the requested tag's.
+release_version() {
+    fetch "$base/VERSION" "$work/VERSION"
+    found=$(tr -d '\r\n' <"$work/VERSION")
+    found=${found#v}
+    case $found in
+        '' | *[!0-9A-Za-z.+-]*) fail "release VERSION file is missing or invalid" ;;
+    esac
+    [ "$found" = "${VERSION#v}" ] ||
+        fail "release $VERSION says it is version $found; refusing a mismatched release"
+    printf '%s\n' "$found"
+}
+
+# Verifies FILE's raw Ed25519 signature (base64 in SIG) over MESSAGE with the update key.
+verify_signature() {
+    {
+        printf '%s\n' '-----BEGIN PUBLIC KEY-----'
+        printf 'MCowBQYDK2VwAyEA%s\n' "$UPDATE_PUBLIC_KEY" | fold -w 64
+        printf '%s\n' '-----END PUBLIC KEY-----'
+    } >"$work/key.pem"
+    tr -d '\r\n' <"$2" | openssl base64 -d -A -out "$work/sig.bin" 2>/dev/null ||
+        fail "could not decode the signature of $1"
+    openssl pkeyutl -verify -pubin -inkey "$work/key.pem" -rawin \
+        -in "$3" -sigfile "$work/sig.bin" >/dev/null 2>&1 ||
+        fail "signature verification failed for $1"
+}
+
 case ${1:-} in
     sums)
         name=${2:?usage: fetch-release.sh sums NAME DEST}
         dest=${3:?usage: fetch-release.sh sums NAME DEST}
         asset="$name-linux-$arch"
+        need_openssl SHA256SUMS
+        version=$(release_version)
         fetch "$base/SHA256SUMS" "$work/SHA256SUMS"
+        fetch "$base/SHA256SUMS.sig" "$work/SHA256SUMS.sig"
+        openssl dgst -sha256 -binary -out "$work/sums-digest" "$work/SHA256SUMS" >/dev/null 2>&1 ||
+            fail "could not hash SHA256SUMS"
+        # The message deploy/server/sign-release.py --sums signs.
+        {
+            printf 'yappers-release-sums-v1\n'
+            printf '%s\n' "$version"
+            cat "$work/sums-digest"
+        } >"$work/sums-message"
+        verify_signature SHA256SUMS "$work/SHA256SUMS.sig" "$work/sums-message"
         expected=$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")
         printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$' ||
             fail "release $VERSION lists no checksum for $asset"
@@ -60,26 +113,10 @@ case ${1:-} in
         dest=${2:?usage: fetch-release.sh signed DEST}
         target="$arch-unknown-linux-gnu"
         asset="yappers-server-$target"
-        command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is needed to verify $asset"
-        case $(openssl version) in
-            'OpenSSL 3.'* | 'OpenSSL 4.'*) ;;
-            *) fail "OpenSSL 3 is needed to verify $asset" ;;
-        esac
-        fetch "$base/VERSION" "$work/VERSION"
-        version=$(tr -d '\r\n' <"$work/VERSION")
-        version=${version#v}
-        case $version in
-            '' | *[!0-9A-Za-z.+-]*) fail "release VERSION file is missing or invalid" ;;
-        esac
+        need_openssl "$asset"
+        version=$(release_version)
         fetch "$base/$asset" "$work/$asset"
         fetch "$base/$asset.sig" "$work/$asset.sig"
-        {
-            printf '%s\n' '-----BEGIN PUBLIC KEY-----'
-            printf 'MCowBQYDK2VwAyEA%s\n' "$UPDATE_PUBLIC_KEY" | fold -w 64
-            printf '%s\n' '-----END PUBLIC KEY-----'
-        } >"$work/key.pem"
-        tr -d '\r\n' <"$work/$asset.sig" | openssl base64 -d -A -out "$work/sig.bin" 2>/dev/null ||
-            fail "could not decode $asset.sig"
         openssl dgst -sha256 -binary -out "$work/digest" "$work/$asset" >/dev/null 2>&1 ||
             fail "could not hash $asset"
         # The same signed message deploy/server/install.sh builds.
@@ -89,9 +126,7 @@ case ${1:-} in
             printf '%s\n' "$target"
             cat "$work/digest"
         } >"$work/message"
-        openssl pkeyutl -verify -pubin -inkey "$work/key.pem" -rawin \
-            -in "$work/message" -sigfile "$work/sig.bin" >/dev/null 2>&1 ||
-            fail "signature verification failed for $asset"
+        verify_signature "$asset" "$work/$asset.sig" "$work/message"
         install -D -m 0755 "$work/$asset" "$dest"
         ;;
     *) fail "usage: fetch-release.sh sums NAME DEST | signed DEST" ;;

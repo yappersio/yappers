@@ -34,6 +34,17 @@ export function arcXRight(y: number, width: number): number {
   return width / 2 + Math.sqrt(Math.max(0, GLOBE_R * GLOBE_R - dy * dy));
 }
 
+/**
+ * The farthest right an arc action `actionPx` wide may stand so its centre, on the arc, is no
+ * lower than `lowest`: `null` (no limit) when the arc never comes up to `lowest` -- the panels'
+ * top above the apex -- where the inverse collapses to the apex and would throw the tile back
+ * across the arc.
+ */
+export function arcActionLimit(lowest: number, width: number, actionPx: number): number | null {
+  if (!Number.isFinite(lowest) || lowest <= APEX_Y) return null;
+  return Math.floor(arcXRight(lowest, width) - actionPx / 2);
+}
+
 const fixed = (value: number) => value.toFixed(2);
 
 /** The limb: the arc from 60 px before the window to 60 px after it (`limbD`). */
@@ -111,8 +122,9 @@ const THETA_SLOPE = 0.36;
 export const BEACON_SIZES = [58, 40, 32, 24, 18, 14] as const;
 /** Every beacon is one box this size, scaled (design-system 4.4). */
 export const BEACON_BOX = BEACON_SIZES[0];
-/** Beacons farther than this take no presses (`pointer-events: none` past 2.9). The wide arc
- * shows the places a wide dock has room for, not only the nearest two each side. */
+/** Beacons farther than this take no presses (`pointer-events: none` past `BEACON_REACH`,
+ * 4.6). The wide arc shows the places a wide dock has room for, not only the nearest two each
+ * side. */
 export const BEACON_REACH = 4.6;
 
 /** The diameter at distance `a` from the focus (`sizeAt`). */

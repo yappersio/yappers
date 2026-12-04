@@ -1860,6 +1860,36 @@ pub(super) fn changes_standing(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
+/// Whether admitting `operation` may change who is a member of its Space: a governance record
+/// that writes a `MEMBER` subject (a join, leave, kick, ban or approval) or archives the Space,
+/// what a friends-only activity audience depends on. A role, channel or setting change does
+/// not; a record this build cannot read counts.
+pub(super) fn changes_membership(operation: &SignedRoomScopedOperation) -> bool {
+    let id_body = &operation.unsigned.id_body;
+    if id_body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE
+        || id_body.operation_kind != hub_core::room_operation::RoomOperationKind::GOVERNANCE
+    {
+        return false;
+    }
+    match hub_core::room_scoped_governance::decode_governance_record(operation) {
+        Ok(record) => header_changes_membership(&record.header),
+        Err(_) => true,
+    }
+}
+
+/// Whether a governance header writes a membership or ends the Space ([`changes_membership`]).
+pub(super) fn header_changes_membership(
+    header: &hub_core::room_scoped_governance::GovernanceHeader,
+) -> bool {
+    use hub_core::room_scoped_governance::SubjectKey;
+    header.writes.as_slice().iter().any(|write| {
+        matches!(
+            write.subject,
+            SubjectKey::Member(_) | SubjectKey::SpaceArchived | SubjectKey::Unknown { .. }
+        )
+    })
+}
+
 /// Whether `state` carries its participant device's signature, by the
 /// device's key in its account's current manifest.
 fn signed_by_participant(app: &Arc<HubApp>, state: &SignedVoiceState) -> bool {

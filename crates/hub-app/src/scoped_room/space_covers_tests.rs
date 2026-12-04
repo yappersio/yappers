@@ -784,7 +784,26 @@ async fn a_member_keeps_no_copy_of_a_replaced_image() {
         }
     }
     assert!(kept.is_empty(), "replaced images {kept:?} kept a copy");
-    // The owner keeps none of its replaced uploads either.
+    // 5B-2: only an uploader waits to release its upload; a member notes none.
+    assert!(
+        member
+            .app
+            .store()
+            .space_image_releases()
+            .unwrap()
+            .is_empty(),
+        "a member that uploaded nothing keeps no release rows"
+    );
+    // 5B-3: the owner's replaced uploads wait from when the replacements
+    // landed here, not from their signed times (backdated to 1970 in this
+    // test), so none has settled yet.
+    assert_eq!(
+        owner.app.store().space_image_releases().unwrap().len(),
+        3,
+        "a backdated replacement does not settle early"
+    );
+    super::space_covers::release_settled_image_uploads(&owner.app, after_the_loss_window());
+    // Once settled, the owner keeps none of its replaced uploads either.
     for (_, hash, _) in &fetched {
         let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
         assert!(

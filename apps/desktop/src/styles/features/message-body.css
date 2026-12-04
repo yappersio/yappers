@@ -98,6 +98,23 @@
   color: var(--msg-mention-self-ink, var(--hub-attention-ink));
 }
 
+/* A member mention with a stable id is a button that opens the member's profile: it keeps the
+   mention's own look (each look's --msg-mention-*), only the button's defaults go. */
+button.hub-scope-message-markup.hub-part-mention {
+  display: inline;
+  margin: 0;
+  border: 0;
+  font: inherit;
+  font-weight: var(--hub-type-strong-weight);
+  cursor: pointer;
+  user-select: text;
+}
+
+button.hub-scope-message-markup.hub-part-mention:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
 /* A channel mention (#220): a chip that opens the channel; a channel the reader cannot see never
  * reaches this path (it stays plain text, since the message has no stable id to resolve). */
 .hub-scope-message-markup.hub-part-channel-mention {

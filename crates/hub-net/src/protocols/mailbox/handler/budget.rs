@@ -24,6 +24,13 @@ pub(super) const SMALL_RESPONSE_RESERVE_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
 /// A small overflow the established allocations share once their own slice is held.
 pub(super) const ESTABLISHED_RESPONSE_OVERFLOW_BYTES: usize = 512 * 1024;
+/// The hard total every established allocation's slice is drawn from together: past it, a
+/// small reply comes from the shared overflow and then the normal lanes, so any number of
+/// established allocations with unread replies holds at most this much. About 128
+/// established attackers leaving replies unread can exhaust it (128 slices of
+/// [`ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT`]); every other established user then falls back to
+/// the overflow and the stranger lanes, never below their fairness.
+pub(super) const ESTABLISHED_RESPONSE_POOL_BYTES: usize = 16 * 1024 * 1024;
 /// MB-6: what one source's large replies may hold, so holding the large lane with unread
 /// replies takes eight places rather than four.
 pub(super) const SOURCE_LARGE_RESPONSE_BYTES: usize =
@@ -46,6 +53,8 @@ struct Counts {
     /// The established allocations' shared overflow and each one's own slice.
     established: usize,
     established_accounts: BTreeMap<[u8; 32], usize>,
+    /// Every established slice's bytes together, at most [`ESTABLISHED_RESPONSE_POOL_BYTES`].
+    established_slices: usize,
 }
 /// Shared global, transport-source and authenticated-allocation byte counters.
 #[derive(Clone, Default)]
@@ -72,7 +81,7 @@ impl ResponseBudget {
         standing: crate::protocols::mailbox::framing::StandingCheck,
     ) -> ConnectionBudget {
         ConnectionBudget {
-            established: Some((account, standing)),
+            established: Some((account, standing.for_connection())),
             ..self.connection(binding)
         }
     }
@@ -118,7 +127,10 @@ impl ConnectionBudget {
                 .copied()
                 .unwrap_or(0)
                 .saturating_add(bytes);
-            let lane = if scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT {
+            let lane = if scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT
+                && counts.established_slices.saturating_add(bytes)
+                    <= ESTABLISHED_RESPONSE_POOL_BYTES
+            {
                 Some(ReserveLane::Slice)
             } else if counts.established.saturating_add(bytes)
                 <= ESTABLISHED_RESPONSE_OVERFLOW_BYTES
@@ -131,6 +143,7 @@ impl ConnectionBudget {
                 match lane {
                     ReserveLane::Slice => {
                         counts.established_accounts.insert(owner, scoped);
+                        counts.established_slices += bytes;
                     }
                     ReserveLane::Overflow => counts.established += bytes,
                 }
@@ -241,6 +254,8 @@ impl Drop for ResponsePermit {
                     return;
                 }
                 Some(ReserveLane::Slice) => {
+                    counts.established_slices =
+                        counts.established_slices.saturating_sub(self.bytes);
                     if let Some(account) = self.account
                         && let Some(scoped) = counts.established_accounts.get_mut(&account)
                     {
@@ -467,5 +482,44 @@ mod tests {
         let counts = budget.0.lock().unwrap();
         assert!(counts.accounts.is_empty());
         assert!(counts.sources.is_empty());
+    }
+
+    /// C1: established allocations' slices draw from one hard total; past it a small reply
+    /// falls back to the shared overflow and the normal lanes, which the global bounds.
+    #[test]
+    fn a_thousand_stalled_established_allocations_stay_within_the_pool() {
+        let budget = ResponseBudget::default();
+        let mut held = Vec::new();
+        for index in 0..1_000_u32 {
+            let mut owner = [0_u8; 32];
+            owner[..4].copy_from_slice(&index.to_be_bytes());
+            let connection = ConnectionBudget {
+                budget: budget.clone(),
+                source: Source::Endpoint(owner),
+                local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+                established: Some((
+                    owner,
+                    crate::protocols::mailbox::framing::StandingCheck::new(|| true),
+                )),
+            };
+            // One stalled small reply at the slice's size, twice: a full slice each.
+            for _ in 0..2 {
+                if let Ok(permit) =
+                    connection.reserve(ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT / 2, Some(owner))
+                {
+                    held.push(permit);
+                }
+            }
+        }
+        {
+            let counts = budget.0.lock().unwrap();
+            assert_eq!(counts.established_slices, ESTABLISHED_RESPONSE_POOL_BYTES);
+            assert!(counts.established <= ESTABLISHED_RESPONSE_OVERFLOW_BYTES);
+            assert!(counts.total <= RESPONSE_BYTES);
+        }
+        drop(held);
+        let counts = budget.0.lock().unwrap();
+        assert_eq!(counts.established_slices, 0);
+        assert_eq!(counts.total, 0);
     }
 }

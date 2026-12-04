@@ -108,6 +108,74 @@ describe("MessageMarkup structure", () => {
     expect(chip?.attrs["data-channel-id"]).toBe("trading");
   });
 
+  // Owner 2026-12-03: a member mention was a plain span of the text as sent: no click, and the
+  // old name after a rename. It is a button that names the member as they are called now.
+  describe("a member mention", () => {
+    const references: MessageTextReference[] = [{ start: 3, end: 7, kind: "member", id: "acct-ada" }];
+
+    it("opens the member's profile when pressed", () => {
+      const onOpenMember = vi.fn();
+      const tree = MessageMarkup({
+        document: parser.parse("hi @Ada!"),
+        references,
+        onOpenLink: () => {},
+        onOpenMember,
+        memberName: () => "Ada",
+      });
+      const find = (node: unknown): { props: Record<string, unknown> } | null => {
+        if (Array.isArray(node)) {
+          for (const child of node) {
+            const found = find(child);
+            if (found !== null) return found;
+          }
+          return null;
+        }
+        if (node === null || typeof node !== "object" || !("props" in node)) return null;
+        const element = node as { props: Record<string, unknown> };
+        if (element.props["data-member-id"] === "acct-ada") return element;
+        return find(element.props.children);
+      };
+      const button = find(tree);
+      expect(button).not.toBeNull();
+      const stopPropagation = vi.fn();
+      (button!.props.onClick as (event: unknown) => void)({ preventDefault() {}, stopPropagation, currentTarget: null });
+      expect(onOpenMember).toHaveBeenCalledWith("acct-ada", null);
+      expect(stopPropagation).toHaveBeenCalled();
+    });
+
+    it("shows the member's current name after a rename, as a focusable button", () => {
+      const html = render("hi @Ada!", { references, onOpenMember: vi.fn(), memberName: () => "Ada Lovelace" });
+      const [mention] = parts(html, "mention");
+      expect(mention?.tag).toBe("button");
+      expect(mention?.attrs.type).toBe("button");
+      expect(textContent(mention!)).toBe("@Ada Lovelace");
+    });
+
+    it("is no button where no profile can open (a pressable quote, search or pinned row)", () => {
+      const html = render("hi @Ada!", { references, memberName: () => "Ada Lovelace" });
+      const [mention] = parts(html, "mention");
+      expect(mention?.tag).toBe("span");
+      expect(textContent(mention!)).toBe("@Ada Lovelace");
+      expect(html).not.toContain("<button");
+    });
+
+    it("keeps the written text for an unknown member, a hidden one and a role without a name", () => {
+      const unknown = render("hi @Ada!", { references, memberName: () => undefined });
+      expect(textContent(parts(unknown, "mention")[0]!)).toBe("@Ada");
+      const hidden = render("hi @Ada!", {
+        references: [{ start: 3, end: 7, kind: "member", id: "acct-ada", named: false }],
+        memberName: () => "Ada Lovelace",
+      });
+      expect(parts(hidden, "mention")[0]?.tag).toBe("span");
+      expect(textContent(parts(hidden, "mention")[0]!)).toBe("@Ada");
+      const role = render("hi @mods!", {
+        references: [{ start: 3, end: 8, kind: "role", id: "role-1" }],
+        roleName: (id) => (id === "role-1" ? "moderators" : undefined),
+      });
+      expect(textContent(parts(role, "mention")[0]!)).toBe("@moderators");
+    });
+  });
+
   it("a #word without a reference is plain text", () => {
     const html = render("see #trading and more", { references: [], onOpenChannel: vi.fn() });
     expect(parts(html, "channel-mention")).toHaveLength(0);

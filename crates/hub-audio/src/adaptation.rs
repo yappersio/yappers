@@ -7,9 +7,13 @@ pub const MIN_BITRATE_BPS: u32 = 16_000;
 pub const INITIAL_BITRATE_BPS: u32 = 24_000;
 /// A direct (1:1) call's start: fullband speech's sweet spot (RFC 7587: 28-40 kbps), where a
 /// Space's larger, forwarded calls keep [`INITIAL_BITRATE_BPS`] for the forwarders' egress.
+/// It is the accept's signed `selected_bitrate_bps`, which both ends recompute: changing it
+/// changes the accepted ring terms on the wire (ADR 0030, amendment 2026-12-03), so both ends
+/// must run the same build.
 pub const DIRECT_INITIAL_BITRATE_BPS: u32 = 40_000;
 /// A direct call's local floor: congestion never takes it below this, so a 1:1 call never drops
-/// to the narrowband sound of 16 kbps. Within the negotiated range; nothing on the wire changes.
+/// to the narrowband sound of 16 kbps. Applied locally inside the negotiated range; the floor
+/// itself is not sent.
 pub const DIRECT_MIN_BITRATE_BPS: u32 = 32_000;
 pub const MAX_BITRATE_BPS: u32 = 48_000;
 pub const RECEIVER_REPORT_MAX_FRAMES: u16 = 25;

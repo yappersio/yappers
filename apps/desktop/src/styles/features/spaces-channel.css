@@ -372,10 +372,12 @@
   margin: 0;
 }
 
+/* One row without a topic, so no look's title-row gap can open an empty second row under the
+   name and push the name and its icon off the header's centre; a topic adds its own row. */
 .hub-scope-channel-header.hub-part-title-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto auto;
+  grid-template-rows: auto;
   align-items: center;
   column-gap: var(--hub-space-2);
   row-gap: 0;
@@ -383,6 +385,7 @@
 }
 
 .hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
+  grid-template-rows: auto auto;
   row-gap: var(--hub-space-0-5);
 }
 

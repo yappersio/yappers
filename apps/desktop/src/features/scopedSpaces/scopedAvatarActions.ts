@@ -8,6 +8,7 @@
 
 import { scopedClearSpaceAvatar, scopedSetSpaceAvatar } from "../../bridge/scopedAvatarBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { stripRoomImageMetadata } from "../../shared/ui/photo/roomImageMetadata";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { fetchScopedSpaceList } from "./scopedSpaceQueries";
@@ -29,13 +30,18 @@ export type ScopedSpaceAvatarEncoding =
   | { kind: "valid"; avatarBase64: string }
   | { kind: "invalid"; reason: "type" | "empty" | "too_large" };
 
+/**
+ * The upload encoding of a Space icon or group photo: PNG or JPEG only, with every chunk or segment
+ * the backend refuses (an ICC profile or text a WebKit canvas wrote) dropped first.
+ */
 export function encodeScopedSpaceAvatar(
-  bytes: Uint8Array,
+  source: Uint8Array,
   mediaType: string,
 ): ScopedSpaceAvatarEncoding {
   if (mediaType !== "image/png" && mediaType !== "image/jpeg") {
     return { kind: "invalid", reason: "type" };
   }
+  const bytes = stripRoomImageMetadata(source, mediaType);
   if (bytes.byteLength === 0) {
     return { kind: "invalid", reason: "empty" };
   }

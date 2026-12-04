@@ -87,6 +87,15 @@ describe("picking pictures for a pack", () => {
   it("reads the size each image header declares", () => {
     expect(sniff(pngHeader(30_000, 20_000))).toMatchObject({ kind: "png", width: 30_000, height: 20_000 });
     expect(sniff(jpegHeader(640, 480))).toMatchObject({ kind: "jpeg", width: 640, height: 480 });
+    // Every start-of-frame marker declares the size: lossless (C3), arithmetic (C9) and the
+    // hierarchical ones, not only baseline and progressive; DHT (C4) and DAC (CC) do not.
+    for (const marker of [0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]) {
+      const header = jpegHeader(9000, 300);
+      header[3] = marker;
+      expect(sniff(header), marker.toString(16)).toMatchObject({ kind: "jpeg", width: 9000, height: 300 });
+    }
+    const huffman = Uint8Array.from([0xff, 0xd8, 0xff, 0xc4, 0, 7, 0, 0x12, 0x34, 0x56, 0x78, ...jpegHeader(640, 480).slice(2)]);
+    expect(sniff(huffman)).toMatchObject({ kind: "jpeg", width: 640, height: 480 });
     expect(sniff(gifHeader(96, 64))).toMatchObject({ kind: "gif", width: 96, height: 64 });
     expect(sniff(webpHeader(4000, 3000))).toMatchObject({ kind: "webp", width: 4000, height: 3000 });
   });

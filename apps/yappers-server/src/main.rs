@@ -1242,7 +1242,7 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                     dry_run,
                 } => Ok(pretty(
                     &account
-                        .storage_prune(older_than_ms, target_bytes, scope, kind, dry_run)
+                        .storage_prune(older_than_ms, target_bytes, scope, kind, None, dry_run)
                         .await
                         .map_err(|error| error.code)?,
                 )),

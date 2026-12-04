@@ -356,6 +356,20 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     (id: string) => channels.find((channel) => channel.channelId === id)?.name,
     [channels],
   );
+  // A member mention names the member as the timeline names its authors now (a friend's name,
+  // else the member's), and opens their profile; an account it cannot name keeps the text.
+  const mentionMemberName = useCallback(
+    (id: string) => {
+      const author = scopedAuthor(id, naming);
+      if (author.kind === "id") return undefined;
+      return author.kind === "self" && author.name === naming.youLabel ? undefined : author.name;
+    },
+    [naming],
+  );
+  const mentionRoleName = useCallback(
+    (id: string) => roles?.find((role) => role.roleId === id)?.name,
+    [roles],
+  );
 
   // A new row from another person, named as the timeline names them; a hidden run or a
   // message with no readable text says nothing.
@@ -374,7 +388,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
 
   return (
     <ChannelMentionProvider onOpen={onOpenChannel} name={channelNameOf}>
-    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
+    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}
+      memberName={mentionMemberName} onOpenMember={openAuthor} roleName={mentionRoleName}>
       <HubTimeline
         groups={groups}
         groupKey={groupKey}

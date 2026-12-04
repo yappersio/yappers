@@ -46,7 +46,7 @@ export function useMessageBody(
   references: readonly MessageTextReference[] = [],
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
-  const { directory, selfNames } = useMentionEnvironment();
+  const { directory, selfNames, memberName, openMember, roleName } = useMentionEnvironment();
   const channels = useChannelMentionEnvironment();
   const previews = usePreviewsEnabled();
   const { messages } = useI18n();
@@ -88,12 +88,15 @@ export function useMessageBody(
         unknownChannelAccessibleLabel={messages.messageBody.unknownChannelLabel}
         onOpenChannel={channels.open}
         channelName={channels.name}
+        memberName={memberName}
+        onOpenMember={openMember}
+        roleName={roleName}
         onOpenLink={(link) => void openLink(link.href, link.text)}
         renderAtom={(atom) => <SpaceLinkChip atom={atom} />}
         trailing={trailing}
       />
     );
-  }, [alone, channels, directory, document, messages.messageBody, openLink, plain, references, text]);
+  }, [alone, channels, directory, document, memberName, messages.messageBody, openLink, openMember, plain, references, roleName, text]);
 
   const embeds = useMemo(
     () =>

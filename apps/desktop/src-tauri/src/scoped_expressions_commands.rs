@@ -7,25 +7,33 @@
 use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::state::{
-    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
-    ScopedMessageSentResponse, StickerSendInput,
+    ScopedExpressionsListResponse, ScopedGiphyRatingResponse, ScopedMessageSentResponse,
+    StickerSendInput, StoredStickerDto,
 };
 
 /// Stores sticker bytes the renderer holds (a built-in, received or linked
-/// pack's sticker) as a personal sticker, through the import pipeline.
+/// pack's sticker) as a personal sticker, through the import pipeline; with
+/// `preview`, only for a look before Save (the add sticker dialog).
 #[tauri::command]
 pub async fn expressions_store_sticker(
     bytes: Vec<u8>,
+    preview: Option<bool>,
     state: Active,
-) -> Result<ExpressionsStickerDto, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || state.expressions_store_sticker(&bytes))
-        .await
-        .map_err(|_| {
-            CommandError::from(crate::state::DesktopStateError::Scoped(
-                crate::state::ScopedErrorKind::ExpressionsUnavailable,
-            ))
-        })?
-        .map_err(Into::into)
+) -> Result<StoredStickerDto, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if preview == Some(true) {
+            state.expressions_preview_sticker(&bytes)
+        } else {
+            state.expressions_store_sticker(&bytes)
+        }
+    })
+    .await
+    .map_err(|_| {
+        CommandError::from(crate::state::DesktopStateError::Scoped(
+            crate::state::ScopedErrorKind::ExpressionsUnavailable,
+        ))
+    })?
+    .map_err(Into::into)
 }
 
 /// A sticker pack zip the person picked, opened for import (see `sticker_pack_file.rs`): the

@@ -12,7 +12,7 @@ import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { setCallLarge, useCallLarge } from "./callPresentation";
 import {
-  CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_TILE_ASPECT, callGridFit, callStageLayout,
+  CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_STRIP_TWO_ROW_MIN_PLACE, CALL_TILE_ASPECT, callGridFit, callStageLayout,
   callStageTiles, callStripFit, stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
@@ -198,8 +198,12 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
   // scroll, sized by its width alone so it never grows over the chat.
   const stripTile = mobile ? CALL_STRIP_TILE.phone : CALL_STRIP_TILE.desktop;
   const voiceStrip = strip && audioOnly;
-  const stripFit = useMemo(() => callStripFit(layout.grid.length, gridBox.width, stripTile),
-    [layout.grid.length, gridBox.width, stripTile]);
+  // A short place (the call and its chat) keeps the strip to one row, so the chat is never
+  // squeezed under two rows of squares.
+  const placeBox = useBoxSize(surfaceNode?.closest<HTMLElement>(".call-chat-layout") ?? null);
+  const stripRows = placeBox.height > 0 && placeBox.height < CALL_STRIP_TWO_ROW_MIN_PLACE ? 1 : 2;
+  const stripFit = useMemo(() => callStripFit(layout.grid.length, gridBox.width, stripTile, 8,
+    stripRows), [layout.grid.length, gridBox.width, stripTile, stripRows]);
   // An enlarged picture keeps the others beside it on a wide stage and in any desktop strip,
   // whose height is the scarce side.
   const surfaceBox = useBoxSize(surfaceNode);
@@ -332,6 +336,7 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
       style={{
         "--call-cols": voiceStrip ? stripFit.columns : fit.columns,
         "--call-strip-tile": `${stripTile}px`,
+        "--call-strip-rows": stripFit.rows,
       } as CSSProperties}>
       {layout.grid.length > 0 && <ul ref={setGridNode} data-call-roster="" className="call-grid"
         data-audio-only={audioOnly || undefined}

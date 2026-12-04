@@ -1043,6 +1043,7 @@ fn ring_parameters(
             participant: answerer_participant,
             endpoint_id: answerer.1.iroh_endpoint_id,
         },
+        // Part of the accepted terms both ends recompute (ADR 0030, amendment 2026-12-03).
         selected_bitrate_bps: hub_audio::DIRECT_INITIAL_BITRATE_BPS,
         transport_epoch: terms.transport_epoch,
         accepted_at_ms: terms.accepted_at_ms,

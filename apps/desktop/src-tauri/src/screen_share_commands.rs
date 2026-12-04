@@ -60,13 +60,16 @@ use tauri::{
 use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::commands::json_body_bytes;
+#[cfg(desktop)]
 use crate::screen_share_overlay::OverlayTargetInput;
+#[cfg(desktop)]
+use crate::state::ScreenShareControlStateResponse;
 use crate::state::{
     CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,
-    MediaStatsInput, PushOutcomeDto, ScreenShareControlStateResponse, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ScreenShareSubscribedResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
-    StrokeInputDto, SubscriptionStatusDto, TrackDto, WatchWantInput,
+    MediaStatsInput, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, StrokeInputDto,
+    SubscriptionStatusDto, TrackDto, WatchWantInput,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -341,6 +344,7 @@ pub fn screen_share_send_stroke(
 
 /// The share's capture target: a monitor's real bounds go to the control
 /// guard, a window or an unknown monitor refuses control.
+#[cfg(desktop)]
 #[tauri::command]
 pub fn screen_share_control_prepare(
     target: OverlayTargetInput,
@@ -465,6 +469,7 @@ pub(crate) fn spawn_events(
             let state_now = state.screen_share_state();
             // The overlay belongs to the screen publication: when the last one
             // ends, the host closes it even if the page cannot ask.
+            #[cfg(desktop)]
             if !state_now.shares_screen() {
                 crate::screen_share_overlay::close(&app);
             }

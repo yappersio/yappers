@@ -1081,7 +1081,8 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
             &wrong,
             account,
             now_ms().unwrap(),
-            true
+            true,
+            false,
         )
         .is_err()
     );
@@ -1280,6 +1281,7 @@ fn text_delete_with_fifty_thousand_retained_files_never_reads_pin_inventory() {
         local,
         now_ms().unwrap(),
         false,
+        false,
     )
     .unwrap();
     assert_eq!(result.removed, 0);
@@ -1354,6 +1356,7 @@ fn a_file_delete_checks_only_its_hash_and_releases_it_only_after_the_last_dm() {
         local,
         now_ms().unwrap(),
         false,
+        false,
     )
     .unwrap();
     assert_eq!(retained.removed, 0);
@@ -1364,6 +1367,7 @@ fn a_file_delete_checks_only_its_hash_and_releases_it_only_after_the_last_dm() {
         &fixture.local.device,
         local,
         now_ms().unwrap(),
+        false,
         false,
     )
     .unwrap();

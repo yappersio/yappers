@@ -175,8 +175,9 @@ impl LaneIndexSource for redb::ReadTransaction {
     }
 }
 
-/// Drops the peer's own lane events toward `local` -- their rows, lane index and lane
-/// reductions per epoch and the peer's direction usage of them -- and returns the event count
+/// Drops the peer's own lane events toward `local` -- their rows, lane index, every lane
+/// reduction of the peer's lanes in the pair (an epoch whose events already went keeps its
+/// reduction otherwise) and the peer's direction usage of them -- and returns the event count
 /// and bytes they held.
 fn forget_peer_lanes_in_write(
     write: &redb::WriteTransaction,
@@ -189,14 +190,13 @@ fn forget_peer_lanes_in_write(
         let mut indexed = Vec::new();
         for entry in index.range(start.as_slice()..=end.as_slice())? {
             let (key, _) = entry?;
-            let (_, selector, epoch, _, event_id) = keys::decode_lane_index_key(key.value())?;
-            indexed.push((key.value().to_vec(), selector, epoch, event_id));
+            let (_, _, _, _, event_id) = keys::decode_lane_index_key(key.value())?;
+            indexed.push((key.value().to_vec(), event_id));
         }
         indexed
     };
     let (mut count, mut bytes) = (0_u64, 0_u64);
-    let mut epochs = std::collections::BTreeSet::new();
-    for (key, selector, epoch, event_id) in indexed {
+    for (key, event_id) in indexed {
         write
             .open_table(schema::RELATIONSHIP_LANE_INDEX)?
             .remove(key.as_slice())?;
@@ -210,10 +210,14 @@ fn forget_peer_lanes_in_write(
                 .ok_or(RelationshipStoreError::Corrupt("peer lane bytes overflow"))?;
             count += 1;
         }
-        epochs.insert(keys::epoch_lane_key(local, selector, epoch));
     }
     {
+        let (start, end) = keys::document_epoch_range(local, peer, local);
         let mut reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
+        let epochs = reductions
+            .range(start.as_slice()..=end.as_slice())?
+            .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
         for epoch in epochs {
             reductions.remove(epoch.as_slice())?;
         }

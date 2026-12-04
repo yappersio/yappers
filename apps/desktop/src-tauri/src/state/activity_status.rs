@@ -54,27 +54,33 @@ pub(crate) const MAX_ACTIVITY_CUSTOM_NAME_BYTES: usize = 64;
 /// Bound class: one custom entry's executable match, a local preference.
 pub(crate) const MAX_ACTIVITY_CUSTOM_MATCH_BYTES: usize = 128;
 
-/// The only players whose media sessions may be shared, as normalized
-/// markers matched case- and punctuation-insensitively against the Windows
-/// AUMID or the Linux MPRIS bus name. Spotify, Apple Music/iTunes,
-/// foobar2000, VLC, MusicBee, Winamp, AIMP, Tidal, Deezer, YouTube Music's
-/// desktop app and Amazon Music. Browsers and other video players are not
-/// here by design.
-const MUSIC_SOURCE_ALLOWLIST: &[&str] = &[
-    "spotify",
-    "applemusic",
-    "itunes",
-    "foobar2000",
-    "vlc",
-    "musicbee",
-    "winamp",
-    "aimp",
-    "tidal",
-    "deezer",
-    "youtubemusic",
-    "ytmdesktop",
-    "amazonmusic",
+/// The only players whose media sessions may be shared, matched exactly
+/// (case-insensitively) against the known IDs, never by substring: a Win32
+/// player's executable name (the AUMID's last path component), a packaged
+/// player's package name (the AUMID before its publisher hash), or an MPRIS
+/// player name (the bus name after `org.mpris.MediaPlayer2.`, without an
+/// `.instance…` suffix). Spotify, Apple Music/iTunes, foobar2000, MusicBee,
+/// Winamp, AIMP, Tidal, Deezer and Amazon Music. Browsers and players of
+/// arbitrary files or videos (VLC, YouTube Music clients) are not here by
+/// design: their titles may name a private file or any video.
+const MUSIC_WIN32_EXECUTABLES: &[&str] = &[
+    "spotify.exe",
+    "itunes.exe",
+    "foobar2000.exe",
+    "musicbee.exe",
+    "winamp.exe",
+    "aimp.exe",
+    "tidal.exe",
+    "deezer.exe",
+    "amazon music.exe",
 ];
+const MUSIC_PACKAGE_NAMES: &[&str] = &[
+    "spotifyab.spotifymusic",
+    "appleinc.applemusicwin",
+    "appleinc.itunes",
+    "amazon.comservicesllc.amazonmusic",
+];
+const MUSIC_MPRIS_PLAYERS: &[&str] = &["spotify", "tidal-hifi", "deezer"];
 
 /// The friends-only audience: a room is eligible only while every current
 /// member is the local account or an accepted friend. Pure, so a membership
@@ -94,23 +100,30 @@ fn friends_only_rooms(
         .collect()
 }
 
-fn normalize_music_source(source: &str) -> String {
-    source
-        .chars()
-        .flat_map(char::to_lowercase)
-        .filter(|character| character.is_alphanumeric())
-        .collect()
-}
-
-/// Whether `source`, a Windows AUMID or an MPRIS bus name, is one of the
-/// allow-listed players. A browser or unknown player is never a music
-/// source, whatever its title says.
+/// Whether `source`, a Windows AUMID or an MPRIS bus name, is exactly one of
+/// the allow-listed players' IDs. A browser or unknown player is never a
+/// music source, whatever its title says.
 pub(crate) fn is_allowed_music_source(source: &str) -> bool {
-    let normalized = normalize_music_source(source);
-    !normalized.is_empty()
-        && MUSIC_SOURCE_ALLOWLIST
-            .iter()
-            .any(|allowed| normalized.contains(allowed))
+    let source = source.trim().to_lowercase();
+    if let Some(player) = source.strip_prefix("org.mpris.mediaplayer2.") {
+        let player = match player.split_once(".instance") {
+            Some((player, instance))
+                if !instance.is_empty() && instance.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                player
+            }
+            _ => player,
+        };
+        return MUSIC_MPRIS_PLAYERS.contains(&player);
+    }
+    if let Some((family, app)) = source.split_once('!') {
+        let Some((name, publisher)) = family.rsplit_once('_') else {
+            return false;
+        };
+        return !app.is_empty() && !publisher.is_empty() && MUSIC_PACKAGE_NAMES.contains(&name);
+    }
+    let executable = source.rsplit(['\\', '/']).next().unwrap_or_default();
+    MUSIC_WIN32_EXECUTABLES.contains(&executable)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,7 +702,7 @@ impl DesktopState {
                     Ok(Some(friends)) => friends,
                     // No readable contact list means no friends-only room:
                     // fail closed rather than sharing with a whole Space.
-                    _ => return Ok(ScopedActivityAudience::Rooms(BTreeSet::new())),
+                    _ => return Ok(ScopedActivityAudience::Friends(BTreeSet::new())),
                 };
                 let known = self
                     .app
@@ -709,7 +722,7 @@ impl DesktopState {
                             .collect(),
                     ));
                 }
-                Ok(ScopedActivityAudience::Rooms(friends_only_rooms(
+                Ok(ScopedActivityAudience::Friends(friends_only_rooms(
                     rooms, &friends,
                 )))
             }
@@ -1196,14 +1209,14 @@ mod tests {
             "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
             "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
             "foobar2000.exe",
-            "org.mpris.MediaPlayer2.vlc",
+            "C:\\Program Files\\foobar2000\\foobar2000.exe",
             "MusicBee.exe",
             "winamp.exe",
             "AIMP.exe",
             "TIDAL.exe",
             "Deezer.exe",
-            "com.github.th-ch.youtube-music",
-            "app.ytmdesktop.ytmdesktop",
+            "org.mpris.MediaPlayer2.spotify",
+            "org.mpris.MediaPlayer2.spotify.instance1234",
             "Amazon.comServicesLLC.AmazonMusic_abc!App",
         ] {
             let music = MusicNow {
@@ -1215,6 +1228,31 @@ mod tests {
                 .unwrap_or_else(|| panic!("{source} must be an allowed music source"));
             assert_eq!(found.kind, ActivityKind::Listening);
             assert_eq!(found.name, "Song");
+        }
+    }
+
+    /// Players of arbitrary files or videos are not music sources, and a
+    /// known ID only counts exactly, never as a substring of another.
+    #[test]
+    fn only_exact_known_player_ids_are_music_sources() {
+        for source in [
+            "org.mpris.MediaPlayer2.vlc",
+            "VLC.exe",
+            "com.github.th-ch.youtube-music",
+            "app.ytmdesktop.ytmdesktop",
+            "YouTube Music.exe",
+            "notspotify.exe",
+            "spotify.exe.evil",
+            "org.mpris.MediaPlayer2.spotifyd",
+            "org.mpris.MediaPlayer2.chromium.spotify",
+            "Evil.SpotifyAB.SpotifyMusic_x!App",
+            "SpotifyAB.SpotifyMusicPlus_zpdnekdrzrea0!Spotify",
+            "",
+        ] {
+            assert!(
+                !is_allowed_music_source(source),
+                "{source} must not be a music source"
+            );
         }
     }
 

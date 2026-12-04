@@ -238,6 +238,36 @@ pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
 
+/// The `meta` row holding the newest queue-clock stamp any enqueue wrote.
+const NEWEST_QUEUED_AT_KEY: &str = "outbox_newest_queued_at_ms";
+
+/// Raises the newest queue stamp to `queued_at_ms`, in the enqueue's own write.
+pub(crate) fn note_queued_at_in_write(
+    write: &redb::WriteTransaction,
+    queued_at_ms: u64,
+) -> Result<(), OutboxStoreError> {
+    let mut meta = write.open_table(schema::META)?;
+    let newest = meta.get(NEWEST_QUEUED_AT_KEY)?.map(|value| value.value());
+    if newest.is_none_or(|newest| newest < queued_at_ms) {
+        meta.insert(NEWEST_QUEUED_AT_KEY, queued_at_ms)?;
+    }
+    Ok(())
+}
+
+/// The newest queue-clock stamp an enqueue wrote, one `meta` row read as the store opens (no
+/// outbox scan): the queue clock never restarts below it
+/// ([`hub_core::time::elapsed::ElapsedCounter::raise_total_to`]), so a lost clock file does not
+/// reset every queued delivery's age.
+pub(crate) fn newest_queued_at_ms(store: &Store) -> Result<Option<u64>, OutboxStoreError> {
+    let read = store.database().begin_read()?;
+    let meta = match read.open_table(schema::META) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(StoreError::from(error).into()),
+    };
+    Ok(meta.get(NEWEST_QUEUED_AT_KEY)?.map(|value| value.value()))
+}
+
 mod audit;
 mod codec;
 mod give_up;
@@ -2008,6 +2038,67 @@ mod tests {
         assert_eq!(state(ahead), OutboxState::DeadLetter);
     }
 
+    /// 5A-2: a lost queue-clock file does not reset ages: the clock restarts at the newest
+    /// queue stamp the outbox carries, not at zero.
+    #[test]
+    fn a_lost_queue_clock_file_does_not_reset_ages() {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        // The queue clock stands ten days in as the delivery is queued.
+        store.queue_clock().raise_total_to(10 * DAY_MS);
+        store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: hub_core::time::unix_now_ms_saturating(),
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"queued long ago",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        drop(store);
+        std::fs::remove_file(temp.path().join("queue-clock")).unwrap();
+
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        assert!(
+            reopened.queue_clock().total_ms() >= 10 * DAY_MS,
+            "the queue clock starts at the newest queue stamp, not at zero"
+        );
+    }
+
     /// Re-review 5: a device clock set forty days back is not taken as the queue time, so the
     /// next sweep gives up nothing it just queued; and a delivery queued ahead of a queue clock
     /// that started over is queued anew at the sweep's reading.
@@ -2022,7 +2113,8 @@ mod tests {
         hub_core::time::persisted::write(
             &temp.path().join("queue-clock"),
             "hub.outbox-queue-clock.v1",
-            &[kept, wall + 40 * DAY_MS],
+            // Total, highest wall time, no recovery ceiling.
+            &[kept, wall + 40 * DAY_MS, 0],
         )
         .unwrap();
         let store = Store::open(Some(temp.path())).unwrap();

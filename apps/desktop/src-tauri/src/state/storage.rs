@@ -120,6 +120,11 @@ pub struct StoragePruneInput {
     pub target_bytes: Option<u64>,
     pub scope_key: Option<String>,
     pub kind: Option<String>,
+    /// When set, the only channels (lowercase hex ids) whose files the prune counts or
+    /// removes, besides files that name no channel: a bot's AI passes the channels it may use.
+    /// A file whose content one left out also holds is never removed. The app passes none.
+    #[serde(default)]
+    pub only_channels: Option<Vec<String>>,
     /// Only report what would go: `removed` and `freed_bytes` count the
     /// matching files and nothing is deleted.
     #[serde(default)]
@@ -244,7 +249,32 @@ impl DesktopState {
                 .transpose()?,
             kind: input.kind.as_deref().map(parse_kind).transpose()?,
         };
-        let source = snapshot_snapshot(snapshot);
+        let mut source = snapshot_snapshot(snapshot);
+        if let Some(only) = &input.only_channels {
+            let allowed = |file: &StorageFile| match &file.target {
+                StorageTarget::Space { channel_id, .. } => {
+                    only.contains(&encode_id(channel_id.as_bytes()))
+                }
+                _ => true,
+            };
+            let content_of = |file: &StorageFile| match &file.target {
+                StorageTarget::Space { content_id, .. } | StorageTarget::Dm { content_id, .. } => {
+                    Some(*content_id)
+                }
+                StorageTarget::Local { .. } => None,
+            };
+            // A copy whose content a left-out channel's file also holds stays too.
+            let held_outside: std::collections::BTreeSet<_> = source
+                .files
+                .iter()
+                .filter(|file| !allowed(file))
+                .filter_map(content_of)
+                .collect();
+            source.files.retain(|file| {
+                allowed(file)
+                    && content_of(file).is_none_or(|content| !held_outside.contains(&content))
+            });
+        }
         let candidates = prune_candidates(&source, filter);
         if input.dry_run {
             return Ok(prune_preview(&source, &candidates));

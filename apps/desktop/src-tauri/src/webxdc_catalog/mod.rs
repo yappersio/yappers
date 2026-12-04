@@ -158,6 +158,19 @@ pub(crate) async fn download_catalog_app(
     Ok((app.id, app.version, bytes))
 }
 
+/// The signed catalog entry `app_id` of the catalog this account fetched in this session, when
+/// `bytes` are exactly that entry's file (its signed SHA-256): its id and version. No request is
+/// made; a catalog not fetched, another account's, or any other bytes answer `None`.
+pub(crate) fn verified_catalog_app(
+    state: &crate::state::DesktopState,
+    app_id: &str,
+    bytes: &[u8],
+) -> Option<(String, String)> {
+    let account = state.event_account_id()?;
+    let app = session().stored_app(account, app_id).ok()?;
+    (crate::signed_catalog::sha256_hex(bytes) == app.sha256).then_some((app.id, app.version))
+}
+
 /// The add link's source (`yappers://yapps/add?src=`): refused before any request unless it is
 /// a yappers.io update document or bundle, and only after this account answered the IP notice.
 pub(crate) async fn fetch_link(

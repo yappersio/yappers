@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { estimateMayClip, wrappedLineCount } from "./composerAutosize";
+import { estimateMayClip, fitPlaceholder, wrappedLineCount } from "./composerAutosize";
 
 const mono = (character: number) => (run: string) => run.length * character;
 
@@ -40,4 +40,15 @@ it("clips only where the estimate is safe", () => {
   expect(estimateMayClip("İstanbul'da güzel bir gün", 48, 144)).toBe(true);
   expect(estimateMayClip("مرحبا hello عالم", 48, 144)).toBe(true);
   expect(estimateMayClip(`https://example.com/${"a".repeat(120)}`, 48, 144)).toBe(true);
+});
+
+// The 1024 px Horizon voice view clipped "Message #welcome" mid-glyph to "Message #welcom".
+it("ellipsizes a placeholder that does not fit, and leaves one that does", () => {
+  const measure = (run: string) => run.length * 8;
+  expect(fitPlaceholder("Message #welcome", measure, 200)).toBe("Message #welcome");
+  const fitted = fitPlaceholder("Message #welcome", measure, 100);
+  expect(fitted).toBe("Message #we…");
+  expect(measure(fitted)).toBeLessThanOrEqual(100);
+  expect(fitPlaceholder("Message #welcome", measure, 4)).toBe("…");
+  expect(fitPlaceholder("Message #welcome", measure, 0)).toBe("Message #welcome");
 });

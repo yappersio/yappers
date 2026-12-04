@@ -105,7 +105,17 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     review: null,
     newcomer: extra.newcomer === true, roleMention: extra.roleMention === true,
     ...(extra.forwarded === true ? { forwarded: true } : {}),
+    ...(extra.mentions === undefined ? {} : { references: memberReferences(text, extra.mentions) }),
   };
+}
+
+/** #220 member references for `[memberKey, written]` pairs, spans of `text` in UTF-16 units. */
+function memberReferences(text, mentions) {
+  return mentions.map(([member, written]) => {
+    const start = text.indexOf(written);
+    if (start < 0) throw new Error(`fixture mention ${written} is not in "${text}"`);
+    return { start, end: start + written.length, kind: "member", id: accountId(member) };
+  });
 }
 
 /** The first line of a message's text, at most 120 characters (`REPLY_EXCERPT_CHARS`). */

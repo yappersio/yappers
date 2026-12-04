@@ -91,13 +91,15 @@ mod native;
 mod sound;
 
 pub(crate) use capture::CaptureGate;
+#[cfg(desktop)]
+pub use dto::ScreenShareControlStateResponse;
 use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
     CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,
-    MediaStatsInput, PushOutcomeDto, ScreenShareControlStateResponse, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ScreenShareSubscribedResponse, ShareSettingsInput, SharerEventDto, StreamPeerDto,
-    StrokeInputDto, SubscriptionStatusDto, TrackDto, WatchWantInput,
+    MediaStatsInput, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
+    TrackDto, WatchWantInput,
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
@@ -1169,11 +1171,13 @@ impl DesktopState {
 
     /// The page shares a monitor: its real bounds go to the control guard.
     /// `None` (a window share, an unknown monitor) refuses control.
+    #[cfg(desktop)]
     pub fn screen_share_set_control_monitor(&self, monitor: Option<hub_app::MonitorRect>) {
         self.app.screen_share().set_control_monitor(monitor);
     }
 
     /// Whether this device can inject remote input here now.
+    #[cfg(desktop)]
     #[must_use]
     pub fn screen_share_control_availability(&self) -> hub_app::ControlAvailability {
         self.app.screen_share().control_availability()

@@ -264,8 +264,12 @@ folder build from the release binaries only (no source): each downloads its bina
 copies it into a `debian:stable-slim` image that runs as a non-root user (the `server`
 image runs as root with only the capabilities it needs to drop to its bot users).
 
-- `hub-mailbox`, `iroh-relay`, `hub-push-gateway`: the file `<name>-linux-<x86_64|aarch64>`
-  must match its line in the release's `SHA256SUMS`, or the build fails.
+- `hub-mailbox`, `iroh-relay`, `hub-push-gateway`: the release's `SHA256SUMS.sig` is verified
+  with the update public key first (made by `deploy/server/sign-release.py --sums`), then the
+  file `<name>-linux-<x86_64|aarch64>` must match its line in that `SHA256SUMS`, or the build
+  fails.
+- Every build also reads the release's `VERSION` file and refuses a release whose version is
+  not the requested tag.
 - `yappers-server`: the Ed25519 signature `yappers-server-<arch>-unknown-linux-gnu.sig` is
   verified with the update public key (needs OpenSSL 3, installed in the build stage), the
   same check as `deploy/server/install.sh`.
@@ -274,9 +278,9 @@ image runs as root with only the capabilities it needs to drop to its bot users)
 YAPPERS_VERSION=v0.0.2 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-The build needs network access to github.com and the Debian mirrors. Pin the base image by
-digest with `DEBIAN_IMAGE=debian:stable-slim@sha256:<digest>` (look it up with
-`docker buildx imagetools inspect debian:stable-slim`). To use another releases repository,
+The build needs network access to github.com and the Debian mirrors. The base image is
+pinned by digest in the Dockerfiles; move it with `DEBIAN_IMAGE=debian:stable-slim@sha256:<digest>`
+after a review (look the digest up with `docker buildx imagetools inspect debian:stable-slim`). To use another releases repository,
 set the build argument `RELEASES_REPO=owner/name`.
 
 ## Publishing the images (maintainers)

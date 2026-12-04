@@ -680,6 +680,56 @@ async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_r
     assert_eq!(state.deadhand_tick(start + 9 * DAY_MS), DeadhandTick::Idle);
 }
 
+/// Round-1 leftover: the locked owner's own tick answers Wipe within one run once the period
+/// and a grace more passed on the monotonic clock (driven through hub-app's `test-hooks` clock,
+/// not handed to the step as above), and the owner's step then wipes.
+#[tokio::test]
+async fn a_real_wipe_tick_within_one_run_wipes() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    let start = state
+        .deadhand_status()
+        .unwrap()
+        .last_unlocked_at_ms
+        .unwrap();
+    let ticks = |monotonic_ms: u64, wall_ms: u64| {
+        hub_app::set_deadhand_test_monotonic_ms(Some(monotonic_ms));
+        let tick = state.deadhand_tick(wall_ms);
+        hub_app::set_deadhand_test_monotonic_ms(None);
+        tick
+    };
+    assert_eq!(ticks(0, start + 60_000), DeadhandTick::Idle);
+    assert_eq!(
+        ticks(3 * DAY_MS, start + 3 * DAY_MS),
+        DeadhandTick::Idle,
+        "the period armed it; the grace runs"
+    );
+    let grace = hub_app::WIPE_GRACE_MS;
+    assert_eq!(
+        ticks(
+            3 * DAY_MS + grace - 60_000,
+            start + 3 * DAY_MS + grace - 60_000
+        ),
+        DeadhandTick::Idle,
+        "not before a whole grace on the monotonic clock"
+    );
+    let tick = ticks(3 * DAY_MS + grace, start + 3 * DAY_MS + grace);
+    assert_eq!(tick, DeadhandTick::Wipe);
+    assert!(
+        crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+            state.deadhand_wipe().await.map_err(Into::into)
+        })
+        .await,
+        "an actual wipe owns shutdown"
+    );
+}
+
 #[tokio::test]
 async fn the_unlocked_owner_heals_a_saved_forward_clock_excursion_on_its_next_tick() {
     let directory = tempfile::tempdir().unwrap();

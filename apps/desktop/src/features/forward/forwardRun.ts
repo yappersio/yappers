@@ -77,14 +77,18 @@ async function forwardOne(payload: ForwardPayload, target: ForwardTarget, sticke
 
 /**
  * Forwards `payload` to every chat in `targets`, in order, and says how each went. A sticker is
- * stored once in this account's sticker store for the sends, and removed again afterwards unless
- * the reader already kept it among their own stickers.
+ * stored once in this account's sticker store for the sends, and removed again afterwards only
+ * when this forward wrote the file and the reader has not kept it among their own stickers: the
+ * store is shared with received DM, pack and Space stickers, which must keep rendering.
  */
 export async function runForward(payload: ForwardPayload, targets: readonly ForwardTarget[]): Promise<ForwardOutcome[]> {
   let stickerId: string | null = null;
+  let stickerCreated = false;
   if (payload.sticker !== null) {
     try {
-      stickerId = (await expressionsStoreSticker(await stickerBytes(payload.sticker))).stickerId;
+      const stored = await expressionsStoreSticker(await stickerBytes(payload.sticker));
+      stickerId = stored.stickerId;
+      stickerCreated = stored.created;
     } catch (error) {
       const errorCode = commandErrorCode(error);
       return targets.map((target) => ({ target, ok: false as const, errorCode }));
@@ -99,7 +103,7 @@ export async function runForward(payload: ForwardPayload, targets: readonly Forw
       outcomes.push({ target, ok: false, errorCode: commandErrorCode(error) });
     }
   }
-  if (stickerId !== null) {
+  if (stickerId !== null && stickerCreated) {
     const kept = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === stickerId);
     if (!kept) void expressionsDelete(stickerId).catch(() => undefined);
   }

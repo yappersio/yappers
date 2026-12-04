@@ -83,6 +83,8 @@ export const webxdcMessages = {
   pickerUpToDate: (name: string) => `${name} ist aktuell`,
   pickerRemoved: (name: string) => `${name} aus Meine Yapps entfernt`,
   linkAdded: (name: string) => `${name} zu Meine Yapps hinzugefügt`,
+  saveToMyYapps: "In Meine Yapps speichern",
+  inMyYapps: "In Meine Yapps",
   paneStopped: "Diese Yapp reagiert nicht mehr",
   paneReload: "Neu laden",
   paneFocus: "Auf die Yapp konzentrieren",

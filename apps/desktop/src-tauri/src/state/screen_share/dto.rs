@@ -825,6 +825,7 @@ pub struct ScreenShareStateResponse {
 impl ScreenShareStateResponse {
     /// Whether this device publishes a screen now, so the draw overlay has
     /// an owner.
+    #[cfg(desktop)]
     pub(crate) fn shares_screen(&self) -> bool {
         self.live.iter().any(|live| live.track == TrackDto::Screen)
     }
@@ -1480,6 +1481,7 @@ impl ControlEventInput {
 }
 
 /// Whether this device can inject remote input, and the monitor it maps to.
+#[cfg(desktop)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenShareControlStateResponse {
@@ -1489,6 +1491,7 @@ pub struct ScreenShareControlStateResponse {
     pub monitor: bool,
 }
 
+#[cfg(desktop)]
 impl ScreenShareControlStateResponse {
     pub(crate) fn of(availability: hub_app::ControlAvailability, monitor: bool) -> Self {
         Self {

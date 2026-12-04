@@ -125,7 +125,8 @@ const u32be = (bytes, at) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes
 const u32le = (bytes, at) => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 
 /**
- * The frame size a JPEG header declares (SOF0/1/2), or null when it carries none before its scan.
+ * The frame size a JPEG header declares (any start of frame: C0-CF but DHT C4, JPG C8 and DAC CC),
+ * or null when it carries none before its scan.
  * @param {Uint8Array} bytes
  */
 function jpegSize(bytes) {
@@ -144,7 +145,9 @@ function jpegSize(bytes) {
     if (marker === 0xda || at + 2 > bytes.length) break;
     const length = u16be(bytes, at);
     if (length < 2) break;
-    if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && at + 7 <= bytes.length) {
+    // Every start of frame (C0-CF but DHT C4, JPG C8 and DAC CC) declares the frame's size.
+    const startOfFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (startOfFrame && at + 7 <= bytes.length) {
       return { width: u16be(bytes, at + 5), height: u16be(bytes, at + 3) };
     }
     at += length;

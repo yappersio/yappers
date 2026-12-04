@@ -5,6 +5,7 @@
 // The trust card still comes when the Yapp first opens in a chat. A link the host would not fetch
 // is refused here with the reason, and nothing is requested.
 
+import { refreshSavedYapps } from "./saveToMyYapps";
 import { useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -69,6 +70,7 @@ function LinkAddSheet({ src }: { src: string }) {
     setError(null);
     try {
       const kept = await myYappsLinkAdd(preview.src);
+      void refreshSavedYapps();
       toast.show({ tone: "positive", title: text.linkAdded(kept.name) });
       closeYappLinkAdd();
     } catch (failure) {

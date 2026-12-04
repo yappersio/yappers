@@ -42,6 +42,15 @@
 //!   before the grace ends never wipes, a clock set back again and again
 //!   never postpones the wipe, and an activity signed on a clock since set
 //!   back postpones it by one period at most.
+//!   A clock that booted in the past and is set right later (a dead CMOS
+//!   battery, an hour offline, then NTP, in the same run or after a restart)
+//!   earns no wall-only time for the years it returns over: after the counter
+//!   recovers from a reading it held for too long, a rise up to that old
+//!   reading counts only the monotonic time, the ceiling is kept in the
+//!   counter's file so a restart honours it too, and wall-only time is at most
+//!   one step per real hour.
+//!   Residual threat: two forward jumps with a restart between them can still
+//!   arm and then wipe, since between runs only wall time exists.
 //!
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
@@ -1336,11 +1345,25 @@ fn monotonic_now() -> Option<Instant> {
     }
     #[cfg(not(test))]
     {
+        // A dependent crate's test (`test-hooks`) may set the clock; unset, it is the real one.
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = TEST_MONOTONIC_MS.with(std::cell::Cell::get) {
+            return Some(TEST_MONOTONIC_START.with(|start| *start) + Duration::from_millis(ms));
+        }
         Some(Instant::now())
     }
 }
 
-#[cfg(test)]
+/// Runs this thread's deadhand checks on a monotonic clock `ms` after a fixed start, or on the
+/// real one again with `None`: a dependent crate's test drives a whole inactivity period and
+/// its grace within one run. Only the `test-hooks` feature (a dev-dependency) compiles it.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_deadhand_test_monotonic_ms(ms: Option<u64>) {
+    TEST_MONOTONIC_MS.with(|cell| cell.set(ms));
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     /// The monotonic time a test runs at, in ms after `TEST_MONOTONIC_START`.
     static TEST_MONOTONIC_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };

@@ -18,6 +18,17 @@ export interface ExpressionsSticker {
   encodedBytes: number;
 }
 
+/**
+ * A sticker stored through `expressionsStoreSticker`, and whether that store wrote its file. The
+ * sticker folder is shared by personal, received, pack and Space stickers: a caller that stores a
+ * sticker only for a moment deletes it afterwards only when `created`, or when `pending` (a
+ * preview of a file only received messages held, which the delete hands back to them).
+ */
+export interface StoredSticker extends ExpressionsSticker {
+  created: boolean;
+  pending: boolean;
+}
+
 export interface ScopedStickerPackItem {
   messageId: string;
   createOperationId: string;
@@ -42,11 +53,22 @@ export type StickerSendInput =
 /**
  * Stores sticker bytes this renderer holds -- a built-in pack's, a received
  * sticker's or a linked pack's converted image -- as a personal sticker,
- * through the host's import pipeline.
+ * through the host's import pipeline. With `preview` (a look before Save) a
+ * file only received messages hold is not made the person's own: a store
+ * without `preview` confirms it, a delete cancels it.
  */
-export function expressionsStoreSticker(bytes: Uint8Array): Promise<ExpressionsSticker> {
-  return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) =>
-    parseSticker(value, "expressions_store_sticker"));
+export function expressionsStoreSticker(bytes: Uint8Array, options?: { preview?: boolean }): Promise<StoredSticker> {
+  return invoke<unknown>("expressions_store_sticker", {
+    bytes: Array.from(bytes),
+    preview: options?.preview ?? false,
+  }).then((value) => {
+    const command = "expressions_store_sticker";
+    const body = record(value, command);
+    const { created, pending, ...sticker } = body;
+    assertBoolean(created, `${command}.created`);
+    assertBoolean(pending, `${command}.pending`);
+    return { ...parseSticker(sticker, command), created, pending };
+  });
 }
 
 /** One sticker a public pack is published with. */

@@ -423,6 +423,11 @@ pub use deadhand::{
     deadhand_start, deadhand_wipe_pending, is_moved_aside_name, remove_old_mobile_store,
     retry_pending_webview_profile, stage_webview_profile, wipe_closed_data_dir, wipe_pending,
 };
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use deadhand::{WIPE_GRACE_MS, set_deadhand_test_monotonic_ms};
+// The test hooks move the deadhand's clock: the shipping build never enables them
+// (`scripts/check-no-test-hooks.sh`, run by the release workflow).
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
@@ -450,8 +455,8 @@ pub use dm_attachments::{
     DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
     direct_message_sticker_attachment, direct_message_sticker_bytes,
     direct_message_sticker_local_bytes, export_direct_message_attachment,
-    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    invalidate_dm_sticker_reuse, preflight_direct_message_attachment_fetch,
+    export_direct_message_attachment_with_protection, finish_direct_message_sticker_send,
+    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
     stage_direct_message_attachments, stage_direct_message_sticker,
 };
@@ -885,7 +890,7 @@ pub struct HubApp {
     /// M20: what this account's served sticker pack manifests name, kept between requests.
     sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
     /// Each DM conversation's reusable sticker attachments by sticker id.
-    pub(crate) dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex,
+    pub(crate) dm_sticker_reuse: Arc<sticker_reuse::DmStickerReuseIndex>,
     /// Each Space channel and key epoch's reusable sticker attachments.
     pub(crate) scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
@@ -1226,7 +1231,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             sticker_pack_index: Arc::default(),
-            dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex::default(),
+            dm_sticker_reuse: Arc::default(),
             scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
@@ -1363,7 +1368,7 @@ impl HubApp {
         let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
         // The maintenance runtime runs what this one page leaves to its end.
         self.dm_pin_cleanup_wake.notify_one();
-        crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
+        crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true, false)
             .map_or(0, |reconciled| reconciled.removed)
     }
 

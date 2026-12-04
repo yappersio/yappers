@@ -251,6 +251,9 @@
       1.031, 1.038, 1.039, 1.036, 1.032, 1.026, 1.02, 1.015, 1.01, 1.007, 1.004, 1.002, 1, 0.999, 0.999, 0.999, 1);
   --horizon-spring-ring: linear(0, 0.04, 0.136, 0.26, 0.393, 0.525, 0.641, 0.742, 0.825, 0.891, 0.941, 0.977,
       1.001, 1.017, 1.025, 1.029, 1.029, 1.027, 1.024, 1.02, 1.016, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 1);
+  /* --horizon-spring-ring held at its end once it gets there: the same pull, no overshoot. */
+  --horizon-spring-ring-settle: linear(0, 0.04, 0.136, 0.26, 0.393, 0.525, 0.641, 0.742, 0.825, 0.891, 0.941,
+      0.977, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
 
   .hub-scope-shell.hub-part-root {
     /* The dock is icon-only at every width; its names show as label tooltips (owner
@@ -262,10 +265,6 @@
     --hub-context-stage-min: 320px;
     --hub-context-dock-standard: true;
     background: var(--hub-bg-window);
-  }
-
-  .hub-scope-shell.hub-part-root[data-sysnav="labels"] {
-    --_dock-w: var(--hub-layout-ornament-w-expanded);
   }
 
   .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
@@ -922,7 +921,15 @@
        compositor (the motion audit). */
     position: absolute; left: 0; top: 0; width: 40px; height: 40px;
     translate: var(--arc-action-x) var(--arc-action-y);
-    transition: translate var(--hub-motion-fixed-630) var(--horizon-spring-ring);
+    /* The ring spring without its overshoot: the tile stops at its clamped place (the window
+       edge, the panels' top), never past it. */
+    transition: translate var(--hub-motion-fixed-630) var(--horizon-spring-ring-settle);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-presentation="dock"]
+      .hub-scope-switcher.hub-part-entry[data-arc-action] {
+      transition: none;
+    }
   }
   [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
@@ -975,13 +982,6 @@
     padding: 0;
   }
 
-  /* Named rows start at their icon; "More" lines up with them. */
-  .hub-scope-sysnav[data-nav-mode="labels"]
-    [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
-    display: flex;
-    align-items: center;
-  }
-
   .hub-scope-sysnav.hub-part-item:hover {
     color: var(--hub-text-primary);
     background: var(--hub-surface-hover);
@@ -1004,15 +1004,6 @@
   .hub-scope-sysnav.hub-part-icon svg {
     width: var(--hub-nav-icon-size);
     height: var(--hub-nav-icon-size);
-  }
-
-  /* .tl: the labels, shown from 1440 px (the shell hides them below, `data-sysnav="icons"`) */
-  .hub-scope-shell[data-sysnav="labels"] .hub-scope-sysnav.hub-part-label {
-    display: block;
-    flex: none;
-    font: var(--hub-type-nav-item);
-    font-stretch: var(--hub-type-nav-item-stretch);
-    letter-spacing: var(--hub-type-nav-item-tracking);
   }
 
   .hub-scope-shell .hub-scope-sysnav.hub-part-badge

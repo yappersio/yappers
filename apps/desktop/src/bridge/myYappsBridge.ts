@@ -148,6 +148,17 @@ export async function myYappsAddFile(fileName: string, bundle: Uint8Array): Prom
   return parseMyYapp(await invoke<unknown>("my_yapps_add_file", { request: { fileName, bundle: Array.from(bundle) } }));
 }
 
+/**
+ * "Save to My Yapps" on a Yapp message: the host keeps a copy of the instance's app from this
+ * device's store (never its state), as its catalog entry when `catalogAppId` is the signed entry
+ * of exactly these bytes, else as a file. An app already kept answers its entry.
+ */
+export async function myYappsSaveInstance(instance: string, catalogAppId: string | null): Promise<MyYapp> {
+  return parseMyYapp(await invoke<unknown>("my_yapps_save_instance", {
+    request: catalogAppId === null ? { instance } : { instance, catalogAppId },
+  }));
+}
+
 export async function myYappsAddCatalog(appId: string): Promise<MyYapp> {
   return parseMyYapp(await invoke<unknown>("my_yapps_add_catalog", { request: { appId } }));
 }

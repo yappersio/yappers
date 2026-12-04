@@ -163,7 +163,9 @@ pub struct PresenceActivity {
 
 /// Whether `character` is a Unicode format (Cf), bidi-control, zero-width or
 /// line/paragraph separator character: these are never part of a display
-/// name and can hide or reorder what people read.
+/// name and can hide or reorder what people read. A zero-width joiner and the
+/// emoji presentation selector are judged in context instead
+/// ([`forbidden_activity_label_char_at`]).
 fn forbidden_activity_label_char(character: char) -> bool {
     matches!(
         character as u32,
@@ -194,13 +196,125 @@ fn forbidden_activity_label_char(character: char) -> bool {
         || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
-/// Whether a label token is a URL (the brief's `scheme://` or `www.` form):
-/// never shared, because a media title may carry a private address.
-fn activity_label_has_url(label: &str) -> bool {
-    label.split_whitespace().any(|token| {
-        let folded = token.to_lowercase();
-        folded.contains("://") || folded.contains("www.")
-    })
+/// Characters that render as nothing (Hangul and Braille fillers and the
+/// like): a label of only these and whitespace is empty, and a sender drops
+/// them.
+fn invisible_filler_char(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x2800 | 0x3164 | 0xFFA0 | 0x034F
+    )
+}
+
+/// Whether `character` is an emoji a joiner or presentation selector may
+/// follow: the pictographic and symbol blocks emoji sequences are built from.
+fn emoji_base_char(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x00A9
+            | 0x00AE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x21AA
+            | 0x2300..=0x23FF
+            | 0x24C2
+            | 0x25A0..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B00..=0x2BFF
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// [`forbidden_activity_label_char`] for the character at `index` of
+/// `characters`, except that a zero-width joiner between two emoji and an
+/// emoji presentation selector (U+FE0F) after an emoji or a keycap base stay:
+/// they are part of the emoji people see, not hidden text.
+fn forbidden_activity_label_char_at(characters: &[char], index: usize) -> bool {
+    let character = characters[index];
+    let previous = index.checked_sub(1).map(|at| characters[at]);
+    let next = characters.get(index + 1).copied();
+    match character {
+        '\u{FE0F}' => !previous.is_some_and(|previous| {
+            emoji_base_char(previous) || matches!(previous, '0'..='9' | '#' | '*')
+        }),
+        '\u{200D}' => {
+            !(previous.is_some_and(|previous| emoji_base_char(previous) || previous == '\u{FE0F}')
+                && next.is_some_and(emoji_base_char))
+        }
+        character => forbidden_activity_label_char(character),
+    }
+}
+
+/// Whether a label token can name a place or a private thing rather than a
+/// title: a URL (`scheme://`, `www.`), a bare domain (`example.com`), an IP
+/// address with or without a port or path, or a Windows or Unix file path.
+/// Never shared, because a media or window title may carry one.
+fn activity_label_token_is_private(token: &str) -> bool {
+    let folded = token.to_lowercase();
+    if folded.contains("://") || folded.contains("www.") {
+        return true;
+    }
+    let trimmed = token.trim_matches(|character: char| {
+        matches!(
+            character,
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | ',' | ';' | '!' | '?'
+        )
+    });
+    // File paths: a drive (`C:\`, `C:/`), a UNC or any backslash path, or a
+    // Unix absolute, home or relative path.
+    let bytes = trimmed.as_bytes();
+    if trimmed.contains('\\')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+    {
+        return true;
+    }
+    let host = trimmed
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', ':']);
+    // An IPv6 address: brackets, or a `::` or three colons between hex
+    // digits (a "1:02:33" running time stays).
+    if host.starts_with('[')
+        || ((host.contains("::") || host.matches(':').count() >= 3)
+            && host
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() || character == ':'))
+    {
+        return true;
+    }
+    let host = host.split(':').next().unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
+        return false;
+    }
+    // An IPv4 address.
+    if labels.len() == 4 && labels.iter().all(|label| label.parse::<u8>().is_ok()) {
+        return true;
+    }
+    // A bare domain: name labels of letters, digits and hyphens and a
+    // lower-case top-level label of letters only ("Mr.Robot" stays).
+    let top = labels[labels.len() - 1];
+    (2..=24).contains(&top.len())
+        && top.chars().all(|character| character.is_ascii_lowercase())
+        && labels[..labels.len() - 1].iter().all(|label| {
+            label
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        })
 }
 
 fn truncate_activity_label(label: &str) -> String {
@@ -214,19 +328,23 @@ fn truncate_activity_label(label: &str) -> String {
     label[..end].trim_end().to_owned()
 }
 
-/// A display name with no format/bidi/zero-width characters and no URL
-/// tokens, its whitespace folded, truncated to the label bound. Local senders
-/// clean this way; a received label carrying any such text is refused by
-/// [`PresenceActivity::validate_shape`].
+/// A display name with no format/bidi/zero-width characters (emoji
+/// sequences kept), no invisible fillers and no private tokens (URLs,
+/// domains, IP addresses, file paths), its whitespace folded, truncated to
+/// the label bound. Local senders clean this way; a reader shows no received
+/// label carrying any such text ([`PresenceActivity::displayable`]).
 fn clean_activity_label(label: &str) -> String {
-    let without_format: String = label
-        .chars()
-        .filter(|character| !forbidden_activity_label_char(*character))
+    let characters: Vec<char> = label.chars().collect();
+    let without_format: String = (0..characters.len())
+        .filter(|&index| {
+            !forbidden_activity_label_char_at(&characters, index)
+                && !invisible_filler_char(characters[index])
+        })
+        .map(|index| characters[index])
         .collect();
     let mut cleaned = String::new();
     for token in without_format.split_whitespace() {
-        let folded = token.to_lowercase();
-        if folded.contains("://") || folded.contains("www.") {
+        if activity_label_token_is_private(token) {
             continue;
         }
         if !cleaned.is_empty() {
@@ -256,14 +374,27 @@ impl PresenceActivity {
         activity.validate_shape().ok().map(|()| activity)
     }
 
-    /// The label must hold something besides whitespace and may carry no
-    /// control/format/bidi/zero-width character or URL.
+    /// The label must hold something besides whitespace and invisible
+    /// fillers, and may carry no control/format/bidi/zero-width character
+    /// (outside an emoji sequence) or private token. This is a reader's rule
+    /// for what it shows, not a shape rule of the state: a presence state
+    /// whose activity fails it stays valid, its activity unshown
+    /// ([`PresenceStateUnsigned::displayed_activity`]), so the rule can change
+    /// later without refusing anyone's presence.
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
         let label = self.label.as_str();
-        if label.trim().is_empty() {
+        if label
+            .chars()
+            .all(|character| character.is_whitespace() || invisible_filler_char(character))
+        {
             return Err(PresenceStateShapeError::EmptyActivityLabel);
         }
-        if label.chars().any(forbidden_activity_label_char) || activity_label_has_url(label) {
+        let characters: Vec<char> = label.chars().collect();
+        if (0..characters.len()).any(|index| forbidden_activity_label_char_at(&characters, index))
+            || label
+                .split_whitespace()
+                .any(activity_label_token_is_private)
+        {
             return Err(PresenceStateShapeError::InvalidActivityLabel);
         }
         if self.started_at_ms == Some(0) {
@@ -322,6 +453,16 @@ impl PresenceStateUnsigned {
     pub fn waker(&self) -> bool {
         self.ext.waker.is_some()
     }
+    /// The activity a reader shows: the state's own activity when it passes
+    /// [`PresenceActivity::validate_shape`]. One that does not is ignored,
+    /// never a reason to refuse the state.
+    #[must_use]
+    pub fn displayed_activity(&self) -> Option<&PresenceActivity> {
+        self.ext
+            .activity
+            .as_ref()
+            .filter(|activity| activity.validate_shape().is_ok())
+    }
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
         if all_zero(self.room_id.as_bytes()) {
             return Err(PresenceStateShapeError::ZeroRoomId);
@@ -354,8 +495,10 @@ impl PresenceStateUnsigned {
         }) {
             return Err(PresenceStateShapeError::InvalidRenewal);
         }
-        if let Some(activity) = &self.ext.activity {
-            activity.validate_shape()?;
+        // An offline or hidden state says the member is not here: it carries
+        // no activity, so a signed hide or sign-off never leaks one.
+        if self.ext.activity.is_some() && self.flags.contains(PresenceFlags::OFFLINE) {
+            return Err(PresenceStateShapeError::ActivityWhileOffline);
         }
         // Checked here too, so a state inside a signed one or a frame keeps
         // the bound its own body has.
@@ -518,6 +661,8 @@ pub enum PresenceStateShapeError {
     /// P-PRESENCE-SCALE D1.
     #[error("presence state renewal must be above one minute and at most ten")]
     InvalidRenewal,
+    #[error("an offline or hidden presence state must carry no activity")]
+    ActivityWhileOffline,
     #[error("presence activity label must not be empty")]
     EmptyActivityLabel,
     #[error("presence activity label carries a control character")]
@@ -626,50 +771,85 @@ mod activity_forward_compat {
         assert!(unsigned(ext).validate_shape().is_ok());
     }
 
-    #[test]
-    fn an_empty_control_or_zero_start_activity_is_refused() {
-        let mut ext = ext_with_activity(8);
-        ext.activity.as_mut().unwrap().label = BoundedString::new("   ".to_owned()).unwrap();
+    /// A label a reader will not show leaves the state valid, its activity
+    /// ignored: the rule can change later without refusing anyone's presence.
+    fn assert_ignored(ext: PresenceStateExt, error: PresenceStateShapeError) {
+        let state = unsigned(ext);
+        assert_eq!(state.validate_shape(), Ok(()));
+        assert_eq!(state.displayed_activity(), None);
         assert_eq!(
-            unsigned(ext).validate_shape(),
-            Err(PresenceStateShapeError::EmptyActivityLabel)
-        );
-
-        let mut ext = ext_with_activity(8);
-        ext.activity.as_mut().unwrap().label = BoundedString::new("bad\nname".to_owned()).unwrap();
-        assert_eq!(
-            unsigned(ext).validate_shape(),
-            Err(PresenceStateShapeError::InvalidActivityLabel)
-        );
-
-        let mut ext = ext_with_activity(8);
-        ext.activity.as_mut().unwrap().started_at_ms = Some(0);
-        assert_eq!(
-            unsigned(ext).validate_shape(),
-            Err(PresenceStateShapeError::InvalidActivityStart)
+            state.ext.activity.as_ref().unwrap().validate_shape(),
+            Err(error)
         );
     }
 
     #[test]
-    fn a_bidi_or_url_label_is_refused_on_receive_and_cleaned_on_send() {
+    fn an_empty_control_or_zero_start_activity_is_ignored_not_refused() {
+        for blank in ["   ", "\u{3164}", "\u{115F}\u{2800} \u{FFA0}"] {
+            let mut ext = ext_with_activity(8);
+            ext.activity.as_mut().unwrap().label = BoundedString::new(blank.to_owned()).unwrap();
+            assert_ignored(ext, PresenceStateShapeError::EmptyActivityLabel);
+        }
+
+        let mut ext = ext_with_activity(8);
+        ext.activity.as_mut().unwrap().label = BoundedString::new("bad\nname".to_owned()).unwrap();
+        assert_ignored(ext, PresenceStateShapeError::InvalidActivityLabel);
+
+        let mut ext = ext_with_activity(8);
+        ext.activity.as_mut().unwrap().started_at_ms = Some(0);
+        assert_ignored(ext, PresenceStateShapeError::InvalidActivityStart);
+
+        let shown = unsigned(ext_with_activity(8));
+        assert_eq!(shown.displayed_activity(), shown.ext.activity.as_ref());
+    }
+
+    #[test]
+    fn an_offline_or_hidden_state_with_an_activity_is_refused() {
+        for flags in [
+            PresenceFlags::OFFLINE,
+            PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+        ] {
+            let mut state = unsigned(ext_with_activity(8));
+            state.flags = flags;
+            assert_eq!(
+                state.validate_shape(),
+                Err(PresenceStateShapeError::ActivityWhileOffline)
+            );
+            state.ext.activity = None;
+            assert_eq!(state.validate_shape(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_bidi_or_private_label_is_ignored_on_receive_and_cleaned_on_send() {
         for label in [
             "bad\u{202E}name",
             "zero\u{200B}width",
             "Song https://example.com/private",
             "Song WWW.example.com",
+            "Song example.com",
+            "Mix 192.168.1.20:8080/stream",
+            "Song [fe80::1]",
+            "Song fe80::1:2",
+            "C:\\Users\\me\\song.mp3",
+            "Track D:/music/a.flac",
+            "Track /home/me/a.flac",
+            "Track ~/a.flac",
+            "Track \\\\server\\share",
         ] {
             let mut ext = ext_with_activity(8);
             ext.activity.as_mut().unwrap().label = BoundedString::new(label.to_owned()).unwrap();
-            assert_eq!(
-                unsigned(ext).validate_shape(),
-                Err(PresenceStateShapeError::InvalidActivityLabel),
-                "{label:?} must be refused"
-            );
+            assert_ignored(ext, PresenceStateShapeError::InvalidActivityLabel);
+        }
+        for kept in ["Mr.Robot", "AC/DC", "Half-Life 2", "v1.2 build", "Ep. 4"] {
+            let activity = PresenceActivity::from_display_name(PresenceActivity::USING, kept, None)
+                .expect("a title stays");
+            assert_eq!(activity.label.as_str(), kept);
         }
 
         let cleaned = PresenceActivity::from_display_name(
             PresenceActivity::PLAYING,
-            "Song\u{202E} https://example.com/private www.example.com  ",
+            "Song\u{202E} https://example.com/private www.example.com example.org 10.0.0.1 C:\\x /tmp/y  ",
             Some(1_800_000_000_000),
         )
         .expect("the display name still holds words");
@@ -682,6 +862,15 @@ mod activity_forward_compat {
             ),
             None
         );
+        assert_eq!(
+            PresenceActivity::from_display_name(
+                PresenceActivity::PLAYING,
+                "\u{3164}\u{2800}",
+                None
+            ),
+            None,
+            "a label of fillers only is empty"
+        );
 
         let long = format!(
             "{} https://example.com",
@@ -690,6 +879,29 @@ mod activity_forward_compat {
         let cleaned = PresenceActivity::from_display_name(PresenceActivity::USING, &long, None)
             .expect("the long word is truncated");
         assert_eq!(cleaned.label.len(), PRESENCE_ACTIVITY_LABEL_BYTES);
+    }
+
+    #[test]
+    fn emoji_joiner_and_presentation_sequences_stay_intact() {
+        for emoji in [
+            "Coding \u{1F468}\u{200D}\u{1F4BB}",
+            "Love \u{2764}\u{FE0F}",
+            "Rainbow \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+            "Keycap 1\u{FE0F}\u{20E3}",
+            "Family \u{1F469}\u{1F3FD}\u{200D}\u{1F467}",
+        ] {
+            let activity =
+                PresenceActivity::from_display_name(PresenceActivity::USING, emoji, None)
+                    .expect("an emoji label stays");
+            assert_eq!(activity.label.as_str(), emoji);
+            assert_eq!(activity.validate_shape(), Ok(()));
+        }
+        // A joiner or selector outside an emoji is still hidden text.
+        for hidden in ["a\u{200D}b", "x\u{FE0F}y", "\u{200D}\u{1F308}"] {
+            let mut ext = ext_with_activity(8);
+            ext.activity.as_mut().unwrap().label = BoundedString::new(hidden.to_owned()).unwrap();
+            assert_ignored(ext, PresenceStateShapeError::InvalidActivityLabel);
+        }
     }
 
     #[test]

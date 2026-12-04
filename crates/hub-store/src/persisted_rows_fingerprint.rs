@@ -412,7 +412,6 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
-    "storage_unshare",
     "store_audit_state",
     // Mini apps: an update waiting for its instance message, the recent-author causal index,
     // which app rooms this device pulls the lanes of, and the Space purge markers, brought to
@@ -588,6 +587,8 @@ const USER_DATA_TABLES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
+    // The person's own choice not to reshare a file or a chat: kept across an update.
+    "storage_unshare",
     "thread_local_state",
     "webxdc_instance_messages",
     "webxdc_instances",

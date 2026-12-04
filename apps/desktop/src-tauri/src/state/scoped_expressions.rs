@@ -9,12 +9,11 @@
 //! only maps its results and the sticker import errors to stable command
 //! codes.
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::PathBuf;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use hub_app::{STICKER_SOURCE_MAX_BYTES, import_sticker};
-use hub_app::{StickerImportError, validate_sticker_bytes};
+use hub_app::{
+    STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker, validate_sticker_bytes,
+};
 use hub_core::{
     giphy::GiphyRating,
     sticker::{STICKER_MAX_BYTES, StickerMarker, StickerTitle},
@@ -196,6 +195,38 @@ pub struct ExpressionsStickerDto {
     width: u16,
     height: u16,
     encoded_bytes: u64,
+}
+
+/// A sticker the renderer stored for a moment (a forward, a picked picture
+/// before Save) and whether this store wrote its file. The sticker folder is
+/// shared by personal, received, pack and Space stickers, so the renderer
+/// deletes a file afterwards only when `created`, or when `pending` (a preview
+/// of a file only received messages held, which the delete hands back to them).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredStickerDto {
+    #[serde(flatten)]
+    sticker: ExpressionsStickerDto,
+    created: bool,
+    pending: bool,
+}
+
+fn stored_sticker_dto(
+    sticker: &hub_app::ImportedSticker,
+    created: bool,
+    pending: bool,
+) -> StoredStickerDto {
+    StoredStickerDto {
+        sticker: ExpressionsStickerDto {
+            sticker_id: encode_id(&sticker.sticker_id),
+            title: sticker.title.as_str().to_owned(),
+            width: sticker.width,
+            height: sticker.height,
+            encoded_bytes: sticker.bytes.len() as u64,
+        },
+        created,
+        pending,
+    }
 }
 
 /// One live item of a Space's sticker pack.
@@ -578,11 +609,6 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
-    fn sticker_path(&self, sticker_id: &str) -> Result<PathBuf, DesktopStateError> {
-        let id = parse_sticker_id(sticker_id)?;
-        Ok(self.sticker_root().join(format!("{}.webp", encode_id(&id))))
-    }
-
     /// Stores sticker `bytes` the renderer holds -- a picked picture (an
     /// animation as it is, a still one cropped to PNG), a built-in pack's, a
     /// received sticker's, or a linked pack's converted image -- as a
@@ -594,7 +620,7 @@ impl DesktopState {
     pub fn expressions_store_sticker(
         &self,
         bytes: &[u8],
-    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
+    ) -> Result<StoredStickerDto, DesktopStateError> {
         if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
         }
@@ -602,22 +628,36 @@ impl DesktopState {
         self.store_sticker(&sticker)
     }
 
+    /// [`Self::expressions_store_sticker`] for a preview before Save (the add sticker dialog):
+    /// a file only received messages hold is not made the person's own until a store without
+    /// preview confirms it (`pending`).
+    pub fn expressions_preview_sticker(
+        &self,
+        bytes: &[u8],
+    ) -> Result<StoredStickerDto, DesktopStateError> {
+        if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
+        }
+        let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
+        let (_, created, pending) = self
+            .sticker_folders()
+            .preview_personal_sticker(&sticker.bytes)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        Ok(stored_sticker_dto(&sticker, created, pending))
+    }
+
     /// Writes one canonical sticker to this account's sticker directory,
-    /// once per identity.
+    /// once per identity, and says whether this call wrote the file.
     fn store_sticker(
         &self,
         sticker: &hub_app::ImportedSticker,
-    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
-        self.sticker_folders()
-            .write_sticker(&sticker.bytes)
+    ) -> Result<StoredStickerDto, DesktopStateError> {
+        // Stored by the person: no longer only the received messages' to drop.
+        let (_, created) = self
+            .sticker_folders()
+            .store_personal_sticker(&sticker.bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        Ok(ExpressionsStickerDto {
-            sticker_id: encode_id(&sticker.sticker_id),
-            title: sticker.title.as_str().to_owned(),
-            width: sticker.width,
-            height: sticker.height,
-            encoded_bytes: sticker.bytes.len() as u64,
-        })
+        Ok(stored_sticker_dto(sticker, created, false))
     }
 
     /// Stores a whole verified catalog pack or none of it: every new blob is
@@ -628,8 +668,8 @@ impl DesktopState {
         &self,
         stickers: &[hub_app::ImportedSticker],
     ) -> Result<(), DesktopStateError> {
-        self.store_catalog_stickers_with(stickers, |folders, sticker| {
-            folders.write_sticker(&sticker.bytes)
+        self.store_catalog_stickers_with(stickers, |staging, sticker| {
+            staging.write_staged_sticker(&sticker.bytes)
         })
         .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
@@ -658,7 +698,13 @@ impl DesktopState {
             hub_app::StickerPackFolders::with_key(&staging_root, self.app.store().data_key());
         let mut pending = Vec::new();
         let mut queued = std::collections::BTreeSet::new();
-        let outcome = (|| {
+        let ids = stickers
+            .iter()
+            .map(|sticker| sticker.sticker_id)
+            .collect::<Vec<_>>();
+        // The existence checks, the moves and the pack's hold on every file (none stays the
+        // received messages' alone) are one step under the sticker lock.
+        let outcome = folders.hold_stickers(&ids, || {
             for sticker in stickers {
                 let name = format!("{}.webp", encode_id(&sticker.sticker_id));
                 let destination = folders.stickers.join(&name);
@@ -682,7 +728,7 @@ impl DesktopState {
                 moved.push(to.clone());
             }
             Ok(())
-        })();
+        });
         let _ = std::fs::remove_dir_all(&staging_root);
         outcome
     }
@@ -702,18 +748,16 @@ impl DesktopState {
             ))
     }
 
-    /// Deletes a personal sticker's canonical file. Absent is fine: the
-    /// frontend's metadata is the list, and a file already gone leaves
-    /// nothing to remove.
+    /// Deletes a personal sticker's canonical file, unless a received
+    /// message still needs it. Absent is fine: the frontend's metadata is the
+    /// list, and a file already gone leaves nothing to remove.
     pub fn expressions_delete(&self, sticker_id: &str) -> Result<(), DesktopStateError> {
-        let path = self.sticker_path(sticker_id)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(DesktopStateError::Scoped(
-                ScopedErrorKind::StorageUnavailable,
-            )),
-        }
+        let id = parse_sticker_id(sticker_id)?;
+        // A file a received message still needs stays (the folder is shared).
+        self.sticker_folders()
+            .remove_sticker(&id)
+            .map(drop)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
     /// The Space's live sticker pack and whether it has a pack at all.
@@ -1202,7 +1246,7 @@ mod tests {
             if writes == 3 {
                 return Err(std::io::Error::other("injected store failure"));
             }
-            folders.write_sticker(&sticker.bytes)
+            folders.write_staged_sticker(&sticker.bytes)
         });
         assert!(result.is_err());
         let blobs = std::fs::read_dir(state.sticker_root()).unwrap().count();
@@ -1216,13 +1260,35 @@ mod tests {
         );
     }
 
+    /// Review M2: a sticker first kept for a received DM, then installed with a catalog pack,
+    /// is the pack's too: the DM expiring leaves the pack's file.
+    #[test]
+    fn a_catalog_pack_keeps_a_sticker_a_received_dm_brought_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let stickers = bundled_stickers(1);
+        let folders = state.sticker_folders();
+        folders
+            .write_received_sticker(&stickers[0].bytes, &[1; 16])
+            .unwrap();
+        state.store_catalog_stickers(&stickers).unwrap();
+        assert_eq!(folders.sweep_received(|_| false).unwrap(), 0);
+        assert_eq!(
+            folders.sticker(
+                &stickers[0].sticker_id,
+                hub_core::sticker::STICKER_MAX_BYTES as usize,
+            ),
+            Some(stickers[0].bytes.clone())
+        );
+    }
+
     /// Review M10: a stored sticker's name starts empty and the person
     /// gives one.
     #[test]
     fn a_stored_sticker_starts_without_a_name() {
         let directory = tempfile::tempdir().unwrap();
         let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
-        let stored = state.expressions_store_sticker(&PNG).unwrap();
+        let stored = state.expressions_store_sticker(&PNG).unwrap().sticker;
         assert_eq!(stored.title, "");
     }
 
@@ -1246,7 +1312,8 @@ mod tests {
                     .expressions_store_sticker(&bytes)
                     .unwrap_or_else(|error| {
                         panic!("{} is not canonical: {error:?}", path.display())
-                    });
+                    })
+                    .sticker;
                 assert_eq!(
                     stored.sticker_id,
                     crate::state::encode_id(blake3::hash(&bytes).as_bytes())
@@ -1274,7 +1341,7 @@ mod tests {
         metadata.extend_from_slice(b"EXIF\x04\0\0\0meta");
         let riff = u32::try_from(metadata.len() - 8).unwrap();
         metadata[4..8].copy_from_slice(&riff.to_le_bytes());
-        let cleaned = state.expressions_store_sticker(&metadata).unwrap();
+        let cleaned = state.expressions_store_sticker(&metadata).unwrap().sticker;
         assert_ne!(
             cleaned.sticker_id,
             crate::state::encode_id(blake3::hash(&metadata).as_bytes())

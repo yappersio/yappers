@@ -1647,20 +1647,27 @@ async fn contact_presence_rechecks_current_device_generation_of_loaded_evidence(
             RoomScopedLastSeen::of_state(at, &valid),
         ])
         .unwrap();
-    let (mut rows, partial) = owner
+    let (rows, partial) = owner
         .app
         .scoped_rooms()
         .contact_visible_presence(&[member.account_id(), valid_member.account_id()])
         .unwrap();
     assert!(!partial);
-    let row = rows.remove(0);
+    // Rows come in account order, not request order: look each one up.
+    let row_of = |account| {
+        rows.iter()
+            .find(|row| row.account_id == account)
+            .cloned()
+            .expect("a row per wanted account")
+    };
+    let row = row_of(member.account_id());
     assert!(!row.online);
     assert!(
         !row.visibility_known,
         "a reduced row names a device generation the manifest no longer has"
     );
     assert_eq!(row.last_seen_ms, None);
-    let row = rows.remove(0);
+    let row = row_of(valid_member.account_id());
     assert!(
         row.visibility_known,
         "the same shape with the current generation is accepted"

@@ -236,6 +236,21 @@ pub(super) fn lane_range(
     (start, end)
 }
 
+/// The lane reduction keys (one per lane epoch) of `event_account`'s lanes in the document of
+/// `local_account` and `peer_account`: [`epoch_lane_key`]s share [`document_range`]'s prefix.
+pub(super) fn document_epoch_range(
+    local_account: AccountId,
+    event_account: AccountId,
+    peer_account: AccountId,
+) -> ([u8; EPOCH_LANE_KEY_BYTES], [u8; EPOCH_LANE_KEY_BYTES]) {
+    let (start, end) = document_range(local_account, event_account, peer_account);
+    let mut epoch_start = [0_u8; EPOCH_LANE_KEY_BYTES];
+    let mut epoch_end = [0xff_u8; EPOCH_LANE_KEY_BYTES];
+    epoch_start[..DOCUMENT_PREFIX_BYTES].copy_from_slice(&start[..DOCUMENT_PREFIX_BYTES]);
+    epoch_end[..DOCUMENT_PREFIX_BYTES].copy_from_slice(&end[..DOCUMENT_PREFIX_BYTES]);
+    (epoch_start, epoch_end)
+}
+
 pub(super) fn document_range(
     local_account: AccountId,
     event_account: AccountId,

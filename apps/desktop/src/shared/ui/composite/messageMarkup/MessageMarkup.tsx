@@ -35,6 +35,12 @@ export interface MessageMarkupProps {
   onOpenChannel?(channelId: string): void;
   /** The channel's current name, so a renamed channel shows its new name. */
   channelName?(channelId: string): string | undefined;
+  /** A member's current name, so a member mention follows a rename. */
+  memberName?(accountId: string): string | undefined;
+  /** Opens a member mention's profile. */
+  onOpenMember?(accountId: string, anchor?: HTMLElement | null): void;
+  /** A role's current name. */
+  roleName?(roleId: string): string | undefined;
   /** The neutral chip's text and accessible name (copy). */
   unknownChannelLabel?: string;
   unknownChannelAccessibleLabel?: string;
@@ -51,6 +57,9 @@ interface Environment {
   references: readonly MessageTextReference[];
   onOpenChannel: ((channelId: string) => void) | undefined;
   channelName: ((channelId: string) => string | undefined) | undefined;
+  memberName: ((accountId: string) => string | undefined) | undefined;
+  onOpenMember: ((accountId: string, anchor?: HTMLElement | null) => void) | undefined;
+  roleName: ((roleId: string) => string | undefined) | undefined;
   unknownChannelLabel: string;
   unknownChannelAccessibleLabel: string;
   onOpenLink(link: LinkNode): void;
@@ -136,18 +145,38 @@ function renderReference(
           : `#${environment.channelName?.(reference.id) ?? written.replace(/^#/u, "")}`}
       </button>
     );
-  }  if (reference.kind === "member") {
+  }
+  // A member mention with a stable id names the member as they are called now and opens their
+  // profile; a role shows its current name. Without an id, or with `named` false, the text
+  // stays as it was written.
+  const id = reference.named === false ? undefined : reference.id;
+  const openMember = environment.onOpenMember;
+  const memberName = reference.kind === "member" && id !== undefined ? environment.memberName?.(id) : undefined;
+  // A button only where a profile can open (a timeline); elsewhere (a quote, a search or pinned
+  // row that is itself pressable) the current name in a span, never a button inside a button.
+  if (reference.kind === "member" && id !== undefined && openMember !== undefined) {
+    const name = memberName;
     return (
-      <span
+      <button
         key={key}
+        type="button"
+        dir="auto"
         data-scope="message-markup"
         data-part="mention"
+        data-member-id={id}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openMember(id, event.currentTarget);
+        }}
         className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
       >
-        {reference.named === false ? written : written}
-      </span>
+        {name === undefined ? written : `@${name}`}
+      </button>
     );
   }
+  const roleName = reference.kind === "role" && id !== undefined ? environment.roleName?.(id) : undefined;
+  const current = memberName ?? roleName;
   return (
     <span
       key={key}
@@ -155,7 +184,7 @@ function renderReference(
       data-part="mention"
       className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
     >
-      {written}
+      {current === undefined ? written : `@${current}`}
     </span>
   );
 }
@@ -343,6 +372,9 @@ export function MessageMarkup({
   references = [],
   onOpenChannel,
   channelName,
+  memberName,
+  onOpenMember,
+  roleName,
   unknownChannelLabel = "#unknown-channel",
   unknownChannelAccessibleLabel = "A channel you can't see",
   onOpenLink,
@@ -354,6 +386,9 @@ export function MessageMarkup({
     references,
     onOpenChannel,
     channelName,
+    memberName,
+    onOpenMember,
+    roleName,
     unknownChannelLabel,
     unknownChannelAccessibleLabel,
     onOpenLink,

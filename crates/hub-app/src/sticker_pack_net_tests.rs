@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub_core::{
@@ -179,6 +180,175 @@ fn id(bytes: &[u8]) -> [u8; 32] {
 /// sticker in the same folder, any other file, and an encrypted DM or Space
 /// attachment (which lives elsewhere and is named by its ciphertext hash)
 /// are all "none".
+/// The sticker folder is shared by every kind of sticker: a second store of
+/// the same bytes reports that it wrote nothing, so a caller that cleans up
+/// after itself never removes a file another sticker already held.
+#[test]
+fn storing_a_held_sticker_again_reports_no_new_file() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let bytes = sticker(24, 7);
+    let (first_id, first_created) = folders.write_sticker_reporting(&bytes).unwrap();
+    let (second_id, second_created) = folders.write_sticker_reporting(&bytes).unwrap();
+    assert_eq!(first_id, second_id);
+    assert!(first_created);
+    assert!(!second_created);
+    assert_eq!(folders.write_sticker(&bytes).unwrap(), first_id);
+}
+
+/// Round-1/2 review: the sticker folder is shared, so a personal delete or a
+/// forward's cleanup never removes a file a received message still needs; the
+/// file goes with that message's mark (one per delivery). Marks live beside the
+/// folder, which still holds only stickers.
+#[test]
+fn a_sticker_a_received_message_needs_is_never_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let received = sticker(24, 11);
+    let personal = sticker(24, 12);
+    let first = [1_u8; 16];
+    let second = [2_u8; 16];
+    let received_id = folders.write_received_sticker(&received, &first).unwrap();
+    assert_eq!(
+        folders.write_received_sticker(&received, &second).unwrap(),
+        received_id
+    );
+    let personal_id = folders.write_sticker(&personal).unwrap();
+    assert!(!folders.remove_sticker(&received_id).unwrap());
+    assert_eq!(
+        folders.sticker(&received_id, received.len()),
+        Some(received.clone())
+    );
+    assert!(folders.remove_sticker(&personal_id).unwrap());
+    assert_eq!(folders.sticker(&personal_id, personal.len()), None);
+    // One of its two messages goes: the file stays for the other.
+    assert_eq!(
+        folders
+            .sweep_received(|delivery| delivery == second)
+            .unwrap(),
+        0
+    );
+    assert!(folders.kept_for_received(&received_id));
+    assert_eq!(folders.sweep_received(|_| false).unwrap(), 1);
+    assert_eq!(folders.sticker(&received_id, received.len()), None);
+    assert!(std::fs::read_dir(&folders.stickers).unwrap().all(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".webp")
+    }));
+}
+
+/// Review M2: a personal delete hands a file back to the received messages only when it was
+/// theirs alone before the person stored it; one a pack also holds stays when they go.
+#[test]
+fn a_personal_delete_hands_back_only_what_was_received_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let received = sticker(24, 21);
+    let packed = sticker(24, 22);
+    let delivery = [1_u8; 16];
+    let received_id = folders
+        .write_received_sticker(&received, &delivery)
+        .unwrap();
+    let packed_id = folders.write_received_sticker(&packed, &delivery).unwrap();
+    // A pack holds the second file too, then the person stores both as their own.
+    folders.hold_stickers(&[packed_id], || Ok(())).unwrap();
+    folders.store_personal_sticker(&received).unwrap();
+    folders.store_personal_sticker(&packed).unwrap();
+    assert!(!folders.remove_sticker(&received_id).unwrap());
+    assert!(!folders.remove_sticker(&packed_id).unwrap());
+
+    assert_eq!(folders.sweep_received(|_| false).unwrap(), 1);
+    assert_eq!(folders.sticker(&received_id, received.len()), None);
+    assert_eq!(
+        folders.sticker(&packed_id, packed.len()),
+        Some(packed),
+        "the pack's file stays"
+    );
+}
+
+/// Review M2: a personal save and a sweep of the received messages that kept the same file
+/// never interleave: whichever runs first, the person's sticker is there afterwards.
+#[test]
+fn a_personal_save_racing_a_sweep_keeps_the_sticker() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = Arc::new(folders_in(root.path()));
+    for round in 0..24_u8 {
+        let bytes = Arc::new(sticker(24, round.wrapping_mul(9)));
+        let id = folders
+            .write_received_sticker(&bytes, &[round; 16])
+            .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let saver = {
+            let (folders, bytes, barrier) = (folders.clone(), bytes.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                folders.store_personal_sticker(&bytes).unwrap();
+            })
+        };
+        barrier.wait();
+        // The message expired: nothing needs the file but the personal save.
+        folders.sweep_received(|_| false).unwrap();
+        saver.join().unwrap();
+        assert_eq!(
+            folders.sticker(&id, bytes.len()).as_deref(),
+            Some(bytes.as_slice()),
+            "round {round}: the saved sticker is kept"
+        );
+        assert!(folders.remove_sticker(&id).unwrap());
+    }
+}
+
+/// Coordinator follow-up 1: a personal delete keeps a file a Space sticker still shows; only
+/// the personal entry goes.
+#[test]
+fn a_personal_delete_keeps_a_file_a_space_sticker_shows() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let bytes = sticker(24, 31);
+    let id = folders.write_space_sticker(&bytes).unwrap();
+    folders.store_personal_sticker(&bytes).unwrap();
+    assert!(!folders.remove_sticker(&id).unwrap());
+    assert_eq!(folders.sticker(&id, bytes.len()), Some(bytes));
+}
+
+/// Coordinator follow-up 2: the add-sticker preview of a sticker only received messages hold
+/// does not make it the person's own. A cancel (delete when the preview wrote the file or it
+/// was pending) hands it back, so it goes when its message does; a confirmed save keeps it.
+#[test]
+fn a_cancelled_preview_leaves_a_received_sticker_to_its_message() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let cancelled = sticker(24, 41);
+    let saved = sticker(24, 42);
+    let cancelled_id = folders
+        .write_received_sticker(&cancelled, &[1; 16])
+        .unwrap();
+    let saved_id = folders.write_received_sticker(&saved, &[2; 16]).unwrap();
+
+    let (id, created, pending) = folders.preview_personal_sticker(&cancelled).unwrap();
+    assert_eq!((id, created), (cancelled_id, false));
+    // The dialog's cancel: delete what the preview wrote or took from the messages.
+    if created || pending {
+        assert!(
+            !folders.remove_sticker(&id).unwrap(),
+            "its message still needs it"
+        );
+    }
+    let (id, _, pending) = folders.preview_personal_sticker(&saved).unwrap();
+    assert!(pending);
+    // The dialog's save: stored as the person's own.
+    folders.store_personal_sticker(&saved).unwrap();
+    assert_eq!(id, saved_id);
+
+    // Both messages expire.
+    assert_eq!(folders.sweep_received(|_| false).unwrap(), 1);
+    assert_eq!(folders.sticker(&cancelled_id, cancelled.len()), None);
+    assert_eq!(folders.sticker(&saved_id, saved.len()), Some(saved));
+}
+
 #[test]
 fn only_public_pack_items_are_served() {
     let root = tempfile::tempdir().unwrap();

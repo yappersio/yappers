@@ -93,6 +93,29 @@ describe("personal packs", () => {
   });
 });
 
+describe("a personal delete", () => {
+  it("keeps a sticker an installed pack holds; only the personal entry goes", () => {
+    usePersonalStickers.getState().add(sticker(ID));
+    usePersonalStickers.getState().upsertCatalogPack({
+      id: "dots", version: "1", title: { en: "Dots" }, author: "a", license: "CC0",
+      stickers: [{ stickerId: ID, title: "", keywords: [], width: 64, height: 64, encodedBytes: 120 }],
+    });
+    const linked = usePersonalStickers.getState().createPack("Linked", { source: "https://example.test/p" });
+    usePersonalStickers.getState().add(sticker(OTHER), linked);
+    usePersonalStickers.getState().add(sticker(OTHER));
+
+    usePersonalStickers.getState().remove(ID);
+    usePersonalStickers.getState().remove(OTHER);
+    expect(expressionsDelete).not.toHaveBeenCalled();
+    const document = usePersonalStickers.getState().document;
+    const own = document.packs.find((pack) => pack.catalog === undefined && pack.source === undefined);
+    expect(own?.stickerIds).toEqual([]);
+    expect(document.packs.find((pack) => pack.catalog !== undefined)?.stickerIds).toEqual([ID]);
+    expect(document.packs.find((pack) => pack.id === linked)?.stickerIds).toEqual([OTHER]);
+    expect(document.stickers.map((entry) => entry.id).sort()).toEqual([ID, OTHER]);
+  });
+});
+
 describe("copied public packs", () => {
   it("stops serving a copied pack when it is deleted", () => {
     const pack = usePersonalStickers.getState().createPack("Dots", { copiedFrom: "c".repeat(64) });

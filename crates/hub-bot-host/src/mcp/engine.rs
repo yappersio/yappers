@@ -847,6 +847,41 @@ fn storage_file_of(scope: &str, key: &str) -> bool {
             })
 }
 
+/// The channel of a Space file's storage key (`space:<room>:<channel>:<message>:<origin>:<content>`),
+/// if the key names one.
+fn storage_channel_of<'a>(scope: &str, key: &'a str) -> Option<&'a str> {
+    key.strip_prefix(scope)?
+        .strip_prefix(':')?
+        .split(':')
+        .next()
+        .filter(|channel| !channel.is_empty())
+}
+
+/// The content id a file's storage key ends with: what an unshare of the file acts on.
+fn storage_content_of(key: &str) -> Option<&str> {
+    key.rsplit(':').next().filter(|content| !content.is_empty())
+}
+
+/// The channels of a Space whose files the AI may see, as an allowlist: a channel the Space
+/// lists that is public, granted one by one, or covered by "every channel". A channel the list
+/// does not name (gone, or not readable now) is not on it.
+struct VisibleChannels {
+    visible: BTreeSet<String>,
+    /// Every channel the Space lists is visible.
+    all_listed: bool,
+}
+
+/// Whether a snapshot file is in the Space `scope` and in a visible channel (a file whose key
+/// names no channel, a Space-wide one, stays visible): what the AI may see of the Space's
+/// storage.
+fn storage_visible(file: &Value, scope: &str, channels: &VisibleChannels) -> bool {
+    file["scopeKey"].as_str() == Some(scope)
+        && file["key"]
+            .as_str()
+            .and_then(|key| storage_channel_of(scope, key))
+            .is_none_or(|channel| channels.visible.contains(channel))
+}
+
 /// An optional boolean argument, `default` when absent.
 fn flag(args: &Value, field: &str, default: bool) -> Result<bool, Fail> {
     match &args[field] {
@@ -1314,6 +1349,40 @@ impl McpEngine {
                 )
             })
             .collect())
+    }
+
+    /// The channels of `space` whose files the storage tools may show and touch
+    /// ([`VisibleChannels`]).
+    async fn visible_channels(
+        &self,
+        space: &str,
+        settings: &Settings,
+    ) -> Result<VisibleChannels, Fail> {
+        let listed = self
+            .host
+            .call(crate::account::AccountCall::Channels {
+                space: space.to_owned(),
+            })
+            .await?;
+        let mut channels = VisibleChannels {
+            visible: BTreeSet::new(),
+            all_listed: true,
+        };
+        for row in listed["channels"].as_array().into_iter().flatten() {
+            let Some(id) = row["channelId"].as_str() else {
+                continue;
+            };
+            let private = row["isPrivate"] != false;
+            if !private
+                || settings.all_channels
+                || settings.extra_channels.iter().any(|granted| granted == id)
+            {
+                channels.visible.insert(id.to_owned());
+            } else {
+                channels.all_listed = false;
+            }
+        }
+        Ok(channels)
     }
 
     async fn channel(&self, space: &str, channel: &str, settings: &Settings) -> Result<(), Fail> {
@@ -2247,11 +2316,14 @@ impl McpEngine {
                     .call(crate::account::AccountCall::StorageSnapshot)
                     .await?;
                 let scope = storage_scope(&space.id);
+                let channels = self
+                    .visible_channels(&space.id, &self.access.settings())
+                    .await?;
                 let mut matching = snapshot["files"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|file| file["scopeKey"].as_str() == Some(scope.as_str()))
+                    .filter(|file| storage_visible(file, &scope, &channels))
                     .filter(|file| {
                         kind.as_deref()
                             .is_none_or(|kind| file["kind"].as_str() == Some(kind))
@@ -2299,6 +2371,14 @@ impl McpEngine {
                 };
                 let dry_run = flag(args, "dry_run", false)?;
                 reason(args)?;
+                // An allowlist: the prune reaches only the visible channels' files (and the
+                // Space-wide ones), never a channel the list leaves out.
+                let only_channels: Vec<String> = self
+                    .visible_channels(&space.id, &self.access.settings())
+                    .await?
+                    .visible
+                    .into_iter()
+                    .collect();
                 // A dry run removes nothing, so nothing waits for approval.
                 if !dry_run && let Some(pending) = self.hold(tool, args, approved)? {
                     return Ok(pending);
@@ -2310,6 +2390,7 @@ impl McpEngine {
                         target_bytes,
                         scope: storage_scope(&space.id),
                         kind,
+                        only_channels: Some(only_channels),
                         dry_run,
                     })
                     .await?;
@@ -2340,6 +2421,50 @@ impl McpEngine {
                     }
                 };
                 reason(args)?;
+                let channels = self
+                    .visible_channels(&space.id, &self.access.settings())
+                    .await?;
+                let snapshot = self
+                    .host
+                    .call(crate::account::AccountCall::StorageSnapshot)
+                    .await?;
+                let files = snapshot["files"].as_array().cloned().unwrap_or_default();
+                match &file {
+                    // One file: listed in this Space's snapshot where the AI may see it, and
+                    // its content held by no other chat or invisible channel, since an
+                    // unshare acts on the content wherever it is held.
+                    Some(file) => {
+                        let listed = files.iter().any(|row| {
+                            row["key"].as_str() == Some(file.as_str())
+                                && storage_visible(row, &scope, &channels)
+                        });
+                        let content = storage_content_of(file);
+                        let elsewhere = files.iter().any(|row| {
+                            row["key"].as_str().and_then(storage_content_of) == content
+                                && !storage_visible(row, &scope, &channels)
+                        });
+                        if !listed || elsewhere {
+                            return Err(Fail::invalid(
+                                "file is the `file` of one of this Space's files in storage_list",
+                            ));
+                        }
+                    }
+                    // The whole Space reaches every channel, so only while every listed
+                    // channel is visible and no file of the Space sits in one the list leaves
+                    // out.
+                    None if !channels.all_listed
+                        || files.iter().any(|row| {
+                            row["scopeKey"].as_str() == Some(scope.as_str())
+                                && !storage_visible(row, &scope, &channels)
+                        }) =>
+                    {
+                        return Err(Fail::new(
+                            "forbidden",
+                            "this Space has channels outside the AI's access; unshare its files one by one",
+                        ));
+                    }
+                    None => {}
+                }
                 if let Some(pending) = self.hold(tool, args, approved)? {
                     return Ok(pending);
                 }
@@ -2371,6 +2496,14 @@ impl McpEngine {
             .iter()
             .map(|space| (storage_scope(&space.id), SpaceUsage::default()))
             .collect();
+        let settings = self.access.settings();
+        let mut visible: BTreeMap<String, VisibleChannels> = BTreeMap::new();
+        for space in &spaces {
+            visible.insert(
+                storage_scope(&space.id),
+                self.visible_channels(&space.id, &settings).await?,
+            );
+        }
         for file in snapshot["files"].as_array().into_iter().flatten() {
             let Some(scope) = file["scopeKey"].as_str() else {
                 continue;
@@ -2378,6 +2511,12 @@ impl McpEngine {
             let Some(row) = usage.get_mut(scope) else {
                 continue;
             };
+            if visible
+                .get(scope)
+                .is_none_or(|channels| !storage_visible(file, scope, channels))
+            {
+                continue;
+            }
             let bytes = file["bytes"].as_u64().unwrap_or(0);
             let kind = file["kind"].as_str().unwrap_or_default().to_owned();
             row.files += 1;
