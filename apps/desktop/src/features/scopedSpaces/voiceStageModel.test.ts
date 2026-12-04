@@ -235,6 +235,9 @@ describe("naming", () => {
   it("takes a name's first word and shortens a device id to two groups of four", () => {
     expect(voiceFirstName("  Aiko Tanaka ")).toBe("Aiko");
     expect(voiceFirstName("aaaabbbbcccc")).toBe("aaaabbbbcccc");
+    expect(voiceFirstName("\u{1F3AE} Pixel Queen \u{1F451}")).toBe("Pixel");
+    expect(voiceFirstName("\u{1F3AE}\u{1F451}")).toBe("\u{1F3AE}\u{1F451}");
+    expect(voiceFirstName("   ")).toBe("");
     expect(voiceDeviceCode("2b7e-11d0-9f00")).toBe("2B7E\u00b711D0");
     expect(voiceDeviceCode("ab")).toBe("AB");
   });

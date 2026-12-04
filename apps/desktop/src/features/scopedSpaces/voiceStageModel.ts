@@ -110,11 +110,13 @@ export function voiceTilePath(participant: ScopedVoiceParticipant): VoiceTilePat
   }
 }
 
-/** The first word of a name, as the concepts' cards and link maps print it. */
+/**
+ * The first word of a name, as the concepts' cards and link maps print it. A leading word with no
+ * letter or digit (an emoji before "Pixel Queen") is no name: the first word that has one is.
+ */
 export function voiceFirstName(name: string): string {
-  const trimmed = name.trim();
-  const space = trimmed.search(/\s/);
-  return space === -1 ? trimmed : trimmed.slice(0, space);
+  const words = name.trim().split(/\s+/);
+  return words.find((word) => /[\p{L}\p{N}]/u.test(word)) ?? words[0] ?? "";
 }
 
 /** Join order: who took part first comes first; ties by account, then device, so the order is stable. */
