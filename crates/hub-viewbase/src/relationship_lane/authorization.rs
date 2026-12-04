@@ -23,8 +23,8 @@ pub(super) fn authorize_author(
             RelationshipLaneBufferReason::GovernanceUnavailable,
         ));
     }
-    let known = manifests
-        .manifest(anchor)
+    let stored = manifests.manifest(anchor);
+    let known = stored
         .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
     let Some(manifest) = known else {
         if reduction.base_checkpoint.is_none() {
@@ -40,9 +40,14 @@ pub(super) fn authorize_author(
         return reduction
             .checkpoint_author(selector.device_id, selector.device_generation)
             .map(|author| author.entry.signing_public_key)
-            .ok_or(CopyFailure::Rejected(
-                RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
-            ));
+            .ok_or(if stored.is_some() {
+                CopyFailure::Rejected(RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration)
+            } else {
+                // An unheld manifest may be newer than this reader's governance: it waits.
+                CopyFailure::Buffered(RelationshipLaneBufferReason::MissingManifest {
+                    manifest_id: anchor,
+                })
+            });
     };
     if manifest.id_body.account_id != selector.event_account
         || manifest

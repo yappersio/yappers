@@ -81,9 +81,8 @@ pub fn verify_scoped_support_signature<'a>(
         return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
     }
     let reduction = authority.governance().reduction();
-    let known = authority
-        .manifests()
-        .manifest(body.author_manifest_id)
+    let stored = authority.manifests().manifest(body.author_manifest_id);
+    let known = stored
         .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
     let signing_public_key = if let Some(manifest) = known {
         if manifest.id_body.account_id != body.author_account_id {
@@ -106,9 +105,20 @@ pub fn verify_scoped_support_signature<'a>(
         // A manifest below the base checkpoint (Blocker 2, option C): every holder checks the
         // author against the checkpoint's generation table, whatever older history it holds;
         // whether it was still active then is `verify_signed_before_device_removal`'s.
+        // A manifest this reader does not hold may also be newer than its last refresh (a device
+        // paired since): with no generation in the table, it waits for that manifest like any
+        // missing one. Only a manifest it holds below the base refuses the device for good.
         reduction
             .checkpoint_author(body.author_device_id, body.author_device_generation)
-            .ok_or(ScopedSupportSignatureError::DeviceNotInManifest)?
+            .ok_or_else(|| {
+                if stored.is_some() {
+                    ScopedSupportSignatureError::DeviceNotInManifest
+                } else {
+                    ScopedSupportSignatureError::MissingManifest {
+                        manifest_id: body.author_manifest_id,
+                    }
+                }
+            })?
             .entry
             .signing_public_key
     } else {

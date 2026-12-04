@@ -562,8 +562,27 @@ fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_space_operation()
         verdict(&stranger, &full),
         Err(ScopedSupportSignatureError::DeviceNotInManifest)
     );
-    for op in [&past, &future, &forged, &stranger] {
+    for op in [&past, &future, &forged] {
         assert_eq!(verdict(op, &pruned), verdict(op, &full));
+    }
+    // The checkpoint-only holder does not hold that manifest: an author its table lacks may be
+    // a device paired after its last refresh, so it waits for the manifest (B1) where the
+    // full-history holder, which holds it below the base, refuses the device.
+    assert_eq!(
+        verdict(&stranger, &pruned),
+        Err(ScopedSupportSignatureError::MissingManifest {
+            manifest_id: f.historical.manifest_id
+        })
+    );
+    // B1: a device authorized after the reader's base, under a manifest the reader has not
+    // refreshed to yet, waits for that manifest instead of being refused for good.
+    let newer = ManifestId::from_bytes([7; 32]);
+    let paired_later = f.operation_at(&device(12, 1), newer, 4_999);
+    for holder in [&full, &pruned] {
+        assert_eq!(
+            verdict(&paired_later, holder),
+            Err(ScopedSupportSignatureError::MissingManifest { manifest_id: newer })
+        );
     }
     // MAJOR 5: the removal instants read from the reduction are pinned alike on both holders,
     // the checkpoint restating the covered removal.

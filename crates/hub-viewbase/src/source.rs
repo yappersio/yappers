@@ -552,15 +552,14 @@ fn validate_operation(
         return Err(Status::Rejected(SourceRejectionReason::InvalidOperation));
     }
 
-    let known = manifests
-        .manifest(body.author_manifest_id)
-        .filter(|manifest| {
-            !accepted_governance.is_some_and(|governance| {
-                governance
-                    .reduction
-                    .below_base(manifest.id_body.governance_heads.as_slice())
-            })
-        });
+    let stored = manifests.manifest(body.author_manifest_id);
+    let known = stored.filter(|manifest| {
+        !accepted_governance.is_some_and(|governance| {
+            governance
+                .reduction
+                .below_base(manifest.id_body.governance_heads.as_slice())
+        })
+    });
     let checkpoint = accepted_governance
         .map(|governance| governance.reduction)
         .filter(|reduction| reduction.base_checkpoint.is_some());
@@ -573,11 +572,18 @@ fn validate_operation(
         // A manifest below the base checkpoint (Blocker 2, option C): every holder checks the
         // author against the checkpoint's generation table, whatever older history it holds;
         // the generation's freezes still bound the operation (`apply_freezes`).
+        // An unheld manifest may be newer than this reader's governance (a device paired since):
+        // with no generation in the table it waits like any missing manifest. Only one held
+        // below the base refuses the device.
         let author = reduction
             .checkpoint_author(device_id, device_generation)
-            .ok_or(Status::Rejected(
-                SourceRejectionReason::DeviceNotActiveInManifest,
-            ))?;
+            .ok_or(if stored.is_some() {
+                Status::Rejected(SourceRejectionReason::DeviceNotActiveInManifest)
+            } else {
+                Status::Buffered(SourceBufferReason::MissingManifest {
+                    manifest_id: body.author_manifest_id,
+                })
+            })?;
         return admission
             .verify(author.entry.signing_public_key, operation)
             .map_err(|()| Status::Rejected(SourceRejectionReason::InvalidSignature));
