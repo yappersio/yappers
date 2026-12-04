@@ -1107,6 +1107,29 @@ async fn a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it() 
     let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
     install_initial_governance(&approver_app, &fixture);
     let account_id = fixture.root.account_id();
+    // The genesis manifest stays a stored trusted manifest and an account-view source
+    // operation names it: both fall below the checkpoint once it prunes.
+    let genesis = governance_operations(&approver_app, account_id);
+    let genesis_manifest = validate_complete_governance(account_id, &genesis)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&genesis_manifest, &genesis)
+        .unwrap();
+    approver_app
+        .store()
+        .put_manifest_at_governance_frontier(
+            genesis_manifest.id_body.governance_heads.as_slice(),
+            &catalog
+                .validated_manifest(genesis_manifest.manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
+    add_account_document(&approver_app, &fixture, account_id);
     let mut frontier = governance_operations(&approver_app, account_id)
         .iter()
         .map(|operation| operation.unsigned.governance_op_id)
@@ -1207,6 +1230,27 @@ async fn a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it() 
         held.len() < history,
         "the checkpoint pruned nothing: {} held",
         held.len()
+    );
+    // The account view rebuilds over the pruned governance: the stored genesis manifest and
+    // the source operation that names it are below the checkpoint and judged against it.
+    approver_app.rebuild_account_view(account_id).unwrap();
+    let current_heads = approver_app
+        .current_manifest_authority(account_id)
+        .unwrap()
+        .governance()
+        .reduction()
+        .governance_heads
+        .clone();
+    assert_eq!(
+        approver_app
+            .store()
+            .account_views()
+            .current_header(account_id)
+            .unwrap()
+            .unwrap()
+            .governance_heads
+            .as_slice(),
+        current_heads.as_slice()
     );
     let authorized = approval.authorize_with_root(root, prepared).unwrap().0;
     assert_pending_authorization(&approver_app, &fixture, &authorized);

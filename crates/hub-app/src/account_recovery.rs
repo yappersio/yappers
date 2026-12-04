@@ -910,7 +910,9 @@ mod tests {
     /// keeps only the checkpoint and what is above it, and a freshly seeded device still joins
     /// it and both end on the same authority.
     #[tokio::test]
-    #[ignore = "FAILS: rebuild_account_view on the pruned holder refuses with Manifest(EvidenceOutsideAnchor); next lane"]
+    #[ignore = "FAILS: a pruned holder no longer serves recovery (its own authorization is \
+                below the checkpoint) and cannot union a seed device's independent genesis; \
+                needs the recovery claim redesign in the handoff"]
     async fn recovery_from_a_holder_that_pruned_below_a_checkpoint() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();

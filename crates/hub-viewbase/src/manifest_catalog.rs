@@ -332,6 +332,19 @@ impl ManifestCatalog {
                 );
             }
         }
+        // A governance pruned below its base checkpoint no longer holds the heads of a manifest
+        // from before it. Such a manifest is below the base: a record naming it is judged
+        // against the checkpoint (Blocker 2, option C), never through this catalog, so it is
+        // left out. A head this governance never pruned and does not hold still refuses.
+        let pruned = self.governance.values().any(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.action_kind == hub_core::wire::GovernanceActionKind::CHECKPOINT
+                && body
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .all(|parent| !self.governance.contains_key(parent))
+        });
         let mut candidate = BTreeMap::new();
         for manifest in stored {
             manifest
@@ -339,6 +352,16 @@ impl ManifestCatalog {
                 .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
             if manifest.id_body.account_id != anchor.account_id {
                 return Err(ManifestCatalogError::AnchorAccountMismatch);
+            }
+            if pruned
+                && manifest
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .iter()
+                    .any(|head| !self.governance.contains_key(head))
+            {
+                continue;
             }
             for governance_op_id in manifest.id_body.governance_heads.as_slice() {
                 if !anchor.closure_ids.contains(governance_op_id) {
