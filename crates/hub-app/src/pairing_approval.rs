@@ -281,6 +281,31 @@ impl<'app> PairingApprovalUseCases<'app> {
         })
     }
 
+    /// Writes the account's governance checkpoint when due, before
+    /// [`Self::authorize_with_root`] signs the new device's authorization over it
+    /// (`PreparedPairingAuthorizationCeremony::checkpoint_if_due`), and at once rebuilds the
+    /// current authority and account view over it, so a later authorization failure leaves no
+    /// stale derived state.
+    pub fn checkpoint_before_authorization(
+        &self,
+        root: &RootVaultSession,
+        approver: &DeviceKeyBundle,
+        prepared: &mut PreparedPairingAuthorization,
+    ) {
+        let account_id = root.root().account_id();
+        if !prepared
+            .ceremony
+            .checkpoint_if_due(root.root(), approver, self.app.store())
+        {
+            return;
+        }
+        if let Err(error) = self.app.rebuild_current_account_authority(account_id) {
+            tracing::warn!(%error, "pairing: authority rebuild after the checkpoint deferred");
+        } else if let Err(error) = self.app.rebuild_account_view(account_id) {
+            tracing::warn!(%error, "pairing: account view rebuild after the checkpoint deferred");
+        }
+    }
+
     /// Consumes root authority for one authorization and returns the still-unlocked session.
     /// The caller keeps it only until the approval call ends, for the abandoned-approval
     /// withdrawal, and drops it with the existing root handle.

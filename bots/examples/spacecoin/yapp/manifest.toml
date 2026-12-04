@@ -1,0 +1,11 @@
+# MIT License. Copyright (c) 2026 Yappers contributors.
+name = "Spacecoin"
+description = "Claim coins, buy elma and pay other members."
+version = "1.0.0"
+
+[yappers]
+min_api = 1
+version = "1.0.0"
+description = "A coin ledger: a bot or the member who posted it keeps the books."
+author = "Yappers"
+categories = ["games", "fun"]

@@ -218,7 +218,33 @@ pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 49_152;
 /// `DeviceAuthorizedPayload`, 422 bytes: version (1), device id (32), generation (5), four keys
 /// and ids (4 * 32) and its extension region (256); a `DeviceRevokedWithLanesPayload` is 402
 /// and a `DeviceActivatedPayload` 390. The action's own region cap is now 2,048.
+///
+/// Every action except a governance checkpoint part is held to this budget, an unknown
+/// ignorable one included; a checkpoint part has its own,
+/// [`GOVERNANCE_CHECKPOINT_PART_BYTES`].
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 8_192;
+/// The payload budget of one `GovernanceCheckpointPayload` part, the only governance action
+/// larger than [`GOVERNANCE_ACTION_PAYLOAD_BYTES`]: about 430 bytes per device generation, so
+/// one part holds about 290 generations, leaving 4 KiB of the signed body for the envelope. A
+/// larger table is split into a chain of parts, so this bounds one operation only.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const GOVERNANCE_CHECKPOINT_PART_BYTES: usize = GOVERNANCE_SIGNED_OP_BODY_BYTES - 4_096;
+/// The most devices one governance checkpoint names; the action payload budget binds first.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const GOVERNANCE_CHECKPOINT_DEVICES: usize = 4_096;
+/// The most generations of one device a governance checkpoint names; the action payload budget
+/// binds first.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const GOVERNANCE_CHECKPOINT_GENERATIONS: usize = 4_096;
+/// The most removals of one device generation a governance checkpoint names.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const GOVERNANCE_CHECKPOINT_FREEZES: usize = 256;
 /// The private relationship policy budget. The largest is a `PrivateRelationshipPolicyPayload`,
 /// 2,824 bytes: version (1), kind (3), 32 operation and 32 relationship parents (1 + 32 * 32
 /// each), its policy body (2 + `PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES`) and its extension

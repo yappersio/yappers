@@ -502,3 +502,92 @@ fn an_authority_of_another_root_is_never_adopted() {
         hub_room::RoomAccountAuthorityError::AccountMismatch
     );
 }
+
+/// Blocker 2, option C: a Space operation naming a manifest below the base checkpoint gets the
+/// same verdict from a member that holds only the checkpoint (no such manifest) and from one
+/// that still holds the whole history and the manifest: both check the author against the
+/// checkpoint's generation table, and the removal instant the checkpoint restates still bounds it.
+#[test]
+fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_space_operation() {
+    let f = Fixture::removed_at(5_000);
+    let account = f.root.account_id();
+    let complete = validate_complete_governance(account, &f.operations).unwrap();
+    let parts = hub_viewbase::sign_governance_checkpoint(&f.root, &complete).unwrap();
+    let authority = |operations: Vec<GovernanceEnvelope>, historical: Vec<DeviceManifest>| {
+        let mut operations = operations;
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let current = validate_complete_governance(account, &operations)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        AcceptedRoomAccountAuthority::new(
+            ROOM,
+            account,
+            ManifestAuthorityCommitment::from_manifest_and_envelopes(&current, &operations)
+                .unwrap(),
+            operations,
+            historical,
+        )
+        .unwrap()
+    };
+    let mut full_history = f.operations.clone();
+    full_history.extend(parts.iter().cloned());
+    let full = authority(full_history, vec![f.historical.clone()]);
+    let pruned = authority(parts, vec![]);
+
+    let verdict = |op: &SignedRoomScopedOperation, authority: &AcceptedRoomAccountAuthority| {
+        verify_scoped_support_signature(&record(op), op, authority)
+            .map(|_| ())
+            .and_then(|()| verify_signed_before_device_removal(op, authority))
+    };
+    let past = f.operation_at(&f.first, f.historical.manifest_id, 4_999);
+    let future = f.operation_at(&f.first, f.historical.manifest_id, 6_000);
+    let mut forged = past.clone();
+    let mut bytes = forged.device_signature.into_bytes();
+    bytes[0] ^= 1;
+    forged.device_signature = Ed25519Signature::from_bytes(bytes);
+    let stranger = f.operation_at(&device(9, 1), f.historical.manifest_id, 4_999);
+    assert_eq!(verdict(&past, &full), Ok(()));
+    assert_eq!(
+        verdict(&future, &full),
+        Err(ScopedSupportSignatureError::SignedAfterDeviceRemoval)
+    );
+    assert_eq!(
+        verdict(&forged, &full),
+        Err(ScopedSupportSignatureError::InvalidSignature)
+    );
+    assert_eq!(
+        verdict(&stranger, &full),
+        Err(ScopedSupportSignatureError::DeviceNotInManifest)
+    );
+    for op in [&past, &future, &forged] {
+        assert_eq!(verdict(op, &pruned), verdict(op, &full));
+    }
+    // The checkpoint-only holder does not hold that manifest: an author its table lacks may be
+    // a device paired after its last refresh, so it waits for the manifest (B1) where the
+    // full-history holder, which holds it below the base, refuses the device.
+    assert_eq!(
+        verdict(&stranger, &pruned),
+        Err(ScopedSupportSignatureError::MissingManifest {
+            manifest_id: f.historical.manifest_id
+        })
+    );
+    // B1: a device authorized after the reader's base, under a manifest the reader has not
+    // refreshed to yet, waits for that manifest instead of being refused for good.
+    let newer = ManifestId::from_bytes([7; 32]);
+    let paired_later = f.operation_at(&device(12, 1), newer, 4_999);
+    for holder in [&full, &pruned] {
+        assert_eq!(
+            verdict(&paired_later, holder),
+            Err(ScopedSupportSignatureError::MissingManifest { manifest_id: newer })
+        );
+    }
+    // MAJOR 5: the removal instants read from the reduction are pinned alike on both holders,
+    // the checkpoint restating the covered removal.
+    let first = f.first.device_id();
+    assert_eq!(full.device_removed_at(first, 1), Some(5_000));
+    assert_eq!(pruned.device_removed_at(first, 1), Some(5_000));
+    assert_eq!(pruned.device_removed_at(device(6, 1).device_id(), 1), None);
+}

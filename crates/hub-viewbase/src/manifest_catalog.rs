@@ -315,23 +315,71 @@ impl ManifestCatalog {
                 continue;
             };
             let body = &operation.unsigned.id_body;
-            if body.action_kind != hub_core::wire::GovernanceActionKind::AUTHORIZE {
-                continue;
-            }
-            if let Ok(payload) = hub_core::codec::decode_canonical_body::<
-                hub_core::governance::DeviceAuthorizedPayload,
-            >(body.action_payload.as_slice())
-            {
-                authorized.insert(
-                    (payload.device_id, payload.device_generation),
-                    (
-                        payload.signing_public_key,
-                        payload.encryption_public_key,
-                        payload.iroh_endpoint_id,
-                    ),
+            // A held AUTHORIZE wins over a checkpoint's statement of the same generation.
+            let mut grant = |payload: hub_core::governance::DeviceAuthorizedPayload, held: bool| {
+                let key = (payload.device_id, payload.device_generation);
+                let value = (
+                    payload.signing_public_key,
+                    payload.encryption_public_key,
+                    payload.iroh_endpoint_id,
                 );
+                if held {
+                    authorized.insert(key, value);
+                } else {
+                    authorized.entry(key).or_insert(value);
+                }
+            };
+            match body.action_kind {
+                hub_core::wire::GovernanceActionKind::AUTHORIZE => {
+                    if let Ok(payload) = hub_core::codec::decode_canonical_body::<
+                        hub_core::governance::DeviceAuthorizedPayload,
+                    >(body.action_payload.as_slice())
+                    {
+                        grant(payload, true);
+                    }
+                }
+                // A pruned governance no longer holds the authorizations below its base: the
+                // checkpoint states each generation's selected authorization payload, exactly as
+                // the reduction reads it (option C), so a manifest at or above the base listing
+                // such a device is checked against that.
+                hub_core::wire::GovernanceActionKind::CHECKPOINT => {
+                    let Ok(checkpoint) = hub_core::codec::decode_canonical_body::<
+                        hub_core::governance::GovernanceCheckpointPayload,
+                    >(body.action_payload.as_slice()) else {
+                        continue;
+                    };
+                    for device in checkpoint.devices.as_slice() {
+                        for generation in device.generations.as_slice() {
+                            if let Some(payload) =
+                                generation.authorization.as_ref().and_then(|bytes| {
+                                    hub_core::codec::decode_canonical_body::<
+                                        hub_core::governance::DeviceAuthorizedPayload,
+                                    >(bytes.as_slice())
+                                    .ok()
+                                })
+                                && payload.device_id == device.device_id
+                            {
+                                grant(payload, false);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
+        // A governance pruned below its base checkpoint no longer holds the heads of a manifest
+        // from before it. Such a manifest is below the base: a record naming it is judged
+        // against the checkpoint (Blocker 2, option C), never through this catalog, so it is
+        // left out. A head this governance never pruned and does not hold still refuses.
+        let pruned = self.governance.values().any(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.action_kind == hub_core::wire::GovernanceActionKind::CHECKPOINT
+                && body
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .all(|parent| !self.governance.contains_key(parent))
+        });
         let mut candidate = BTreeMap::new();
         for manifest in stored {
             manifest
@@ -339,6 +387,16 @@ impl ManifestCatalog {
                 .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
             if manifest.id_body.account_id != anchor.account_id {
                 return Err(ManifestCatalogError::AnchorAccountMismatch);
+            }
+            if pruned
+                && manifest
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .iter()
+                    .any(|head| !self.governance.contains_key(head))
+            {
+                continue;
             }
             for governance_op_id in manifest.id_body.governance_heads.as_slice() {
                 if !anchor.closure_ids.contains(governance_op_id) {
@@ -933,7 +991,12 @@ fn validate_advertised_manifest(
                 add_evidence_bytes(catalog_bytes, encoded_len, limits.max_governance_bytes)?;
         }
         valid.insert(governance_op_id, envelope);
-        pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
+        pending.extend(
+            envelope
+                .closure_parents(|parent| grouped.contains_key(parent))
+                .iter()
+                .copied(),
+        );
     }
 
     let closure_operations: Vec<_> = closure
@@ -1007,10 +1070,7 @@ fn trusted_seed_closure<'a>(
         selected.insert(governance_op_id, *operation);
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| grouped.contains_key(parent))
                 .iter()
                 .copied(),
         );
@@ -1055,10 +1115,7 @@ fn trusted_closure<'a>(
             add_evidence_bytes(evidence_bytes, encoded_len, limits.max_governance_bytes)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| governance.contains_key(parent))
                 .iter()
                 .copied(),
         );
@@ -1105,10 +1162,7 @@ fn trusted_manifest_closure<'a>(
             add_evidence_bytes(evidence_bytes, encoded_len, limits.max_governance_bytes)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| governance.contains_key(parent))
                 .iter()
                 .copied(),
         );

@@ -9,10 +9,10 @@ use std::{
 use std::cell::Cell;
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload,
-        GovernanceEnvelope, GovernanceSemantics,
+        GovernanceCheckpointSeenPayload, GovernanceEnvelope, GovernanceSemantics,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
@@ -28,6 +28,8 @@ use crate::{
     manifest_catalog::MAX_MANIFEST_GOVERNANCE_OPERATIONS,
 };
 
+#[path = "governance/checkpoint.rs"]
+mod checkpoint;
 #[path = "governance/current.rs"]
 mod current;
 pub use current::{MailboxAuthorityError, ValidatedMailboxAuthority};
@@ -53,6 +55,11 @@ pub(crate) mod reduce;
 mod types;
 
 use ancestry::*;
+use checkpoint::*;
+pub use checkpoint::{
+    GOVERNANCE_CHECKPOINT_CADENCE, GovernanceCheckpointError, governance_checkpoint_due,
+    governance_checkpoint_payloads, sign_governance_checkpoint,
+};
 use devices::*;
 use engine::*;
 use family::*;
@@ -69,6 +76,10 @@ pub use types::*;
 #[cfg(test)]
 #[path = "governance/limit_tests.rs"]
 mod limit_tests;
+
+#[cfg(test)]
+#[path = "governance/checkpoint_tests.rs"]
+mod checkpoint_tests;
 
 #[cfg(test)]
 #[path = "governance/test_support.rs"]

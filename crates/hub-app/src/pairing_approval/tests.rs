@@ -1095,6 +1095,194 @@ fn append_unrelated_pending_authorization(
     authorization
 }
 
+/// Step 3 of the checkpoint lane, end to end: an account with a long governance history (40
+/// authorize + revoke cycles of other devices) pairs a new device. The approval writes the
+/// checkpoint before the authorization (with the approver's checkpoint seen, the only live
+/// device, so the history below it is dropped at once); the joiner installs the pruned,
+/// checkpoint-rooted governance and both reach the same current authority.
+#[tokio::test]
+async fn a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+    install_initial_governance(&approver_app, &fixture);
+    let account_id = fixture.root.account_id();
+    // The genesis manifest stays a stored trusted manifest and an account-view source
+    // operation names it: both fall below the checkpoint once it prunes.
+    let genesis = governance_operations(&approver_app, account_id);
+    let genesis_manifest = validate_complete_governance(account_id, &genesis)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&genesis_manifest, &genesis)
+        .unwrap();
+    approver_app
+        .store()
+        .put_manifest_at_governance_frontier(
+            genesis_manifest.id_body.governance_heads.as_slice(),
+            &catalog
+                .validated_manifest(genesis_manifest.manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
+    add_account_document(&approver_app, &fixture, account_id);
+    let mut frontier = governance_operations(&approver_app, account_id)
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<Vec<_>>();
+    let mut height = 1;
+    for marker in 0..40_u8 {
+        let other =
+            hub_crypto::DeviceKeyBundle::generate(1, &mut PatternEntropy(marker.wrapping_add(150)))
+                .unwrap();
+        let authorize = fixture
+            .root
+            .authorize_device(
+                &other,
+                hub_core::ids::IrohEndpointId::from_bytes([marker.wrapping_add(1); 32]),
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height,
+            )
+            .unwrap();
+        frontier = approver_app
+            .store()
+            .governance()
+            .append(&authorize, &frontier)
+            .unwrap();
+        let revoke = fixture
+            .root
+            .revoke_device(
+                other.device_id(),
+                1,
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height + 1,
+            )
+            .unwrap();
+        frontier = approver_app
+            .store()
+            .governance()
+            .append(&revoke, &frontier)
+            .unwrap();
+        height += 2;
+    }
+    let history = governance_operations(&approver_app, account_id).len();
+    assert_eq!(history, 81);
+
+    let new_device_directory = tempfile::tempdir().unwrap();
+    let new_device_app = Arc::new(HubApp::open(Some(new_device_directory.path())).unwrap());
+    let new_device_store = new_device_app.shared_store();
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(80),
+        FixedClock::new(PairingNow::new(1, 0)),
+        Arc::clone(&new_device_store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+    service.auto_match_comparisons_for_test();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let destination = router.endpoint().addr();
+    PairingClient::new()
+        .confirm(
+            &endpoint,
+            destination.clone(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(90),
+        )
+        .await
+        .unwrap();
+
+    let approval = approver_app.pairing_approval();
+    let received = approval
+        .request_authorization(
+            crate::pairing_comparison::confirmed_for_test(),
+            &endpoint,
+            destination.clone(),
+            fixture.transcript.clone(),
+        )
+        .await
+        .unwrap();
+    let mut prepared = approval.prepare_root_authorization(received).unwrap();
+    let root = unlock_root_session();
+    approval.checkpoint_before_authorization(&root, &fixture.approver, &mut prepared);
+    let held = governance_operations(&approver_app, account_id);
+    assert!(
+        held.len() < history,
+        "the checkpoint pruned nothing: {} held",
+        held.len()
+    );
+    // The account view rebuilds over the pruned governance: the stored genesis manifest and
+    // the source operation that names it are below the checkpoint and judged against it.
+    approver_app.rebuild_account_view(account_id).unwrap();
+    let current_heads = approver_app
+        .current_manifest_authority(account_id)
+        .unwrap()
+        .governance()
+        .reduction()
+        .governance_heads
+        .clone();
+    assert_eq!(
+        approver_app
+            .store()
+            .account_views()
+            .current_header(account_id)
+            .unwrap()
+            .unwrap()
+            .governance_heads
+            .as_slice(),
+        current_heads.as_slice()
+    );
+    let authorized = approval.authorize_with_root(root, prepared).unwrap().0;
+    assert_pending_authorization(&approver_app, &fixture, &authorized);
+    let prepared_bootstrap = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
+        .unwrap();
+    approval
+        .send_bootstrap(
+            &endpoint,
+            destination.clone(),
+            &fixture.session_secret(),
+            &prepared_bootstrap,
+            &mut PatternEntropy(115),
+        )
+        .await
+        .unwrap();
+
+    let approver_authority = approver_app.current_manifest_authority(account_id).unwrap();
+    let joiner_authority = new_device_app
+        .current_manifest_authority(account_id)
+        .unwrap();
+    assert_eq!(approver_authority.manifest(), joiner_authority.manifest());
+    assert!(
+        approver_authority
+            .governance()
+            .reduction()
+            .base_checkpoint
+            .is_some()
+    );
+    assert!(governance_operations(&new_device_app, account_id).len() < history);
+}
+
 fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     let proof = decode_canonical_body::<ManifestGovernanceProof>(
         fixture

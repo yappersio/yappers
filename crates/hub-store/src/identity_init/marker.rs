@@ -293,10 +293,7 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
     let authorization = store
         .governance()
         .get(identity.account_id, identity.governance_op_id)
-        .map_err(super::map_governance_error)?
-        .ok_or(StoreError::IdentityInitCorrupt(
-            "local identity authorization is missing",
-        ))?;
+        .map_err(super::map_governance_error)?;
     let manifest = store
         .manifests()
         .get_trusted(identity.account_id, identity.manifest_id)
@@ -304,6 +301,9 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
         .ok_or(StoreError::IdentityInitCorrupt(
             "local identity manifest is missing",
         ))?;
+    let Some(authorization) = authorization else {
+        return audit_checkpointed_identity(store, identity, &manifest);
+    };
     let durable = match identity.kind {
         LocalIdentityKind::Restored => {
             audit_restored_history(store, identity)?;
@@ -336,6 +336,93 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
         ));
     }
     Ok(())
+}
+
+/// The identity of a device whose authorization was pruned below the account's base governance
+/// checkpoint: a stored checkpoint states the authorization as the device generation's
+/// selected one (Blocker 2, option C), and the identity's own manifest, kept as trusted when
+/// the identity was written, lists the device as the marker names it.
+fn audit_checkpointed_identity(
+    store: &Store,
+    identity: LocalIdentity,
+    manifest: &DeviceManifest,
+) -> StoreResult<()> {
+    let read = store.database().begin_read()?;
+    let snapshot = crate::governance::snapshot_in_read(&read, identity.account_id)
+        .map_err(super::map_governance_error)?;
+    drop(read);
+    if !checkpoint_states_authorization(&snapshot.operations, identity) {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity authorization is missing",
+        ));
+    }
+    if identity.kind == LocalIdentityKind::Paired {
+        let bootstrap = store
+            .pairing_bootstraps()
+            .get(identity.account_id)
+            .map_err(|_| {
+                StoreError::IdentityInitCorrupt("paired local identity bootstrap is invalid")
+            })?
+            .ok_or(StoreError::IdentityInitCorrupt(
+                "paired local identity bootstrap is missing",
+            ))?;
+        if bootstrap
+            .bundle
+            .authorization_operation
+            .unsigned
+            .governance_op_id
+            != identity.governance_op_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "paired local identity authorization differs",
+            ));
+        }
+    }
+    let listed = manifest.id_body.account_id == identity.account_id
+        && manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| {
+                device.device_id == identity.device_id
+                    && device.device_generation == identity.device_generation
+                    && device.iroh_endpoint_id == identity.iroh_endpoint_id
+            });
+    if !listed {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker does not match durable authority",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a stored governance checkpoint states `identity`'s authorization as the selected
+/// authorization of its device generation.
+fn checkpoint_states_authorization(
+    operations: &[GovernanceEnvelope],
+    identity: LocalIdentity,
+) -> bool {
+    let generation = usize::try_from(identity.device_generation)
+        .ok()
+        .and_then(|generation| generation.checked_sub(1));
+    operations.iter().any(|operation| {
+        let body = &operation.unsigned.id_body;
+        body.action_kind == hub_core::wire::GovernanceActionKind::CHECKPOINT
+            && hub_core::codec::decode_canonical_body::<
+                hub_core::governance::GovernanceCheckpointPayload,
+            >(body.action_payload.as_slice())
+            .is_ok_and(|payload| {
+                payload.devices.as_slice().iter().any(|device| {
+                    device.device_id == identity.device_id
+                        && generation
+                            .and_then(|index| device.generations.as_slice().get(index))
+                            .is_some_and(|state| {
+                                state.selected_authorization_id == Some(identity.governance_op_id)
+                            })
+                })
+            })
+    })
 }
 
 /// Re-validates the account's complete history around a restored
@@ -381,7 +468,8 @@ fn audit_restored_history(store: &Store, identity: LocalIdentity) -> StoreResult
                         .reduction()
                         .accepted
                         .iter()
-                        .any(|op| op.governance_op_id == identity.governance_op_id) =>
+                        .any(|op| op.governance_op_id == identity.governance_op_id)
+                        && !checkpoint_states_authorization(&snapshot.operations, identity) =>
                 {
                     Some("restored authorization is ineffective".to_owned())
                 }

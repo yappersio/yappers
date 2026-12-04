@@ -754,7 +754,121 @@ fn print_canonical_identifier_vectors() {
     }
 }
 
-fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
+/// F3: a two-part checkpoint's first part (a device with one removed generation, its freeze and
+/// a restatement of it) and a device's checkpoint seen.
+fn checkpoint_payloads() -> (
+    hub_core::governance::GovernanceCheckpointPayload,
+    hub_core::governance::GovernanceCheckpointSeenPayload,
+) {
+    use hub_core::governance::{
+        CheckpointDevice, CheckpointFreeze, CheckpointGeneration, CheckpointRestatement,
+        GovernanceCheckpointPayload, GovernanceCheckpointSeenPayload, GovernanceRefs,
+    };
+    let freeze = CheckpointFreeze {
+        governance_op_id: GovernanceOpId::from_bytes(bytes32(12)),
+        frozen_seq: 7,
+        frozen_head: Some(OperationId::from_bytes(bytes32(13))),
+        relationship_lane_map_root: SparseMerkleRoot::from_bytes(bytes32(14)),
+        room_lane_map_root: None,
+        revoked_at_ms: 1_700_000_000_000,
+    };
+    let checkpoint = GovernanceCheckpointPayload {
+        version: WireVersion::new(),
+        base_accepted_count: 41,
+        covered_digest: bytes32(15),
+        devices: BoundedVec::new(vec![CheckpointDevice {
+            device_id: DeviceId::from_bytes(bytes32(2)),
+            generations: BoundedVec::new(vec![CheckpointGeneration {
+                authorization_ids: GovernanceRefs::new(vec![GovernanceOpId::from_bytes(bytes32(
+                    11,
+                ))])
+                .unwrap(),
+                selected_authorization_id: None,
+                authorization: None,
+                requires_activation: true,
+                conflicting_authorizations: false,
+                conflict_resolved: false,
+                freezes: BoundedVec::new(vec![freeze.clone()]).unwrap(),
+                restatements: BoundedVec::new(vec![CheckpointRestatement {
+                    freeze,
+                    restates: BoundedVec::new(vec![GovernanceOpId::from_bytes(bytes32(16))])
+                        .unwrap(),
+                }])
+                .unwrap(),
+                activation_id: Some(GovernanceOpId::from_bytes(bytes32(17))),
+            }])
+            .unwrap(),
+            removed_generations: BoundedVec::new(vec![1]).unwrap(),
+        }])
+        .unwrap(),
+        more_parts: true,
+        ext: Default::default(),
+    };
+    let seen = GovernanceCheckpointSeenPayload {
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes(bytes32(1)),
+        device_id: DeviceId::from_bytes(bytes32(2)),
+        device_generation: 3,
+        checkpoint_id: GovernanceOpId::from_bytes(bytes32(18)),
+        ext: Default::default(),
+    };
+    (checkpoint, seen)
+}
+
+/// Only a checkpoint part may pass the 8 KiB action payload budget; every other action, an
+/// unknown ignorable one included, is held to it.
+#[test]
+fn only_a_checkpoint_part_passes_the_action_payload_budget() {
+    use hub_core::limits::{GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_CHECKPOINT_PART_BYTES};
+    assert_eq!(GOVERNANCE_ACTION_PAYLOAD_BYTES, 8_192);
+    let body = |kind: GovernanceActionKind, len: usize| {
+        let mut body = root_envelope(
+            AccountId::from_bytes(bytes32(1)),
+            DeviceId::from_bytes(bytes32(2)),
+        )
+        .unsigned
+        .id_body;
+        body.action_kind = kind;
+        body.action_payload = BoundedBytes::new(vec![0; len]).unwrap();
+        body
+    };
+    let over = GOVERNANCE_ACTION_PAYLOAD_BYTES + 1;
+    for kind in [
+        GovernanceActionKind::AUTHORIZE,
+        GovernanceActionKind::from_code(8).unwrap(),
+    ] {
+        assert!(
+            body(kind, over)
+                .validate_shape()
+                .is_err_and(|error| error.unknown_part().is_none()),
+            "{kind:?}"
+        );
+    }
+    // A checkpoint part is decoded under its own budget: an over-8 KiB part is refused only
+    // because these bytes are no checkpoint, never for its size.
+    let (checkpoint, _) = checkpoint_payloads();
+    let mut large = checkpoint;
+    let device = large.devices.as_slice()[0].clone();
+    let mut devices = Vec::new();
+    for marker in 1..=40_u8 {
+        let mut device = device.clone();
+        device.device_id = DeviceId::from_bytes([marker; 32]);
+        devices.push(device);
+    }
+    large.devices = BoundedVec::new(devices).unwrap();
+    let encoded = hub_core::codec::encode_canonical_body(&large).unwrap();
+    assert!(encoded.len() > GOVERNANCE_ACTION_PAYLOAD_BYTES);
+    assert!(encoded.len() <= GOVERNANCE_CHECKPOINT_PART_BYTES);
+    let mut checkpoint_body = body(GovernanceActionKind::CHECKPOINT, 0);
+    checkpoint_body.parents =
+        hub_core::governance::GovernanceRefs::new(vec![GovernanceOpId::from_bytes(bytes32(19))])
+            .unwrap();
+    checkpoint_body.logical_height = 1;
+    checkpoint_body.action_payload = BoundedBytes::new(encoded).unwrap();
+    checkpoint_body.validate_shape().unwrap();
+}
+
+fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 12] {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
     let scope = ScopeIdBody::account(account_id);
@@ -799,6 +913,14 @@ fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
             encode_canonical_body(&manifest.id_body).unwrap(),
         ),
         ("MANIFEST_ID", manifest.manifest_id.as_bytes().to_vec()),
+        (
+            "CHECKPOINT_PAYLOAD",
+            encode_canonical_body(&checkpoint_payloads().0).unwrap(),
+        ),
+        (
+            "CHECKPOINT_SEEN_PAYLOAD",
+            encode_canonical_body(&checkpoint_payloads().1).unwrap(),
+        ),
     ]
 }
 

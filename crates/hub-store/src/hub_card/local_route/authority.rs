@@ -83,6 +83,13 @@ pub(super) fn manifest_relation(
     if existing.manifest.manifest_id == proposed.manifest.manifest_id {
         return crate::hub_card::state::ManifestRelation::Same;
     }
+    // A manifest below the base precedes every one at or above it.
+    match (existing.below_base, proposed.below_base) {
+        (true, false) => return crate::hub_card::state::ManifestRelation::ExistingAncestor,
+        (false, true) => return crate::hub_card::state::ManifestRelation::ProposedAncestor,
+        (true, true) => return crate::hub_card::state::ManifestRelation::Incomparable,
+        (false, false) => {}
+    }
     let existing_is_ancestor = existing
         .manifest
         .id_body
@@ -174,7 +181,40 @@ pub(super) fn historical_authority_in_read(
     .ok_or(HubCardStoreError::AuthorityMismatch)?;
     hub_crypto::check_hub_card(card, &manifest)?;
     let governance = governance::snapshot_in_read(read, card.unsigned.account_id)?;
+    if below_base(&manifest, &governance.operations) {
+        return Ok(RouteAuthority {
+            manifest,
+            reachable: BTreeSet::new(),
+            below_base: true,
+        });
+    }
     authority_from_governance(manifest, &governance.operations)
+}
+
+/// Whether a trusted manifest's heads were pruned below the governance's base checkpoint: the
+/// governance holds a checkpoint none of whose parents it holds (it was pruned), and some head
+/// of the manifest is not held. A stored manifest is trusted, and pruning removes only the
+/// base's ancestors, so such a manifest precedes every manifest at or above the base.
+fn below_base(manifest: &DeviceManifest, operations: &[GovernanceEnvelope]) -> bool {
+    let held = operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    manifest
+        .id_body
+        .governance_heads
+        .as_slice()
+        .iter()
+        .any(|head| !held.contains(head))
+        && operations.iter().any(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.action_kind == hub_core::wire::GovernanceActionKind::CHECKPOINT
+                && !body
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .any(|parent| held.contains(parent))
+        })
 }
 
 /// Builds bounded ancestry only from the complete manifest-rooted governance graph.
@@ -195,10 +235,11 @@ pub(super) fn authority_from_governance(
         let operation = operations
             .get(&operation_id)
             .ok_or(HubCardStoreError::AuthorityMismatch)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| operations.contains_key(parent)));
     }
     Ok(RouteAuthority {
         manifest,
         reachable,
+        below_base: false,
     })
 }

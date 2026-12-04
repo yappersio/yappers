@@ -43,7 +43,7 @@ pub(super) struct Body<'a> {
     pub(super) action_payload: &'a [u8],
 }
 pub(super) trait Family: Clone {
-    type Envelope: CanonicalBody;
+    type Envelope: CanonicalBody + Clone;
     type Authorization: Authorization + CanonicalBody;
     fn id(operation: &Self::Envelope) -> GovernanceOpId;
     fn body(operation: &Self::Envelope) -> Body<'_>;

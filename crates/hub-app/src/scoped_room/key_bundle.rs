@@ -696,7 +696,7 @@ pub(super) struct AccountRevocationExposure {
 
 /// Validate an effective reduction freeze against its actual Root-signed
 /// source. Manifest omission and `active == false` alone prove nothing.
-fn exact_account_freeze(
+fn removal_source(
     authority: &hub_room::AcceptedRoomAccountAuthority,
     device: DeviceId,
     generation: u32,
@@ -728,6 +728,62 @@ fn exact_account_freeze(
         false
     };
     matches.then(|| envelope.clone())
+}
+
+/// The Root-signed source of `freeze`: its removal operation, or, once that was pruned, the
+/// base governance checkpoint that states it.
+fn exact_account_freeze(
+    authority: &hub_room::AcceptedRoomAccountAuthority,
+    device: DeviceId,
+    generation: u32,
+    freeze: &hub_viewbase::FreezeConstraint,
+) -> Option<hub_core::governance::GovernanceEnvelope> {
+    if let Some(original) = removal_source(authority, device, generation, freeze) {
+        return Some(original);
+    }
+    use hub_core::{
+        codec::decode_canonical_body, governance::GovernanceCheckpointPayload,
+        wire::GovernanceActionKind,
+    };
+    // The removal is pruned only below a checkpoint, whose part naming the device states it.
+    authority.governance().reduction().base_checkpoint?;
+    authority
+        .governance_envelopes()
+        .iter()
+        .find_map(|envelope| {
+            let body = &envelope.unsigned.id_body;
+            if body.action_kind != GovernanceActionKind::CHECKPOINT
+                || body.account_id != authority.account_id()
+            {
+                return None;
+            }
+            let payload = decode_canonical_body::<GovernanceCheckpointPayload>(
+                body.action_payload.as_slice(),
+            )
+            .ok()?;
+            let entry = payload
+                .devices
+                .as_slice()
+                .iter()
+                .find(|entry| entry.device_id == device)?
+                .generations
+                .as_slice()
+                .get((generation as usize).checked_sub(1)?)?;
+            entry
+                .freezes
+                .as_slice()
+                .iter()
+                .chain(entry.restatements.as_slice().iter().map(|r| &r.freeze))
+                .any(|stated| {
+                    stated.governance_op_id == freeze.governance_op_id
+                        && stated.frozen_seq == freeze.frozen_seq
+                        && stated.frozen_head == freeze.frozen_head
+                        && stated.relationship_lane_map_root == freeze.relationship_lane_map_root
+                        && stated.room_lane_map_root == freeze.room_lane_map_root
+                        && stated.revoked_at_ms == freeze.revoked_at_ms
+                })
+                .then(|| envelope.clone())
+        })
 }
 
 /// Targeted account event/sweep entry point. Complete accepted authority

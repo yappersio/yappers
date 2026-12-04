@@ -109,8 +109,9 @@ pub use envelope::decrypt_packet;
 pub use envelope::encrypt_packet_with_recipient_wrap_key_override_for_test;
 pub use envelope::{
     PacketMetadata, VerifiedPacket, decrypt_verified_mailbox_packet, decrypt_verified_packet,
-    encrypt_mailbox_packet, encrypt_mailbox_packet_for_devices, encrypt_packet,
-    encrypt_packet_for_devices, encrypt_packet_with_nonce, local_mailbox_receipt, open_kept_packet,
+    decrypt_verified_packet_from_author, encrypt_mailbox_packet,
+    encrypt_mailbox_packet_for_devices, encrypt_packet, encrypt_packet_for_devices,
+    encrypt_packet_with_nonce, local_mailbox_receipt, open_kept_packet,
 };
 pub use error::{CryptoError, EntropyError};
 pub use governance::{
@@ -215,7 +216,7 @@ pub use signing::{
     verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
     verify_pairing_stable_device_proof, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_presence_state_signature,
-    verify_receipt_for_manifest, verify_relationship_event_signature,
+    verify_receipt_for_manifest, verify_receipt_signature, verify_relationship_event_signature,
     verify_room_member_profile_card, verify_room_scoped_operation_signature,
     verify_room_scoped_poll_definition_state, verify_room_scoped_poll_end_state,
     verify_room_scoped_poll_vote_state, verify_room_scoped_reaction_state,

@@ -76,7 +76,7 @@ fn closure(
             continue;
         }
         let operation = index.get(&id).ok_or(Failure::Invalid)?;
-        pending.extend(operation.unsigned.id_body.parents.as_slice());
+        pending.extend(operation.closure_parents(|parent| index.contains_key(parent)));
     }
     seen.into_iter()
         .map(|id| {

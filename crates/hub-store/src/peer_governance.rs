@@ -1383,6 +1383,136 @@ mod tests {
 
     /// A stranger past the room per-peer flood bound is refused alone: the members already
     /// cached, one of them just under that bound, stay.
+    /// A peer's stored governance keeps only its base checkpoint and what is above it: a pruned
+    /// closure over stored history deletes what the checkpoint covers and releases its usage.
+    #[test]
+    fn a_peer_checkpoint_prunes_the_stored_peer_governance() {
+        use hub_core::governance::GovernanceRefs;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([92; 32]);
+        let root = hub_crypto::AccountMnemonic::import(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let peer = root.account_id();
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut CountingEntropy(500)).unwrap();
+        let mut ops = vec![
+            root.authorize_device(
+                &device,
+                hub_core::ids::IrohEndpointId::from_bytes([3; 32]),
+                GovernanceRefs::new(vec![]).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        for height in 1..=5_u64 {
+            let parent = ops.last().unwrap().unsigned.governance_op_id;
+            ops.push(
+                root.revoke_device(
+                    hub_core::ids::DeviceId::from_bytes([8; 32]),
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(vec![parent]).unwrap(),
+                    height,
+                )
+                .unwrap(),
+            );
+        }
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer, &ops)
+            .unwrap();
+        let complete = validate_complete_governance(peer, &ops).unwrap();
+        let payload = hub_viewbase::governance_checkpoint_payloads(&complete)
+            .unwrap()
+            .remove(0);
+        let last = ops.last().unwrap();
+        let checkpoint = root
+            .sign_governance_checkpoint(
+                &payload,
+                GovernanceRefs::new(vec![last.unsigned.governance_op_id]).unwrap(),
+                last.unsigned.id_body.logical_height + 1,
+            )
+            .unwrap();
+        let seen = device
+            .signing_key()
+            .sign_checkpoint_seen(
+                &hub_core::governance::GovernanceCheckpointSeenPayload {
+                    version: hub_core::wire::WireVersion::new(),
+                    account_id: peer,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    checkpoint_id: checkpoint.unsigned.governance_op_id,
+                    ext: Default::default(),
+                },
+                GovernanceRefs::new(vec![checkpoint.unsigned.governance_op_id]).unwrap(),
+                checkpoint.unsigned.id_body.logical_height + 1,
+            )
+            .unwrap();
+        let pruned_closure = vec![checkpoint.clone(), seen.clone()];
+        let usage_before = {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::PEER_GOVERNANCE_USAGE).unwrap();
+            repository_usage::decode_peer_governance_usage(
+                table
+                    .get(local.as_bytes().as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+        };
+        let alone =
+            hub_viewbase::ValidatedGovernanceClosure::validate(peer, pruned_closure.clone());
+        assert!(alone.is_ok(), "{:?}", alone.err());
+        let full = hub_viewbase::ValidatedGovernanceClosure::validate(peer, ops.clone()).unwrap();
+        let union = full.union(alone.as_ref().unwrap());
+        assert!(union.is_ok(), "{:?}", union.err());
+        let pruned = union.unwrap().pruned_to_base();
+        assert!(pruned.is_ok(), "{:?}", pruned.err());
+        let prepared = store
+            .peer_governance()
+            .prepare_merge(local, peer, &pruned_closure);
+        assert!(prepared.is_ok(), "prepare {:?}", prepared.err());
+        let applied = store.peer_governance().apply_prepared(&prepared.unwrap());
+        assert!(applied.is_ok(), "apply {:?}", applied.err());
+        let snapshot = store
+            .peer_governance()
+            .snapshot(local, peer)
+            .unwrap()
+            .unwrap();
+        let mut expected = pruned_closure.clone();
+        expected.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        assert_eq!(snapshot.operations, expected);
+        assert_eq!(snapshot.frontier.record_count, 2);
+        let read = store.database().begin_read().unwrap();
+        let table = read.open_table(schema::PEER_GOVERNANCE_USAGE).unwrap();
+        let usage = repository_usage::decode_peer_governance_usage(
+            table
+                .get(local.as_bytes().as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+        assert_eq!(usage.record_count, usage_before.record_count - 4);
+        drop((table, read));
+        audit(&store.database()).unwrap();
+        // The pruned peer authority equals the full one.
+        let pruned = validate_complete_governance(peer, &snapshot.operations).unwrap();
+        assert_eq!(
+            pruned.reduction().manifest,
+            validate_complete_governance(peer, &[ops.clone(), pruned_closure].concat())
+                .unwrap()
+                .reduction()
+                .manifest
+        );
+    }
+
     #[test]
     fn a_flooding_stranger_is_refused_alone() {
         let temp = tempfile::tempdir().unwrap();

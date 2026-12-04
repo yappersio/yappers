@@ -90,6 +90,9 @@ const TRUSTED_MANIFEST_GLOBAL_STATE_KEY: &[u8] = b"global";
 struct RouteAuthority {
     manifest: DeviceManifest,
     reachable: BTreeSet<GovernanceOpId>,
+    /// The manifest's heads were pruned below the governance's base checkpoint: it is an
+    /// ancestor of every manifest at or above the base, and its closure is no longer held.
+    below_base: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

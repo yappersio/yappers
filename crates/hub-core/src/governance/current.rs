@@ -21,7 +21,8 @@ use crate::{
     domains::IdentifierDomain,
     governance::{
         DeviceActivatedPayload, DeviceRevokedWithLanesPayload, GovernanceActionPayload,
-        GovernanceRefs, GovernanceSigner,
+        GovernanceCheckpointPayload, GovernanceCheckpointSeenPayload, GovernanceRefs,
+        GovernanceSigner,
     },
     ids::{AccountId, GovernanceOpId},
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
@@ -31,8 +32,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 crate::wire::open_u16_registry!(
-    /// Open governance actions; retired plain revocation code 2 always fails decoding.
-    GovernanceActionKind { AUTHORIZE = 1, REVOKE_WITH_LANES = 3, DEVICE_ACTIVATED = 4 } reserved [2]
+    /// Open governance actions; retired plain revocation code 2 always fails decoding. Checkpoint
+    /// code 5 and checkpoint-seen code 7 are odd: a build that does not read them needs a newer
+    /// app.
+    GovernanceActionKind {
+        AUTHORIZE = 1, REVOKE_WITH_LANES = 3, DEVICE_ACTIVATED = 4, CHECKPOINT = 5,
+        CHECKPOINT_SEEN = 7
+    } reserved [2]
 );
 impl crate::codec::ValidateField for GovernanceActionKind {}
 
@@ -71,7 +77,7 @@ pub struct GovernanceUnsigned {
 /// Existing signed governance envelope carrying current account payloads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceEnvelope {
-    /// Root for authorization/revocation, device for activation.
+    /// Root for authorization/revocation/checkpoint, device for activation and checkpoint seen.
     pub signer: GovernanceSigner,
     /// Complete canonical signed operation.
     pub unsigned: GovernanceUnsigned,
@@ -102,9 +108,10 @@ impl GovernanceOpIdBody {
         // build may skip. Only an unknown kind follows the even/odd allocation rule.
         let supported = match self.action_kind {
             GovernanceActionKind::AUTHORIZE => Some(matches!(self.action_schema_version, 1 | 2)),
-            GovernanceActionKind::REVOKE_WITH_LANES | GovernanceActionKind::DEVICE_ACTIVATED => {
-                Some(self.action_schema_version == 1)
-            }
+            GovernanceActionKind::REVOKE_WITH_LANES
+            | GovernanceActionKind::DEVICE_ACTIVATED
+            | GovernanceActionKind::CHECKPOINT
+            | GovernanceActionKind::CHECKPOINT_SEEN => Some(self.action_schema_version == 1),
             _ => None,
         };
         match supported {
@@ -144,7 +151,18 @@ impl GovernanceOpIdBody {
         {
             return Err(CanonicalShapeError::new("invalid governance height"));
         }
-        match self.action_semantics() {
+        let semantics = self.action_semantics();
+        // Only a checkpoint part may use the payload ceiling; every other action, an unknown
+        // ignorable one included, stays within the action payload budget.
+        if semantics != GovernanceSemantics::NeedsNewerApp
+            && self.action_kind != GovernanceActionKind::CHECKPOINT
+            && self.action_payload.len() > crate::limits::GOVERNANCE_ACTION_PAYLOAD_BYTES
+        {
+            return Err(CanonicalShapeError::new(
+                "governance action payload over its budget",
+            ));
+        }
+        match semantics {
             GovernanceSemantics::Known => {}
             GovernanceSemantics::Ignorable => return Ok(()),
             GovernanceSemantics::NeedsNewerApp => {
@@ -166,6 +184,24 @@ impl GovernanceOpIdBody {
                 if activation.account_id != self.account_id || parents.is_empty() {
                     return Err(CanonicalShapeError::new(
                         "activation account or ancestry mismatch",
+                    ));
+                }
+            }
+            GovernanceActionKind::CHECKPOINT => {
+                // A checkpoint closes the operations below it, so it always has some.
+                if parents.is_empty() {
+                    return Err(CanonicalShapeError::new("checkpoint without covered heads"));
+                }
+                decode_canonical_body::<GovernanceCheckpointPayload>(payload)
+                    .map_err(child_error)?;
+            }
+            GovernanceActionKind::CHECKPOINT_SEEN => {
+                let seen = decode_canonical_body::<GovernanceCheckpointSeenPayload>(payload)
+                    .map_err(child_error)?;
+                // It descends from the checkpoint it names, so it always has parents.
+                if seen.account_id != self.account_id || parents.is_empty() {
+                    return Err(CanonicalShapeError::new(
+                        "checkpoint seen account or ancestry mismatch",
                     ));
                 }
             }
@@ -209,7 +245,8 @@ impl GovernanceEnvelope {
         let body = &self.unsigned.id_body;
         if body.action_semantics() == GovernanceSemantics::Known
             && matches!(self.signer, GovernanceSigner::Device { .. })
-                != body.is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
+                != (body.is_known_action(GovernanceActionKind::DEVICE_ACTIVATED)
+                    || body.is_known_action(GovernanceActionKind::CHECKPOINT_SEEN))
         {
             return Err(CanonicalShapeError::new(
                 "governance signer/action mismatch",
@@ -229,6 +266,20 @@ impl GovernanceEnvelope {
             unsigned: self.unsigned.clone(),
             signature: Ed25519Signature::from_bytes([0; 64]),
         })
+    }
+
+    /// The parents a closure walk follows from this operation: all of them, except for a
+    /// checkpoint whose covered parents the closure does not hold (`held`). That checkpoint is the
+    /// closure's root: its covered operations were pruned and it states what they reduce to.
+    pub fn closure_parents(&self, held: impl Fn(&GovernanceOpId) -> bool) -> &[GovernanceOpId] {
+        let parents = self.unsigned.id_body.parents.as_slice();
+        if self.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+            && !parents.iter().any(held)
+        {
+            &[]
+        } else {
+            parents
+        }
     }
 
     /// What this build can do with the operation. Its shape must already be valid.

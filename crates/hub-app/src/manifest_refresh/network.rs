@@ -903,7 +903,7 @@ fn ancestor_closure(
         let operation = by_id
             .get(&operation_id)
             .ok_or(ManifestRefreshNetworkError::Unavailable)?;
-        for parent in operation.unsigned.id_body.parents.as_slice() {
+        for parent in operation.closure_parents(|parent| by_id.contains_key(parent)) {
             if selected.insert(*parent) {
                 pending.push(*parent);
             }

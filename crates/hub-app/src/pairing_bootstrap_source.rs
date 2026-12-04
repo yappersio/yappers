@@ -709,10 +709,7 @@ fn exact_ancestor_closure(
         let operation = by_id.get(&operation_id)?;
         pending.extend(
             operation
-                .unsigned
-                .id_body
-                .parents
-                .as_slice()
+                .closure_parents(|parent| by_id.contains_key(parent))
                 .iter()
                 .copied(),
         );

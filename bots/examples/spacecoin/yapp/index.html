@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- MIT License. Copyright (c) 2026 Yappers contributors. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Spacecoin</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <h1>Spacecoin</h1>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+      </header>
+      <section class="wallet" aria-label="Your wallet">
+        <p><span class="label">Coins</span> <strong id="balance">–</strong></p>
+        <p><span class="label">Elma</span> <strong id="elma">–</strong></p>
+        <p><span class="label">Your code</span> <strong id="code">–</strong></p>
+      </section>
+      <p id="answer" class="answer" role="status" aria-live="polite" hidden></p>
+      <div id="confirm" class="card" hidden>
+        <p id="confirm-text"></p>
+        <div class="line">
+          <button id="confirm-ok" class="primary" type="button">Confirm</button>
+          <button id="confirm-no" type="button">Cancel</button>
+        </div>
+      </div>
+      <button id="claim" class="primary" type="button">Claim coins</button>
+      <section class="card" aria-label="Shop">
+        <h2>Shop</h2>
+        <p>Elma: <strong id="price">25</strong> coins each</p>
+        <div class="line">
+          <input id="count" type="number" min="1" max="100" value="1" aria-label="How many elma" />
+          <button id="buy" type="button">Buy elma</button>
+        </div>
+      </section>
+      <section class="card" aria-label="Send coins">
+        <h2>Send coins</h2>
+        <div class="line">
+          <input id="to" type="text" maxlength="12" placeholder="Their code" aria-label="Their wallet code" />
+          <input id="amount" type="number" min="1" value="5" aria-label="Amount" />
+          <button id="send" type="button">Send</button>
+        </div>
+      </section>
+      <section id="admin" class="card" aria-label="Admin" hidden>
+        <h2>Admin</h2>
+        <div class="line">
+          <input id="admin-to" type="text" maxlength="12" placeholder="Member code" aria-label="Member code" />
+          <input id="admin-amount" type="number" min="1" value="50" aria-label="Amount" />
+          <button id="grant" type="button">Grant</button>
+          <button id="reset" type="button">Reset</button>
+          <button id="make-admin" type="button">Make admin</button>
+        </div>
+        <div class="line">
+          <input id="admin-price" type="number" min="0" value="25" aria-label="Elma price" />
+          <button id="set-price" type="button">Set price</button>
+          <input id="admin-cooldown" type="number" min="0" max="1440" value="5" aria-label="Cooldown minutes" />
+          <button id="set-cooldown" type="button">Set cooldown</button>
+        </div>
+      </section>
+      <section id="ledger-file" class="card" aria-label="Ledger file" hidden>
+        <h2>Ledger file</h2>
+        <p class="label">The ledger lives on this device only. Export it to keep a copy or to move it.</p>
+        <div class="line">
+          <button id="export" type="button">Export</button>
+          <button id="import" type="button">Import</button>
+        </div>
+      </section>
+      <section class="card" aria-label="Recent">
+        <h2>Recent</h2>
+        <ul id="feed" class="feed"></ul>
+      </section>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

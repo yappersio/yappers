@@ -45,6 +45,8 @@ const TIMEOUTS_MS: [u64; 6] = [
 ];
 /// Command invocations remembered for ephemeral replies.
 const INVOCATIONS: usize = 1_000;
+/// How long a typed `admin` command reuses a member's owner-or-Admin standing.
+const STANDING_TTL: Duration = Duration::from_secs(5);
 const MAX_MEMBERS_PAGE: u64 = 500;
 const MAX_FILES: usize = 10;
 /// The largest `.xdc` a bot may send (the host's reader cap).
@@ -120,6 +122,9 @@ pub struct BotHost {
     running: Mutex<Option<Running>>,
     commands: Mutex<Vec<SlashCommand>>,
     invocations: Mutex<VecDeque<(String, String)>>,
+    /// Recent owner-or-Admin standings `(space, account)` for typed `admin` commands, so a
+    /// burst of them asks the member list once (`STANDING_TTL`).
+    standings: Mutex<BTreeMap<(String, String), (Instant, bool)>>,
     latencies: Mutex<VecDeque<Duration>>,
     subscription: Mutex<Subscription>,
     /// What the script registered (custom-id prefixes and Yapp methods), mirrored into the app.
@@ -471,14 +476,19 @@ fn declarations(input: protocol::HostDeclaration) -> Result<BotHostDeclarations,
 }
 
 /// The embed and buttons of `record`'s consent card.
-fn card_rich(record: &SpaceConsent) -> Result<ScopedBotRich, Refusal> {
+/// The consent card's text (never empty: the app refuses a message with neither text nor an
+/// attachment) and its embed and buttons.
+fn card_rich(record: &SpaceConsent) -> Result<(String, ScopedBotRich), Refusal> {
     let card = ai_consent::card(record);
-    Ok(ScopedBotRich {
-        embeds: protocol::parse_embeds(&card, "embeds", 0)
-            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-        components: protocol::parse_components(&card, "components")
-            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-    })
+    Ok((
+        card["text"].as_str().unwrap_or_default().to_owned(),
+        ScopedBotRich {
+            embeds: protocol::parse_embeds(&card, "embeds", 0)
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+            components: protocol::parse_components(&card, "components")
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+        },
+    ))
 }
 
 /// Whether `kind` is part of `declarations` (the script's own surface, checked again here so a
@@ -642,6 +652,7 @@ impl BotHost {
             running: Mutex::new(None),
             commands: Mutex::new(Vec::new()),
             invocations: Mutex::new(VecDeque::new()),
+            standings: Mutex::new(BTreeMap::new()),
             latencies: Mutex::new(VecDeque::new()),
             subscription: Mutex::new(Subscription::default()),
             declarations: Mutex::new(BotHostDeclarations::default()),
@@ -998,7 +1009,7 @@ impl BotHost {
                         }
                         #[cfg(feature = "mcp")]
                         self.tap_mcp(&event);
-                        if self.is_running() {
+                        if self.is_running() && self.typed_command_allowed(&event).await {
                             self.dispatch(event);
                         }
                     }
@@ -1517,13 +1528,7 @@ impl BotHost {
         let Some(running) = running.as_ref() else {
             return;
         };
-        let invocation = routed.text.as_deref().and_then(|text| {
-            let rest = text.strip_prefix('/')?;
-            let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            Some((name.to_owned(), args.trim().to_owned()))
-        });
-        // SEAM (lane feat/bot-account-flag): a message carrying the structured invocation ext
-        // field gives `{bot, name, options}` directly; read it here, before the text fallback.
+        let invocation = invoked(&routed);
         let commands = lock(&self.commands).clone();
         let registered = invocation
             .as_ref()
@@ -1560,6 +1565,156 @@ impl BotHost {
             invocations.push_back((id.to_owned(), invoker.to_owned()));
         }
         running.handle.send_event(event);
+    }
+
+    /// Whether a typed invocation may reach the script: a command the script marked `admin`
+    /// only from the Space's owner or an Admin (the same check [`Self::run_command`] makes).
+    async fn typed_command_allowed(&self, routed: &Routed) -> bool {
+        let Some((name, _)) = invoked(routed) else {
+            return true;
+        };
+        let admin = lock(&self.commands)
+            .iter()
+            .any(|command| command.name == name && command.admin);
+        if !admin {
+            return true;
+        }
+        let Some(actor) = routed.actor.as_deref() else {
+            return false;
+        };
+        let key = (routed.space.clone(), actor.to_owned());
+        let cached = lock(&self.standings)
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < STANDING_TTL)
+            .map(|(_, allowed)| *allowed);
+        let allowed = match cached {
+            Some(allowed) => allowed,
+            None => {
+                let allowed = self.standing(&routed.space, actor).await.1;
+                let mut standings = lock(&self.standings);
+                standings.retain(|_, (at, _)| at.elapsed() < STANDING_TTL);
+                standings.insert(key, (Instant::now(), allowed));
+                allowed
+            }
+        };
+        if !allowed {
+            self.logs.append(&format!(
+                "[host] /{name} is for the Space owner and Admins: a member's invocation was dropped"
+            ));
+        }
+        allowed
+    }
+
+    /// The script's registered commands now (empty while no script runs).
+    #[must_use]
+    pub fn commands(&self) -> Vec<SlashCommand> {
+        lock(&self.commands).clone()
+    }
+
+    /// Runs one of the script's commands on behalf of the member who asked for it in the message
+    /// `dto` (docs/bots-ai-agent.md, `run_command`). The asking message stands in for the typed
+    /// invocation: its author is the invoker and the script gets the same `command` event a typed
+    /// one gives, with `via: "ai"`; a command marked `admin` is never run this way (it must be
+    /// typed). The caller checked consent, channel, age, mention and the command's name.
+    #[cfg(feature = "mcp")]
+    pub(crate) async fn run_command(
+        &self,
+        space: &str,
+        channel: &str,
+        dto: &Value,
+        author_name: &str,
+        command: &str,
+    ) -> Result<Value, Refusal> {
+        if self.is_room_pending(space) {
+            return Err(Refusal::new(ErrorCode::NotFound, "no such Space"));
+        }
+        let author = dto["authorAccountId"]
+            .as_str()
+            .filter(|author| !author.is_empty())
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such message"))?;
+        let text = command.trim();
+        let text = if text.starts_with('/') {
+            text.to_owned()
+        } else {
+            format!("/{text}")
+        };
+        let (name, args) =
+            invocation(&text).ok_or_else(|| Refusal::invalid("command is `/name args`"))?;
+        if name == ai_consent::AI_OFF || name == ai_consent::AI_STATUS {
+            return Err(Refusal::new(
+                ErrorCode::Forbidden,
+                "the host's own commands are for members to type",
+            ));
+        }
+        let registered = lock(&self.commands)
+            .iter()
+            .find(|registered| registered.name == name)
+            .cloned()
+            .ok_or_else(|| {
+                Refusal::invalid(format!("/{name} is not one of this bot's commands"))
+            })?;
+        let options = protocol::parse_invocation(&registered, &args)
+            .map_err(|reason| Refusal::invalid(format!("/{name}: {reason}")))?;
+        if registered.admin {
+            // Owner and Admin commands are typed, never run for someone by the AI.
+            return Err(Refusal::new(
+                ErrorCode::Forbidden,
+                format!("/{name} is an owner and Admin command: it must be typed"),
+            ));
+        }
+        let own = self.account.account_id();
+        let mut event = protocol::event(
+            "command",
+            json!({
+                "channel": channel,
+                "thread": dto["threadAnchor"],
+                "mentions": crate::events::mentions(dto),
+                "mentions_bot": crate::events::mentions_bot(dto, own.as_deref()),
+                "message": crate::events::message(dto, author_name, own.as_deref()),
+            }),
+        );
+        event["space"] = json!(space);
+        event["name"] = json!(registered.name);
+        event["args"] = json!(args);
+        event["options"] = Value::Object(options);
+        event["invoker"] = event["message"]["author"].clone();
+        event["via"] = json!("ai");
+        if !self.allows(&event) {
+            return Err(Refusal::new(
+                ErrorCode::NotFound,
+                "the script does not listen to commands in this channel",
+            ));
+        }
+        let running = lock(&self.running);
+        let running = running
+            .as_ref()
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "the bot's script is not running"))?;
+        if let Some(id) = event["message"]["id"].as_str() {
+            let mut invocations = lock(&self.invocations);
+            if invocations.len() >= INVOCATIONS {
+                invocations.pop_front();
+            }
+            invocations.push_back((id.to_owned(), author.to_owned()));
+        }
+        if !running.handle.send_event(event) {
+            return Err(Refusal::new(
+                ErrorCode::RateLimited,
+                "the script's event queue is full; retry later",
+            ));
+        }
+        Ok(json!({"status": "sent", "command": registered.name, "invoker": author}))
+    }
+
+    /// Attaches a stand-in script whose events a test reads.
+    #[cfg(test)]
+    pub(crate) fn attach_test_script(&self) -> tokio::sync::mpsc::Receiver<Value> {
+        let (handle, events) = supervisor::detached_handle();
+        *lock(&self.running) = Some(Running {
+            handle,
+            dir: self.account.data_dir(),
+            tmp: None,
+        });
+        events
     }
 
     /// Whether the running script's filter wants `event`.
@@ -1982,6 +2137,30 @@ impl BotHost {
                     .collect();
                 Ok(json!({"members": members, "next": page["next"]}))
             }
+            "get_member" => {
+                let (space, account) = (text(&body, "space")?, text(&body, "account")?);
+                if !hex_id(account) {
+                    return Err(Refusal::invalid("account is a 64-character hex id"));
+                }
+                let found = self
+                    .call(AccountCall::MembersById {
+                        space: space.to_owned(),
+                        accounts: vec![account.to_owned()],
+                    })
+                    .await?;
+                let m = found["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|m| m["accountId"].as_str() == Some(account))
+                    .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such member"))?;
+                Ok(
+                    json!({"member": {"account": account, "name": m["displayName"],
+                    "owner": m["isOwner"] == true, "admin": m["isAdmin"] == true,
+                    "roles": m["roleIds"].as_array().cloned().unwrap_or_default(),
+                    "bot": m["automated"] == true}}),
+                )
+            }
             "get_message" => {
                 let (space, channel, id) = (
                     text(&body, "space")?,
@@ -2297,7 +2476,7 @@ impl BotHost {
         channels: Vec<String>,
         mut record: SpaceConsent,
     ) -> Result<SpaceConsent, Refusal> {
-        let rich = card_rich(&record)?;
+        let (text, rich) = card_rich(&record)?;
         let mut last = Refusal::new(
             ErrorCode::Forbidden,
             "the bot can write in no channel of this Space",
@@ -2308,7 +2487,7 @@ impl BotHost {
                     space: space.to_owned(),
                     channel: channel.clone(),
                     thread: None,
-                    text: String::new(),
+                    text: text.clone(),
                     reply_to: None,
                     files: Vec::new(),
                     sticker: None,
@@ -2425,7 +2604,7 @@ impl BotHost {
         } else {
             self.delete_fallen_cards(space).await.unwrap_or(record)
         };
-        let rich = card_rich(&record)?;
+        let (text, rich) = card_rich(&record)?;
         // The decision stands even when the edit cannot be sent now (the check reads the record,
         // never the card); a card that is gone is posted again.
         if let Err(refusal) = self
@@ -2433,7 +2612,7 @@ impl BotHost {
                 space: space.to_owned(),
                 channel: record.channel.clone(),
                 id: record.card.clone(),
-                text: String::new(),
+                text,
                 rich,
             })
             .await
@@ -2788,6 +2967,21 @@ fn touches_spaces(change: &StateInvalidation, own: Option<&str>) -> bool {
         }
         _ => false,
     })
+}
+
+/// The command a routed message invokes, the one reading both the admin check
+/// ([`BotHost::typed_command_allowed`]) and [`BotHost::dispatch`] use, so the two never disagree.
+// SEAM (lane feat/bot-account-flag): a message carrying the structured invocation ext field
+// gives `{bot, name, options}` directly; read it here, before the text fallback.
+fn invoked(routed: &Routed) -> Option<(String, String)> {
+    routed.text.as_deref().and_then(invocation)
+}
+
+/// `/name args` of a message text: the command name and its trimmed arguments.
+fn invocation(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    Some((name.to_owned(), args.trim().to_owned()))
 }
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -3184,6 +3378,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_member_answers_one_members_standing() {
+        let (host, account) = host().await;
+        let ada = "a1".repeat(32);
+        lock(&account.members).insert(
+            ada.clone(),
+            json!({"accountId": ada, "displayName": "Ada", "isOwner": false, "isAdmin": true,
+                "roleIds": ["r1"], "automated": false}),
+        );
+        lock(&account.members).insert("ff".repeat(32), json!({"accountId": "ff".repeat(32)}));
+        let found = host
+            .execute("get_member", json!({"space": "s", "account": ada}))
+            .await
+            .unwrap();
+        assert_eq!(
+            found,
+            json!({"member": {"account": ada, "name": "Ada", "owner": false, "admin": true,
+                "roles": ["r1"], "bot": false}})
+        );
+        let missing = host
+            .execute(
+                "get_member",
+                json!({"space": "s", "account": "0b".repeat(32)}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        let bad = host
+            .execute("get_member", json!({"space": "s", "account": "ada"}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, ErrorCode::Invalid);
+    }
+
+    /// A command the script marked `admin` reaches it only from the Space owner or an Admin.
+    #[tokio::test]
+    async fn an_admin_command_typed_by_a_member_is_dropped() {
+        let (host, account) = host().await;
+        let (ada, owner) = ("a1".repeat(32), "0f".repeat(32));
+        for (id, is_owner) in [(&ada, false), (&owner, true)] {
+            lock(&account.members).insert(
+                id.clone(),
+                json!({"accountId": id, "displayName": "x", "isOwner": is_owner, "isAdmin": false}),
+            );
+        }
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "grant", "admin": true}, {"name": "roll"}]}),
+        )
+        .await
+        .unwrap();
+        let typed = |actor: &str, text: &str| Routed {
+            space: "s".into(),
+            actor: Some(actor.to_owned()),
+            text: Some(text.to_owned()),
+            event: json!({}),
+        };
+        assert!(!host.typed_command_allowed(&typed(&ada, "/grant 5")).await);
+        assert!(host.typed_command_allowed(&typed(&owner, "/grant 5")).await);
+        assert!(host.typed_command_allowed(&typed(&ada, "/roll")).await);
+        assert!(host.typed_command_allowed(&typed(&ada, "hello")).await);
+        // Not published: the members' pickers show the command as before.
+        assert_eq!(
+            serde_json::to_value(&host.commands()[1]).unwrap(),
+            json!({"name": "roll", "description": ""})
+        );
+    }
+
+    /// A burst of typed admin commands asks the member list once: the standing is kept briefly.
+    #[tokio::test]
+    async fn typed_admin_commands_reuse_a_recent_standing() {
+        let (host, account) = host().await;
+        let ada = "a1".repeat(32);
+        lock(&account.members).insert(
+            ada.clone(),
+            json!({"accountId": ada, "displayName": "x", "isOwner": false, "isAdmin": false}),
+        );
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "grant", "admin": true}]}),
+        )
+        .await
+        .unwrap();
+        let typed = Routed {
+            space: "s".into(),
+            actor: Some(ada.clone()),
+            text: Some("/grant 5".to_owned()),
+            event: json!({}),
+        };
+        let asked = || {
+            lock(&account.calls)
+                .iter()
+                .filter(|call| matches!(call, AccountCall::MembersById { .. }))
+                .count()
+        };
+        for _ in 0..20 {
+            assert!(!host.typed_command_allowed(&typed).await);
+        }
+        assert_eq!(asked(), 1, "one look for the burst");
+    }
+
+    #[tokio::test]
     async fn poll_requests_are_bounded_before_the_account() {
         let (host, account) = host().await;
         let mut body = json!({
@@ -3551,6 +3846,35 @@ mod tests {
         // It survives a restart of the host (sealed in the account folder).
         let reopened = BotHost::new("echo", account.clone(), Limits::default());
         assert_eq!(reopened.ai_consent(SPACE).await, AiConsent::Allowed);
+    }
+
+    /// A channel message with no text and no attachment is refused by the app
+    /// (`EmptyPayload`, `scoped_invalid_input`): the consent card, posted and edited, always
+    /// carries its readable fallback text with its embed and buttons.
+    #[tokio::test]
+    async fn the_consent_card_always_carries_text() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::ALLOW).await,
+            BotReplyAnswer::Ack
+        );
+        let texts: Vec<String> = lock(&account.calls)
+            .iter()
+            .filter_map(|call| match call {
+                AccountCall::Send { text, rich, .. } | AccountCall::Edit { text, rich, .. }
+                    if rich.components.is_some() =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "posted, then edited: {texts:?}");
+        assert!(texts[0].starts_with("AI access to this Space: Not allowed yet."));
+        assert!(texts[1].starts_with("AI access to this Space: AI operated since"));
     }
 
     #[tokio::test]

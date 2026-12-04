@@ -31,8 +31,23 @@ use std::future::Future;
 #[cfg(test)]
 mod tests;
 
-/// Whole response frame budget, including snapshot, pages and house headers.
-pub const MAX_FRIEND_RECOVERY_BYTES: usize = hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
+/// Whole response frame budget, including snapshot, pages and house headers: what one friend
+/// read may make a restoring device hold, and what its holder sends. 64 MiB, one direction of
+/// an authority exchange, so a phone never holds more per friend (four concurrent reads hold at
+/// most 256 MiB) and the whole read fits the exchange's hard deadline at the minimum rate
+/// (64 MiB / 128 KiB/s = 512 s, well inside 36 minutes).
+///
+/// A larger history is refused up front from the snapshot's declared size
+/// ([`RecoveryReadError::HistoryTooLarge`]), never after half an hour of transfer. The
+/// governance checkpoint makes a read start from the newest checkpoint, so what is sent follows
+/// the account's live devices, not its whole history.
+pub const MAX_FRIEND_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
+const _: () = assert!(
+    (MAX_FRIEND_RECOVERY_BYTES as u64)
+        .div_ceil(crate::resources::AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND)
+        + 2 * crate::resources::AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE.as_secs()
+        < crate::resources::ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX.as_secs()
+);
 
 /// A root proof already verified against the stream's actual endpoints and frame ID.
 /// Only the handler constructs this capability, after rejecting cursors and own-account reads.

@@ -15,7 +15,7 @@ use std::{
 use hub_desktop_lib::swarm_hooks::{
     self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
     ReceivedAttachmentFetchPurpose, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedChannelGranteeInput,
+    ScopedChannelGranteeInput, ScopedTextReferenceInput,
 };
 use serde_json::{Value, json};
 
@@ -346,30 +346,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         }
         "send_dm" => send_dm(bot, &a).await,
         "send_dm_files" => send_dm_files(bot, &a).await,
-        "poke_accept" => {
-            bot.state
-                .set_poke_receive(a.bool_or("enabled", true))
-                .await?;
-            Ok(json!({}))
-        }
-        "send_poke" => Ok(to_json(&bot.state.send_dm_poke(a.str("peer")?).await?)?),
-        "poke_state" => Ok(to_json(&bot.state.dm_poke_state(a.str("peer")?).await?)?),
-        "poke_mute" => Ok(to_json(
-            &bot.state
-                .set_dm_poke_muted(a.str("peer")?, a.bool_or("muted", true))
-                .await?,
-        )?),
-        "poke_forced" => Ok(to_json(
-            &bot.state
-                .poke_forced(a.str("peer")?, a.u64_or("atMs", 1))
-                .await?,
-        )?),
-        "poke_flood" => Ok(json!({
-            "written": bot.state
-                .poke_flood(a.str("peer")?, u32::try_from(a.u64_or("count", 30)).unwrap_or(u32::MAX))
-                .await?
-        })),
-        "poke_stats" => Ok(to_json(&bot.state.poke_stats(a.str("peer")?).await?)?),
+        // Audio lab: this bot is built headless, where pokes (a GUI feature) do not exist.
+        "poke_accept" | "send_poke" | "poke_state" | "poke_mute" | "poke_forced" | "poke_flood"
+        | "poke_stats" => Err(CmdError::new("headless", "pokes need the GUI build")),
         "edit_dm" => edit_dm(bot, &a).await,
         "delete_dm" => delete_dm(bot, &a).await,
         "react_dm" => react_dm(bot, &a).await,
@@ -1368,7 +1347,9 @@ pub async fn info(bot: &Bot) -> CmdResult {
 /// the profile name.
 async fn create_account(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let display_name = a.str("displayName")?;
-    let created = to_json(&bot.state.create_account_with_password(None).await?)?;
+    // Audio lab: no OS keystore on a headless host, so the account vault takes the password too.
+    let password = std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok();
+    let created = to_json(&bot.state.create_account_with_password(password).await?)?;
     let words: Vec<String> = created["backupWords"]
         .as_str()
         .unwrap_or_default()
@@ -2115,6 +2096,15 @@ async fn create_private_channel(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    // The composer's references (`[{start, end, kind, id}]`, UTF-16 spans): a mention picked in
+    // the app is one, and only a reference names a member to readers and bots.
+    let references = match a.0.get("references") {
+        Some(value) => Some(
+            serde_json::from_value::<Vec<ScopedTextReferenceInput>>(value.clone())
+                .map_err(|error| CmdError::bad_args(format!("references: {error}")))?,
+        ),
+        None => None,
+    };
     let mut sent = to_json(
         &bot.state
             .scoped_send_text_for_request(
@@ -2124,7 +2114,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 None,
                 None,
                 a.strings("mentions"),
-                None,
+                references,
                 a.opt_str("requestId"),
             )
             .await?,

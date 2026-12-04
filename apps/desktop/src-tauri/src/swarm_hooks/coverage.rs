@@ -137,6 +137,7 @@ pub fn webxdc_probe_bundle(kind: &str) -> Result<Vec<u8>, String> {
 
 /// Sets an app room's app from one of the probe bundles, as
 /// `webxdc_set_channel_app` does without the webview.
+#[cfg(feature = "gui")]
 pub async fn webxdc_set_room_app_bundle(
     state: &DesktopState,
     space: &str,
@@ -170,6 +171,7 @@ pub async fn webxdc_set_room_app_bundle(
 
 /// Sends `bundle` as a DM mini app, as `webxdc_send_instance` does without
 /// the webview.
+#[cfg(feature = "gui")]
 pub async fn webxdc_send_dm_app(
     state: &DesktopState,
     peer: &str,
@@ -234,6 +236,7 @@ fn parse_expected_hash(value: Option<&str>) -> Result<Option<[u8; 32]>, String> 
 /// `webxdc_open` does. `instance` is a DM or channel handle; `operationId` +
 /// `spaceId` + `channelId` names a channel app; `spaceId` + `channelId` alone
 /// names an app room.
+#[cfg(feature = "gui")]
 pub async fn webxdc_open_probe(state: &DesktopState, args: &Value) -> Result<Value, String> {
     let instance = if let Some(instance) = args["instance"].as_str() {
         instance.to_owned()
@@ -589,4 +592,32 @@ mod tests {
             Err("webxdc_needs_newer_app")
         );
     }
+}
+
+/// Headless builds have no webxdc runtime: the probe is refused.
+#[cfg(not(feature = "gui"))]
+pub async fn webxdc_set_room_app_bundle(
+    _state: &DesktopState,
+    _space: &str,
+    _channel: &str,
+    _kind: &str,
+    _reset: bool,
+) -> Result<Value, String> {
+    Err("webxdc probes need the GUI build".to_owned())
+}
+
+/// Headless builds have no webxdc runtime: the probe is refused.
+#[cfg(not(feature = "gui"))]
+pub async fn webxdc_send_dm_app(
+    _state: &DesktopState,
+    _peer: &str,
+    _bundle: Vec<u8>,
+) -> Result<Value, String> {
+    Err("webxdc probes need the GUI build".to_owned())
+}
+
+/// Headless builds have no webxdc runtime: the probe is refused.
+#[cfg(not(feature = "gui"))]
+pub async fn webxdc_open_probe(_state: &DesktopState, _args: &Value) -> Result<Value, String> {
+    Err("webxdc probes need the GUI build".to_owned())
 }

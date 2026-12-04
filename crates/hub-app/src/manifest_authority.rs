@@ -26,7 +26,9 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, verify_packet_signature, verify_receipt_for_manifest};
+use hub_crypto::{
+    DeviceKeyBundle, verify_packet_signature, verify_receipt_for_manifest, verify_receipt_signature,
+};
 use hub_viewbase::{
     CompleteGovernance, HistoricalPacketAuthorError, ManifestCatalog, TrustedHistoricalManifest,
     evaluate_historical_packet_author, validate_complete_governance,
@@ -399,26 +401,30 @@ impl HubApp {
         local_device: &DeviceKeyBundle,
     ) -> Result<PreparedReceiptAuthority, PreparedReceiptAuthorityError> {
         let current = Arc::new(self.current_manifest_authority(receipt.unsigned.receiver_account)?);
-        let historical_manifest = self
-            .store()
-            .manifests()
-            .get_trusted(
-                receipt.unsigned.receiver_account,
-                receipt.unsigned.recipient_manifest_id,
-            )?
-            .ok_or(PreparedReceiptAuthorityError::HistoricalManifestMissing)?;
-        if historical_manifest.manifest_id != receipt.unsigned.recipient_manifest_id
-            || historical_manifest.id_body.account_id != receipt.unsigned.receiver_account
-        {
-            return Err(PreparedReceiptAuthorityError::SubjectMismatch);
-        }
-        let anchor = current
-            .catalog()
-            .trusted_manifest_anchor(current.manifest().manifest_id)?;
-        let historical = current
-            .catalog()
-            .validate_historical_manifest(&historical_manifest, &anchor)?;
-        verify_receipt_for_manifest(receipt, historical.manifest())?;
+        let historical = match self.named_historical_manifest(
+            &current,
+            receipt.unsigned.receiver_account,
+            receipt.unsigned.recipient_manifest_id,
+        )? {
+            NamedHistorical::Named(historical) => {
+                verify_receipt_for_manifest(receipt, historical.manifest())?;
+                historical
+            }
+            NamedHistorical::BelowBase(historical) => {
+                let author = checkpoint_author_entry(
+                    &current,
+                    receipt.unsigned.receiving_device,
+                    receipt.unsigned.receiving_device_generation,
+                    receipt.unsigned.received_at_ms,
+                )
+                .ok_or(PreparedReceiptAuthorityError::HistoricalManifestMissing)?;
+                verify_receipt_signature(&author, receipt)?;
+                historical
+            }
+            NamedHistorical::Missing => {
+                return Err(PreparedReceiptAuthorityError::HistoricalManifestMissing);
+            }
+        };
         let historical_source = historical_evidence_source(&historical)?;
         let receipt_subject = derive_receipt_authority_subject_id(receipt)
             .map_err(|_| PreparedReceiptAuthorityError::SubjectMismatch)?;
@@ -455,31 +461,53 @@ impl HubApp {
         let anchor = current
             .catalog()
             .trusted_manifest_anchor(current.manifest().manifest_id)?;
-        let historical_manifest = self
-            .store()
-            .manifests()
-            .get_trusted(envelope.from_account, envelope.sender_manifest_id)?
-            .ok_or(PacketRetryAuthorityError::HistoricalManifestMissing)?;
-        if historical_manifest.manifest_id != envelope.sender_manifest_id
-            || historical_manifest.id_body.account_id != envelope.from_account
-        {
-            return Err(PacketRetryAuthorityError::SubjectMismatch);
-        }
-        let historical = current
-            .catalog()
-            .validate_historical_manifest(&historical_manifest, &anchor)?;
+        let (historical, below_base) = match self.named_historical_manifest(
+            &current,
+            envelope.from_account,
+            envelope.sender_manifest_id,
+        )? {
+            NamedHistorical::Named(historical) => (historical, false),
+            NamedHistorical::BelowBase(historical) => (historical, true),
+            NamedHistorical::Missing => {
+                return Err(PacketRetryAuthorityError::HistoricalManifestMissing);
+            }
+        };
+        // Below the base checkpoint the carried historical manifest is the current one, so this
+        // also refuses an author the current manifest no longer holds active.
         evaluate_historical_packet_author(
             &historical,
             &anchor,
             envelope.from_device,
             envelope.from_device_generation,
         )?;
-        let historical_entry = active_entry(
-            historical.manifest(),
-            envelope.from_device,
-            envelope.from_device_generation,
-        )
-        .ok_or(HistoricalPacketAuthorError::HistoricalAuthorMissing)?;
+        let historical_entry = if below_base {
+            let author = checkpoint_author_entry(
+                &current,
+                envelope.from_device,
+                envelope.from_device_generation,
+                envelope.created_at_ms,
+            )
+            .ok_or(HistoricalPacketAuthorError::HistoricalAuthorMissing)?;
+            if Some(&author)
+                != active_entry(
+                    historical.manifest(),
+                    envelope.from_device,
+                    envelope.from_device_generation,
+                )
+            {
+                return Err(HistoricalPacketAuthorError::GovernanceEntryChanged.into());
+            }
+            author
+        } else {
+            active_entry(
+                historical.manifest(),
+                envelope.from_device,
+                envelope.from_device_generation,
+            )
+            .ok_or(HistoricalPacketAuthorError::HistoricalAuthorMissing)?
+            .clone()
+        };
+        let historical_entry = &historical_entry;
         verify_packet_signature(historical_entry.signing_public_key, envelope)
             .map_err(|_| PacketRetryAuthorityError::InvalidPacketSignature)?;
         if local_device.device_id() != envelope.from_device
@@ -511,6 +539,47 @@ impl HubApp {
         })
     }
 
+    /// The historical manifest an artifact naming `named` is carried with (Blocker 2, option C).
+    /// A manifest at or above the base checkpoint is carried as itself. One below it -- or
+    /// unknown while a base exists: every manifest at or above it is derivable -- is carried as
+    /// the current, checkpoint-rooted manifest, and the author is checked against the
+    /// checkpoint's generation table, as every receiver does. Whether this device still holds
+    /// the older history does not matter, so a full-history and a pruned sender carry the same.
+    fn named_historical_manifest(
+        &self,
+        current: &CurrentManifestAuthority,
+        account_id: AccountId,
+        named: hub_core::ids::ManifestId,
+    ) -> Result<NamedHistorical, NamedHistoricalError> {
+        let anchor = current
+            .catalog()
+            .trusted_manifest_anchor(current.manifest().manifest_id)?;
+        let reduction = current.governance().reduction();
+        let stored = self
+            .store()
+            .manifests()
+            .get_trusted(account_id, named)?
+            .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
+        if let Some(manifest) = stored {
+            if manifest.manifest_id != named || manifest.id_body.account_id != account_id {
+                return Err(NamedHistoricalError::SubjectMismatch);
+            }
+            return Ok(NamedHistorical::Named(
+                current
+                    .catalog()
+                    .validate_historical_manifest(&manifest, &anchor)?,
+            ));
+        }
+        if reduction.base_checkpoint.is_none() {
+            return Ok(NamedHistorical::Missing);
+        }
+        Ok(NamedHistorical::BelowBase(
+            current
+                .catalog()
+                .validate_historical_manifest(current.manifest(), &anchor)?,
+        ))
+    }
+
     pub fn current_manifest_authority(
         &self,
         account_id: AccountId,
@@ -525,6 +594,62 @@ impl HubApp {
         }
         Ok(authority)
     }
+}
+
+/// Where [`HubApp::named_historical_manifest`] found an artifact's named manifest.
+enum NamedHistorical {
+    /// At or above the base checkpoint: carried as itself.
+    Named(TrustedHistoricalManifest),
+    /// Below the base checkpoint: the current manifest, checked against the checkpoint.
+    BelowBase(TrustedHistoricalManifest),
+    /// Unknown and no base checkpoint.
+    Missing,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum NamedHistoricalError {
+    #[error("trusted historical manifest selectors do not match")]
+    SubjectMismatch,
+    #[error(transparent)]
+    Catalog(#[from] hub_viewbase::ManifestCatalogError),
+    #[error(transparent)]
+    ManifestStore(#[from] hub_store::ManifestStoreError),
+}
+
+impl From<NamedHistoricalError> for PacketRetryAuthorityError {
+    fn from(error: NamedHistoricalError) -> Self {
+        match error {
+            NamedHistoricalError::SubjectMismatch => Self::SubjectMismatch,
+            NamedHistoricalError::Catalog(error) => Self::Catalog(error),
+            NamedHistoricalError::ManifestStore(error) => Self::ManifestStore(error),
+        }
+    }
+}
+
+impl From<NamedHistoricalError> for PreparedReceiptAuthorityError {
+    fn from(error: NamedHistoricalError) -> Self {
+        match error {
+            NamedHistoricalError::SubjectMismatch => Self::SubjectMismatch,
+            NamedHistoricalError::Catalog(error) => Self::Catalog(error),
+            NamedHistoricalError::ManifestStore(error) => Self::ManifestStore(error),
+        }
+    }
+}
+
+/// The author's entry from the current governance's checkpoint generation table, still active
+/// at the artifact's own instant (the receivers' rule in `hub_viewbase` sender authority).
+fn checkpoint_author_entry(
+    current: &CurrentManifestAuthority,
+    device_id: DeviceId,
+    device_generation: u32,
+    at_ms: u64,
+) -> Option<ActiveDeviceEntry> {
+    current
+        .governance()
+        .reduction()
+        .checkpoint_author(device_id, device_generation)
+        .filter(|author| author.active_at_ms(at_ms))
+        .map(|author| author.entry)
 }
 
 fn active_entry(

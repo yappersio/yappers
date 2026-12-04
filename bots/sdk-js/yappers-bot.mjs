@@ -144,8 +144,9 @@ class Bot {
   }
 
   // Sends a message: text with optional embeds and components. The result also
-  // carries `edit({text, embeds, components})`.
-  async send({ space, channel, text, thread, replyTo, files, sticker, embeds, components } = {}) {
+  // carries `edit({text, embeds, components})`. `ephemeral: true` with `replyTo` a
+  // recent command invocation sends it to the invoker alone (as a DM).
+  async send({ space, channel, text, thread, replyTo, files, sticker, embeds, components, ephemeral } = {}) {
     const result = await this._request("send_message", {
       space,
       channel,
@@ -156,6 +157,7 @@ class Bot {
       sticker: sticker ?? undefined,
       embeds: embeds ?? undefined,
       components: components ?? undefined,
+      ephemeral: ephemeral === true ? true : undefined,
     });
     return this._messageHandle(space, channel, result);
   }
@@ -259,6 +261,11 @@ class Bot {
       after: after ?? undefined,
       limit: limit ?? undefined,
     });
+  }
+
+  // One member of a Space now: name, owner and admin flags, role ids; `not_found` for none.
+  getMember({ space, account } = {}) {
+    return this._request("get_member", { space, account });
   }
 
   getMessage({ space, channel, messageId } = {}) {

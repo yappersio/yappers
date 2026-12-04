@@ -9,8 +9,11 @@ use crate::{
     bounded::BoundedVec,
     codec::{WireBody, decode_canonical_body, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
-    governance::GovernanceEnvelope,
-    ids::{ArtifactSubjectId, DeviceId, GovernanceOpId, PacketId, ReceiptAuthoritySubjectId},
+    governance::{GovernanceActionKind, GovernanceEnvelope},
+    ids::{
+        ArtifactSubjectId, DeviceId, GovernanceOpId, ManifestId, PacketId,
+        ReceiptAuthoritySubjectId,
+    },
     limits::{
         ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES, ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES,
         ARTIFACT_AUTHORITY_COMBINED_OPERATIONS, ARTIFACT_AUTHORITY_EVIDENCE_SLOTS,
@@ -638,6 +641,19 @@ impl PreparedArtifactAuthority {
     }
 }
 
+impl ArtifactAuthorityEvidenceSource {
+    /// Whether this historical evidence may carry an artifact naming `named`: it commits to that
+    /// manifest, or it is rooted at a governance checkpoint, so a manifest below the checkpoint is
+    /// checked against its generation table (Blocker 2, option C). The receiver's evaluation
+    /// decides which applies.
+    fn binds_named_manifest(&self, named: ManifestId) -> bool {
+        self.commitment.target_manifest_id == named
+            || self.closure.iter().any(|operation| {
+                operation.unsigned.id_body.action_kind == GovernanceActionKind::CHECKPOINT
+            })
+    }
+}
+
 pub fn prepare_packet_authority(
     packet: &PacketEnvelope,
     historical: ArtifactAuthorityEvidenceSource,
@@ -647,7 +663,7 @@ pub fn prepare_packet_authority(
         .validate_integrity()
         .map_err(|_| ArtifactAuthorityShapeError::InvalidArtifact)?;
     if historical.commitment.account_id != packet.from_account
-        || historical.commitment.target_manifest_id != packet.sender_manifest_id
+        || !historical.binds_named_manifest(packet.sender_manifest_id)
     {
         return Err(ArtifactAuthorityShapeError::HistoricalArtifactMismatch);
     }
@@ -667,7 +683,7 @@ pub fn prepare_receipt_authority(
         .validate_shape()
         .map_err(|_| ArtifactAuthorityShapeError::InvalidArtifact)?;
     if historical.commitment.account_id != receipt.unsigned.receiver_account
-        || historical.commitment.target_manifest_id != receipt.unsigned.recipient_manifest_id
+        || !historical.binds_named_manifest(receipt.unsigned.recipient_manifest_id)
     {
         return Err(ArtifactAuthorityShapeError::HistoricalArtifactMismatch);
     }

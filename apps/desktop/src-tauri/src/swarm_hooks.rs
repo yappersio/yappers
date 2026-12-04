@@ -88,9 +88,9 @@ pub use crate::state::{
     DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
     ProfileBannerInput, PublishStickerInput, RelaySetting, ScopedAttachmentSelectionRef,
     ScopedChannelAccessChoice, ScopedChannelGranteeInput, ScopedExportAttachmentResponse,
-    ScopedForumTagsDto, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings, StickerPackSourceInput,
-    StickerSendInput,
+    ScopedForumTagsDto, ScopedPermissionTargetInput, ScopedTextReferenceInput,
+    ScopedWordFilterEntryInput, ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
+    StickerPackSourceInput, StickerSendInput,
 };
 
 pub use crate::headless_runtime::{network_start, open, spawn_network_start, start_services};
@@ -758,7 +758,11 @@ pub use crate::state::swarm_coverage::{
 /// Multi-account Seeder: an inactive slot's seeder a bot hosts beside its own account, started
 /// through the real inactive-runtime start ([`crate::light_runtime::InactiveRuntime`]) on the
 /// shared low-priority pool, with no notices shown.
+#[cfg(feature = "gui")]
 pub struct HostedSeeder(crate::light_runtime::InactiveRuntime);
+/// Headless builds host no seeder.
+#[cfg(not(feature = "gui"))]
+pub struct HostedSeeder(std::convert::Infallible);
 
 /// The budget every seeder a bot hosts shares, with the device's content conditions unknown (as
 /// the bots' own are).
@@ -770,6 +774,7 @@ pub fn seeder_budget() -> Arc<hub_app::SeederBudget> {
 
 /// Starts the seeder of the closed account in `data_dir` within `budget`, bound as the product's
 /// inactive start binds (`HUB_NETWORK_LOCAL_ONLY=1` keeps it on loopback, as the bot itself).
+#[cfg(feature = "gui")]
 pub async fn start_seeder(
     data_dir: PathBuf,
     budget: Arc<hub_app::SeederBudget>,
@@ -811,6 +816,7 @@ pub async fn start_seeder(
     .map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "gui")]
 impl HostedSeeder {
     /// The seeder's own store, for the probe's reads (presence, own operations, files held).
     #[must_use]
@@ -822,6 +828,27 @@ impl HostedSeeder {
     /// endpoint, blob store, then the store.
     pub async fn stop(self) {
         self.0.stop().await;
+    }
+}
+
+/// Headless builds host no seeder: the start is refused.
+#[cfg(not(feature = "gui"))]
+pub async fn start_seeder(
+    _data_dir: PathBuf,
+    _budget: Arc<hub_app::SeederBudget>,
+) -> Result<HostedSeeder, String> {
+    Err("hosted seeders need the GUI build".to_owned())
+}
+
+#[cfg(not(feature = "gui"))]
+impl HostedSeeder {
+    #[must_use]
+    pub fn state(&self) -> &Arc<DesktopState> {
+        match self.0 {}
+    }
+
+    pub async fn stop(self) {
+        match self.0 {}
     }
 }
 

@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    codec::decode_canonical_body,
-    governance::{DeviceRevokedWithLanesPayload, GovernanceActionKind, GovernanceEnvelope},
+    governance::GovernanceEnvelope,
     ids::{AccountId, DeviceId, RoomId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
@@ -96,7 +95,7 @@ impl AcceptedRoomAccountAuthority {
             .validate_and_insert_from_trusted_anchor_batch(&historical_manifests, &anchor)
             .map_err(|_| RoomAccountAuthorityError::InvalidHistoricalManifest)?;
 
-        let removals = removals_of(&governance_envelopes, &governance);
+        let removals = removals_of(&governance);
         Ok(Self {
             room_id,
             account_id,
@@ -265,35 +264,25 @@ impl AcceptedRoomAccountAuthority {
     }
 }
 
-/// Every device generation an accepted `REVOKE_WITH_LANES` of `governance` removes, at the
-/// earliest instant one names.
-fn removals_of(
-    envelopes: &[GovernanceEnvelope],
-    governance: &CompleteGovernance,
-) -> BTreeMap<(DeviceId, u32), u64> {
-    let accepted: std::collections::BTreeSet<_> = governance
-        .reduction()
-        .accepted
-        .iter()
-        .map(|node| node.governance_op_id)
-        .collect();
+/// Every device generation a removal of `governance` freezes, at the earliest instant one
+/// names. Read from the reduction, which states the removals a base checkpoint covers as well
+/// as those above it.
+fn removals_of(governance: &CompleteGovernance) -> BTreeMap<(DeviceId, u32), u64> {
     let mut removals = BTreeMap::new();
-    for envelope in envelopes {
-        let unsigned = &envelope.unsigned;
-        if unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES
-            || !accepted.contains(&unsigned.governance_op_id)
-        {
-            continue;
+    for device in &governance.reduction().devices {
+        for generation in &device.generations {
+            for freeze in generation.freezes.iter().chain(
+                generation
+                    .restatements
+                    .iter()
+                    .map(|restatement| &restatement.freeze),
+            ) {
+                removals
+                    .entry((device.device_id, generation.device_generation))
+                    .and_modify(|at: &mut u64| *at = (*at).min(freeze.revoked_at_ms))
+                    .or_insert(freeze.revoked_at_ms);
+            }
         }
-        let Ok(payload) = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
-            unsigned.id_body.action_payload.as_slice(),
-        ) else {
-            continue;
-        };
-        removals
-            .entry((payload.device_id, payload.device_generation))
-            .and_modify(|at: &mut u64| *at = (*at).min(payload.revoked_at_ms()))
-            .or_insert(payload.revoked_at_ms());
     }
     removals
 }

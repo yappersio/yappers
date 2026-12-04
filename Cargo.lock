@@ -10347,6 +10347,7 @@ dependencies = [
  "hub-mailbox",
  "hub-net",
  "hub-push-gateway",
+ "hub-store",
  "image",
  "iroh",
  "iroh-relay",

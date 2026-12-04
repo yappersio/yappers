@@ -1,9 +1,34 @@
 use super::*;
-use hub_core::manifest::DeviceManifest;
+use hub_core::manifest::{ActiveDeviceEntry, DeviceManifest};
 
 enum ReceiptSettlementAuthority<'authority> {
     Current(&'authority crate::PeerGovernanceFrontierGuard),
-    Historical(&'authority DeviceManifest),
+    /// The receiving device's entry the receipt's artifact authority resolved: from the named
+    /// recipient manifest, or from the receiver's base checkpoint when that manifest is below it.
+    Historical(&'authority ActiveDeviceEntry),
+}
+
+/// The receiving device's entry in `manifest`, the receipt's named recipient manifest.
+fn historical_receipt_author<'manifest>(
+    verified: &VerifiedReceipt,
+    manifest: &'manifest DeviceManifest,
+) -> Result<&'manifest ActiveDeviceEntry, OutboxStoreError> {
+    let unsigned = &verified.receipt().unsigned;
+    if unsigned.recipient_manifest_id != manifest.manifest_id
+        || unsigned.receiver_account != manifest.id_body.account_id
+    {
+        return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+    }
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == unsigned.receiving_device
+                && entry.device_generation == unsigned.receiving_device_generation
+        })
+        .ok_or(OutboxStoreError::ReceiptAuthorityMismatch)
 }
 
 struct EnqueuePreflightSnapshot {
@@ -1644,9 +1669,10 @@ impl<'store> OutboxRepository<'store> {
         historical_manifest: &DeviceManifest,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+        let author = historical_receipt_author(&verified, historical_manifest)?;
         self.apply_receipt_in_write_transaction(
             verified,
-            ReceiptSettlementAuthority::Historical(historical_manifest),
+            ReceiptSettlementAuthority::Historical(author),
             observed_at_ms,
             false,
         )
@@ -1658,9 +1684,25 @@ impl<'store> OutboxRepository<'store> {
         historical_manifest: &DeviceManifest,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+        let author = historical_receipt_author(&verified, historical_manifest)?;
+        self.apply_direct_receipt_attempt_by_historical_author_with_outcome(
+            verified,
+            author,
+            observed_at_ms,
+        )
+    }
+
+    /// Settles a direct receipt whose artifact authority resolved the receiving device's entry
+    /// (`hub_viewbase::evaluate_standalone_receipt_authorship`), also below a base checkpoint.
+    pub fn apply_direct_receipt_attempt_by_historical_author_with_outcome(
+        &self,
+        verified: VerifiedReceipt,
+        historical_author: &ActiveDeviceEntry,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         self.apply_receipt_in_write_transaction(
             verified,
-            ReceiptSettlementAuthority::Historical(historical_manifest),
+            ReceiptSettlementAuthority::Historical(historical_author),
             observed_at_ms,
             true,
         )
@@ -1926,8 +1968,8 @@ fn apply_receipt_in_write(
     record_direct_attempt: bool,
 ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
     let unsigned = &receipt.unsigned;
-    if let ReceiptSettlementAuthority::Historical(manifest) = &authority {
-        verify_receipt_for_manifest(receipt, manifest)
+    if let ReceiptSettlementAuthority::Historical(author) = &authority {
+        hub_crypto::verify_receipt_signature(author, receipt)
             .map_err(|_| OutboxStoreError::ReceiptAuthorityMismatch)?;
     }
     let mut outbox = write.open_table(schema::OUTBOX)?;

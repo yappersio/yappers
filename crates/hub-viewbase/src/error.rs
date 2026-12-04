@@ -16,6 +16,9 @@ pub enum GovernanceRejectionReason {
     WrongAccount,
     InvalidCryptography,
     InvalidActivation,
+    /// A checkpoint that does not state what the operations it covers reduce to: its device
+    /// table, accepted count or covered digest differs.
+    InvalidCheckpoint,
     /// The operation holds an action or signer this build does not know and may not ignore:
     /// the account needs a newer app. Authority stays at what this build can read.
     NeedsNewerApp,
