@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -597,11 +597,13 @@ fn read_pairing_code() -> Result<Zeroizing<String>, DeviceCommandError> {
     let input = if stdin.is_terminal() {
         Zeroizing::new(rpassword::prompt_password("Pairing QR payload: ")?)
     } else {
+        // One line, not the whole stream: the comparison answer (T49) follows
+        // on the same stdin.
         let mut input = Zeroizing::new(String::new());
         stdin
             .lock()
             .take(MAX_PAIRING_CODE_INPUT_BYTES + 1)
-            .read_to_string(&mut input)?;
+            .read_line(&mut input)?;
         input
     };
     if input.len() as u64 > MAX_PAIRING_CODE_INPUT_BYTES {

@@ -17,6 +17,7 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
     let mut joiner = ChildGuard::spawn(
         command(joiner_dir.path())
             .args(["device", "pair-listen", "--local"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
@@ -41,9 +42,21 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
         .stdin()
         .write_all(format!("{pairing_code}\n").as_bytes())
         .unwrap();
-    drop(approver.take_stdin());
     let mut approver_stdout = BufReader::new(approver.stdout());
     let mut approver_lines = String::new();
+    // T49: both devices show the same comparison words and each user confirms
+    // them before the pairing completes.
+    let approver_words = comparison_words(&mut approver_stdout, &mut approver_lines);
+    approver.stdin().write_all(b"y\n").unwrap();
+    drop(approver.take_stdin());
+    let mut joiner_prompt = String::new();
+    let joiner_words = comparison_words(&mut joiner_stdout, &mut joiner_prompt);
+    assert_eq!(
+        joiner_words, approver_words,
+        "both devices show the same words"
+    );
+    joiner.stdin().write_all(b"y\n").unwrap();
+    drop(joiner.take_stdin());
     loop {
         let mut line = String::new();
         assert_ne!(approver_stdout.read_line(&mut line).unwrap(), 0);
@@ -161,6 +174,27 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
             .iter()
             .any(|device| { device["device_id"] == device_id && device["status"] == "revoked" })
     );
+}
+
+/// Reads `stdout` up to the comparison prompt, keeping every line in `lines`,
+/// and returns the words it shows.
+fn comparison_words(stdout: &mut impl BufRead, lines: &mut String) -> String {
+    let mut words = None;
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            stdout.read_line(&mut line).unwrap(),
+            0,
+            "no comparison prompt"
+        );
+        lines.push_str(&line);
+        if let Some(shown) = line.trim_end().strip_prefix("comparison_words=") {
+            words = Some(shown.to_owned());
+        }
+        if line.trim_end() == "do_the_words_match_y_n=" {
+            return words.expect("the words come before the prompt");
+        }
+    }
 }
 
 fn json_command(data_dir: &Path, args: &[&str]) -> serde_json::Value {
