@@ -301,7 +301,7 @@ impl PeerGovernanceRepository<'_> {
             .as_ref()
             .map_or_else(
                 || Ok(incoming.clone()),
-                |current| union_or_adopt_pruned(peer_account, current, incoming),
+                |current| union_or_adopt_pruned(current, incoming),
             )?
             // A peer's stored governance keeps only its base checkpoint and what is above it.
             .pruned_to_base()
@@ -348,7 +348,7 @@ impl PeerGovernanceRepository<'_> {
             .transpose()?;
         let incoming = validate_governance_closure(peer_account, incoming)?;
         let proposed_governance = match expected_governance.as_ref() {
-            Some(current) => union_or_adopt_pruned(peer_account, current, &incoming)?,
+            Some(current) => union_or_adopt_pruned(current, &incoming)?,
             None => incoming,
         };
         self.prepare_delta_from_capabilities_in_read(
@@ -621,51 +621,69 @@ impl PeerGovernanceRepository<'_> {
 /// is sound: once every live device saw the base, every operation a live device held is either
 /// covered by it or above it, so nothing the stored side keeps below it can still arrive.
 fn union_or_adopt_pruned(
-    peer_account: AccountId,
     current: &ValidatedGovernanceClosure,
     incoming: &ValidatedGovernanceClosure,
 ) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
     // A union that validates can still have no single base to prune to: the stored side's older
     // checkpoint roots part of it while the incoming one roots the rest (the incoming base's
     // parents are the operations this side missed). Such a union is not kept either.
-    if let Ok(union) = current
+    let proposed = match current
         .union(incoming)
         .map_err(|_| ())
         .and_then(|union| union.pruned_to_base().map_err(|_| ()))
     {
-        return Ok(union);
-    }
-    let Some(base) = incoming.complete_governance().reduction().prunable_base else {
-        return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        Ok(union) => union,
+        // The stored and the incoming closures were both verified: adopting reduces once more,
+        // without checking signatures again.
+        Err(()) => current
+            .adopt_pruned(incoming)
+            .ok_or(PeerGovernanceDeltaPrepareError::CurrentConflict)?
+            .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?,
     };
-    let mut operations = incoming.operations().to_vec();
-    let held = incoming
+    if !keeps_root_floor(current, &proposed) {
+        return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+    }
+    Ok(proposed)
+}
+
+/// G3, the monotone floor: the checkpoint a stored closure stands on without its pruned
+/// parents is never given up for a lower or equal one. A closure rooted at an older checkpoint
+/// (a stale sibling, a replayed page) cannot union with the stored one, and adopting it would
+/// drop the stored checkpoint and everything above it: the peer's governance would roll back
+/// to a device set a later removal closed. `proposed` keeps the floor when it still holds the
+/// stored root or stands on a strictly higher one.
+fn keeps_root_floor(
+    current: &ValidatedGovernanceClosure,
+    proposed: &ValidatedGovernanceClosure,
+) -> bool {
+    let Some((height, root)) = pruned_root(current) else {
+        return true;
+    };
+    proposed.operation_ids().contains(&root)
+        || pruned_root(proposed).is_some_and(|(proposed_height, _)| proposed_height > height)
+}
+
+/// The height and id of the checkpoint `closure` stands on without its parents, if it was
+/// pruned.
+fn pruned_root(closure: &ValidatedGovernanceClosure) -> Option<(u64, GovernanceOpId)> {
+    let held = closure
         .operation_ids()
         .iter()
         .copied()
         .collect::<BTreeSet<_>>();
-    let mut combined = operations.clone();
-    combined.extend(
-        current
-            .operations()
-            .iter()
-            .filter(|operation| !held.contains(&operation.unsigned.governance_op_id))
-            .cloned(),
-    );
-    let above = crate::governance::descendants_and_self(&combined, base);
-    operations.extend(
-        current
-            .operations()
-            .iter()
-            .filter(|operation| {
-                let id = operation.unsigned.governance_op_id;
-                !held.contains(&id) && above.contains(&id)
-            })
-            .cloned(),
-    );
-    ValidatedGovernanceClosure::validate(peer_account, operations)
-        .and_then(|adopted| adopted.pruned_to_base())
-        .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)
+    closure
+        .operations()
+        .iter()
+        .find(|operation| {
+            let parents = operation.unsigned.id_body.parents.as_slice();
+            !parents.is_empty() && parents.iter().all(|parent| !held.contains(parent))
+        })
+        .map(|operation| {
+            (
+                operation.unsigned.id_body.logical_height,
+                operation.unsigned.governance_op_id,
+            )
+        })
 }
 
 fn validate_governance_closure(

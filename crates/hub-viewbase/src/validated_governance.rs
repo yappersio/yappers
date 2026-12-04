@@ -199,6 +199,66 @@ impl ValidatedGovernanceClosure {
         Self::from_complete(self.account_id(), operations, complete)
     }
 
+    /// `incoming` together with every operation of `self` that descends from `incoming`'s
+    /// prunable base, pruned to that base; `None` when `incoming` has no prunable base. Both
+    /// closures' signatures were verified, so this reduces once without checking them again.
+    pub fn adopt_pruned(
+        &self,
+        incoming: &Self,
+    ) -> Option<Result<Self, ValidatedGovernanceClosureError>> {
+        let base = incoming.complete_governance().reduction().prunable_base?;
+        if self.account_id() != incoming.account_id() {
+            return Some(Err(ValidatedGovernanceClosureError::AccountMismatch));
+        }
+        let held = incoming
+            .operation_ids()
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let extra = self
+            .operations()
+            .iter()
+            .filter(|operation| !held.contains(&operation.unsigned.governance_op_id))
+            .collect::<Vec<_>>();
+        let mut by_height = incoming
+            .operations()
+            .iter()
+            .chain(extra.iter().copied())
+            .collect::<Vec<_>>();
+        by_height.sort_by_key(|operation| operation.unsigned.id_body.logical_height);
+        let mut above = std::collections::BTreeSet::from([base]);
+        for operation in by_height {
+            if operation
+                .unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .any(|parent| above.contains(parent))
+            {
+                above.insert(operation.unsigned.governance_op_id);
+            }
+        }
+        let mut operations = incoming
+            .operations()
+            .iter()
+            .chain(extra)
+            .filter(|operation| above.contains(&operation.unsigned.governance_op_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let refs = operations.iter().collect::<Vec<_>>();
+        Some(
+            validate_complete_trusted_governance(
+                self.account_id(),
+                &refs,
+                &[self.complete_governance(), incoming.complete_governance()],
+            )
+            .map_err(ValidatedGovernanceClosureError::from)
+            .and_then(|complete| Self::from_complete(self.account_id(), operations, complete)),
+        )
+    }
+
     fn from_complete(
         account_id: AccountId,
         operations: Vec<GovernanceEnvelope>,

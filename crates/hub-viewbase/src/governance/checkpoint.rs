@@ -319,6 +319,53 @@ pub(super) fn closure_of<F: Family>(
     Ok(past)
 }
 
+/// The most checkpoint verdicts this process keeps across reductions.
+///
+/// bound: object -- a process cache that is emptied when full; a miss only checks the
+/// checkpoint against its covered operations again.
+const VERIFIED_CHECKPOINT_CACHE_ENTRIES: usize = 4_096;
+
+/// Checkpoint verdicts across reductions (MAJOR 4): a full-history holder checks each
+/// checkpoint against its covered operations once per process, not once per reduction. A
+/// verdict depends only on the covered closure, which the checkpoint's id fixes, so it never
+/// goes stale. Tests keep one cache per thread so a test's reduction counts stay its own.
+#[cfg(not(test))]
+static VERIFIED_CHECKPOINTS: std::sync::Mutex<BTreeMap<GovernanceOpId, bool>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+thread_local! {
+    static VERIFIED_CHECKPOINTS: std::cell::RefCell<BTreeMap<GovernanceOpId, bool>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+fn with_verified_checkpoints<R>(f: impl FnOnce(&mut BTreeMap<GovernanceOpId, bool>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        let mut cache = VERIFIED_CHECKPOINTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut cache)
+    }
+    #[cfg(test)]
+    {
+        VERIFIED_CHECKPOINTS.with(|cache| f(&mut cache.borrow_mut()))
+    }
+}
+
+fn cached_verdict(id: GovernanceOpId) -> Option<bool> {
+    with_verified_checkpoints(|cache| cache.get(&id).copied())
+}
+
+fn cache_verdict(id: GovernanceOpId, valid: bool) {
+    with_verified_checkpoints(|cache| {
+        if cache.len() >= VERIFIED_CHECKPOINT_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(id, valid);
+    });
+}
+
 /// G2: each accepted checkpoint whose covered operations this set holds must state exactly what
 /// they reduce to; otherwise it is rejected. The checkpoint a pruned closure starts from is
 /// trusted on its root signature.
@@ -353,8 +400,11 @@ pub(super) fn validate_checkpoints<F: Family>(
         {
             continue;
         }
-        let valid = match verified.get(&id) {
-            Some(valid) => *valid,
+        let valid = match verified.get(&id).copied().or_else(|| cached_verdict(id)) {
+            Some(valid) => {
+                verified.insert(id, valid);
+                valid
+            }
             None => {
                 let covered = closure_of(nodes, first.parents(), max_steps, steps)?;
                 let mut sub = BTreeMap::new();
@@ -377,6 +427,7 @@ pub(super) fn validate_checkpoints<F: Family>(
                     && checkpoint_table(&reduction.devices, &reduction.removed_generations)
                         .is_some_and(|table| table == seed.table);
                 verified.insert(id, valid);
+                cache_verdict(id, valid);
                 valid
             }
         };
@@ -423,6 +474,7 @@ pub(super) fn select_base<F: Family>(
             children.entry(*parent).or_default().push(*id);
         }
     }
+    let cuts = Cuts::new(nodes, &accepted, &children);
     for (_, last) in candidates {
         let Some(group) = checkpoint_group(nodes, last) else {
             continue;
@@ -436,6 +488,12 @@ pub(super) fn select_base<F: Family>(
             continue;
         }
         let id = group.first;
+        // MAJOR 4: a candidate the accepted graph does not pass through alone is refused in
+        // constant time; only one that does is walked, so a set holding many checkpoints that
+        // all fail costs one pass, not one pass per checkpoint.
+        if !cuts.is_cut(&id) {
+            continue;
+        }
         let covered = closure_of(nodes, node(nodes, &id)?.parents(), max_steps, steps)?;
         let mut above = BTreeSet::new();
         let mut pending = vec![id];
@@ -465,6 +523,72 @@ pub(super) fn select_base<F: Family>(
         }
     }
     Ok(None)
+}
+
+/// Which accepted operations the accepted graph passes through alone, in one pass: in the
+/// order by height and id, an operation is a cut when no accepted edge jumps over it and no
+/// accepted operation before it is a head. Every operation before a cut is then in its causal
+/// past and every operation after it descends from it only through it, which a base needs
+/// (`select_base` still checks the one it picks in full).
+struct Cuts {
+    position: BTreeMap<GovernanceOpId, usize>,
+    /// Accepted edges spanning each position (a parent before it, a child after it).
+    spanning: Vec<i64>,
+    /// Accepted heads strictly before each position.
+    heads_before: Vec<usize>,
+}
+
+impl Cuts {
+    fn new<F: Family>(
+        nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+        accepted: &impl Fn(&GovernanceOpId) -> bool,
+        children: &BTreeMap<GovernanceOpId, Vec<GovernanceOpId>>,
+    ) -> Self {
+        let mut order = nodes
+            .iter()
+            .filter(|(id, _)| accepted(id))
+            .map(|(id, node)| (node.body().logical_height, *id))
+            .collect::<Vec<_>>();
+        order.sort_unstable();
+        let position = order
+            .iter()
+            .enumerate()
+            .map(|(index, (_, id))| (*id, index))
+            .collect::<BTreeMap<_, _>>();
+        let mut delta = vec![0_i64; order.len() + 1];
+        for (index, (_, id)) in order.iter().enumerate() {
+            for parent in nodes.get(id).map(|node| node.parents()).unwrap_or_default() {
+                if let Some(&from) = position.get(parent)
+                    && from + 1 < index
+                {
+                    delta[from + 1] += 1;
+                    delta[index] -= 1;
+                }
+            }
+        }
+        let mut spanning = Vec::with_capacity(order.len());
+        let mut heads_before = Vec::with_capacity(order.len());
+        let (mut open, mut heads) = (0_i64, 0_usize);
+        for (index, (_, id)) in order.iter().enumerate() {
+            open += delta[index];
+            spanning.push(open);
+            heads_before.push(heads);
+            if children.get(id).is_none_or(Vec::is_empty) {
+                heads += 1;
+            }
+        }
+        Self {
+            position,
+            spanning,
+            heads_before,
+        }
+    }
+
+    fn is_cut(&self, id: &GovernanceOpId) -> bool {
+        self.position
+            .get(id)
+            .is_some_and(|&index| self.spanning[index] == 0 && self.heads_before[index] == 0)
+    }
 }
 
 /// Why no checkpoint can be written over a governance set.
@@ -506,29 +630,53 @@ pub fn governance_checkpoint_payloads(
             ext: Default::default(),
         })
     };
-    let fits = |payload: &GovernanceCheckpointPayload| {
-        encode_canonical_body(payload).is_ok_and(|bytes| bytes.len() <= CHECKPOINT_PART_BYTES)
-    };
+    // A part's size is its fields without devices, the device count's length prefix and each
+    // device's own encoding: each device is encoded once, so splitting is linear in the table.
+    let empty = encode_canonical_body(&part(Vec::new(), false)?)
+        .map_err(|_| GovernanceCheckpointError::TableTooLarge)?
+        .len()
+        - varint_len(0);
+    let size = |count: usize, devices_bytes: usize| empty + varint_len(count) + devices_bytes;
     let mut parts = Vec::new();
     let mut run = Vec::new();
+    let mut run_bytes = 0_usize;
     for device in table {
-        run.push(device);
-        if !fits(&part(run.clone(), true)?) {
-            let device = run.pop().ok_or(GovernanceCheckpointError::TableTooLarge)?;
-            if run.is_empty() {
-                // One device's generations alone exceed a part.
-                return Err(GovernanceCheckpointError::TableTooLarge);
-            }
-            parts.push(part(std::mem::take(&mut run), true)?);
-            run.push(device);
+        let device_bytes = postcard::to_allocvec(&device)
+            .map_err(|_| GovernanceCheckpointError::TableTooLarge)?
+            .len();
+        if size(1, device_bytes) > CHECKPOINT_PART_BYTES {
+            // One device's generations alone exceed a part.
+            return Err(GovernanceCheckpointError::TableTooLarge);
         }
+        if size(run.len() + 1, run_bytes + device_bytes) > CHECKPOINT_PART_BYTES {
+            parts.push(part(std::mem::take(&mut run), true)?);
+            run_bytes = 0;
+        }
+        run.push(device);
+        run_bytes += device_bytes;
     }
     parts.push(part(run, false)?);
+    if parts.iter().any(|payload| {
+        !encode_canonical_body(payload).is_ok_and(|bytes| bytes.len() <= CHECKPOINT_PART_BYTES)
+    }) {
+        return Err(GovernanceCheckpointError::TableTooLarge);
+    }
     Ok(parts)
 }
 
-/// What one checkpoint part may encode to, leaving room in the action payload budget.
-const CHECKPOINT_PART_BYTES: usize = hub_core::limits::GOVERNANCE_ACTION_PAYLOAD_BYTES - 1_024;
+/// The length of the LEB128 prefix postcard writes for a sequence of `count` items.
+fn varint_len(count: usize) -> usize {
+    let mut len = 1;
+    let mut rest = count >> 7;
+    while rest > 0 {
+        len += 1;
+        rest >>= 7;
+    }
+    len
+}
+
+/// What one checkpoint part may encode to, leaving room in its payload budget.
+const CHECKPOINT_PART_BYTES: usize = hub_core::limits::GOVERNANCE_CHECKPOINT_PART_BYTES - 1_024;
 
 /// The fewest held governance operations at which a root holder writes a checkpoint.
 ///

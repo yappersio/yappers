@@ -24,8 +24,9 @@ use crate::{
     governance::GovernanceRefs,
     ids::{AccountId, DeviceId, GovernanceOpId, OperationId},
     limits::{
-        GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_CHECKPOINT_DEVICES,
-        GOVERNANCE_CHECKPOINT_FREEZES, GOVERNANCE_CHECKPOINT_GENERATIONS, GOVERNANCE_HEADS_PARENTS,
+        GOVERNANCE_CHECKPOINT_DEVICES, GOVERNANCE_CHECKPOINT_FREEZES,
+        GOVERNANCE_CHECKPOINT_GENERATIONS, GOVERNANCE_CHECKPOINT_PART_BYTES,
+        GOVERNANCE_HEADS_PARENTS,
     },
     validation::require_nonzero,
     wire::{SparseMerkleRoot, WireVersion},
@@ -177,7 +178,7 @@ const _: () = assert!(GOVERNANCE_HEADS_PARENTS <= GOVERNANCE_CHECKPOINT_FREEZES)
 canonical_body!(
     GovernanceCheckpointPayload,
     "governance-checkpoint-v1",
-    GOVERNANCE_ACTION_PAYLOAD_BYTES,
+    GOVERNANCE_CHECKPOINT_PART_BYTES,
     GovernanceCheckpointPayload::validate_shape => |error| error;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );

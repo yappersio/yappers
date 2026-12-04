@@ -396,17 +396,7 @@ fn prepare_in_read(
             return Err(GovernanceDeltaPrepareError::CurrentConflict);
         }
     }
-    let prune = complete
-        .reduction()
-        .prunable_base
-        .map(|base| {
-            let above = super::descendants_and_self(&all, base);
-            all.iter()
-                .map(|operation| operation.unsigned.governance_op_id)
-                .filter(|id| !above.contains(id))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let prune = super::below_prunable_base(&complete, &all);
     let authority = complete
         .authority_snapshot()
         .map_err(|_| GovernanceDeltaPrepareError::InvalidClosure)?;

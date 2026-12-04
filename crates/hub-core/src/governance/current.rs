@@ -151,7 +151,18 @@ impl GovernanceOpIdBody {
         {
             return Err(CanonicalShapeError::new("invalid governance height"));
         }
-        match self.action_semantics() {
+        let semantics = self.action_semantics();
+        // Only a checkpoint part may use the payload ceiling; every other action, an unknown
+        // ignorable one included, stays within the action payload budget.
+        if semantics != GovernanceSemantics::NeedsNewerApp
+            && self.action_kind != GovernanceActionKind::CHECKPOINT
+            && self.action_payload.len() > crate::limits::GOVERNANCE_ACTION_PAYLOAD_BYTES
+        {
+            return Err(CanonicalShapeError::new(
+                "governance action payload over its budget",
+            ));
+        }
+        match semantics {
             GovernanceSemantics::Known => {}
             GovernanceSemantics::Ignorable => return Ok(()),
             GovernanceSemantics::NeedsNewerApp => {

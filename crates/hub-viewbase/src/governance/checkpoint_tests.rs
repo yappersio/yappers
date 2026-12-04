@@ -791,3 +791,52 @@ fn a_lying_checkpoint_is_never_seen_so_nothing_is_pruned_to_it() {
     assert!(!state.generations[0].active);
     assert!(!state.generations[0].freezes.is_empty());
 }
+
+/// MAJOR 4: a full-history holder checks each checkpoint against what it covers once, not on
+/// every reduction, and a set whose checkpoints all fail to close it (an operation concurrent
+/// with every one of them) still reduces to the oracle's verdict without a base.
+#[test]
+fn checkpoint_verdicts_are_reused_across_reductions_and_failing_bases_cost_one_pass() {
+    let root = root();
+    let account = root.account_id();
+    let first = bundle(10, 1);
+    let mut ops = vec![authorize_at(&root, &first, vec![], &[], false)];
+    let genesis = ops[0].unsigned.governance_op_id;
+    let mut checkpoints = 0;
+    for round in 0..8_u8 {
+        let device = bundle(40 + round, 1);
+        ops.push(authorize_at(&root, &device, heads(&ops), &ops, false));
+        ops.push(revoke_at(
+            &root,
+            &device,
+            heads(&ops),
+            &ops,
+            100 + u64::from(round),
+        ));
+        ops.push(checkpoint(&root, &ops));
+        checkpoints += 1;
+    }
+    let closed = reduce_governance(account, &ops).unwrap();
+    assert!(
+        closed.base_checkpoint.is_some(),
+        "the newest checkpoint closes the set"
+    );
+
+    reset_governance_validation_counts();
+    let again = reduce_governance(account, &ops).unwrap();
+    assert_eq!(verdict(&again), verdict(&closed));
+    assert_eq!(
+        governance_validation_counts().reductions,
+        1,
+        "no checkpoint of the {checkpoints} is checked against its covered operations again"
+    );
+
+    // An authorization concurrent with every checkpoint: none closes the set.
+    let late = bundle(90, 1);
+    ops.push(authorize_at(&root, &late, vec![genesis], &ops, false));
+    let open = reduce_governance(account, &ops).unwrap();
+    assert!(open.base_checkpoint.is_none());
+    assert!(open.buffered.is_empty());
+    let expected = oracle(account, &ops);
+    assert_eq!(verdict(&open), verdict(&expected));
+}

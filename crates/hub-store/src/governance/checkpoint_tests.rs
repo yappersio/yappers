@@ -109,7 +109,8 @@ fn stored(store: &Store, root: &RootSigningKey) -> Vec<GovernanceEnvelope> {
 /// Appends `total` governance operations with a checkpoint every `cadence`: the store never
 /// holds more than about one cadence of operations, while the manifest generation keeps counting
 /// every operation ever accepted.
-fn run_past(total: usize, cadence: usize) {
+fn run_past(total: usize, cadence: usize) -> RunCost {
+    super::REDUCED_OPERATIONS.with(|count| count.set(0));
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let root = root();
@@ -126,6 +127,7 @@ fn run_past(total: usize, cadence: usize) {
     store.governance().append(&genesis, &[]).unwrap();
     let mut appended = 1_usize;
     let mut most_stored = 0_usize;
+    let mut seens = 0_u64;
     while appended < total {
         let write = store.database().begin_write().unwrap();
         for _ in 0..cadence.saturating_sub(1) {
@@ -157,12 +159,18 @@ fn run_past(total: usize, cadence: usize) {
         let seen = seen_over_store(&store, &root, &first, checkpoint.unsigned.governance_op_id);
         append_over_heads(&store, &root, &seen);
         appended += 1;
+        seens += 1;
         assert_eq!(
             stored(&store, &root).len(),
             2,
             "once the only live device saw it, the checkpoint prunes what it covers"
         );
     }
+    let cost = RunCost {
+        appended,
+        seens,
+        reduced: super::REDUCED_OPERATIONS.with(std::cell::Cell::get),
+    };
     assert!(appended > total);
     assert!(most_stored <= cadence + 2, "{most_stored}");
     let operations = stored(&store, &root);
@@ -177,6 +185,14 @@ fn run_past(total: usize, cadence: usize) {
         .governance()
         .append(&removal(&root, &heads, height), &heads)
         .unwrap();
+    cost
+}
+
+/// What the store's governance writes reduced over one [`run_past`].
+struct RunCost {
+    appended: usize,
+    seens: u64,
+    reduced: u64,
 }
 
 struct Fixed(u8);
@@ -191,6 +207,32 @@ impl hub_crypto::EntropySource for Fixed {
 #[test]
 fn checkpoints_keep_stored_governance_bounded() {
     run_past(2_000, 64);
+}
+
+/// MAJOR 4: appends over a growing history do bounded work each. A root-signed append and a
+/// checkpoint reduce nothing; a seen reduces the stored governance once (at most a cadence of
+/// operations, the checkpoint and the seen) and prunes from that same reduction. Twice the
+/// history costs twice the work.
+#[test]
+fn appends_over_a_growing_history_do_bounded_work_each() {
+    let cadence = 64_u64;
+    let once = run_past(1_024, 64);
+    let twice = run_past(2_048, 64);
+    for cost in [&once, &twice] {
+        assert!(
+            cost.reduced <= cost.seens * (cadence + 4),
+            "one reduction of at most a cadence per seen: {} over {} seens",
+            cost.reduced,
+            cost.seens
+        );
+    }
+    let per_append = |cost: &RunCost| cost.reduced as f64 / cost.appended as f64;
+    assert!(
+        per_append(&twice) <= per_append(&once) * 1.1,
+        "work per append stays flat: {} then {}",
+        per_append(&once),
+        per_append(&twice)
+    );
 }
 
 /// Past twice the old 100,000-operation store wall (L6): 200,001 operations and more.
@@ -540,4 +582,69 @@ fn a_concurrent_revocation_arrives_after_the_checkpoint() {
         |root, _, _, heads, height| removal(root, heads, height),
         false,
     );
+}
+
+/// G3, the monotone floor: a peer that stores a closure pruned at a checkpoint never takes an
+/// older pruned closure for it. The two cannot union (two roots), and adopting the older one
+/// would drop the newer checkpoint and every operation above it.
+#[test]
+fn a_peer_never_rolls_back_below_its_stored_checkpoint() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = Store::open(Some(source_dir.path())).unwrap();
+    let peer_dir = tempfile::tempdir().unwrap();
+    let peer = Store::open(Some(peer_dir.path())).unwrap();
+    let local_peer = hub_core::ids::AccountId::from_bytes([77; 32]);
+    let root = root();
+    let account = root.account_id();
+    let first = hub_crypto::DeviceKeyBundle::generate(1, &mut Fixed(3)).unwrap();
+    let genesis = root
+        .authorize_device(
+            &first,
+            hub_core::ids::IrohEndpointId::from_bytes([5; 32]),
+            GovernanceRefs::new(vec![]).unwrap(),
+            0,
+        )
+        .unwrap();
+    source.governance().append(&genesis, &[]).unwrap();
+    let mut pruned = Vec::new();
+    for _ in 0..2 {
+        for _ in 0..3 {
+            let (heads, height) = heads_and_height(&source, &root);
+            source
+                .governance()
+                .append(&removal(&root, &heads, height), &heads)
+                .unwrap();
+        }
+        let checkpoint = checkpoint_over_store(&source, &root);
+        append_over_heads(&source, &root, &checkpoint);
+        let seen = seen_over_store(&source, &root, &first, checkpoint.unsigned.governance_op_id);
+        append_over_heads(&source, &root, &seen);
+        let held = stored(&source, &root);
+        assert_eq!(held.len(), 2, "pruned to the checkpoint and its seen");
+        pruned.push(held);
+    }
+    let held = || {
+        peer.peer_governance()
+            .snapshot(local_peer, account)
+            .unwrap()
+            .unwrap()
+            .operations
+    };
+
+    // Older first, then newer: the newer checkpoint is higher, so it is adopted.
+    peer.peer_governance()
+        .merge_verified_closure(local_peer, account, &pruned[0])
+        .unwrap();
+    peer.peer_governance()
+        .merge_verified_closure(local_peer, account, &pruned[1])
+        .unwrap();
+    assert_eq!(ids(&held()), ids(&pruned[1]));
+
+    // The older closure again, replayed: refused, and nothing changes.
+    assert!(
+        peer.peer_governance()
+            .merge_verified_closure(local_peer, account, &pruned[0])
+            .is_err()
+    );
+    assert_eq!(ids(&held()), ids(&pruned[1]));
 }
