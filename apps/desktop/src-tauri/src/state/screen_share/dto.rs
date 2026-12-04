@@ -485,6 +485,32 @@ pub enum CaptureDto {
     None,
 }
 
+/// Who chooses what a share shows, which shapes the Go Live modal's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerDto {
+    /// The app's own picker lists the screens and windows (Windows' native
+    /// capture): Screen or Window, then one listed source.
+    List,
+    /// The app asks Screen or Window, then the system's picker lists that
+    /// kind (macOS' native capture: `SCContentSharingPicker` opens for one
+    /// kind of source at a time).
+    Kind,
+    /// The system's picker asks for everything (the webview's capture).
+    System,
+}
+
+/// The picker of a device that captures through `capture`.
+const fn picker_of(capture: CaptureDto) -> PickerDto {
+    if !capture_is_native(capture) {
+        PickerDto::System
+    } else if cfg!(target_os = "windows") {
+        PickerDto::List
+    } else {
+        PickerDto::Kind
+    }
+}
+
 /// The screen share settings (`screen_share_settings`).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -513,9 +539,8 @@ pub struct ScreenShareSettingsResponse {
     /// and on Linux when a video input exists. The frontend still probes frame
     /// capture and the encoder. `false` hides "Camera".
     camera: bool,
-    /// The native capture picks its source in the app's own picker (Windows):
-    /// the Go Live modal lists the screens and windows.
-    own_picker: bool,
+    /// Who chooses the source: the Go Live modal's cards follow it.
+    picker: PickerDto,
     /// Settings > Voice's switch of the built-in capture (Windows): whether
     /// it is on; `None` where there is none to switch.
     native_capture: Option<bool>,
@@ -647,7 +672,7 @@ impl ScreenShareSettingsResponse {
                 .map(CameraEncodingDto::of)
                 .collect(),
             camera: camera_allowed(),
-            own_picker: cfg!(target_os = "windows") && capture_is_native(capture),
+            picker: picker_of(capture),
             native_capture,
         }
     }
@@ -1692,6 +1717,21 @@ mod tests {
                 "low": true
             }
         })
+    }
+
+    /// Mac QA 2026-12-04: macOS' native capture opens the system's picker for
+    /// one kind of source, so the modal must ask Screen or Window first; only
+    /// Windows lists the sources itself, and the webview's capture asks the
+    /// system for everything.
+    #[test]
+    fn the_picker_follows_the_capture() {
+        assert_eq!(picker_of(CaptureDto::Webview), PickerDto::System);
+        assert_eq!(picker_of(CaptureDto::None), PickerDto::System);
+        #[cfg(target_os = "windows")]
+        assert_eq!(picker_of(CaptureDto::Native), PickerDto::List);
+        #[cfg(target_os = "macos")]
+        assert_eq!(picker_of(CaptureDto::Native), PickerDto::Kind);
+        assert_eq!(json!(PickerDto::Kind), json!("kind"));
     }
 
     #[test]

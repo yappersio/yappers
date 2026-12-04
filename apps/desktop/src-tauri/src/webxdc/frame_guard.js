@@ -7,6 +7,15 @@
 // frames are guarded by a mutation observer, whose callback runs before the
 // parser's next script. The intrinsics are captured first, so an app that
 // later patches a prototype cannot change how the guard behaves.
+//
+// A src-less or about:blank frame fires `load` synchronously inside the
+// inserting call, and a handler the app set (`onload`, or an inline
+// attribute the parser reads) runs there, before the call returns (review
+// YA-9). A capturing `load` listener on the document and on every shadow root,
+// added before any app script, guards the frame first: capture listeners of
+// the path run before the frame's own. Every wrapped call also guards the
+// window's frame list whatever it was handed, so markup split across
+// `document.write` arguments or calls cannot connect an unguarded frame.
 function webxdcFrameGuard(prelude) {
   'use strict';
   if (window.__webxdcFrameGuard === true) return;
@@ -36,7 +45,9 @@ function webxdcFrameGuard(prelude) {
   var windowLength = lengthDescriptor && lengthDescriptor.get;
   var indexOf = String.prototype.indexOf;
   var toLower = String.prototype.toLowerCase;
-  var FRAMES = 'iframe,frame';
+  var listen = NodeProto.addEventListener;
+  var eventTargetDescriptor = typeof Event === 'function' ? describe(Event.prototype, 'target') : null;
+  var eventTargetOf = eventTargetDescriptor && eventTargetDescriptor.get;
   var observer = null;
 
   // Run the prelude and this guard in a frame's realm, once. The realm is new
@@ -65,6 +76,26 @@ function webxdcFrameGuard(prelude) {
       for (var index = 0; index < count; index += 1) guardWindow(window[index]);
     } catch (_) {
       // No frame list in this realm: the element walk still guards.
+    }
+  }
+
+  // A frame's `load`, in the capture phase: before any handler of the app's.
+  function onLoad(event) {
+    try {
+      var target = eventTargetOf ? apply(eventTargetOf, event, []) : event.target;
+      if (target && apply(nodeTypeOf, target, []) === 1) guardFrame(target);
+    } catch (_) {
+      // Not an element: the frame list below still guards.
+    }
+    guardChildWindows();
+  }
+
+  // `load` does not cross a shadow boundary, so each root listens too.
+  function listenForLoads(root) {
+    try {
+      if (typeof listen === 'function') apply(listen, root, ['load', onLoad, true]);
+    } catch (_) {
+      // Not an event target: the wrapped DOM paths still guard.
     }
   }
 
@@ -149,7 +180,20 @@ function webxdcFrameGuard(prelude) {
     }
   }
 
-  // A markup call that may have made frames: guard the tree it wrote into.
+  // Whether any markup argument from `markupAt` on names a frame (`write`
+  // takes many, and their pieces only make a tag together).
+  function markupMentionsFrame(values, markupAt) {
+    var joined = '';
+    try {
+      for (var index = markupAt; index < values.length; index += 1) joined += String(values[index]);
+    } catch (_) {
+      return true;
+    }
+    return mentionsFrame(joined);
+  }
+
+  // A markup call that may have made frames: guard the tree it wrote into,
+  // and the window's frame list always (a tag split across calls).
   function wrapMarkup(proto, name, markupAt, scope) {
     var original = proto && proto[name];
     if (typeof original !== 'function') return;
@@ -158,7 +202,8 @@ function webxdcFrameGuard(prelude) {
       writable: true,
       value: function () {
         var result = apply(original, this, arguments);
-        if (mentionsFrame(arguments[markupAt])) guardTree(scope(this));
+        if (markupMentionsFrame(arguments, markupAt)) guardTree(scope(this));
+        else guardChildWindows();
         return result;
       },
     });
@@ -193,6 +238,7 @@ function webxdcFrameGuard(prelude) {
       value: function () {
         var root = apply(attachShadow, this, arguments);
         if (closedRoots) apply(keepRoot, closedRoots, [this, root]);
+        listenForLoads(root);
         observe(root);
         return root;
       },
@@ -239,6 +285,7 @@ function webxdcFrameGuard(prelude) {
       // Not observable: the wrapped DOM paths still guard.
     }
   }
+  listenForLoads(document);
   try {
     observer = new MutationObserver(function (records) {
       for (var index = 0; index < records.length; index += 1) {

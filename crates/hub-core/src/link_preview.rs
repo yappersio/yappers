@@ -161,23 +161,50 @@ impl LinkPreview {
         Ok(())
     }
 
-    /// The preview a reader takes for a message saying `text` whose attachments' media types
-    /// are `attachments`, or why none is: its own shape, its url written in the text
-    /// ([`url_in_text`]), and its thumbnail, when named, one of those attachments that is a
-    /// JPEG image.
-    pub fn for_message(&self, text: &str, attachments: &[&str]) -> Result<(), LinkPreviewError> {
+    /// The preview a reader takes for a message saying `text` with `attachments`, or why none
+    /// is: its own shape, its url written in the text ([`url_in_text`]), and its thumbnail, when
+    /// named, one of those attachments that is a preview thumbnail as every client sends one
+    /// ([`PreviewAttachment::is_thumbnail`]). Every client applies the same rule, so all agree on
+    /// which previews a message carries (review MEDIA-M2).
+    pub fn for_message(
+        &self,
+        text: &str,
+        attachments: &[PreviewAttachment<'_>],
+    ) -> Result<(), LinkPreviewError> {
         self.validate_shape()?;
         if !url_in_text(text, self.url.as_str()) {
             return Err(LinkPreviewError::UrlNotInText);
         }
         if let Some(index) = self.thumbnail
-            && attachments
+            && !attachments
                 .get(usize::from(index))
-                .is_none_or(|media_type| *media_type != LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE)
+                .is_some_and(PreviewAttachment::is_thumbnail)
         {
             return Err(LinkPreviewError::InvalidThumbnail);
         }
         Ok(())
+    }
+}
+
+/// What a reader checks of one attachment of a message with a preview: the sender's claims
+/// about it, as the message carries them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewAttachment<'a> {
+    pub media_type: &'a str,
+    pub file_name: &'a str,
+    pub plaintext_bytes: u64,
+}
+
+impl PreviewAttachment<'_> {
+    /// A preview thumbnail as it travels: a JPEG under [`LINK_PREVIEW_THUMBNAIL_FILE_NAME`] of 1
+    /// to [`LINK_PREVIEW_THUMBNAIL_BYTES`] bytes. Its pixel edge
+    /// ([`LINK_PREVIEW_THUMBNAIL_EDGE`]) is only known once the bytes arrive; the reader's
+    /// bounded photo decode checks it then.
+    #[must_use]
+    pub fn is_thumbnail(&self) -> bool {
+        self.media_type == LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE
+            && self.file_name == LINK_PREVIEW_THUMBNAIL_FILE_NAME
+            && (1..=LINK_PREVIEW_THUMBNAIL_BYTES as u64).contains(&self.plaintext_bytes)
     }
 }
 

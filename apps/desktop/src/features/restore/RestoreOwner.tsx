@@ -5,9 +5,11 @@ import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 //    says "Looking for your backup with trusted friends", then that it was found and installs, asks
 //    for an unlock when the root does not open alone, or says the friends and Spaces are back.
 //    "Continue without backup" lets the person go on at any time; the search keeps looking.
-// 2. The device step: "Remove devices you no longer use", the account's other devices with their
-//    platform and when they were last seen, the unused ones pre-selected; "Remove selected" (asks
-//    first, one root signature) or "Keep all".
+// 2. The device review: once the restore is through, a gentle notice "Remove unused devices"
+//    with Review, never a dialog in the restore's way (Mac QA 2026-12-04). Review opens the
+//    account's other devices with their platform and when they were last seen, the unused ones
+//    pre-selected; "Remove selected" (asks first, one root signature) or "Keep all". A restore
+//    that reloads to apply its settings leaves it to the unused-devices strip.
 // 3. Later, anywhere: a copy found after "continue without backup" asks "<friend> keeps a copy of
 //    your backup. Restore it?" with when the copy was made (else when it was found) and what it holds
 //    (#64), and Restore and Not now (until the next start).
@@ -379,19 +381,31 @@ function RestoreOwnerBody({
   }
 
   async function toDevices() {
-    if (readSession(REVIEWED_KEY) === accountId) {
-      finish();
-      return;
-    }
-    setPhase("devices");
+    finish();
+    if (reload.current || readSession(REVIEWED_KEY) === accountId) return;
+    let others: OwnDeviceReview[];
     try {
       // Only devices the account still lets act: a removed one never comes back here.
-      const others = await restoreDeviceReview();
-      if (others.length === 0) finish();
-      else setDevices(others);
+      others = await restoreDeviceReview();
     } catch {
-      finish();
+      return;
     }
+    if (others.length === 0) return;
+    const text = messages.devices.restore;
+    toast.show({
+      tone: "info",
+      title: text.reviewTitle,
+      description: text.reviewLead,
+      duration: "persistent",
+      dedupeKey: "restore-device-review",
+      action: {
+        label: text.review,
+        onAction() {
+          setDevices(others);
+          setPhase("devices");
+        },
+      },
+    });
   }
   function finishDevices() {
     writeSession(REVIEWED_KEY, accountId);

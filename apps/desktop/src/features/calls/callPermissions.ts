@@ -5,10 +5,17 @@
 // is stopped at once: it only opens the device long enough for the system to decide, and the
 // call's own devices open after it with the grant in place.
 //
+// macOS (Mac QA 2026-12-04): the app asks the system's grant itself first, so the webview's probe
+// never waits on the system's first prompt; when the webview asked first, an allowed microphone
+// still left the call on "Allow microphone" until Yappers restarted. Elsewhere that step answers
+// "unknown" and the probe asks as before.
+//
 // A denial is never silent: the microphone's stops the call from starting and the notice opens
 // the system settings, while the camera's lets the call go on as a voice call and says so. A
 // platform with no media API, or no device of that kind, is not a refusal: the call starts and
 // the media's own error (a missing microphone, an unsupported camera) is what the call shows.
+
+import { invoke } from "@tauri-apps/api/core";
 
 import type { MessageCatalog } from "../../i18n/types";
 import { callMessages } from "../../i18n/callMessages";
@@ -34,7 +41,12 @@ export interface CallPermissionRequest {
   current(): boolean;
 }
 
+/** The system's own answer for a device, asked by the app before the webview's probe. */
+export type SystemMediaAccess = "granted" | "denied" | "unknown";
+
 export interface CallPermissionDeps {
+  /** Asks the system's grant for `step` where the app asks it itself (macOS); else "unknown". */
+  systemAccess(step: CallPermissionStep): Promise<SystemMediaAccess>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   notify(notice: {
     tone: "warning";
@@ -54,6 +66,10 @@ export type CallPermissionProbe = (
 ) => Promise<CallPermissionOutcome>;
 
 const productionDeps: CallPermissionDeps = {
+  systemAccess: (step) =>
+    invoke<SystemMediaAccess>("media_access_request", { kind: step }).catch(
+      (): SystemMediaAccess => "unknown",
+    ),
   getUserMedia: (constraints) => {
     const media = navigator.mediaDevices;
     return media === undefined
@@ -68,11 +84,14 @@ const productionDeps: CallPermissionDeps = {
 
 type Probe = "granted" | "denied" | "unavailable";
 
-/** Opens what `constraints` names just long enough to learn the system's answer, then releases it. */
-async function probe(
-  deps: CallPermissionDeps,
-  constraints: MediaStreamConstraints,
-): Promise<Probe> {
+/**
+ * Asks the system's grant for `step` where the app can, then opens the device just long enough to
+ * learn the webview's answer, and releases it. A system refusal asks the webview nothing.
+ */
+async function probe(deps: CallPermissionDeps, step: CallPermissionStep): Promise<Probe> {
+  const constraints: MediaStreamConstraints =
+    step === "microphone" ? { audio: true } : { video: true };
+  if (await deps.systemAccess(step) === "denied") return "denied";
   try {
     const stream = await deps.getUserMedia(constraints);
     for (const track of stream.getTracks()) track.stop();
@@ -98,7 +117,7 @@ export async function requestCallPermissions(
 ): Promise<CallPermissionOutcome> {
   const text = deps.text();
   request.onStep("microphone");
-  const microphone = await probe(deps, { audio: true });
+  const microphone = await probe(deps, "microphone");
   if (!request.current()) {
     request.onStep(null);
     return { microphone: false, camera: false };
@@ -119,7 +138,7 @@ export async function requestCallPermissions(
     return { microphone: true, camera: false };
   }
   request.onStep("camera");
-  const camera = await probe(deps, { video: true });
+  const camera = await probe(deps, "camera");
   request.onStep(null);
   if (!request.current()) return { microphone: true, camera: false };
   if (camera !== "granted") {

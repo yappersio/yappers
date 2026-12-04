@@ -12,9 +12,11 @@ use crate::HubApp;
 use hub_core::{
     bounded::BoundedString,
     codec::OpaqueExtensions,
+    direct_message::DirectMessageAttachment,
+    limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     link_preview::{
         LINK_PREVIEW_THUMBNAIL_BYTES, LinkPreview, LinkPreviewOutcome, LinkPreviewRequest,
-        LinkPreviewResponse, preview_url_is_valid,
+        LinkPreviewResponse, PreviewAttachment, preview_url_is_valid,
     },
     wire::WireVersion,
 };
@@ -201,14 +203,44 @@ pub async fn outgoing_preview(
     })
 }
 
-/// The preview a reader shows for a message saying `text` whose attachments have the media
-/// types `attachments`: the embedded one when it passes every check
-/// ([`LinkPreview::for_message`]), else none. The message itself is never refused for it.
+/// A DM's files as a preview check reads them.
+pub(crate) fn dm_preview_attachments(
+    attachments: &[DirectMessageAttachment],
+) -> Vec<PreviewAttachment<'_>> {
+    attachments
+        .iter()
+        .map(|attachment| PreviewAttachment {
+            media_type: attachment.media_type.as_str(),
+            file_name: attachment.file_name.as_str(),
+            plaintext_bytes: attachment.plaintext_bytes,
+        })
+        .collect()
+}
+
+/// A Space file as a preview check reads it. A Space reference's plaintext count includes the
+/// channel object's identity prefix before the file; every reader takes off the prefix's bound
+/// ([`CHANNEL_OBJECT_IDENTITY_BYTES`]), so all agree on the same rule.
+pub(crate) fn space_preview_attachment<'a>(
+    media_type: &'a str,
+    file_name: &'a str,
+    reference_plaintext_bytes: u64,
+) -> PreviewAttachment<'a> {
+    PreviewAttachment {
+        media_type,
+        file_name,
+        plaintext_bytes: reference_plaintext_bytes
+            .saturating_sub(CHANNEL_OBJECT_IDENTITY_BYTES as u64),
+    }
+}
+
+/// The preview a reader shows for a message saying `text` with `attachments`: the embedded one
+/// when it passes every check ([`LinkPreview::for_message`]), else none. The message itself is
+/// never refused for it.
 #[must_use]
 pub fn readable_link_preview(
     preview: Option<&LinkPreview>,
     text: &str,
-    attachments: &[&str],
+    attachments: &[PreviewAttachment<'_>],
 ) -> Option<LinkPreview> {
     preview
         .filter(|preview| preview.for_message(text, attachments).is_ok())

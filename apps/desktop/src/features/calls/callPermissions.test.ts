@@ -8,6 +8,7 @@ import {
   type CallPermissionDeps,
   type CallPermissionStep,
   type CallPermissionOutcome,
+  type SystemMediaAccess,
 } from "./callPermissions";
 
 function stream(stopped: string[] = [], name = "track"): MediaStream {
@@ -23,12 +24,21 @@ function denied(name: string): Error {
 function fixture(
   answer: (constraints: MediaStreamConstraints) => Promise<MediaStream>,
   settingsAvailable = true,
+  system: (step: CallPermissionStep) => Promise<SystemMediaAccess> = async () => "unknown",
 ) {
   const stopped: string[] = [];
   const notices: { title: string; action?: { label: string; onAction(): void } }[] = [];
   const settingsOpened: string[] = [];
+  const order: string[] = [];
   const deps: CallPermissionDeps = {
-    getUserMedia: answer,
+    systemAccess: async (step) => {
+      order.push(`system:${step}`);
+      return system(step);
+    },
+    getUserMedia: (constraints) => {
+      order.push(constraints.audio === true ? "webview:microphone" : "webview:camera");
+      return answer(constraints);
+    },
     notify: (notice) => notices.push(notice),
     openSettings: (step) => { settingsOpened.push(step); },
     canOpenSettings: () => settingsAvailable,
@@ -41,10 +51,34 @@ function fixture(
       onStep: (step) => steps.push(step),
       current: () => true,
     }, deps);
-  return { run, steps, stopped, notices, settingsOpened: () => settingsOpened };
+  return { run, steps, stopped, notices, order, settingsOpened: () => settingsOpened };
 }
 
 describe("requestCallPermissions", () => {
+  // Mac QA 2026-12-04: the system's grant is settled before the webview opens the device.
+  it("asks the system's grant before each webview probe", async () => {
+    const f = fixture(async (constraints) => stream(f.stopped,
+      constraints.audio === true ? "microphone" : "camera"), true, async () => "granted");
+
+    const outcome = await f.run(true);
+
+    expect(outcome).toEqual({ microphone: true, camera: true });
+    expect(f.order).toEqual([
+      "system:microphone", "webview:microphone", "system:camera", "webview:camera",
+    ]);
+  });
+
+  it("stops at a microphone the system refused without opening it in the webview", async () => {
+    const f = fixture(async () => stream(f.stopped, "microphone"), true,
+      async (step) => step === "microphone" ? "denied" : "granted");
+
+    const outcome = await f.run(true);
+
+    expect(outcome).toEqual({ microphone: false, camera: false });
+    expect(f.order).toEqual(["system:microphone"]);
+    expect(f.notices[0]!.title).toBe(enCatalog.calls.microphoneDenied);
+  });
+
   it("asks the microphone, then the camera of a video call, and stops both probes", async () => {
     const f = fixture(async (constraints) => stream(f.stopped,
       constraints.audio === true ? "microphone" : "camera"));

@@ -74,7 +74,7 @@ export const recoveryMessages = {
   refresh: "Actualizar",
   refreshFailed: "No se pudo actualizar el estado de la cuenta.",
   restoreAddBackup: "Añadir archivo de copia de seguridad",
-  restoreBackupAdded: "Copia añadida. Termina la importación en Ajustes > Privacidad después de restaurar.",
+  restoreBackupAdded: "Copia añadida. Vuelve con tu cuenta; no tienes que hacer nada más.",
   restoreBackupFailed: (code: string) => commandErrorMessage("en", code, "recovery.restoreBackupFailed"),
   restoreBackupNewestDefault: "Se usa la copia más reciente. Los archivos más antiguos necesitan tu permiso.",
   restoreBackupNewestKept: "Se conservó la copia verificada más reciente para esta restauración.",

@@ -18,6 +18,12 @@ fn main() {
         // the environment concurrently.
         unsafe { std::env::set_var("RUST_MIN_STACK", "8388608") };
     }
+    // Yapps need an X11 window handle: a Wayland session starts on XWayland (before GTK).
+    // SAFETY: still single-threaded, as above.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        hub_desktop_lib::prefer_x11_backend()
+    };
     #[cfg(target_os = "linux")]
     disable_nvidia_wayland_explicit_sync();
     hub_desktop_lib::run();

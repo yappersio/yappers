@@ -74,7 +74,7 @@ export const recoveryMessages = {
   refresh: "Refresh",
   refreshFailed: "The account state could not be refreshed.",
   restoreAddBackup: "Add backup file",
-  restoreBackupAdded: "Backup added. Finish the import in Settings > Privacy after the restore.",
+  restoreBackupAdded: "Backup added. It comes back with your account; nothing else to do.",
   restoreBackupFailed: (code: string) => commandErrorMessage("en", code, "recovery.restoreBackupFailed"),
   restoreBackupNewestDefault: "The newest backup is used. Older files need your OK.",
   restoreBackupNewestKept: "The newest verified backup was kept for this restore.",

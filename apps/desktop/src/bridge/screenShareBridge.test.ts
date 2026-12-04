@@ -125,7 +125,7 @@ const settingsFixture = {
     { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 },
   ],
   camera: false,
-  ownPicker: false,
+  picker: "system",
   nativeCapture: null,
 };
 

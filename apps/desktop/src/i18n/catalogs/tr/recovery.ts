@@ -75,7 +75,7 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   refresh: "Yenile",
   refreshFailed: "Hesap durumu yenilenemedi.",
   restoreAddBackup: "Yedek dosyası ekle",
-  restoreBackupAdded: "Yedek eklendi. Geri yükleme bitince Ayarlar > Gizlilik'ten tamamla.",
+  restoreBackupAdded: "Yedek eklendi. Hesabınla birlikte geri gelir; başka bir şey yapman gerekmez.",
   restoreBackupFailed: (code: string) => commandErrorMessage("tr", code, "recovery.restoreBackupFailed"),
   restoreBackupNewestDefault: "En yeni yedek kullanılır. Eski dosyalar için onayın gerekir.",
   restoreBackupNewestKept: "Bu geri yükleme için en yeni doğrulanmış yedek korundu.",

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   getScreenShareSettings,
   openScreenRecordingSettings,
+  type ScreenSharePicker,
   type ShareQuality,
 } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -177,6 +178,11 @@ export interface GoLiveDialogViewProps {
    * the source, and the dialog asks for no kind: the picker offers screen and window itself.
    */
   ownPicker?: { value: string | null; onChange(id: string | null): void };
+  /**
+   * The app asks Screen or Window and the system's picker then lists that kind (macOS' native
+   * capture): the cards stay, with no source list.
+   */
+  picksKind?: boolean;
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
@@ -195,8 +201,9 @@ export interface GoLiveDialogViewProps {
  * directly at that choice (and, in privacy mode, that fewer are fed and why only 720p and 1080p
  * are there); "Include sound" where the host captures the system's sound (Windows, SS7),
  * everything but Hub's own; who can watch; and Go live. The source is asked for once: the
- * Screen/Window cards and the source list appear only where the app's own picker lists the
- * sources, while the system picker's path says it will ask which screen or window next.
+ * Screen/Window cards appear where the app asks the kind (the app's own picker, with its source
+ * list, or macOS' per-kind picker), while the system picker's path offers one "Screen or window"
+ * card and says it will ask which next.
  */
 export function GoLiveDialogView({
   open,
@@ -211,6 +218,7 @@ export function GoLiveDialogView({
   devices = null,
   onDevicesOpen,
   ownPicker,
+  picksKind = false,
   loading,
   working,
   denied = false,
@@ -223,19 +231,30 @@ export function GoLiveDialogView({
   const text = messages.screenShare;
   const preset = choice.quality === null ? undefined : presetFor(offered, choice.quality);
   // The system picker asks for the source itself: a display starts at the screen (its default
-  // tab), and the Screen and Window cards would only ask the same question twice. The app's own
-  // picker is the one place the cards stay, because it lists one kind of source at a time.
-  const systemPicker = ownPicker === undefined;
+  // tab), and the Screen and Window cards would only ask the same question twice, so one "Screen
+  // or window" card stands for it. The cards stay where the app asks the kind: its own picker
+  // lists one kind of source at a time, and macOS' picker opens for one kind.
+  const systemPicker = ownPicker === undefined && !picksKind;
   const surface: ShareSurface =
     systemPicker && choice.surface !== "device" ? "monitor" : choice.surface;
   const device = surface === "device";
-  const listing = !systemPicker && offersScreen && !device;
+  const listing = ownPicker !== undefined && offersScreen && !device;
   const ready =
     !loading &&
     choice.quality !== null &&
     (!device || choice.deviceId !== null) &&
-    (!listing || (ownPicker !== undefined && ownPicker.value !== null));
+    (!listing || ownPicker.value !== null);
   const surfaces = [
+    ...(systemPicker && offersScreen && offersDevice
+      ? [
+        {
+          value: "monitor",
+          label: text.screenOrWindow,
+          description: text.screenOrWindowDescription,
+          preview: <SurfaceArt surface="monitor" />,
+        },
+      ]
+      : []),
     ...(!systemPicker && offersScreen
       ? [
         {
@@ -306,15 +325,6 @@ export function GoLiveDialogView({
             disabled={working}
             value={surface}
             onValueChange={(value) => onChange({ ...choice, surface: value as ShareSurface })}
-            // With the system picker there is no Screen/Window card to go back to: choosing the
-            // selected Video device card again returns to sharing the screen.
-            onActivate={
-              systemPicker && offersScreen && offersDevice
-                ? (value) => {
-                  if (value === "device") onChange({ ...choice, surface: "monitor" });
-                }
-                : undefined
-            }
             options={surfaces}
           />
         )}
@@ -456,6 +466,8 @@ export function GoLiveDialogView({
             <> {text.pickerNextDevice}</>
           ) : systemPicker ? (
             <> {text.pickerNextSystem}</>
+          ) : picksKind ? (
+            <> {surface === "window" ? text.pickerNextWindow : text.pickerNextScreen}</>
           ) : null}
         </p>
       </div>
@@ -468,16 +480,17 @@ interface HostView {
   privacyMode: boolean;
   /** The host captures the system's sound. */
   streamAudio: boolean;
-  /** The native capture picks its source in the app's own picker (Windows). */
-  ownPicker: boolean;
+  /** Who chooses the source (`ScreenSharePicker`). */
+  picker: ScreenSharePicker;
 }
 
-type GoLiveHost = Pick<HostView, "capabilities" | "ownPicker" | "streamAudio">;
+type GoLiveHost = Pick<HostView, "capabilities" | "picker" | "streamAudio">;
 
 /**
  * The one start Go live asks for. A display on the system picker's path starts at the screen (the
- * picker then offers screen and window itself), and only the app's own picker carries a source id.
- * `null` when this device offers no quality at all.
+ * picker then offers screen and window itself), where the app asks the kind the chosen kind goes
+ * in, and only the app's own picker carries a source id. `null` when this device offers no
+ * quality at all.
  */
 export function goLiveStartRequest(
   choice: GoLiveChoiceState,
@@ -488,9 +501,9 @@ export function goLiveStartRequest(
   if (choice.quality === null) return null;
   const device = choice.surface === "device";
   return {
-    surface: !device && !host.ownPicker ? "monitor" : choice.surface,
+    surface: !device && host.picker === "system" ? "monitor" : choice.surface,
     ...(device && deviceId !== null ? { deviceId } : {}),
-    ...(!device && host.ownPicker && sourceId !== null ? { sourceId } : {}),
+    ...(!device && host.picker === "list" && sourceId !== null ? { sourceId } : {}),
     quality: choice.quality,
     bestFor: choice.bestFor,
     capabilities: host.capabilities,
@@ -560,10 +573,10 @@ export function GoLiveDialog({
         : wanted === "device" && !offersVideoDevice(view.capabilities)
           ? "monitor"
           : wanted;
-      // Without the app's own picker the system asks for the kind: start at the screen, not at
-      // a window an earlier own-picker choice happened to leave behind.
+      // Where the system asks for the kind, start at the screen, not at a window an earlier
+      // choice on another picker happened to leave behind.
       const surface: ShareSurface =
-        view.ownPicker || supported === "device" ? supported : "monitor";
+        view.picker !== "system" || supported === "device" ? supported : "monitor";
       const offered = offeredPresets(view.capabilities, view.privacyMode, surface);
       setHost(view);
       setChoice(
@@ -576,9 +589,9 @@ export function GoLiveDialog({
           capabilities: withHostEstimates(capabilities, settings),
           privacyMode: settings.privacyMode,
           streamAudio: settings.streamAudio,
-          ownPicker: settings.ownPicker,
+          picker: settings.picker,
         }),
-      () => settle({ capabilities, privacyMode: false, streamAudio: false, ownPicker: false }),
+      () => settle({ capabilities, privacyMode: false, streamAudio: false, picker: "system" }),
     );
     return () => {
       current = false;
@@ -617,9 +630,9 @@ export function GoLiveDialog({
       return { ok: false, message: text.noQualityOffered };
     }
     // The system picker chooses the kind: a display share goes in as the screen (its default
-    // tab); only the app's own picker keeps a window choice.
+    // tab); where the app asks the kind, a window choice is kept.
     const surface: ShareSurface =
-      host.ownPicker || choice.surface === "device" ? choice.surface : "monitor";
+      host.picker !== "system" || choice.surface === "device" ? choice.surface : "monitor";
     const started: GoLiveChoiceState = { ...choice, surface };
     const device = surface === "device";
     if (device && deviceId === null) return { ok: false, message: text.noVideoDevice };
@@ -668,7 +681,8 @@ export function GoLiveDialog({
       offersScreen={capabilities.canCapture}
       devices={devices}
       onDevicesOpen={unlockNames}
-      {...(host?.ownPicker === true ? { ownPicker: { value: sourceId, onChange: setSourceId } } : {})}
+      {...(host?.picker === "list" ? { ownPicker: { value: sourceId, onChange: setSourceId } } : {})}
+      picksKind={host?.picker === "kind"}
       loading={host === null}
       working={working}
       denied={denied}

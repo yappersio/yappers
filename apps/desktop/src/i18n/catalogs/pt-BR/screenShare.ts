@@ -78,6 +78,8 @@ export const screenShareMessages = {
   screenDescription: "Tudo em um dos seus monitores",
   window: "Janela",
   windowDescription: "Só a janela de um app",
+  screenOrWindow: "Tela ou janela",
+  screenOrWindowDescription: "Em seguida, seu sistema pergunta qual",
   windowTipLead: "Compartilhar uma janela",
   windowTipLabel: "Compartilhar uma janela",
   windowTip:
@@ -125,6 +127,8 @@ export const screenShareMessages = {
   onlyThisCall: "Só quem está nesta chamada pode assistir.",
   pickerNextDevice: "A transmissão começa com o dispositivo que você escolheu.",
   pickerNextSystem: "Em seguida, seu sistema pergunta qual tela ou janela compartilhar.",
+  pickerNextScreen: "Em seguida, seu sistema pergunta qual tela compartilhar.",
+  pickerNextWindow: "Em seguida, seu sistema pergunta qual janela compartilhar.",
   includeSound: "Incluir som",
   includeSoundHint: "Todo o áudio do computador, exceto o Yappers",
   goLive: "Go Live",

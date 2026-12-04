@@ -192,6 +192,7 @@ permissions = [
   "allow-log-notification-gate",
   "allow-mailbox-settings",
   "allow-mark-conversation-read",
+  "allow-media-access-request",
   "allow-merge-friend-backup",
   "allow-message-clock-notice",
   "allow-mobile-audio-set-speaker",

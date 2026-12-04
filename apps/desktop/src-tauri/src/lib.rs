@@ -129,6 +129,8 @@ mod log_redaction;
 #[cfg(feature = "gui")]
 mod mailbox_commands;
 #[cfg(feature = "gui")]
+mod media_access;
+#[cfg(feature = "gui")]
 mod mobile_audio_commands;
 #[cfg(feature = "gui")]
 mod my_yapps;
@@ -273,6 +275,8 @@ mod yapp_notify;
 use tauri::{AppHandle, Manager};
 #[cfg(feature = "gui")]
 pub use webview_environment::clear_webview_runtime_overrides;
+#[cfg(target_os = "linux")]
+pub use webview_environment::prefer_x11_backend;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {
@@ -1318,6 +1322,7 @@ pub fn run() {
             local_bot_commands::local_bot_pair_code,
             #[cfg(desktop)]
             local_bot_commands::local_bot_delete,
+            media_access::media_access_request,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_show,
             #[cfg(desktop)]

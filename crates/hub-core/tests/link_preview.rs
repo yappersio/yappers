@@ -248,23 +248,71 @@ fn a_preview_whose_url_is_not_in_the_text_is_dropped() {
     }
 }
 
+fn file(
+    media_type: &'static str,
+    file_name: &'static str,
+    plaintext_bytes: u64,
+) -> PreviewAttachment<'static> {
+    PreviewAttachment {
+        media_type,
+        file_name,
+        plaintext_bytes,
+    }
+}
+
 #[test]
 fn a_thumbnail_must_name_a_jpeg_attachment_of_the_message() {
     let text = format!("see {URL}");
     let with = preview(Some(0));
-    assert_eq!(with.for_message(&text, &["image/jpeg"]), Ok(()));
+    let thumbnail = file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 20_000);
+    assert_eq!(with.for_message(&text, &[thumbnail]), Ok(()));
     assert_eq!(
         with.for_message(&text, &[]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        with.for_message(&text, &["image/webp"]),
+        with.for_message(
+            &text,
+            &[file("image/webp", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 20_000)]
+        ),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        preview(Some(1)).for_message(&text, &["image/jpeg"]),
+        preview(Some(1)).for_message(&text, &[thumbnail]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
+}
+
+/// Review MEDIA-M2: the thumbnail's bounds hold on receive, so every client agrees which
+/// previews are valid and no sender can hide a file behind a preview card.
+#[test]
+fn a_thumbnail_past_its_bounds_or_under_another_name_is_refused_on_receive() {
+    let text = format!("see {URL}");
+    let with = preview(Some(0));
+    let limit = LINK_PREVIEW_THUMBNAIL_BYTES as u64;
+    assert_eq!(
+        with.for_message(
+            &text,
+            &[file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, limit)]
+        ),
+        Ok(())
+    );
+    for refused in [
+        file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, limit + 1),
+        file(
+            "image/jpeg",
+            LINK_PREVIEW_THUMBNAIL_FILE_NAME,
+            5 * 1024 * 1024,
+        ),
+        file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 0),
+        file("image/jpeg", "holiday.jpg", 20_000),
+    ] {
+        assert_eq!(
+            with.for_message(&text, &[refused]),
+            Err(LinkPreviewError::InvalidThumbnail),
+            "{refused:?}"
+        );
+    }
 }
 
 /// A sender-written preview is checked again: a dirty text or a bad url drops it.

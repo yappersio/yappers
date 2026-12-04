@@ -146,6 +146,13 @@ export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
 /** How this device captures the screen: in the webview, natively in Rust (macOS), or not at all. */
 export const SCREEN_SHARE_CAPTURE_KINDS = ["webview", "native", "none"] as const;
 export type ScreenShareCaptureKind = (typeof SCREEN_SHARE_CAPTURE_KINDS)[number];
+/**
+ * Who chooses what a share shows. `list`: the app's own picker lists the screens and windows
+ * (Windows' native capture). `kind`: the app asks Screen or Window, then the system's picker lists
+ * that kind (macOS' native capture). `system`: the system's picker asks for everything.
+ */
+export const SCREEN_SHARE_PICKERS = ["list", "kind", "system"] as const;
+export type ScreenSharePicker = (typeof SCREEN_SHARE_PICKERS)[number];
 
 export const VIEWER_NOTICES = ["reconnecting", "catching_up"] as const;
 export type ViewerNotice = (typeof VIEWER_NOTICES)[number];
@@ -325,11 +332,8 @@ export interface ScreenShareSettings {
   cameraEncodings: CameraEncoding[];
   /** The webview may send its camera in a DM call (Windows, Android); `false` hides "Camera". */
   camera: boolean;
-  /**
-   * The native capture picks its source in the app's own picker (Windows): the Go Live modal lists
-   * the screens and windows, and Change source opens that list.
-   */
-  ownPicker: boolean;
+  /** Who chooses the source: the Go Live modal's cards follow it. */
+  picker: ScreenSharePicker;
   /**
    * Settings > Voice's switch of the built-in capture (Windows): whether it is on; `null` where
    * there is none to switch. Off, a share captures in the page.
@@ -622,7 +626,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "presets",
       "cameraEncodings",
       "camera",
-      "ownPicker",
+      "picker",
       "nativeCapture",
     ],
     "Screen share settings",
@@ -633,7 +637,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
   assertClosedValue(settings.capture, SCREEN_SHARE_CAPTURE_KINDS, "Screen share settings capture");
   assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
   assertBoolean(settings.camera, "Screen share settings camera");
-  assertBoolean(settings.ownPicker, "Screen share settings ownPicker");
+  assertClosedValue(settings.picker, SCREEN_SHARE_PICKERS, "Screen share settings picker");
   if (settings.nativeCapture !== null) {
     assertBoolean(settings.nativeCapture, "Screen share settings nativeCapture");
   }
@@ -649,7 +653,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       parseCameraEncoding,
     ),
     camera: settings.camera,
-    ownPicker: settings.ownPicker,
+    picker: settings.picker,
     nativeCapture: settings.nativeCapture,
   };
 }

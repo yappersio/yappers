@@ -24,9 +24,48 @@ pub unsafe fn clear_webview_runtime_overrides() {
     }
 }
 
+/// Linux: whether GTK should start on X11 (XWayland). Yapps run in wry's child WebKitGTK
+/// view, which needs an X11 window handle, so on a Wayland session that also offers an X
+/// display the whole app starts on XWayland unless the person chose a backend themselves
+/// (owner 2026-12-04: the app handles this, not the person).
+#[cfg(any(target_os = "linux", test))]
+fn wants_x11_backend(backend_set: bool, display: bool, wayland: bool) -> bool {
+    !backend_set && display && wayland
+}
+
+/// Sets `GDK_BACKEND=x11` where [`wants_x11_backend`] says so.
+///
+/// # Safety
+/// Call only at process entry, before any threads or GTK exist.
+#[cfg(target_os = "linux")]
+pub unsafe fn prefer_x11_backend() {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if wants_x11_backend(set("GDK_BACKEND"), set("DISPLAY"), set("WAYLAND_DISPLAY")) {
+        // SAFETY: the caller guarantees single-threaded process startup.
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wayland_session_with_an_x_display_starts_on_x11_unless_a_backend_was_chosen() {
+        assert!(wants_x11_backend(false, true, true));
+        assert!(
+            !wants_x11_backend(true, true, true),
+            "the person's own choice wins"
+        );
+        assert!(
+            !wants_x11_backend(false, false, true),
+            "no XWayland: nothing to switch to"
+        );
+        assert!(
+            !wants_x11_backend(false, true, false),
+            "an X11 session already is one"
+        );
+    }
     #[test]
     fn removes_debugging_and_all_runtime_overrides_case_insensitively() {
         for key in [

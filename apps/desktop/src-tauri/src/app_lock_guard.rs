@@ -201,6 +201,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
 #[cfg(test)]
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
+    // The system's microphone or camera prompt waits for an unlocked app.
+    "media_access_request",
     "gif_provider_key_clear",
     "gif_provider_key_set",
     "gif_provider_key_test",

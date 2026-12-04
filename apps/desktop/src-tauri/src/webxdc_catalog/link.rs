@@ -4,14 +4,21 @@
 //! `src` is an absolute `https` URL on `yappers.io` below `/yapps/` (the catalog's own asset
 //! rule, [`format::valid_release_url`]) that ends in `.update.json` (an update document) or `.xdc`
 //! (a bundle). Anything else is refused before any request. An update document names the bundle
-//! (on the same host rule), its exact size and SHA-256; the bytes are returned only after both
-//! match. A bare `.xdc` has no signed size or hash: the person sees its BLAKE3 and metadata before
-//! adding it, and the trust card before it runs.
+//! (on the same host rule), its exact size and SHA-256, and is trusted only with a valid
+//! signature under a pinned catalog key (`<name>.update.sig` beside it, domain
+//! [`crate::signed_catalog::YAPP_UPDATE_DOMAIN`]; review RT-5/YA-8: the host serving it is not the
+//! trust root). Its `id` must be the document's own file name, so a signed document served under
+//! another Yapp's name is refused. The bytes are returned only after the size and hash match. A
+//! bare `.xdc` has no signed size or hash: the person sees its BLAKE3 and metadata before adding
+//! it, and the trust card before it runs.
 
 use serde::Deserialize;
 
+use ed25519_dalek::VerifyingKey;
+
 use super::fetch;
 use super::format::{self, CatalogError, MAX_APP_BYTES};
+use crate::signed_catalog::{self, MAX_SIGNATURE_BYTES, TrustError, YAPP_UPDATE_DOMAIN};
 
 /// The longest `src` the link may carry.
 pub(crate) const MAX_SRC_BYTES: usize = 2_048;
@@ -47,7 +54,7 @@ pub(crate) fn link_kind(src: &str) -> Result<LinkKind, CatalogError> {
 }
 
 /// The update document (`tools/release-prepare.mjs` in the official repository). Unknown fields
-/// are ignored, so a later document may add a signature or more languages.
+/// are ignored, so a later document may add more languages.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateDocument {
     pub(crate) id: String,
@@ -79,6 +86,43 @@ pub(crate) fn parse_update_document(bytes: &[u8]) -> Result<UpdateDocument, Cata
     Ok(document)
 }
 
+/// The detached signature of the update document at `src`: `<name>.update.sig` beside
+/// `<name>.update.json`.
+pub(crate) fn signature_url(src: &str) -> Option<String> {
+    src.strip_suffix(".update.json")
+        .map(|stem| format!("{stem}.update.sig"))
+}
+
+/// The Yapp an update document at `src` must name: its file name before `.update.json`.
+fn named_id(src: &str) -> Option<&str> {
+    let stem = src.strip_suffix(".update.json")?;
+    stem.rsplit('/').next()
+}
+
+/// An update document the pinned keys signed, checked as [`parse_update_document`] does and
+/// bound to the name it is served under. The signature is checked before anything is parsed.
+pub(crate) fn verified_update_document(
+    src: &str,
+    bytes: &[u8],
+    signature: &[u8],
+    keys: &[VerifyingKey],
+) -> Result<UpdateDocument, CatalogError> {
+    if keys.is_empty() {
+        return Err(CatalogError::NotConfigured);
+    }
+    signed_catalog::verify_signature(bytes, signature, keys, Some(YAPP_UPDATE_DOMAIN)).map_err(
+        |error| match error {
+            TrustError::OversizeSignature => CatalogError::OversizeSignature,
+            TrustError::BadSignature => CatalogError::BadSignature,
+        },
+    )?;
+    let document = parse_update_document(bytes)?;
+    if named_id(src) != Some(document.id.as_str()) {
+        return Err(CatalogError::InvalidApp);
+    }
+    Ok(document)
+}
+
 /// What a link fetched: the bundle bytes and, for an update document, its version and the
 /// document's own URL (followed for updates later).
 #[derive(Clone, Debug)]
@@ -97,9 +141,11 @@ pub(crate) async fn fetch_link(src: &str) -> Result<LinkedYapp, CatalogError> {
             update_url: None,
         }),
         LinkKind::UpdateDocument => {
-            let document = parse_update_document(
-                &fetch::download_small(src, MAX_UPDATE_DOCUMENT_BYTES).await?,
-            )?;
+            let signature_url = signature_url(src).ok_or(CatalogError::WrongHost)?;
+            let bytes = fetch::download_small(src, MAX_UPDATE_DOCUMENT_BYTES).await?;
+            let signature = fetch::download_small(&signature_url, MAX_SIGNATURE_BYTES).await?;
+            let document =
+                verified_update_document(src, &bytes, &signature, &signed_catalog::pinned_keys())?;
             let bytes = fetch::download_bounded(&document.url, MAX_APP_BYTES as usize).await?;
             check_bundle(&bytes, &document)?;
             Ok(LinkedYapp {
@@ -207,6 +253,83 @@ mod tests {
             parse_update_document(b"not json"),
             Err(CatalogError::InvalidJson)
         );
+    }
+
+    const SRC: &str = "https://yappers.io/yapps/checklist.update.json";
+
+    fn sign(bytes: &[u8], domain: Option<&str>) -> (Vec<u8>, VerifyingKey) {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let message = match domain {
+            Some(domain) => signed_catalog::domain_message(domain, bytes),
+            None => bytes.to_vec(),
+        };
+        let signature = data_encoding::HEXLOWER.encode(&key.sign(&message).to_bytes());
+        (signature.into_bytes(), key.verifying_key())
+    }
+
+    /// Review RT-5/YA-8: the host that serves the document is not its trust root.
+    #[test]
+    fn an_update_document_is_trusted_only_under_a_pinned_key() {
+        let bytes = document("https://yappers.io/yapps/checklist.xdc").to_string();
+        let bytes = bytes.as_bytes();
+        let (signature, key) = sign(bytes, Some(YAPP_UPDATE_DOMAIN));
+        let parsed = verified_update_document(SRC, bytes, &signature, &[key]).unwrap();
+        assert_eq!(parsed.id, "checklist");
+        assert_eq!(
+            verified_update_document(SRC, bytes, b"", &[key]),
+            Err(CatalogError::BadSignature),
+            "an unsigned document is refused"
+        );
+        let (raw, _) = sign(bytes, None);
+        assert_eq!(
+            verified_update_document(SRC, bytes, &raw, &[key]),
+            Err(CatalogError::BadSignature),
+            "a signature of another domain is refused"
+        );
+        let mut changed = bytes.to_vec();
+        changed[10] ^= 1;
+        assert_eq!(
+            verified_update_document(SRC, &changed, &signature, &[key]),
+            Err(CatalogError::BadSignature)
+        );
+        let stranger = ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key();
+        assert_eq!(
+            verified_update_document(SRC, bytes, &signature, &[stranger]),
+            Err(CatalogError::BadSignature)
+        );
+        assert_eq!(
+            verified_update_document(SRC, bytes, &signature, &[]),
+            Err(CatalogError::NotConfigured)
+        );
+    }
+
+    #[test]
+    fn a_signed_document_served_under_another_yapps_name_is_refused() {
+        let bytes = document("https://yappers.io/yapps/checklist.xdc").to_string();
+        let (signature, key) = sign(bytes.as_bytes(), Some(YAPP_UPDATE_DOMAIN));
+        assert_eq!(
+            verified_update_document(
+                "https://yappers.io/yapps/board.update.json",
+                bytes.as_bytes(),
+                &signature,
+                &[key]
+            ),
+            Err(CatalogError::InvalidApp)
+        );
+    }
+
+    #[test]
+    fn the_signature_sits_beside_the_document() {
+        assert_eq!(
+            signature_url(SRC).as_deref(),
+            Some("https://yappers.io/yapps/checklist.update.sig")
+        );
+        assert_eq!(
+            signature_url("https://yappers.io/yapps/checklist.xdc"),
+            None
+        );
+        assert_eq!(named_id(SRC), Some("checklist"));
     }
 
     #[test]
