@@ -3127,6 +3127,38 @@ impl GovernanceState {
         self.permission_syncs.get(&channel_id).copied()
     }
 
+    /// What `role_id` carries beyond its mask now (hostile audit of land/c2,
+    /// onboarding): the allows of every current channel and category override
+    /// targeting it, joined, and whether a live access grant names it. Reads
+    /// every channel and category once: for authoring an onboarding or an
+    /// acceptance, never for a judgment.
+    #[must_use]
+    pub fn role_channel_extras(&self, role_id: RoomOperationId) -> (RoomPermissions, bool) {
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        let target = Target::Role { role_id };
+        let channels: Vec<RoomChannelId> = self.channels().map(|(id, _)| id).collect();
+        let categories: Vec<RoomCategoryId> = self.categories().map(|(id, _)| id).collect();
+        let own = channels
+            .iter()
+            .flat_map(|channel| self.own_permission_overrides(*channel).collect::<Vec<_>>());
+        let inherited = categories.iter().flat_map(|category| {
+            self.category_permission_overrides(*category)
+                .collect::<Vec<_>>()
+        });
+        let allow = own
+            .chain(inherited)
+            .filter(|(overridden, _, _)| *overridden == target)
+            .fold(RoomPermissions::NONE, |allow, (_, bits, _)| {
+                allow.union(bits)
+            });
+        let access = channels.iter().any(|channel| {
+            self.live_access_grants(*channel)
+                .values()
+                .any(|(grantee, _)| *grantee == RoomChannelAccessGrantee::Role { role_id })
+        });
+        (allow, access)
+    }
+
     /// ADR 0061: a category's current overrides, active targets only.
     pub fn category_permission_overrides(
         &self,

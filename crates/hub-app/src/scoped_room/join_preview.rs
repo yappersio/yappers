@@ -69,8 +69,9 @@
 //! [`PREVIEW_READ_TIMEOUT`] before it takes an answering slot, so a silent
 //! connection holds none; then it is answered within
 //! [`PREVIEW_SERVE_DEADLINE`]: at most [`PREVIEW_CONCURRENCY`] at once, one
-//! per asking endpoint and [`PREVIEW_SLOTS_PER_SOURCE`] per source address,
-//! answering [`RoomJoinPreviewStatus::BUSY`] past that, and at most
+//! per asking endpoint, [`PREVIEW_SLOTS_PER_SOURCE`] per direct source address
+//! and [`PREVIEW_SLOTS_RELAYED`] for every relayed source together, so no two
+//! sources hold every slot (hostile audit of land/c2), answering [`RoomJoinPreviewStatus::BUSY`] past that, and at most
 //! [`PREVIEWS_PER_PEER`] per asking endpoint each [`PREVIEW_PEER_WINDOW`],
 //! counted only for a request that got a slot. Past [`PREVIEW_PEERS_TRACKED`]
 //! asking endpoints the window of the one first seen longest ago is
@@ -147,9 +148,12 @@ const PREVIEW_READS: usize = 64;
 const PREVIEW_READS_PER_SOURCE: usize = PREVIEW_READS / 4;
 /// The most previews one asking endpoint holds at once.
 const PREVIEW_SLOTS_PER_ENDPOINT: usize = 1;
-/// The most previews one source address holds at once: a direct /24 or /64,
-/// or every relayed source together ([`SourceAddress`]).
-const PREVIEW_SLOTS_PER_SOURCE: usize = PREVIEW_CONCURRENCY / 2;
+/// The most previews one direct source address (a /24 or /64) holds at once
+/// (hostile audit of land/c2): one, so no two sources hold every slot.
+const PREVIEW_SLOTS_PER_SOURCE: usize = 1;
+/// The most previews every relayed source together holds at once: their own
+/// share, as none of them shows an address ([`SourceAddress`]).
+const PREVIEW_SLOTS_RELAYED: usize = PREVIEW_CONCURRENCY / 2;
 /// The most previews one device answers one asking endpoint per
 /// [`PREVIEW_PEER_WINDOW`].
 const PREVIEWS_PER_PEER: u32 = 6;
@@ -956,9 +960,14 @@ impl PreviewAdmission {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         let endpoint_slots = book.by_endpoint.get(&peer).copied().unwrap_or_default();
         let source_slots = book.by_source.get(&source).copied().unwrap_or_default();
+        let source_share = if source == SourceAddress::Relayed {
+            PREVIEW_SLOTS_RELAYED
+        } else {
+            PREVIEW_SLOTS_PER_SOURCE
+        };
         if book.total >= PREVIEW_CONCURRENCY
             || endpoint_slots >= PREVIEW_SLOTS_PER_ENDPOINT
-            || source_slots >= PREVIEW_SLOTS_PER_SOURCE
+            || source_slots >= source_share
             || !book.limiter.allow(peer, now)
         {
             return None;

@@ -852,3 +852,62 @@ async fn removing_a_friend_after_a_crossing_leaves_no_pending_own_request() {
         "the removed friend's new request was auto-accepted on the old consent"
     );
 }
+
+/// Hostile audit of land/c2 (B2.4, review MAJOR 1): a re-sync answer is latest-state per
+/// friend with or without the requester's older events. A friend asking again and again, with
+/// no history for this device to carry, leaves one answer pending, never one per ask.
+#[tokio::test]
+async fn repeated_history_less_resync_answers_leave_one_pending() {
+    let crossing = crossing(false);
+    let checkpoint = pending_inbound(&crossing);
+    let (alice, bob) = (&crossing.alice, &crossing.bob);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let (request_id, requested) = crate::friend_resync::scan::crossed_request(
+        &alice.app,
+        &checkpoint,
+        alice.account_id,
+        bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("the fresh requests cross");
+    let answers: Vec<hub_core::ids::DeliveryId> = (0..6u8)
+        .map(|round| {
+            alice
+                .app
+                .friend_authoring()
+                .accept_resync(
+                    alice.device.as_ref(),
+                    alice.authority.clone(),
+                    &alice.card,
+                    bob.account_id,
+                    request_id,
+                    requested.clone(),
+                    None,
+                    now + 1 + u64::from(round),
+                    &mut PatternEntropy(40 + 30 * round),
+                )
+                .unwrap()
+                .delivery
+                .envelope
+                .delivery_id
+        })
+        .collect();
+    let state = |id| {
+        alice
+            .app
+            .store()
+            .outbox()
+            .status(id)
+            .unwrap()
+            .unwrap()
+            .state
+    };
+    for replaced in &answers[..answers.len() - 1] {
+        assert_eq!(state(*replaced), hub_store::OutboxState::Cancelled);
+    }
+    assert_eq!(
+        state(*answers.last().unwrap()),
+        hub_store::OutboxState::Pending
+    );
+}

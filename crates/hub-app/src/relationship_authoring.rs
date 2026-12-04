@@ -77,5 +77,9 @@ struct DecisionDraft<'a> {
     causal_parent: RelationshipEventId,
     /// Test round #32: a re-sync acceptance's copy of the requester's own older events.
     history: Option<hub_core::relationship::RelationshipLaneEvents>,
+    /// Hostile audit of land/c2 (B2.4): whether this is a re-sync acceptance of an already
+    /// accepted friend, with or without `history`: an automatic delivery that replaces the one
+    /// pending to that friend.
+    resync: bool,
     acceptance: Option<&'a hub_store::mailbox::tickets::PreparedRequestAcceptance>,
 }

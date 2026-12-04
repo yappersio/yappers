@@ -254,7 +254,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlRequestTitle: (name: string) =>
     `${name} farenin ve klavyenin kontrolünü istiyor.`,
   controlRequestBody:
-    "Bu bilgisayarda senin yapabildiğin her şeyi yapabilecek.",
+    "Paylaşılan ekranda masaüstüne tam erişimi olacak ve sistem kısayolları kapalı olsa bile oradaki her uygulamayı ve ayarı açabilecek.",
   controlAllowShortcuts: "Sistem kısayollarına izin ver",
   controlAllowShortcutsHint:
     "Windows tuşu, Alt+Tab ve benzeri sistem kısayolları. Varsayılan olarak kapalı.",

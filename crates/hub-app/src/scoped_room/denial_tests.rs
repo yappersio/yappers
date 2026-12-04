@@ -1378,12 +1378,13 @@ async fn a_fix_of_a_device_its_author_never_removed_is_refused() {
 /// rotate a channel key or grant access, but still sends and defines roles; the
 /// owner always rotates; once the owner removes the first Admin, the second
 /// rotates again.
-#[tokio::test]
-async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is_removed() {
+/// Review of never-brick SP-3: `rogue`, an Admin, renames the Space and then
+/// signs, on its chain after the rename and with its authority, a governance
+/// record of a critical kind no build knows; its own device admits it.
+fn forge_critical_unknown(rogue: &TestAccount, room_id: RoomId, space: RoomScopeIdBody, at: u64) {
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::{decode_canonical_body, encode_canonical_body},
-        room_permissions::RoomPermissions,
         room_scoped_control::{
             DecodedRoomScopedControlAction, RoomScopedControlAction, RoomSpaceArchivedAction,
             decode_room_scoped_control_action,
@@ -1393,27 +1394,12 @@ async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is
         wire::WireVersion,
     };
 
-    let owner = TestAccount::create("sp3-gate-owner").await;
-    let rogue = TestAccount::create("sp3-gate-rogue").await;
-    let admin = TestAccount::create("sp3-gate-admin").await;
-    let (room_id, channel_id) = room_with_members(&owner, &[&rogue, &admin], 1_000);
-    let space = authoring::space_scope(room_id);
-    for (subject, at) in [(&rogue, 2_000), (&admin, 2_010)] {
-        owner
-            .app
-            .scoped_rooms()
-            .appoint_admin(&owner.device, room_id, subject.account_id(), at)
-            .expect("appoint an Admin");
-    }
-    import_scope(&owner, &rogue, room_id, space);
-    import_scope(&owner, &admin, room_id, space);
-
     // The rogue Admin's record of a critical kind no build knows, signed on
     // its chain after a rename it authored, with the rename's authority.
     rogue
         .app
         .scoped_rooms()
-        .rename_space(&rogue.device, room_id, "Renamed", 2_100)
+        .rename_space(&rogue.device, room_id, "Renamed", at)
         .expect("the rogue renames the Space");
     let rename = authoring::fetch_scope_operations(rogue.app.store(), space)
         .unwrap()
@@ -1471,6 +1457,28 @@ async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is
         report.admitted.contains(&critical.unsigned.operation_id),
         "{report:?}"
     );
+}
+
+#[tokio::test]
+async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is_removed() {
+    use hub_core::room_permissions::RoomPermissions;
+
+    let owner = TestAccount::create("sp3-gate-owner").await;
+    let rogue = TestAccount::create("sp3-gate-rogue").await;
+    let admin = TestAccount::create("sp3-gate-admin").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&rogue, &admin], 1_000);
+    let space = authoring::space_scope(room_id);
+    for (subject, at) in [(&rogue, 2_000), (&admin, 2_010)] {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(&owner.device, room_id, subject.account_id(), at)
+            .expect("appoint an Admin");
+    }
+    import_scope(&owner, &rogue, room_id, space);
+    import_scope(&owner, &admin, room_id, space);
+
+    forge_critical_unknown(&rogue, room_id, space, 2_100);
     import_scope(&rogue, &admin, room_id, space);
     import_scope(&rogue, &owner, room_id, space);
 
@@ -1537,4 +1545,112 @@ async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is
     import_scope(&owner, &admin, room_id, space);
     assert!(!space_state(&admin, room_id).keys_need_update());
     rotate(&admin, 4_100).expect("the second Admin rotates again");
+}
+
+/// Hostile audit of land/c2: a forged critical record from a `manage_space`
+/// holder holds back key management for every non-owner, but never a loss.
+/// Another Admin still unassigns a role, kicks and bans past the rotation
+/// window: each batch skips its rotation and owes it instead, and the owed
+/// rotation is paid once the rogue Admin is removed.
+#[tokio::test]
+async fn a_held_back_admin_still_removes_members_and_roles_and_owes_the_rotation() {
+    use hub_core::room_permissions::RoomPermissions;
+
+    let owner = TestAccount::create("hb-loss-owner").await;
+    let rogue = TestAccount::create("hb-loss-rogue").await;
+    let admin = TestAccount::create("hb-loss-admin").await;
+    let helper = TestAccount::create("hb-loss-helper").await;
+    let kicked = TestAccount::create("hb-loss-kicked").await;
+    let banned = TestAccount::create("hb-loss-banned").await;
+    let (room_id, channel_id) =
+        room_with_members(&owner, &[&rogue, &admin, &helper, &kicked, &banned], 1_000);
+    let space = authoring::space_scope(room_id);
+    for (subject, at) in [(&rogue, 2_000), (&admin, 2_010)] {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(&owner.device, room_id, subject.account_id(), at)
+            .expect("appoint an Admin");
+    }
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            &owner.device,
+            room_id,
+            "Helpers",
+            RoomPermissions::SEND_MESSAGE,
+            super::ScopedRoleLook::default(),
+            2_020,
+        )
+        .expect("define a role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(&owner.device, room_id, role, helper.account_id(), 2_030)
+        .expect("assign the role");
+    import_scope(&owner, &rogue, room_id, space);
+    import_scope(&owner, &admin, room_id, space);
+    forge_critical_unknown(&rogue, room_id, space, 2_100);
+    import_scope(&rogue, &admin, room_id, space);
+    import_scope(&rogue, &owner, room_id, space);
+    assert!(space_state(&admin, room_id).keys_held_back_for(admin.account_id()));
+    let epoch_before = admin
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .expect("read the current epoch");
+
+    let scoped = admin.app.scoped_rooms();
+    scoped
+        .unassign_role(&admin.device, room_id, role, helper.account_id(), 700_000)
+        .expect("a held-back Admin removes a role");
+    scoped
+        .kick_member(&admin.device, room_id, kicked.account_id(), 700_100)
+        .expect("a held-back Admin kicks");
+    scoped
+        .ban_member(&admin.device, room_id, banned.account_id(), None, 700_200)
+        .expect("a held-back Admin bans");
+    assert_eq!(
+        scoped
+            .channel_current_epoch_id(room_id, channel_id)
+            .expect("read the current epoch"),
+        epoch_before,
+        "no rotation rides in a held-back batch"
+    );
+    assert_eq!(
+        admin
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(760_000),
+        "the skipped rotation is owed"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(&owner.device, room_id, rogue.account_id(), 710_000)
+        .expect("the owner removes the rogue Admin");
+    import_scope(&owner, &admin, room_id, space);
+    governance::set_admission_clock(&admin.app, 800_000);
+    scoped
+        .pay_owed_rotations(&admin.device, room_id, 800_000)
+        .expect("pay the owed rotation");
+    assert_ne!(
+        scoped
+            .channel_current_epoch_id(room_id, channel_id)
+            .expect("read the current epoch"),
+        epoch_before,
+        "the owed rotation is paid"
+    );
+    assert_eq!(
+        admin
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None
+    );
 }

@@ -34,8 +34,21 @@ use std::sync::Arc;
 
 use hub_app::{
     ControlAvailability, ControlEnd, ControlPlatform, IdleSource, InjectError, InjectEvent,
-    InputInjector, WindowJudge,
+    InputInjector, MonitorRect, WindowJudge,
 };
+
+/// The centre of `monitor`, in its own absolute coordinates.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn monitor_centre(monitor: MonitorRect) -> (i32, i32) {
+    (
+        monitor
+            .x
+            .saturating_add(i32::try_from(monitor.width / 2).unwrap_or(i32::MAX / 2)),
+        monitor
+            .y
+            .saturating_add(i32::try_from(monitor.height / 2).unwrap_or(i32::MAX / 2)),
+    )
+}
 
 /// Installs this device's control backend on the account's screen share.
 pub(crate) fn install(app: &Arc<hub_app::HubApp>) {
@@ -386,15 +399,21 @@ mod platform {
         )
     }
 
+    /// Whether this is a Wayland session: the one test the startup gate and the X11 focus judge
+    /// share (review of land/c2), so neither trusts X11 where the other would not.
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_session() -> bool {
+        std::env::var("WAYLAND_DISPLAY").is_ok()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn backend() -> (
         Arc<dyn InputInjector>,
         Arc<dyn WindowJudge>,
         Arc<dyn IdleSource>,
     ) {
-        let wayland = std::env::var("WAYLAND_DISPLAY").is_ok()
-            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland");
-        if wayland {
+        if wayland_session() {
             return (
                 Arc::new(Unsupported(ControlAvailability::Wayland)),
                 Arc::new(NoWindows),
@@ -562,6 +581,7 @@ mod platform {
         use hub_core::video_media::{ControlEvent, ControlKey};
         use windows::Win32::{
             Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+            Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow},
             Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
             System::{
                 StationsAndDesktops::{CloseDesktop, DESKTOP_SWITCHDESKTOP, OpenInputDesktop},
@@ -586,9 +606,9 @@ mod platform {
                 },
                 WindowsAndMessaging::{
                     CallNextHookEx, DispatchMessageW, GA_ROOT, GA_ROOTOWNER, GetAncestor,
-                    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-                    GetWindowThreadProcessId, KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS,
-                    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
+                    GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
+                    GetSystemMetrics, GetWindowThreadProcessId, KBDLLHOOKSTRUCT,
+                    KBDLLHOOKSTRUCT_FLAGS, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
                     LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
                     PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
                     SM_YVIRTUALSCREEN, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
@@ -600,8 +620,9 @@ mod platform {
 
         use super::super::{
             ControlAvailability, ControlPlatform, IdleSource, InjectError, InjectEvent,
-            InputInjector, WindowJudge, elevation_from_query, hotkey_press, root_belongs_to_app,
-            shift_streak, swallow_tagged, windows_availability,
+            InputInjector, MonitorRect, WindowJudge, elevation_from_query, hotkey_press,
+            monitor_centre, root_belongs_to_app, shift_streak, swallow_tagged,
+            windows_availability,
         };
 
         pub(super) struct WindowsInjector;
@@ -1068,6 +1089,39 @@ mod platform {
             fn foreground_is_app(&self) -> bool {
                 window_is_ours(unsafe { GetForegroundWindow() })
             }
+
+            /// Hostile audit of land/c2: the focused window's monitor is the
+            /// shared one. A window or monitor this process cannot place is
+            /// refused.
+            fn foreground_on_monitor(&self, monitor: MonitorRect) -> bool {
+                let foreground = unsafe { GetForegroundWindow() };
+                if foreground.is_invalid() {
+                    return false;
+                }
+                let (x, y) = monitor_centre(monitor);
+                let shared = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+                let focused = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) };
+                !shared.is_invalid() && shared == focused
+            }
+
+            /// Hostile audit of land/c2: the taskbar, its overflow and the
+            /// top-level shell surfaces (Start, search, Action Center), by
+            /// their root window's class.
+            fn shell_window_at(&self, x: i32, y: i32) -> bool {
+                let root = root_of(unsafe { WindowFromPoint(POINT { x, y }) });
+                let mut class = [0_u16; 64];
+                let length = unsafe { GetClassNameW(root, &mut class) };
+                let class =
+                    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]);
+                matches!(
+                    class.as_str(),
+                    "Shell_TrayWnd"
+                        | "Shell_SecondaryTrayWnd"
+                        | "NotifyIconOverflowWindow"
+                        | "TopLevelWindowForOverflowXamlIsland"
+                        | "Windows.UI.Core.CoreWindow"
+                )
+            }
         }
 
         /// The hotkey the keyboard hook saw: SetEvent-free, a flag the
@@ -1491,7 +1545,7 @@ mod platform {
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
         use core_graphics::geometry::{CGPoint, CGRect};
         use core_graphics::window::{
-            copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds,
+            copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
             kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
             kCGWindowOwnerPID,
         };
@@ -1499,7 +1553,7 @@ mod platform {
 
         use super::super::{
             ControlAvailability, ControlPlatform, IdleSource, InjectError, InjectEvent,
-            InputInjector, WindowJudge,
+            InputInjector, MonitorRect, WindowJudge,
         };
 
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -1763,6 +1817,46 @@ mod platform {
             None
         }
 
+        /// The centre of `pid`'s frontmost normal window (layer 0), the first
+        /// of its windows in the on-screen list, which runs front to back.
+        /// `None` when the list cannot be read or it shows none.
+        fn front_window_centre(pid: u32) -> Option<(f64, f64)> {
+            let descriptions = copy_window_info(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )?;
+            for raw in descriptions.iter() {
+                // SAFETY: the array is CFArrayCopyWindowInfo's list of
+                // dictionaries, each retained by the array for this loop.
+                let description: CFDictionary =
+                    unsafe { CFDictionary::wrap_under_get_rule(*raw as CFDictionaryRef) };
+                let number = |key| {
+                    let key = unsafe { CFString::wrap_under_get_rule(key) };
+                    let value = description.find(key.as_CFTypeRef() as *const _)?;
+                    // SAFETY: the owner pid and the layer are CFNumbers.
+                    let number = unsafe { CFNumber::wrap_under_get_rule(*value as CFNumberRef) };
+                    number.to_i64()
+                };
+                // SAFETY: framework CFString constants.
+                if number(unsafe { kCGWindowOwnerPID }) != Some(i64::from(pid))
+                    || number(unsafe { kCGWindowLayer }) != Some(0)
+                {
+                    continue;
+                }
+                let bounds_key = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) };
+                let bounds_ref = description.find(bounds_key.as_CFTypeRef() as *const _)?;
+                // SAFETY: kCGWindowBounds is a CFDictionary.
+                let bounds_dictionary: CFDictionary =
+                    unsafe { CFDictionary::wrap_under_get_rule(*bounds_ref as CFDictionaryRef) };
+                let bounds = CGRect::from_dict_representation(&bounds_dictionary)?;
+                return Some((
+                    bounds.origin.x + bounds.size.width / 2.0,
+                    bounds.origin.y + bounds.size.height / 2.0,
+                ));
+            }
+            None
+        }
+
         pub(super) struct MacWindows;
 
         impl WindowJudge for MacWindows {
@@ -1780,6 +1874,29 @@ mod platform {
                     // No frontmost application: refuse rather than fail open.
                     None => true,
                 }
+            }
+
+            /// Hostile audit of land/c2: the frontmost application's front
+            /// window lies on the shared monitor; none, or one this process
+            /// cannot read, is refused.
+            fn foreground_on_monitor(&self, monitor: MonitorRect) -> bool {
+                use objc2_app_kit::NSWorkspace;
+                let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
+                    return false;
+                };
+                let Ok(pid) = u32::try_from(app.processIdentifier()) else {
+                    return false;
+                };
+                front_window_centre(pid).is_some_and(|(x, y)| {
+                    super::super::point_in_bounds(
+                        x,
+                        y,
+                        f64::from(monitor.x),
+                        f64::from(monitor.y),
+                        f64::from(monitor.width),
+                        f64::from(monitor.height),
+                    )
+                })
             }
         }
 
@@ -2477,6 +2594,41 @@ mod platform {
                     // No focus or no owner: refuse rather than fail open.
                     _ => true,
                 }
+            }
+
+            /// Hostile audit of land/c2: the focused window's centre lies on the
+            /// shared monitor. No focus (none or pointer-root) or a window whose
+            /// place cannot be read is refused.
+            fn foreground_on_monitor(&self, monitor: super::super::MonitorRect) -> bool {
+                use x11rb::protocol::xproto::ConnectionExt as _;
+                // Under Wayland, X11 sees only XWayland windows and not the
+                // real focus: refuse.
+                if super::wayland_session() {
+                    return false;
+                }
+                self.with(|connection, root| {
+                    let focus = connection.get_input_focus().ok()?.reply().ok()?.focus;
+                    if focus <= 1 {
+                        return None;
+                    }
+                    let geometry = connection.get_geometry(focus).ok()?.reply().ok()?;
+                    let origin = connection
+                        .translate_coordinates(focus, root, 0, 0)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    let x = i32::from(origin.dst_x) + i32::from(geometry.width) / 2;
+                    let y = i32::from(origin.dst_y) + i32::from(geometry.height) / 2;
+                    Some(super::super::point_in_bounds(
+                        f64::from(x),
+                        f64::from(y),
+                        f64::from(monitor.x),
+                        f64::from(monitor.y),
+                        f64::from(monitor.width),
+                        f64::from(monitor.height),
+                    ))
+                })
+                .unwrap_or(false)
             }
         }
 

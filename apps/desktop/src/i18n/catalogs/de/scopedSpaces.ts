@@ -694,7 +694,7 @@ export const scopedSpacesMessages = {
   wakerHelp: "Sendet ein inhaltsfreies Aufwecken über den eigenen Briefkasten jedes schlafenden Mitglieds, solange dieses Gerät geöffnet ist.",
   wakerNotSaved: "Der Aufweck-Schalter wurde nicht gespeichert. Versuche es erneut.",
   wakerNotPermitted: "Deine Rolle erlaubt nicht, die Mitglieder dieses Space aufzuwecken.",
-  keysNeedUpdate: "Aktualisiere Yappers, um die Schlüssel dieses Space weiter zu verwalten.",
+  keysNeedUpdate: "Nach Entfernungen werden die Schlüssel hier erst rotiert, wenn du Yappers aktualisierst. Aktualisiere oder bitte den Eigentümer, sie zu rotieren.",
   settingsPanelTitle: "Space-Einstellungen",
   joinPolicyHeading: "Wer beitreten kann",
   joinPolicyLoading: "Beitrittsregel wird geladen…",

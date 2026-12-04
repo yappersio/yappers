@@ -389,6 +389,98 @@ fn one_spamming_friend_cannot_silence_another_friends_call() {
     assert!(rung(&f) > after_ten, "the second friend's call rings");
 }
 
+/// Hostile audit of land/c2: stranger request copies (`PoolKind` other than
+/// ordinary) ring a device only from a small hourly budget of their own, so
+/// 30 strangers sending 200 waking requests an hour never spend the device's
+/// shared message budget: a friend's next message still wakes it.
+#[test]
+fn strangers_never_spend_the_device_message_wake_budget() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::CanonicalBytes,
+        mailbox::{
+            copy::{Copy, CopyHeader, SizeClass},
+            ids::{CopyId, GrantId},
+            storage_types::data_rows::{CopyMetaRow, PoolKind},
+        },
+    };
+    let f = Fixture::new(1);
+    register(&f, 1);
+    let rung = |f: &Fixture| {
+        f.store
+            .read(|tx| {
+                Ok(tables::get::<WakeRow>(
+                    tx,
+                    schema::PENDING_WAKES,
+                    &key(f.allocation, f.slots[0], Wake::MESSAGE),
+                )?
+                .map_or(0, |row| row.dirty_generation))
+            })
+            .unwrap()
+    };
+    let copy = Copy {
+        header: CanonicalBytes::from_value(&CopyHeader {
+            copy_id: CopyId::from_bytes([0xa7; 32]),
+            grant_id: GrantId::from_bytes([9; 16]),
+            epoch: 1,
+            not_after: f.clock.wall_ms + 3_600_000,
+            wake: Wake::MESSAGE,
+            size_class: SizeClass::KIB_4,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        enc: [3; 32],
+        ciphertext: BoundedBytes::new(vec![7; 4096]).unwrap(),
+        ext: Default::default(),
+    };
+    let frozen = CanonicalBytes::<Copy, 278_762>::from_value(&copy).unwrap();
+    f.store
+        .write(f.clock, true, |tx, now| {
+            let plan = f.roster.plan.decode().unwrap();
+            f.store
+                .admit_copy_tx(
+                    tx,
+                    &frozen,
+                    crate::put::Placement {
+                        allocation: f.allocation,
+                        plan: &plan,
+                        epoch: 1,
+                        author_slot: None,
+                        grant: None,
+                        pool: PoolKind::PUBLIC,
+                        sender: Some([1; 32]),
+                        writer: None,
+                    },
+                    now,
+                )
+                .map(|_| ())
+        })
+        .unwrap()
+        .into_outcome();
+    // The other 199 requests of the hour, from 30 strangers, mark the device
+    // as their copies would.
+    f.store
+        .write(f.clock, false, |tx, now| {
+            let mut row = tables::get::<CopyMetaRow>(tx, schema::COPY_META, &[0xa7; 32])?
+                .expect("the stranger's copy is stored");
+            let slots = f.store.active_slots(tx, f.allocation)?;
+            for request in 1..200_u8 {
+                row.ext.sender = Some([request % 30; 32]);
+                mark_copy_tx(tx, &row, &slots, None, now)?;
+            }
+            Ok(())
+        })
+        .unwrap()
+        .into_outcome();
+    submit(&f, &copy_request(&f, 1, Wake::MESSAGE));
+    let first = rung(&f);
+    submit(&f, &copy_request(&f, 2, Wake::MESSAGE));
+    assert!(
+        rung(&f) > first,
+        "the friend's next message still wakes the device"
+    );
+}
+
 /// Review 2026-11-30: per-sender wake rows are keyed by device, so a revoked
 /// friend's rows stayed behind. Revoking the grant now removes them.
 #[test]

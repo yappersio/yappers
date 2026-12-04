@@ -718,6 +718,9 @@ pub const ROOM_SPACE_UPDATED_ACTION_BYTES: usize = 1 + 1 + 2 + ROOM_NAME_BYTES +
 /// Exact canonical `SPACE_ARCHIVED` body (ADR 0055 plan slice S41a): the V1
 /// byte alone = 1.
 pub const ROOM_SPACE_ARCHIVED_ACTION_BYTES: usize = 1;
+/// Exact canonical `CREATION_BUCKET_OPENED` body (hostile audit review of land/c2, B1.3): the
+/// V1 byte alone.
+pub const ROOM_CREATION_BUCKET_OPENED_ACTION_BYTES: usize = 1;
 /// Exact canonical `MESSAGE_PINNED` body (ADR 0055 plan slice S41a): V1
 /// byte + the pinned message's 32-byte create operation = 33.
 pub const ROOM_MESSAGE_PINNED_ACTION_BYTES: usize = 1 + 32;

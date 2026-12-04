@@ -108,6 +108,11 @@ pub(super) enum Watch {
     /// Every `ADMIN_APPOINTED` of the Space: whom a prune spares as an Admin (hostile audit
     /// GV-1), so an appointment arriving later wakes the prunes that read it.
     AdminAppointments,
+    /// Every channel or category override targeting one role and every access
+    /// grant or revocation naming it (hostile audit of land/c2): what an
+    /// onboarding offering the role and a self-assignment of it read of what
+    /// the role carries beyond its mask.
+    RoleTargets(RoomOperationId),
 }
 
 impl Watch {
@@ -313,6 +318,10 @@ pub(super) struct Chain {
     /// How many stubs this chain holds at each sequence: more than one, or
     /// one where a present record sits, is a fork.
     pub(super) stub_positions: BTreeMap<u64, usize>,
+    /// The newest signed time of the stubs this chain holds at each sequence (B1.3): a
+    /// channel creation is never dated before its device's own Space records its anchor holds,
+    /// pruned or not.
+    pub(super) stub_signed: BTreeMap<u64, u64>,
     /// Whether any two records or stubs share a sequence: a chain is linear
     /// by sequence only until it forks.
     pub(super) forked: bool,
@@ -700,6 +709,16 @@ impl LinkClasses {
     }
 }
 
+/// Hostile audit review of land/c2 (B1.3): the bucket a channel creation counts in: its author
+/// device (account, device, generation) and the highest sequence of that device's own Space
+/// chain its anchor holds (0 for none), present or pruned to a stub, so a full holder and one
+/// past a checkpoint key it alike. At most [`hub_core::limits::ROOM_CHANNEL_CREATION_BURST`]
+/// creations of a bucket, by (signed time, id), have effect, the Space owner's aside: a spread
+/// dated back over one old anchor stays in one bucket, while an honest device about to fill
+/// its bucket first signs a `CREATION_BUCKET_OPENED` record of its own Space chain, so its next
+/// creations open a new one.
+pub(super) type CreationBucket = (AccountId, DeviceId, u32, u64);
+
 /// The most answers [`Graph::reaches_memo`] keeps before it starts over.
 const REACH_MEMO_ENTRIES: usize = 1 << 20;
 
@@ -998,6 +1017,14 @@ pub(super) struct Graph {
     /// generation), ordered by (signed time, operation id).
     pub(super) channel_creations:
         BTreeMap<(AccountId, DeviceId, u32), BTreeSet<(u64, RoomOperationId)>>,
+    /// Hostile audit review of land/c2 (B1.3): every present channel creation by its bucket
+    /// ([`CreationBucket`]), ordered by (signed time, operation id).
+    pub(super) creation_buckets: BTreeMap<CreationBucket, BTreeSet<(u64, RoomOperationId)>>,
+    /// Each present channel creation's bucket.
+    pub(super) creation_bucket: BTreeMap<NodeId, CreationBucket>,
+    /// Each present channel creation's floor: the newest signed time of its device's own Space
+    /// records its anchor holds ([`Graph::own_space_held`]), read once as it arrives.
+    pub(super) creation_floor: BTreeMap<NodeId, (usize, u64)>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
     /// holds are judged without recomputing their own (P-SPACE-CHECKPOINTS).
     pub(super) nested: bool,
@@ -1239,6 +1266,171 @@ impl Graph {
             .chain(stubbed)
             .filter(|(_, _, signed_at)| *signed_at <= at_most_ms)
             .max_by_key(|(seq, id, _)| (*seq, *id))
+    }
+
+    /// The device chain of the channel record `node`'s author in its Space scope, if held.
+    fn own_space_chain(&self, node: NodeId) -> Option<usize> {
+        let record = &self.nodes[node];
+        let head = record.anchor_heads().find_map(|head| {
+            self.get(head)
+                .map(|head| self.nodes[head].body().scope)
+                .or_else(|| self.stubs.get(&head).map(|stub| *self.stub_scope(stub)))
+        })?;
+        let body = record.body();
+        let chain_ref = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+            &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                scope: head,
+                account_id: body.author_account_id,
+                device_id: body.author_device_id,
+                device_generation: body.author_device_generation,
+            },
+        )
+        .ok()?;
+        self.chain_index(&chain_ref)
+    }
+
+    /// The highest record of `node`'s author device's own Space chain that `node`'s anchor
+    /// holds, present or pruned to a stub, read off each anchor head and its causal frontier's
+    /// top on that chain, and the newest signed time of that chain's records up to it: the
+    /// same on a full holder and one past a checkpoint (review MAJOR 4). Read once per creation
+    /// as it arrives ([`Graph::creation_bucket`], [`Graph::creation_floor`]).
+    pub(super) fn own_space_held(&self, node: NodeId) -> Option<(usize, u64, u64)> {
+        let index = self.own_space_chain(node)?;
+        let chain_ref = self.chains[index].chain_ref;
+        let mut top: Option<(u64, RoomOperationId)> = None;
+        let mut note = |seq: u64, id: RoomOperationId| {
+            if top.is_none_or(|held| (seq, id) > held) {
+                top = Some((seq, id));
+            }
+        };
+        for head in self.nodes[node].anchor_heads() {
+            match self.get(head) {
+                Some(head) => {
+                    let record = &self.nodes[head];
+                    if record.chain == index {
+                        note(record.seq(), record.id());
+                    }
+                    let frontier = self.past_frontier(head);
+                    for (seq, id) in frontier.stubbed.get(&index).into_iter().flatten() {
+                        note(*seq, *id);
+                    }
+                    for maximal in frontier.maxima.get(&index).into_iter().flatten() {
+                        let maximal = &self.nodes[*maximal];
+                        note(maximal.seq(), maximal.id());
+                    }
+                }
+                None => {
+                    if let Some(stub) = self.stubs.get(&head) {
+                        if stub.chain == index {
+                            note(stub.seq, head);
+                        }
+                        for (chain, seq, id) in &stub.frontier {
+                            if *chain == chain_ref {
+                                note(*seq, *id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (top, _) = top?;
+        // Every record of the chain up to the top is held on a linear chain; a forked one
+        // (only a hostile device forks) is read the same way, so every holder agrees.
+        let chain = &self.chains[index];
+        let present = chain
+            .nodes
+            .iter()
+            .map(|own| &self.nodes[*own])
+            .filter(|own| own.seq() <= top)
+            .map(|own| own.body().created_at_ms);
+        let stubbed = chain.stub_signed.range(..=top).map(|(_, signed)| *signed);
+        Some((index, top, present.chain(stubbed).max().unwrap_or(0)))
+    }
+
+    /// Re-review of fix/security-fixes (B1.3): the creation bucket a creation whose own
+    /// Space-chain record is `held` on the chain `chain` counts in, as a range of the static
+    /// keys `[start, end)`: `start` is the highest record of that chain at or below `held` that
+    /// `effective` takes (a stub counts: only admitted records are pruned), 0 for none, and
+    /// `end` the next such record above it. A record the chain signed that has no effect -- a
+    /// bucket record a loss stripped -- never opens a bucket.
+    pub(super) fn effective_bucket(
+        &self,
+        chain: usize,
+        held: u64,
+        effective: impl Fn(NodeId) -> bool,
+    ) -> (u64, u64) {
+        let chain = &self.chains[chain];
+        let opening = chain
+            .nodes
+            .iter()
+            .filter(|own| effective(**own))
+            .map(|own| self.nodes[*own].seq())
+            .chain(chain.stub_signed.keys().copied());
+        let mut start = 0;
+        let mut above = Vec::new();
+        for seq in opening {
+            if seq <= held {
+                start = start.max(seq);
+            } else {
+                above.push(seq);
+            }
+        }
+        let end = above
+            .into_iter()
+            .filter(|seq| *seq > start)
+            .min()
+            .unwrap_or(u64::MAX);
+        (start, end)
+    }
+
+    /// The static creation buckets of `device` keyed in `[start, end)`.
+    pub(super) fn creations_in(
+        &self,
+        device: (AccountId, DeviceId, u32),
+        (start, end): (u64, u64),
+    ) -> impl Iterator<Item = &BTreeSet<(u64, RoomOperationId)>> + '_ {
+        let (account, id, generation) = device;
+        self.creation_buckets
+            .range((account, id, generation, start)..(account, id, generation, end))
+            .map(|(_, creations)| creations)
+    }
+
+    /// The effective bucket range of the present creation `node` by the verdicts this graph
+    /// holds now (what a creation's arrival wakes; the rule reads the verdicts itself).
+    fn creation_range(&self, node: NodeId) -> Option<((AccountId, DeviceId, u32), (u64, u64))> {
+        let (account, device, generation, held) = *self.creation_bucket.get(&node)?;
+        let range = match self.creation_floor.get(&node) {
+            Some((chain, _)) => self.effective_bucket(*chain, held, |own| {
+                self.nodes[own].verdict == GovernanceVerdict::Effective
+            }),
+            None => (0, u64::MAX),
+        };
+        Some(((account, device, generation), range))
+    }
+
+    /// B1.3: the highest sequence of the device chain `chain`, present or stubbed, and the
+    /// newest signed time of its records and stubs: what a channel creation of that device,
+    /// anchored on everything it signed, counts under.
+    pub(super) fn chain_top(&self, chain: &ChainRef) -> Option<(u64, u64)> {
+        let chain = &self.chains[*self.chain_by_ref.get(chain)?];
+        let present = chain.nodes.iter().map(|node| {
+            (
+                self.nodes[*node].seq(),
+                self.nodes[*node].body().created_at_ms,
+            )
+        });
+        let stubbed = chain
+            .stub_signed
+            .iter()
+            .map(|(seq, signed)| (*seq, *signed));
+        present
+            .chain(stubbed)
+            .fold(None, |top: Option<(u64, u64)>, (seq, signed)| {
+                Some(top.map_or((seq, signed), |(top, newest)| {
+                    (top.max(seq), newest.max(signed))
+                }))
+            })
     }
 
     /// Whether the chain `chain` holds two records or stubs at one sequence.
@@ -1499,6 +1691,7 @@ impl Graph {
             nodes: Vec::new(),
             monotonic_seq: true,
             stub_positions: BTreeMap::new(),
+            stub_signed: BTreeMap::new(),
             forked: false,
             roots: BTreeSet::new(),
         });
@@ -1741,6 +1934,15 @@ impl Graph {
                     creations.remove(&(signed, operation_id));
                     if creations.is_empty() {
                         self.channel_creations.remove(&device);
+                    }
+                }
+                self.creation_floor.remove(&node);
+                if let Some(bucket) = self.creation_bucket.remove(&node)
+                    && let Some(creations) = self.creation_buckets.get_mut(&bucket)
+                {
+                    creations.remove(&(signed, operation_id));
+                    if creations.is_empty() {
+                        self.creation_buckets.remove(&bucket);
                     }
                 }
             }
@@ -2396,6 +2598,19 @@ impl Graph {
                 .entry(device)
                 .or_default()
                 .insert(key);
+            let held = self.own_space_held(node);
+            let chain = &self.chains[self.nodes[node].chain];
+            let bucket = (
+                chain.account,
+                chain.device,
+                chain.generation,
+                held.map_or(0, |(_, seq, _)| seq),
+            );
+            if let Some((chain, _, signed)) = held {
+                self.creation_floor.insert(node, (chain, signed));
+            }
+            self.creation_bucket.insert(node, bucket);
+            self.creation_buckets.entry(bucket).or_default().insert(key);
         }
         for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
             self.buckets.entry(watch).or_default().push(node);
@@ -3011,7 +3226,9 @@ impl Graph {
 
     /// Notes a stub at `seq` on `chain`: a second stub there, or one where a
     /// present record already sits, means the chain forked.
-    pub(super) fn chain_stub_position(&mut self, chain: usize, seq: u64) {
+    pub(super) fn chain_stub_position(&mut self, chain: usize, seq: u64, signed: u64) {
+        let newest = self.chains[chain].stub_signed.entry(seq).or_insert(signed);
+        *newest = (*newest).max(signed);
         let duplicated = {
             let position = self.chains[chain].stub_positions.entry(seq).or_insert(0);
             *position += 1;
@@ -3284,6 +3501,27 @@ impl Graph {
                         .range((std::ops::Bound::Excluded(own), std::ops::Bound::Unbounded))
                         .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
                         .map(|(_, id)| Watch::CreationRank(*id)),
+                );
+            }
+            // B1.3: and the next burst's worth of its effective bucket, across the static
+            // keys it spans. A bucket record's later verdict change wakes the creations that
+            // read it (`Watch::Id`).
+            if let Some((device, range)) = self.creation_range(node) {
+                let own = (record.body().created_at_ms, record.id());
+                let mut next: Vec<(u64, RoomOperationId)> = self
+                    .creations_in(device, range)
+                    .flat_map(|creations| {
+                        creations
+                            .range((std::ops::Bound::Excluded(own), std::ops::Bound::Unbounded))
+                            .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
+                            .copied()
+                    })
+                    .collect();
+                next.sort_unstable();
+                touched.extend(
+                    next.into_iter()
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
+                        .map(|(_, id)| Watch::CreationRank(id)),
                 );
             }
         }

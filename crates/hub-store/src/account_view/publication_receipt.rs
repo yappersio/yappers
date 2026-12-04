@@ -92,6 +92,36 @@ mod tests {
         }
     }
 
+    /// Hostile audit of land/c2 (H22): the catch-up allowance counts the store's elapsed queue
+    /// clock, never the raw wall clock: a wall clock pushed a month forward raises the reduction
+    /// anchor by at most one day's catch-up.
+    #[test]
+    fn pushing_the_clock_forward_does_not_raise_the_catch_up_allowance() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([7; 32]);
+        let write = store.database().begin_write().unwrap();
+        crate::account_view::raise_core_anchor_at_in_write(
+            &write,
+            account,
+            5,
+            store.queue_clock().total_ms(),
+        )
+        .unwrap();
+        write.commit().unwrap();
+        let month = 30 * 24 * 60 * 60 * 1000;
+        let _ = store
+            .queue_clock()
+            .advance(hub_core::time::elapsed::Sample {
+                wall_ms: hub_core::time::unix_now_ms_saturating() + month,
+                monotonic: None,
+            });
+        assert!(
+            store.account_views().reduction_anchor(account).unwrap()
+                <= 5 + hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY
+        );
+    }
+
     #[test]
     fn the_anchor_is_written_with_the_view_and_never_lowered() {
         let dir = tempfile::tempdir().unwrap();
@@ -178,22 +208,36 @@ mod tests {
             assert_eq!(&value.value()[..4], &5_u32.to_be_bytes());
             assert_eq!(value.value().len(), 12, "the anchor records when it rose");
             let raised_at = u64::from_be_bytes(value.value()[4..].try_into().unwrap());
-            assert!(raised_at > 0 && raised_at <= hub_core::time::unix_now_ms_saturating());
+            assert!(raised_at <= store.queue_clock().total_ms());
         }
-        // L17: the instant a raise records feeds the anchor every reduction uses: two days after
-        // the raise, the evidence a publication or a rebuild loads carries the caught-up anchor.
+        // L17: the instant a raise records feeds the anchor every reduction uses: two days of
+        // the store's elapsed clock after the raise, the evidence a publication or a rebuild
+        // loads carries the caught-up anchor.
         {
-            let two_days_ago =
-                hub_core::time::unix_now_ms_saturating() - 2 * 24 * 60 * 60 * 1000 - 1_000;
             let write = store.database().begin_write().unwrap();
             write
                 .open_table(crate::schema::ACCOUNT_CORE_ANCHORS)
                 .unwrap()
                 .remove(account.as_bytes().as_slice())
                 .unwrap();
-            crate::account_view::raise_core_anchor_at_in_write(&write, account, 5, two_days_ago)
-                .unwrap();
+            crate::account_view::raise_core_anchor_at_in_write(
+                &write,
+                account,
+                5,
+                store.queue_clock().total_ms(),
+            )
+            .unwrap();
             write.commit().unwrap();
+            // Each restart-like sample credits at most one day: two of them, two days.
+            for day in 1..=2 {
+                let _ = store
+                    .queue_clock()
+                    .advance(hub_core::time::elapsed::Sample {
+                        wall_ms: hub_core::time::unix_now_ms_saturating()
+                            + day * 24 * 60 * 60 * 1000,
+                        monotonic: None,
+                    });
+            }
             let caught_up = 5 + 2 * hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY;
             assert_eq!(store.account_views().anchor_generation(account).unwrap(), 5);
             assert_eq!(

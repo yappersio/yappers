@@ -31,7 +31,7 @@ use hub_core::{
         AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
         audience_policy_stamp, derive_audience_root_epoch_id, space_audience_id,
     },
-    bounded::BoundedVec,
+    bounded::{BoundedString, BoundedVec},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{
@@ -12897,27 +12897,573 @@ fn a_channel_creation_dated_before_what_it_names_is_refused() {
     let _ = (member, third);
 }
 
-/// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device): 2,100 creations by one
-/// device spread over time all keep their effect -- the rate frees with time.
+/// Hostile audit of land/c2 (channel-creation backdating): a creation dated,
+/// beyond the slack, before the newest record of its author device's own Space
+/// chain that its anchor holds is refused -- even where that record is no
+/// anchor head because the chain stepped its clock back after it (H4) -- so a
+/// device cannot date a burst back out of the creation rate's window while
+/// standing on its current Space view. One dated after that record stands.
+#[test]
+fn a_channel_creation_dated_before_its_devices_own_anchored_record_is_refused() {
+    let wait = |minutes| {
+        RoomScopedControlAction::new_member_wait_set(&RoomNewMemberWaitSetAction {
+            version: WireVersion::new(),
+            minutes,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = Story::new(&cast, 458, member_bits());
+    let (member, third) = join_both(&mut story);
+    let year = 2 * 365 * 24 * 3_600_000_usize;
+    story.builder.step += year;
+    let late = story.space_record(0, &wait(10), vec![member, third]);
+    // The owner's chain steps its clock back a year: its next record, after
+    // `late` on the chain, is dated before it.
+    story.builder.step -= year;
+    let stepped = story.space_record(0, &wait(20), Vec::new());
+    let backdated = anchored_creation(&mut story, 0, vec![stepped]);
+    story.builder.step += year + 20;
+    let honest = anchored_creation(&mut story, 0, vec![stepped]);
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    for order in [inputs, reversed] {
+        let mut evaluator = GovernanceEvaluator::new(story.room(), story.builder.clock() + 1);
+        let report = evaluator.insert(order);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        assert_eq!(verdict(&evaluator, late), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent,
+            ))
+        );
+        assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    }
+}
+
+/// A text channel `author` creates under an anchor naming the Space heads `heads`, and the
+/// creation's id.
+fn anchored_creation(
+    story: &mut Story<'_>,
+    author: usize,
+    heads: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let channel = RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id: story.builder.room,
+        nonce: story.builder.nonce(),
+    };
+    let channel_id = derive_room_channel_id(&channel).unwrap();
+    let action = RoomChannelCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomChannelCreatedKind::GENESIS,
+        channel_type: RoomChannelType::TEXT,
+        channel,
+        name: RoomChannelName::new("backdated".to_string()).unwrap(),
+        icon: None,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::channel_created(&action)
+        .unwrap()
+        .anchored(space_anchor(heads));
+    let draft = Draft {
+        scope: super::channel_scope(story.builder.room, channel_id),
+        authority: super::space_authority(story.builder.room),
+        kind: RoomOperationKind::GOVERNANCE,
+        payload: governance_payload(&control),
+        parents: Vec::new(),
+        name_heads: false,
+    };
+    story.sign(author, draft, Vec::new(), None)
+}
+
+/// B1.3: the record by which `author`'s device leaves its full creation bucket: a
+/// `CREATION_BUCKET_OPENED` of its own Space chain.
+fn open_creation_bucket(story: &mut Story<'_>, author: usize) -> RoomOperationId {
+    story.tick();
+    let control = RoomScopedControlAction::creation_bucket_opened(
+        &hub_core::room_scoped_control::RoomCreationBucketOpenedAction {
+            version: WireVersion::new(),
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.space_record(author, &control, Vec::new())
+}
+
+/// Each verdict of `records` after inserting `inputs` in their order and reversed, asserting
+/// both orders agree.
+fn verdicts_in_both_orders(
+    story: &Story<'_>,
+    records: &[RoomOperationId],
+) -> Vec<GovernanceVerdict> {
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let now = story.builder.clock() + 1;
+    let mut seen = Vec::new();
+    for order in [inputs, reversed] {
+        let mut evaluator = GovernanceEvaluator::new(story.room(), now);
+        let report = evaluator.insert(order);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        seen.push(
+            records
+                .iter()
+                .map(|record| verdict(&evaluator, *record))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(seen[0], seen[1], "the arrival order changed a verdict");
+    seen.swap_remove(0)
+}
+
+/// Hostile audit review of land/c2 (B1.3): a member's device spreading creations far apart
+/// over an old anchor -- each outside the signed-time rate's window -- gets no more than one
+/// burst with effect: creations count in a bucket of the device and the highest record of its
+/// own Space chain the anchor holds, whatever the day. Both arrival orders agree.
+#[test]
+fn a_backdated_spread_over_an_old_anchor_gets_no_more_than_a_burst() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 459, member_bits());
+    let (_, third) = join_both(&mut story);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut created = Vec::new();
+    for _ in 0..burst + 40 {
+        story.builder.step += 2 * (window + 1);
+        created.push(anchored_creation(&mut story, 2, vec![third]));
+    }
+    let verdicts = verdicts_in_both_orders(&story, &created);
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|verdict| **verdict == GovernanceVerdict::Effective)
+            .count(),
+        burst
+    );
+    assert!(
+        verdicts[burst..]
+            .iter()
+            .all(|verdict| *verdict == no_effect(ScopedRejectReason::ChannelCreationRate))
+    );
+}
+
+/// Hostile audit review of land/c2 (B1.3): the Space's founder is never bucketed: its device
+/// creating far more than a burst over one old anchor, outside the signed-time window, keeps
+/// every creation, in both arrival orders. An Admin is bucketed like any member.
+#[test]
+fn the_space_founder_is_never_bucketed() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 461, member_bits());
+    let (_, third) = join_both(&mut story);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut created = Vec::new();
+    for _ in 0..burst + 40 {
+        story.builder.step += 2 * (window + 1);
+        created.push(anchored_creation(&mut story, 0, vec![third]));
+    }
+    assert!(
+        verdicts_in_both_orders(&story, &created)
+            .iter()
+            .all(|verdict| *verdict == GovernanceVerdict::Effective)
+    );
+}
+
+/// Hostile audit review of land/c2 (B1.3, review MAJOR 4): a holder that pruned a device's
+/// own bucket records to stubs keys that device's creations in the buckets a full holder
+/// does: a burst each under two bucket records, whichever holds what.
+#[test]
+fn a_stub_holder_keys_creation_buckets_as_a_full_holder_does() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 463, member_bits());
+    join_both(&mut story);
+    let spacing =
+        2 * usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS / 100).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut created = Vec::new();
+    let mut opened = Vec::new();
+    for _ in 0..2 {
+        let bucket = open_creation_bucket(&mut story, 2);
+        opened.push(bucket);
+        for _ in 0..burst + 5 {
+            story.builder.step += spacing;
+            created.push(anchored_creation(&mut story, 2, vec![bucket]));
+        }
+    }
+    let inputs = story.inputs();
+    let now = story.builder.clock() + 1;
+    let mut full = GovernanceEvaluator::new(story.room(), now);
+    let report = full.insert(inputs.clone());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> = opened
+        .iter()
+        .map(|id| (*id, full.stub(*id).expect("a present bucket record")))
+        .collect();
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), now);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let of = |evaluator: &GovernanceEvaluator| -> Vec<GovernanceVerdict> {
+        created
+            .iter()
+            .map(|creation| verdict(evaluator, *creation))
+            .collect()
+    };
+    let (full_verdicts, pruned_verdicts) = (of(&full), of(&pruned));
+    assert_eq!(full_verdicts, pruned_verdicts);
+    assert_eq!(
+        full_verdicts
+            .iter()
+            .filter(|verdict| **verdict == GovernanceVerdict::Effective)
+            .count(),
+        2 * burst,
+        "each bucket record opens its own bucket of a burst"
+    );
+}
+
+/// Review M1 (land/c2): the judgments ten override changes of a role the onboarding offers
+/// cost with `members` members who gave themselves the role.
+fn self_role_override_judgments(members: usize) -> u64 {
+    use hub_core::room_onboarding::{RoomOnboardingAcceptedAction, RoomOnboardingSetAction};
+    let mut authors = cast();
+    let first = authors.len();
+    for index in 0..u64::try_from(members).unwrap() {
+        let mut account = [0_u8; 32];
+        account[0] = 0xb3;
+        account[1..9].copy_from_slice(&(index + 1).to_be_bytes());
+        authors.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+            account: AccountId::from_bytes(account),
+            manifest: ManifestId::from_bytes(account),
+        });
+    }
+    let mut story = Story::new(&authors, 460, member_bits());
+    let role = story.define_role(0, RoomPermissions::NONE, Vec::new());
+    let set = RoomScopedControlAction::onboarding_set(&RoomOnboardingSetAction {
+        version: WireVersion::new(),
+        enabled: true,
+        required_version: 1,
+        applies_from_ms: 0,
+        welcome: BoundedString::new("Welcome".to_owned()).unwrap(),
+        rules: BoundedVec::new(Vec::new()).unwrap(),
+        questions: BoundedVec::new(Vec::new()).unwrap(),
+        self_roles: BoundedVec::new(vec![role]).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let onboarding = story.space_record(0, &set, Vec::new());
+    let (channel, creation) = story.create_channel(0);
+    for author in first..authors.len() {
+        let account = authors[author].account;
+        let invite = story.invite(0, account, Vec::new());
+        let joined = story.accept(author, invite, vec![invite, onboarding]);
+        story.tick();
+        let accept = RoomScopedControlAction::onboarding_accepted(&RoomOnboardingAcceptedAction {
+            version: WireVersion::new(),
+            membership_operation_id: joined,
+            accepted_version: 1,
+            ext: Default::default(),
+        })
+        .unwrap();
+        let accepted = story.space_record(author, &accept, Vec::new());
+        story.assign(author, role, account, joined, vec![accepted]);
+    }
+    let mut last = creation;
+    for step in 0..10 {
+        story.tick();
+        let allow = if step % 2 == 0 {
+            RoomPermissions::ADD_REACTIONS
+        } else {
+            RoomPermissions::NONE
+        };
+        let control = RoomScopedControlAction::channel_permission_override_set(
+            &hub_core::room_permission_controls::RoomChannelPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                target: hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+                    role_id: role,
+                },
+                allow,
+                deny: RoomPermissions::NONE,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        last = story.channel_record(0, channel, &control, vec![last]);
+    }
+    // One derivation of the whole history: the churn is its last ten records.
+    let mut inputs = story.inputs();
+    let churn = inputs.split_off(inputs.len() - 10);
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    let report = evaluator.insert(inputs);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    assert_eq!(evaluator.current_state().role_member_count(role), members);
+    let before = evaluator.judgments();
+    let report = evaluator.insert(churn);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let spent = evaluator.judgments() - before;
+    assert_eq!(evaluator.current_state().role_member_count(role), members);
+    spent
+}
+
+/// Hostile audit review of land/c2 (M1): an override change of a role the onboarding offers
+/// costs judgments independent of how many members gave themselves the role: ten override
+/// changes cost the same bounded handful with 200 self-assigned members as with 50, where a
+/// check per assignment re-judged every holder on each change. (The test builder's history
+/// derivation grows faster than linearly, so 5,000 members take most of an hour in a debug run.)
+#[test]
+fn override_churn_on_a_self_role_costs_no_judgment_per_holder() {
+    let small = self_role_override_judgments(50);
+    let large = self_role_override_judgments(200);
+    assert!(
+        large < 500,
+        "ten override changes cost {large} judgments at 200 holders"
+    );
+    assert!(
+        large <= small + small / 4 + 10,
+        "judgments grew with the holders: {small} at 50, {large} at 200"
+    );
+}
+
+/// Review MAJOR 2 (land/c2, M1): an override that widens a role past taking part and an
+/// onboarding offering that role, signed concurrently, give one answer in either arrival
+/// order: the override reads only onboarding versions in its causal past (none here), so it
+/// keeps its effect; the onboarding reads every override that had not seen it, this one
+/// included, so it has none.
+#[test]
+fn a_concurrent_wide_override_and_onboarding_judge_alike_in_both_orders() {
+    use hub_core::room_onboarding::RoomOnboardingSetAction;
+    let cast = cast();
+    let mut story = Story::new(&cast, 462, member_bits());
+    let role = story.define_role(0, RoomPermissions::NONE, Vec::new());
+    let (channel, creation) = story.create_channel(0);
+    story.tick();
+    let wide = RoomScopedControlAction::channel_permission_override_set(
+        &hub_core::room_permission_controls::RoomChannelPermissionOverrideSetAction {
+            version: WireVersion::new(),
+            target: hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+                role_id: role,
+            },
+            allow: RoomPermissions::PIN_MESSAGES,
+            deny: RoomPermissions::NONE,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(
+        !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+            .contains(RoomPermissions::PIN_MESSAGES)
+    );
+    let override_id = story.channel_record(0, channel, &wide, vec![creation]);
+    story.tick();
+    let set = RoomScopedControlAction::onboarding_set(&RoomOnboardingSetAction {
+        version: WireVersion::new(),
+        enabled: true,
+        required_version: 1,
+        applies_from_ms: 0,
+        welcome: BoundedString::new("Welcome".to_owned()).unwrap(),
+        rules: BoundedVec::new(Vec::new()).unwrap(),
+        questions: BoundedVec::new(Vec::new()).unwrap(),
+        self_roles: BoundedVec::new(vec![role]).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let onboarding = story.space_record(0, &set, Vec::new());
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let now = story.builder.clock() + 1;
+    let mut seen = Vec::new();
+    for order in [inputs, reversed] {
+        let mut evaluator = GovernanceEvaluator::new(story.room(), now);
+        let report = evaluator.insert(order);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        seen.push((
+            verdict(&evaluator, override_id),
+            verdict(&evaluator, onboarding),
+        ));
+    }
+    assert_eq!(seen[0], seen[1], "the arrival order changed a verdict");
+    assert_eq!(
+        seen[0],
+        (
+            GovernanceVerdict::Effective,
+            no_effect(ScopedRejectReason::OnboardingSelfRoleTooWide)
+        )
+    );
+}
+
+/// Re-review of fix/security-fixes (B1.3, MAJOR): a bucket record a loss stripped opens no
+/// bucket. A member whose `manage_channels` the owner took away signs, on a view that never
+/// saw the loss, two `CREATION_BUCKET_OPENED` records and a burst of creations under each,
+/// all dated after the loss: the records have no effect, so every creation counts in the one
+/// bucket of the member's last effective record, and at most a burst keep their effect, in
+/// both arrival orders.
+#[test]
+fn a_stripped_bucket_record_opens_no_bucket() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 464, member_bits());
+    let (_, third) = join_both(&mut story);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let spacing = 2 * window / 100;
+    let revoked_at = story.builder.step + window;
+    story.builder.step += 100 * window;
+    let mut opened = Vec::new();
+    let mut created = Vec::new();
+    for _ in 0..2 {
+        let bucket = open_creation_bucket(&mut story, 2);
+        opened.push(bucket);
+        for _ in 0..burst {
+            story.builder.step += spacing;
+            created.push(anchored_creation(&mut story, 2, vec![bucket]));
+        }
+    }
+    // The owner's loss, dated before every record above and seeing none of them.
+    story.builder.step = revoked_at;
+    let reduce = RoomScopedControlAction::space_everyone_permissions_set(
+        &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
+            version: WireVersion::new(),
+            permissions: member_bits().difference(RoomPermissions::MANAGE_CHANNELS),
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    story.space_record(0, &reduce, vec![third]);
+    let mut records = opened.clone();
+    records.extend(created.iter().copied());
+    let verdicts = verdicts_in_both_orders(&story, &records);
+    assert!(
+        verdicts[..opened.len()]
+            .iter()
+            .all(|verdict| !verdict.is_effective()),
+        "the loss strips the bucket records: {:?}",
+        &verdicts[..opened.len()]
+    );
+    let effective = verdicts[opened.len()..]
+        .iter()
+        .filter(|verdict| verdict.is_effective())
+        .count();
+    assert!(
+        effective <= burst,
+        "{effective} creations kept their effect"
+    );
+}
+
+/// Re-review of fix/security-fixes (B1.3): the exemption follows the Space's owner, not its
+/// founder. After the founder hands the Space over, its device is bucketed like any member's
+/// -- a burst over one old anchor -- while the heir's is not, in both arrival orders.
+#[test]
+fn the_owner_after_a_handover_is_exempt_and_the_founder_is_not() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 465, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut founder = Vec::new();
+    let mut heir = Vec::new();
+    for _ in 0..burst + 10 {
+        story.builder.step += 2 * (window + 1);
+        founder.push(anchored_creation(&mut story, 0, vec![transfer]));
+        heir.push(anchored_creation(&mut story, 2, vec![transfer]));
+    }
+    let mut records = founder.clone();
+    records.extend(heir.iter().copied());
+    let verdicts = verdicts_in_both_orders(&story, &records);
+    let (of_founder, of_heir) = verdicts.split_at(founder.len());
+    assert_eq!(
+        of_founder
+            .iter()
+            .filter(|verdict| verdict.is_effective())
+            .count(),
+        burst
+    );
+    assert!(of_heir.iter().all(GovernanceVerdict::is_effective));
+}
+
+/// Re-review of fix/security-fixes (B1.3, review MAJOR 4): the creation floor reads a stubbed
+/// own record's signed time as a full holder reads the record: a device that signed a bucket
+/// record a year ahead, then stepped its clock back, has a creation dated before that record
+/// refused on both, and one dated after it kept on both.
+#[test]
+fn a_stub_holder_reads_the_creation_floor_as_a_full_holder_does() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 466, member_bits());
+    join_both(&mut story);
+    let year = 2 * 365 * 24 * 3_600_000_usize;
+    story.builder.step += year;
+    let ahead = open_creation_bucket(&mut story, 2);
+    story.builder.step -= year;
+    let stepped = open_creation_bucket(&mut story, 2);
+    let backdated = anchored_creation(&mut story, 2, vec![stepped]);
+    story.builder.step += year + 20;
+    let honest = anchored_creation(&mut story, 2, vec![stepped]);
+    let inputs = story.inputs();
+    let now = story.builder.clock() + 1;
+    let mut full = GovernanceEvaluator::new(story.room(), now);
+    let report = full.insert(inputs.clone());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let mut stubs = BTreeMap::new();
+    stubs.insert(ahead, full.stub(ahead).expect("a present bucket record"));
+    let kept: Vec<GovernanceInput> = inputs
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != ahead)
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), now);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for evaluator in [&full, &pruned] {
+        assert_eq!(
+            verdict(evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent,
+            ))
+        );
+        assert_eq!(verdict(evaluator, honest), GovernanceVerdict::Effective);
+    }
+}
+
+/// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device), and hostile audit
+/// review of land/c2 (B1.3): a member's device in a quiet Space -- nobody else signs anything
+/// -- creates 2,100 channels spread over time, opening a new creation bucket with a record of
+/// its own Space chain whenever its bucket is about to fill, as the client does, and every one
+/// keeps its effect, in both arrival orders.
 #[test]
 fn channel_creations_spread_over_time_never_run_out() {
     let cast = cast();
     let mut story = Story::new(&cast, 456, member_bits());
-    let (member, third) = join_both(&mut story);
-    let spacing = hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS / 100;
-    let created: Vec<RoomOperationId> = (0..2_100)
-        .map(|_| {
-            story.builder.step += 2 * usize::try_from(spacing).unwrap();
-            story.create_channel(0).1
-        })
-        .collect();
-    let mut evaluator = GovernanceEvaluator::new(story.room(), story.builder.clock() + 1);
-    let report = evaluator.insert(story.inputs());
-    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
-    for creation in created {
-        assert_eq!(verdict(&evaluator, creation), GovernanceVerdict::Effective);
+    let (_, third) = join_both(&mut story);
+    let spacing =
+        2 * usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS / 100).unwrap();
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let mut head = third;
+    let mut in_bucket = 0;
+    let mut created = Vec::new();
+    for _ in 0..2_100 {
+        if in_bucket + 1 >= burst {
+            head = open_creation_bucket(&mut story, 2);
+            in_bucket = 0;
+        }
+        story.builder.step += spacing;
+        created.push(anchored_creation(&mut story, 2, vec![head]));
+        in_bucket += 1;
     }
-    let _ = (member, third);
+    assert!(
+        verdicts_in_both_orders(&story, &created)
+            .iter()
+            .all(|verdict| *verdict == GovernanceVerdict::Effective)
+    );
 }
 
 /// The judgments `creations` channel creations by one author device cost, inserted at once.

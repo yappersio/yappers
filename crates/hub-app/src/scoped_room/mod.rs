@@ -2048,6 +2048,32 @@ impl ScopedRoomUseCases {
                 ScopedRejectReason::ChannelCreatePermissionDenied,
             ));
         }
+        // Hostile audit review of land/c2 (B1.3): a creation that would have no effect is
+        // refused here, never accepted and then silently ineffective. Past the signed-time
+        // rate it waits; a bucket about to fill is first left by a record of this device's own
+        // Space chain, in the same batch, unless this account owns the Space. The room's lock,
+        // held from above until the batch commits, serializes this device's creations, so two
+        // at once never both read a bucket at N-1.
+        let standing =
+            governance::own_creation_standing(&self.app, room_id, account_id, device, now_ms)?;
+        if standing.rate_reached {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ChannelCreationRate,
+            ));
+        }
+        let open_bucket = space_state.owner_account_id() != Some(account_id)
+            && standing.bucket_creations + 1 >= hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+        // The rule refuses a creation dated before the newest record of its device's own Space
+        // chain its anchor holds. A clock behind that record by no more than the skew dates the
+        // creation at it; one further behind is refused here, before anything is signed, rather
+        // than dated far ahead of now or signed into a refusal (re-review).
+        let newest = standing.newest_space_signed_ms.unwrap_or(0);
+        if newest > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ClockBeforeParent,
+            ));
+        }
+        let now_ms = now_ms.max(newest);
         let membership =
             space_state
                 .membership(account_id)
@@ -2098,8 +2124,27 @@ impl ScopedRoomUseCases {
             ext,
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
+        let mut batch = Vec::new();
+        if open_bucket {
+            let opened = RoomScopedControlAction::creation_bucket_opened(
+                &hub_core::room_scoped_control::RoomCreationBucketOpenedAction {
+                    version: WireVersion::new(),
+                    ext: Default::default(),
+                },
+            )?;
+            batch.push(governance::sign(
+                &self.app,
+                device,
+                authoring::space_scope(room_id),
+                &local_authority,
+                &opened,
+                &batch,
+                now_ms,
+            )?);
+        }
         // The channel's founding operation, the first record of its scope,
-        // carries no channel proof yet (`governance::sign`).
+        // carries no channel proof yet (`governance::sign`); its anchor holds
+        // the bucket record above.
         let channel = authoring::channel_scope(room_id, channel_id);
         let creation = governance::sign(
             &self.app,
@@ -2107,13 +2152,13 @@ impl ScopedRoomUseCases {
             channel,
             &local_authority,
             &control,
-            &[],
+            &batch,
             now_ms,
         )?;
 
         // Each grant follows the one before it in this device's chain, the
         // creator's own first, right after the creation.
-        let mut batch = vec![creation];
+        batch.push(creation);
         for (grantee, mode) in grants {
             let control = access_granted_control(grantee, mode, history)?;
             let grant = governance::sign(

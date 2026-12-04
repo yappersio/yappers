@@ -1882,6 +1882,8 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             // ADR 0062 R3: a device's past fix changes no stored content's
             // standing; it refuses new positions at admission.
             | DecodedRoomScopedControlAction::DevicePastFixed(_)
+            // B1.3: a creation-bucket step changes no message's standing.
+            | DecodedRoomScopedControlAction::CreationBucketOpened(_)
             | DecodedRoomScopedControlAction::Unknown(_))
     )
 }

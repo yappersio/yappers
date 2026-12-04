@@ -119,3 +119,29 @@ pub(crate) fn cancel_revision_in_write(
     }
     Ok(true)
 }
+
+/// Hostile audit of land/c2 (B2.4): cancels the ticket exchange still waiting for the friend
+/// decision `decision`, which a newer re-sync answer replaced. The exchange is sent only after
+/// its decision is ([`CompactSend::after_decision`]), so it would otherwise wait forever; the
+/// newer answer stages its own. One read of the follow-up index, which then drops the row.
+pub(crate) fn cancel_follow_up_in_write(
+    tx: &WriteTransaction,
+    decision: DeliveryId,
+    now_ms: u64,
+) -> MailboxResult<()> {
+    let waiting = tx
+        .open_table(crate::schema::OUTBOX_FOLLOW_UPS)?
+        .remove(decision.as_bytes().as_slice())?
+        .map(|key| key.value().to_vec());
+    let Some(waiting) = waiting else {
+        return Ok(());
+    };
+    let key = super::queries::decode_key(&waiting)?;
+    if key.kind != InnerKind::TICKET_EXCHANGE {
+        return Err(MailboxError::Integrity(
+            "follow-up index names no ticket exchange",
+        ));
+    }
+    cancel_revision_in_write(tx, key, now_ms)?;
+    Ok(())
+}

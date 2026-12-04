@@ -1338,6 +1338,34 @@ pub(super) fn state(
     with(app, room_id, |governance| Ok(governance.read()))
 }
 
+/// Where `device`'s next channel creation in `room_id` stands at `at_ms` (hostile audit review
+/// of land/c2, B1.3): its own newest Space record's signed time, which a creation is never dated
+/// before, how full its creation bucket is, and whether the signed-time rate is reached.
+pub(super) fn own_creation_standing(
+    app: &HubApp,
+    room_id: RoomId,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    at_ms: u64,
+) -> Result<hub_room::OwnCreationStanding, ScopedRoomError> {
+    let chain = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+        &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            scope: authoring::space_scope(room_id),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        },
+    )?;
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.own_creation_standing(
+            &chain,
+            (account_id, device.device_id(), device.generation()),
+            at_ms,
+        ))
+    })
+}
+
 /// Whether an anchor naming `heads` holds the loss `loss` in `room_id`'s
 /// governance (P-SPACE-AUTHZ): what the content index reads a lane's anchors
 /// by.

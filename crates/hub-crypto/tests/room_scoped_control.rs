@@ -421,6 +421,7 @@ fn scoped_control_signature_rejects_rebound_denial_subject_and_observed_set() {
                 | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
                 | DecodedRoomScopedControlAction::OnboardingSet(_)
                 | DecodedRoomScopedControlAction::OnboardingAccepted(_)
+                | DecodedRoomScopedControlAction::CreationBucketOpened(_)
                 | DecodedRoomScopedControlAction::ThreadCreated(_)
                 | DecodedRoomScopedControlAction::ThreadUpdated(_)
                 | DecodedRoomScopedControlAction::ForumTagsSet(_)

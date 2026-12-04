@@ -696,7 +696,7 @@ export const scopedSpacesMessages = {
   wakerHelp: "Envia um despertar sem conteúdo pela caixa de correio de cada membro adormecido enquanto este dispositivo está aberto.",
   wakerNotSaved: "O controle de despertar não foi salvo. Tente de novo.",
   wakerNotPermitted: "Seu cargo não permite despertar os membros deste Space.",
-  keysNeedUpdate: "Atualize o Yappers para continuar gerenciando as chaves deste Space.",
+  keysNeedUpdate: "As chaves não são trocadas aqui após remoções até você atualizar o Yappers. Atualize ou peça ao dono para trocá-las.",
   settingsPanelTitle: "Configurações do Space",
   joinPolicyHeading: "Quem pode entrar",
   joinPolicyLoading: "Carregando política de entrada…",

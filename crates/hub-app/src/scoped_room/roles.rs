@@ -218,6 +218,7 @@ impl ScopedRoomUseCases {
         if let Target::Role { role_id } = target {
             standing_role(&state, room_id, role_id)?;
         }
+        refuse_widening_a_self_role(&state, target, allow)?;
         let previous = state.channel_permission_override(channel_id, target);
         let reduces = previous.map_or(deny != RoomPermissions::NONE, |layer| {
             !allow.contains(layer.allow) || !layer.deny.contains(deny)
@@ -401,6 +402,7 @@ impl ScopedRoomUseCases {
         if let Target::Role { role_id } = target {
             standing_role(&state, room_id, role_id)?;
         }
+        refuse_widening_a_self_role(&state, target, allow)?;
         let previous = state
             .category_permission_overrides(category_id)
             .find(|(held, _, _)| *held == target);
@@ -1439,4 +1441,27 @@ fn require_owner(
     } else {
         Err(ScopedRoomError::Rejected(denied))
     }
+}
+
+/// Review MAJOR 3 (land/c2, M1): an override of a role the onboarding in force offers that
+/// allows more than taking part has no effect anywhere, so it is refused here, before signing,
+/// with a reason the person can act on: remove the role from onboarding first.
+fn refuse_widening_a_self_role(
+    state: &GovernanceState,
+    target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    allow: RoomPermissions,
+) -> Result<(), ScopedRoomError> {
+    let hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } = target
+    else {
+        return Ok(());
+    };
+    let offered = state
+        .onboarding()
+        .is_some_and(|(_, set)| set.enabled && set.self_assignable(role_id));
+    if offered && !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow) {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingSelfRoleTooWide,
+        ));
+    }
+    Ok(())
 }

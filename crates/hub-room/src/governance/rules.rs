@@ -5141,6 +5141,23 @@ impl<'a> Ctx<'a> {
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
+        // Hostile audit of land/c2: nor is a channel creation dated, beyond
+        // the slack, before the newest record of its author device's own Space
+        // chain that its anchor holds -- as a loss is never dated before its
+        // chain's previous record -- so a device whose chain stepped its clock
+        // back cannot date a creation burst out of the rate's window while
+        // standing on its current Space view.
+        if matches!(record.action, Action::ChannelCreated(_))
+            && self
+                .graph
+                .creation_floor
+                .get(&node)
+                .map(|(_, signed)| *signed)
+                .or_else(|| self.graph.own_space_held(node).map(|(_, _, signed)| signed))
+                .is_some_and(|signed_at| signed_at > floor)
+        {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
         // A held parent is stored, and its record in a channel may itself
         // be the one keeping it (erratum E4), so only a parent never admitted
         // makes a record wait.
@@ -5563,6 +5580,51 @@ impl<'a> Ctx<'a> {
 
     /// The kind's rule.
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let verdict = self.kind_rule(node)?;
+        if verdict.is_effective() && self.widens_a_self_role(node) {
+            return Ok(no_effect(ScopedRejectReason::OnboardingSelfRoleTooWide));
+        }
+        Ok(verdict)
+    }
+
+    /// Review M1 (land/c2): whether `node` is a channel or category override of a role the
+    /// latest onboarding in its causal past offers, allowing more than
+    /// [`hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS`]: such an override has no
+    /// effect, so a self-assigned role never gains more than taking part. One check per
+    /// override; an override within taking part reads nothing. Review MAJOR 2: only versions in
+    /// the override's causal past count, never a concurrent one by its signed time, as
+    /// [`Ctx::onboarding_set`] reads only the overrides in its own past: either arrival order
+    /// gives one answer.
+    fn widens_a_self_role(&self, node: NodeId) -> bool {
+        let Some((
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id },
+            allow,
+            _,
+        )) = override_pair(&self.record(node).action)
+        else {
+            return false;
+        };
+        if hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow) {
+            return false;
+        }
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        self.effective_of(subject)
+            .filter(|version| {
+                matches!(self.record(*version).action, Action::OnboardingSet(_))
+                    && self.graph.reaches_memo(node, *version)
+            })
+            .max_by_key(|version| {
+                let record = self.record(*version);
+                (record.body().created_at_ms, record.id())
+            })
+            .is_some_and(|version| match &self.record(version).action {
+                Action::OnboardingSet(set) => set.enabled && set.self_assignable(role_id),
+                _ => false,
+            })
+    }
+
+    fn kind_rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
         // A GROUP Space's genesis restricts some kinds (`group_restriction`):
@@ -5737,6 +5799,12 @@ impl<'a> Ctx<'a> {
             Action::MessagePinned(pin) => self.pinned(node, pin.message_create_operation_id),
             Action::MessageUnpinned(unpin) => self.unpinned(node, unpin.pin_operation_id),
             Action::LossVoided(void) => self.loss_voided(node, void.loss_operation_id),
+            // B1.3: a step of its author's own Space chain, which needs what a creation does.
+            Action::CreationBucketOpened(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_CHANNELS,
+                ScopedRejectReason::ChannelCreatePermissionDenied,
+            ),
             Action::Denial(denial) => self.denial(
                 node,
                 denial.kind,
@@ -5948,11 +6016,7 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::JoinGuardPermissionDenied,
             ),
-            Action::OnboardingSet(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SPACE,
-                Reason::OnboardingPermissionDenied,
-            ),
+            Action::OnboardingSet(set) => self.onboarding_set(node, set),
             Action::OnboardingAccepted(accepted) => self.onboarding_accepted(
                 node,
                 accepted.membership_operation_id,
@@ -6072,6 +6136,39 @@ impl<'a> Ctx<'a> {
                     < hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS
             }) {
                 return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
+            }
+            // Hostile audit review of land/c2 (B1.3): at most a burst of creations of one
+            // bucket -- the device and the highest record of its own Space chain its anchor
+            // holds that has effect -- by (signed time, id) have effect, so a spread dated back
+            // over one old anchor gains no more than a burst; an honest device opens a new
+            // bucket with an effective `CREATION_BUCKET_OPENED` record first, while one a loss
+            // stripped opens none (re-review). The Space's owner is never bucketed. Read under
+            // the same rank watch and each own record's verdict; the fold has no anchors and
+            // counts the signed-time rate only.
+            if self.owner() != Some(chain.account)
+                && let Some((account, device, generation, held)) =
+                    self.graph.creation_bucket.get(&node).copied()
+            {
+                let range = match self.graph.creation_floor.get(&node) {
+                    Some((own_chain, _)) => self
+                        .graph
+                        .effective_bucket(*own_chain, held, |own| self.verdict(own).is_effective()),
+                    None => (0, u64::MAX),
+                };
+                let own = (record.body().created_at_ms, record.id());
+                let mut earlier = 0;
+                for creations in self
+                    .graph
+                    .creations_in((account, device, generation), range)
+                {
+                    earlier += creations
+                        .range(..own)
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - earlier)
+                        .count();
+                    if earlier >= hub_core::limits::ROOM_CHANNEL_CREATION_BURST {
+                        return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
+                    }
+                }
             }
         }
         let marks_expressions = matches!(
@@ -8407,6 +8504,94 @@ impl<'a> Ctx<'a> {
             .unwrap_or(RoomPermissions::NONE)
     }
 
+    /// Whether `later` had seen `node`: `node` itself, in a loss's frontier,
+    /// in `later`'s causal past in its own scope, or held by its anchor.
+    fn had_seen(&self, later: NodeId, node: NodeId) -> bool {
+        later == node
+            || self.frontier_contains(later, node)
+            || if self.record(later).body().scope == self.record(node).body().scope {
+                self.graph.contains(self.graph.past_frontier(later), node)
+            } else {
+                self.anchor_head_holds(later, node)
+            }
+    }
+
+    /// Hostile audit of land/c2 (onboarding): what `role` carries beyond its
+    /// mask as `node` reads it, as [`Self::mask_at`] reads the mask -- from
+    /// the records that had not seen `node`: the allow bits of the latest
+    /// versions of every channel or category override targeting the role,
+    /// joined, and whether an access grant names the role that no revocation
+    /// of the same standing ended. A record signed after `node` that had seen
+    /// it never changes its verdict. One read of the role's own targets
+    /// ([`Watch::RoleTargets`]).
+    fn role_extras_at(&self, node: NodeId, role: RoomOperationId) -> (RoomPermissions, bool) {
+        let mut versions: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
+        let mut grants = Vec::new();
+        let mut revoked = BTreeSet::new();
+        for target in self.effective_in(Watch::RoleTargets(role)) {
+            if self.had_seen(target, node) {
+                continue;
+            }
+            match &self.record(target).action {
+                Action::ChannelAccessGranted(_) => grants.push(self.record(target).id()),
+                Action::ChannelAccessRevoked(revocation) => {
+                    revoked.insert(revocation.grant_operation_id);
+                }
+                _ => {
+                    if let Some(subject) = self.override_subject(target) {
+                        versions.entry(subject).or_default().push(target);
+                    }
+                }
+            }
+        }
+        let allow = versions
+            .into_iter()
+            .flat_map(|(subject, versions)| maxima_of(self.graph, subject, &versions))
+            .filter_map(|version| override_pair(&self.record(version).action))
+            .fold(RoomPermissions::NONE, |allow, (_, bits, _)| {
+                allow.union(bits)
+            });
+        let access = grants.iter().any(|grant| !revoked.contains(grant));
+        (allow, access)
+    }
+
+    /// Space onboarding: setting it needs `manage_space`; offering a role is
+    /// granting it (hostile audit of land/c2), so its author also passes
+    /// [`Self::require_grant`] for every bit each offered role carries at the
+    /// record -- its mask, its channel and category override allows -- and
+    /// `manage_channels` for a role an access grant names.
+    fn onboarding_set(
+        &self,
+        node: NodeId,
+        set: &hub_core::room_onboarding::RoomOnboardingSetAction,
+    ) -> Judged<GovernanceVerdict> {
+        let verdict = self.require(
+            node,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::OnboardingPermissionDenied,
+        )?;
+        if !verdict.is_effective() || set.self_roles.as_slice().is_empty() {
+            return Ok(verdict);
+        }
+        let mut bits = RoomPermissions::NONE;
+        let mut wide = false;
+        for role in set.self_roles.as_slice() {
+            let (allow, access) = self.role_extras_at(node, *role);
+            bits = bits.union(self.mask_at(node, *role)).union(allow);
+            wide |= !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS.contains(allow);
+            if access {
+                bits = bits.union(RoomPermissions::MANAGE_CHANNELS);
+            }
+        }
+        let verdict = self.require_grant(node, bits)?;
+        // Review M1: an offered role whose overrides allow more than taking part is never
+        // self-assignable, so the offer has no effect rather than each assignment checking.
+        if verdict.is_effective() && wide {
+            return Ok(no_effect(ScopedRejectReason::OnboardingSelfRoleTooWide));
+        }
+        Ok(verdict)
+    }
+
     fn role_updated(
         &self,
         node: NodeId,
@@ -8479,7 +8664,10 @@ impl<'a> Ctx<'a> {
     /// giving its membership `membership` the self-assignable `role`, which
     /// then needs no permission. All of:
     ///
-    /// - the role's permissions stay within [`ONBOARDING_SELF_ROLE_PERMISSIONS`];
+    /// - the role's permissions stay within [`ONBOARDING_SELF_ROLE_PERMISSIONS`]
+    ///   (its overrides cannot widen it: [`Ctx::widens_a_self_role`] and
+    ///   [`Ctx::onboarding_set`] refuse that, one check per override, never
+    ///   one per assignment -- review M1);
     /// - an effective acceptance of `membership` lies in `node`'s causal past
     ///   (its batch or before): roles are chosen in the flow, never alone;
     /// - the onboarding in force for it -- the latest effective version
@@ -8578,22 +8766,7 @@ impl<'a> Ctx<'a> {
     /// holds no `manage_space` there (the owner and Admins never are held).
     /// Read from the onboarding's and the acceptance's subjects.
     fn onboarding_holds(&self, node: NodeId) -> Judged<bool> {
-        let subject =
-            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
-        let mut latest: Option<((u64, RoomOperationId), NodeId)> = None;
-        for version in self.effective_of(subject) {
-            let record = self.record(version);
-            if !matches!(record.action, Action::OnboardingSet(_))
-                || !self.guard_in_force(node, version)
-            {
-                continue;
-            }
-            let key = (record.body().created_at_ms, record.id());
-            if latest.is_none_or(|(latest, _)| key > latest) {
-                latest = Some((key, version));
-            }
-        }
-        let Some((_, version)) = latest else {
+        let Some(version) = self.onboarding_in_force(node) else {
             return Ok(false);
         };
         let Action::OnboardingSet(set) = &self.record(version).action else {
@@ -8643,11 +8816,39 @@ impl<'a> Ctx<'a> {
         Ok(!self.standing(node)?.holds(RoomPermissions::MANAGE_SPACE))
     }
 
+    /// Space onboarding: the version in force for `node` -- the latest
+    /// effective one signed no later than it plus the skew or in its causal
+    /// past ([`Ctx::guard_in_force`]).
+    fn onboarding_in_force(&self, node: NodeId) -> Option<NodeId> {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        let mut latest: Option<((u64, RoomOperationId), NodeId)> = None;
+        for version in self.effective_of(subject) {
+            let record = self.record(version);
+            if !matches!(record.action, Action::OnboardingSet(_))
+                || !self.guard_in_force(node, version)
+            {
+                continue;
+            }
+            let key = (record.body().created_at_ms, record.id());
+            if latest.is_none_or(|(latest, _)| key > latest) {
+                latest = Some((key, version));
+            }
+        }
+        latest.map(|(_, version)| version)
+    }
+
     /// Space onboarding: a member's acceptance names one of its own
     /// membership incarnations, and its author is a member here. One that
     /// names no higher version than an effective acceptance of the same
     /// incarnation in its causal past is refused, so the kept acceptances
-    /// grow with re-asks, never with repeats.
+    /// grow with re-asks, never with repeats. Hostile audit of land/c2:
+    /// acceptances are latest-state. One has effect only while an onboarding
+    /// in force for it ([`Ctx::onboarding_in_force`]) is on and asks its
+    /// version or a later one, and no effective acceptance of the same
+    /// incarnation earlier by (signed time, id) names its version or a later
+    /// one: an incarnation keeps at most one acceptance per required version
+    /// the Space ever asked, however many a modified client signs.
     fn onboarding_accepted(
         &self,
         node: NodeId,
@@ -8674,11 +8875,41 @@ impl<'a> Ctx<'a> {
         if repeats {
             return Ok(reject(Reason::OnboardingAlreadyAccepted));
         }
-        self.require(
+        let verdict = self.require(
             node,
             RoomPermissions::NONE,
             Reason::OnboardingMembershipMismatch,
-        )
+        )?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let asked = self.onboarding_in_force(node).is_some_and(|in_force| {
+            match &self.record(in_force).action {
+                Action::OnboardingSet(set) => set.enabled && version <= set.required_version,
+                _ => false,
+            }
+        });
+        if !asked {
+            return Ok(no_effect(Reason::OnboardingNotAsked));
+        }
+        let key = (
+            self.record(node).body().created_at_ms,
+            self.record(node).id(),
+        );
+        let kept_earlier = self
+            .effective_of(SubjectId::Onboarded(membership))
+            .any(|earlier| {
+                let record = self.record(earlier);
+                (record.body().created_at_ms, record.id()) < key
+                    && matches!(
+                        &record.action,
+                        Action::OnboardingAccepted(action) if action.accepted_version >= version
+                    )
+            });
+        if kept_earlier {
+            return Ok(no_effect(Reason::OnboardingAlreadyAccepted));
+        }
+        Ok(verdict)
     }
 
     /// A role or Admin removal's grant (today's `removal_standing`): one it

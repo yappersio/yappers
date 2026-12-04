@@ -55,7 +55,7 @@ const JOB: &[u8] = b"reclaim";
 const STARTED: &[u8] = b"reclaims_started";
 /// Every rate counter category (`rate.rs` callers), for removing an
 /// allocation's rate rows.
-const RATE_CATEGORIES: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const RATE_CATEGORIES: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 /// Rows one turn removes at most.
 const TURN_ROWS: usize = 128;
 const FULL: u8 = 0;

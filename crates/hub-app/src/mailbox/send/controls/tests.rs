@@ -293,3 +293,165 @@ fn stage(app: &HubApp, device: &DeviceKeyBundle, body: &FriendRequestBody, now: 
         .stage_live_request(staged, true)
         .unwrap();
 }
+
+/// Hostile audit of land/c2 (B2.4, review minor): a re-sync answer that replaces the one still
+/// pending cancels that answer's delivery, never its signed lane event, and takes the ticket
+/// exchange waiting on it along, so no exchange waits for a decision that is never sent.
+#[test]
+fn a_replaced_resync_answer_keeps_its_event_and_strands_no_ticket_exchange() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(a_replaced_resync_answer_strands_nothing());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn a_replaced_resync_answer_strands_nothing() {
+    let service = CurrentService::new(None).await;
+    let (_a_dir, alice, a_node) = service.account().await;
+    let _source_router = crate::service_test_support::serve_requests(&alice, &a_node);
+    let (_b_dir, bob, b_node) = service.account().await;
+    let account = b_node.identity().account_id();
+    let peer = a_node.identity().account_id();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let invite = bob
+        .current_friend_invite(b_node.signing_device(), "Bob")
+        .unwrap();
+    crate::import_friend_invite_on_endpoint(&alice, a_node.endpoint(), peer, &invite)
+        .await
+        .unwrap();
+    let requested = alice
+        .friend_authoring()
+        .request(
+            a_node.signing_device(),
+            alice.current_manifest_authority(peer).unwrap(),
+            alice.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            bob.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            FriendDisplayName::new("Alice".into()).unwrap(),
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let a_card = a_node.prepare_local_hub_card(&alice, now).unwrap();
+    a_node
+        .publish_local_hub_card(&alice, &a_card, now)
+        .await
+        .unwrap();
+    stage(&bob, b_node.signing_device(), &requested.request, now);
+    bob.complete_incoming_controls(b_node.endpoint(), account, b_node.shared_signing_device())
+        .await
+        .unwrap();
+    let accepted = bob
+        .friend_authoring()
+        .accept(
+            b_node.signing_device(),
+            bob.current_manifest_authority(account).unwrap(),
+            bob.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            peer,
+            requested.request_id,
+            now + 1,
+            &mut first_contact::decision_entropy(&requested.request),
+        )
+        .unwrap();
+    let waiting = |decision| {
+        bob.store()
+            .mailbox()
+            .due_sends(account, u64::MAX, None, 64)
+            .unwrap()
+            .rows
+            .into_iter()
+            .filter(|row| {
+                row.kind == InnerKind::TICKET_EXCHANGE && row.ext.after_decision == Some(decision)
+            })
+            .collect::<Vec<_>>()
+    };
+    let resync = |at_ms| {
+        bob.friend_authoring()
+            .accept_resync(
+                b_node.signing_device(),
+                bob.current_manifest_authority(account).unwrap(),
+                bob.prepared_local_hub_card(now).unwrap().unwrap().card(),
+                peer,
+                requested.request_id,
+                requested.request.request.decode().unwrap(),
+                None,
+                at_ms,
+                &mut OsEntropy,
+            )
+            .unwrap()
+    };
+    let replaced = resync(now + 2);
+    let replaced_id = replaced.delivery.envelope.delivery_id;
+    let staged = waiting(replaced_id);
+    let answer = resync(now + 3);
+    assert_eq!(
+        bob.store()
+            .outbox()
+            .status(replaced_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        hub_store::OutboxState::Cancelled,
+        "the newer re-sync answer replaces the pending one"
+    );
+    assert_eq!(
+        bob.store()
+            .outbox()
+            .status(answer.delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        hub_store::OutboxState::Pending
+    );
+    for row in &staged {
+        let phase = bob
+            .store()
+            .mailbox()
+            .load_send(SendKey::of(row))
+            .unwrap()
+            .unwrap()
+            .row
+            .phase;
+        assert!(
+            matches!(
+                phase,
+                hub_core::mailbox::storage_types::client_send::SendPhase::CANCELED
+                    | hub_core::mailbox::storage_types::client_send::SendPhase::CANCEL_PENDING
+            ),
+            "the replaced answer's ticket exchange is cancelled with it, not left waiting: {phase:?}"
+        );
+    }
+    assert!(
+        !staged.is_empty(),
+        "the replaced answer staged a ticket exchange, so the test reaches the cascade"
+    );
+    let lane = bob
+        .store()
+        .relationships()
+        .load_lane_recent(
+            account,
+            hub_viewbase::RelationshipLaneSelector {
+                event_account: account,
+                peer_account: peer,
+                device_id: b_node.signing_device().device_id(),
+                device_generation: b_node.signing_device().generation(),
+            },
+        )
+        .unwrap()
+        .expect("the lane is kept")
+        .events;
+    for event in [&accepted.event, &replaced.event, &answer.event] {
+        assert!(
+            lane.iter()
+                .any(|kept| kept.unsigned.event_id == event.unsigned.event_id),
+            "a cancelled delivery never loses its signed lane event"
+        );
+    }
+}

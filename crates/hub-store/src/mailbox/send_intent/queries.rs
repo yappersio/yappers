@@ -248,7 +248,7 @@ impl MailboxRepository<'_> {
         Ok(page)
     }
 }
-fn decode_key(bytes: &[u8]) -> MailboxResult<SendKey> {
+pub(super) fn decode_key(bytes: &[u8]) -> MailboxResult<SendKey> {
     if bytes.len() != KEY_BYTES {
         return Err(MailboxError::Integrity("send key size"));
     }

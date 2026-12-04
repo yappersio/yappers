@@ -523,3 +523,22 @@ impl ChannelKeyEpochAnnouncementAction {
         Ok(())
     }
 }
+
+/// Hostile audit review of land/c2 (B1.3): a record of its author device's own Space chain
+/// whose only effect is that step. A channel creation counts in a bucket of its author device
+/// and the highest record of that device's own Space chain its anchor holds, and at most
+/// [`crate::limits::ROOM_CHANNEL_CREATION_BURST`] of a bucket have effect; an honest device
+/// about to fill its bucket signs this first, so its next creations open a new one. It carries
+/// nothing but its version; it needs `manage_channels`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCreationBucketOpenedAction {
+    pub version: WireVersion,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomCreationBucketOpenedAction {
+    /// A version alone has nothing further to reject.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}

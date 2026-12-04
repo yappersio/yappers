@@ -249,6 +249,9 @@ pub(super) fn prune_terminal_history(
         meta.active_revision,
     )
     .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+    write
+        .open_table(crate::schema::OUTBOX_FOLLOW_UPS)?
+        .remove(delivery_id.as_bytes().as_slice())?;
     terminal_index
         .remove(terminal_index_key(terminal_at_ms, delivery_id).as_slice())?
         .ok_or(OutboxStoreError::Corrupt(

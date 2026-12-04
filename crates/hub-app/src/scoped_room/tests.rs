@@ -1822,6 +1822,178 @@ fn member_cannot_create_channel() {
     ));
 }
 
+/// Hostile audit review of land/c2 (B1.3): a member's device creating channels in a quiet
+/// Space -- nobody else signs anything -- never runs into its creation bucket: about to fill
+/// it, the client first signs a `CREATION_BUCKET_OPENED` record of its own Space chain in the
+/// same batch, so every channel it created takes effect.
+#[test]
+fn a_member_creating_past_a_burst_keeps_every_channel() {
+    use hub_room::GovernanceView as _;
+    let owner = TestAccount::create("b13-owner");
+    let member = TestAccount::create("b13-member");
+    let member_account = member.account_id();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    for (from, to) in [(&owner, &member), (&member, &owner)] {
+        to.app.scoped_rooms().register_account_authority(
+            from.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+    }
+    let everyone = super::governance::state(&owner.app, room_id)
+        .unwrap()
+        .everyone_permissions()
+        .standing
+        .union(hub_core::room_permissions::RoomPermissions::MANAGE_CHANNELS);
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(owner.device(), room_id, everyone, 1_005)
+        .unwrap();
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_020)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_030)
+        .unwrap();
+    let before = super::governance::state(&member.app, room_id)
+        .unwrap()
+        .channels()
+        .count();
+    let count = hub_core::limits::ROOM_CHANNEL_CREATION_BURST + 8;
+    // Two threads at once (re-review): the room's lock serializes this device's creations, so
+    // neither reads a bucket at N-1 while the other fills it.
+    std::thread::scope(|scope| {
+        for lane in 0..2_usize {
+            let member = &member;
+            scope.spawn(move || {
+                for index in (lane..count).step_by(2) {
+                    // Ten seconds apart: never a burst within the signed-time window.
+                    let at = 2_000 + 10_000 * u64::try_from(index).unwrap();
+                    member
+                        .app
+                        .scoped_rooms()
+                        .create_channel(member.device(), room_id, &format!("c{index}"), at)
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let state = super::governance::state(&member.app, room_id).unwrap();
+    assert_eq!(state.channels().count(), before + count);
+    let opened = space_ops(&member.app, room_id)
+        .iter()
+        .filter(|operation| {
+            matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::CreationBucketOpened(_))
+            )
+        })
+        .count();
+    assert_eq!(opened, 1, "one bucket record per burst less one");
+}
+
+/// Never-brick SP-1 and hostile audit review of land/c2 (B1.3): a creation past the
+/// signed-time rate is refused before anything is signed, with a typed reason, never accepted
+/// here and then without effect. The Space's founder is not bucketed, but keeps the rate.
+#[test]
+fn a_creation_past_the_rate_is_refused_before_signing() {
+    let owner = TestAccount::create("b13-rate-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let before = super::governance::state(&owner.app, room_id)
+        .unwrap()
+        .channels()
+        .count();
+    let mut created = 0;
+    let refused = loop {
+        let at = 2_000 + u64::try_from(created).unwrap();
+        match owner.app.scoped_rooms().create_channel(
+            owner.device(),
+            room_id,
+            &format!("c{created}"),
+            at,
+        ) {
+            Ok(_) => created += 1,
+            Err(error) => break error,
+        }
+        assert!(
+            created <= hub_core::limits::ROOM_CHANNEL_CREATION_BURST,
+            "the rate never refused"
+        );
+    };
+    assert!(matches!(
+        refused,
+        ScopedRoomError::Rejected(ScopedRejectReason::ChannelCreationRate)
+    ));
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state.channels().count(),
+        before + created,
+        "every creation accepted here took effect"
+    );
+}
+
+/// Re-review of fix/security-fixes: a device whose clock is behind what it already signed in the
+/// Space by more than the allowed skew is refused a creation before anything is signed, never
+/// handed a record every member refuses as dated before its own.
+#[test]
+fn a_creation_with_the_clock_far_behind_is_refused_before_signing() {
+    let owner = TestAccount::create("b13-clock-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 10_000_000)
+        .unwrap()
+        .room_id;
+    let before = space_ops(&owner.app, room_id).len();
+    let behind = 10_000_000 - hub_core::limits::ALLOWED_CLOCK_SKEW_MS - 1_000;
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .create_channel(owner.device(), room_id, "late", behind),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::ClockBeforeParent
+        ))
+    ));
+    assert_eq!(
+        space_ops(&owner.app, room_id).len(),
+        before,
+        "nothing was signed"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "within", 10_000_000 - 1_000)
+        .expect("a clock behind by less than the skew is dated at its own newest record");
+}
+
 #[test]
 fn non_member_import_is_rejected() {
     let owner = TestAccount::create("s6-owner-4");

@@ -738,8 +738,25 @@ pub(super) fn action_kind(
         Action::ThreadCreated(_) => "ThreadCreated",
         Action::ThreadUpdated(_) => "ThreadUpdated",
         Action::ForumTagsSet(_) => "ForumTagsSet",
+        Action::CreationBucketOpened(_) => "CreationBucketOpened",
         Action::Unknown(_) => "Unknown",
     }
+}
+
+/// Hostile audit review of land/c2 (B1.3): where a device's next channel creation stands
+/// ([`GovernanceEvaluator::own_creation_standing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnCreationStanding {
+    /// The signed time of the device's newest own Space record, present or pruned: a creation
+    /// is never dated before it.
+    pub newest_space_signed_ms: Option<u64>,
+    /// How many creations of the device count in the bucket its next creation would: at
+    /// [`hub_core::limits::ROOM_CHANNEL_CREATION_BURST`] or more, a further one has no effect
+    /// unless the device first opens a new bucket (the Space's owner is never bucketed).
+    pub bucket_creations: usize,
+    /// Whether the device made a burst of creations within the signed-time window before then:
+    /// a creation now would have no effect.
+    pub rate_reached: bool,
 }
 
 impl GovernanceEvaluator {
@@ -1517,6 +1534,56 @@ impl GovernanceEvaluator {
         at_most_ms: u64,
     ) -> Option<(u64, RoomOperationId, u64)> {
         self.graph.chain_newest_within(chain, at_most_ms)
+    }
+
+    /// Hostile audit review of land/c2 (B1.3): where the next channel creation of the device
+    /// `(account, device, generation)`, whose own Space chain is `space_chain`, stands at
+    /// `at_ms`, as the rules will judge it under an anchor holding all of that chain: see
+    /// [`OwnCreationStanding`].
+    #[must_use]
+    pub fn own_creation_standing(
+        &self,
+        space_chain: &hub_core::ids::ChainRef,
+        author: (AccountId, hub_core::ids::DeviceId, u32),
+        at_ms: u64,
+    ) -> OwnCreationStanding {
+        let top = self.graph.chain_top(space_chain);
+        let (account, device, generation) = author;
+        let held = top.map_or(0, |(seq, _)| seq);
+        let range = match self.graph.chain_index(space_chain) {
+            Some(chain) => self.graph.effective_bucket(chain, held, |own| {
+                self.graph.nodes[own].verdict == GovernanceVerdict::Effective
+            }),
+            None => (0, u64::MAX),
+        };
+        let bucket_creations = self
+            .graph
+            .creations_in((account, device, generation), range)
+            .map(BTreeSet::len)
+            .sum();
+        let rate_reached = self
+            .graph
+            .channel_creations
+            .get(&author)
+            .and_then(|creations| {
+                creations
+                    .range(
+                        ..(
+                            at_ms.saturating_add(1),
+                            RoomOperationId::from_bytes([0; 32]),
+                        ),
+                    )
+                    .rev()
+                    .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
+            })
+            .is_some_and(|(signed, _)| {
+                at_ms.saturating_sub(*signed) < hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS
+            });
+        OwnCreationStanding {
+            newest_space_signed_ms: top.map(|(_, signed)| signed),
+            bucket_creations,
+            rate_reached,
+        }
     }
 
     /// A stored record's verdict.

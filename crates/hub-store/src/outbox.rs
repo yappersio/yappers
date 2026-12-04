@@ -193,7 +193,7 @@ struct DeliveryMeta {
     envelope_bytes: u64,
     last_attempt_at_ms: Option<u64>,
     terminal_at_ms: Option<u64>,
-    ext: hub_core::codec::OpaqueExtensions,
+    ext: hub_core::mailbox::storage_types::client_outbox::HouseOutboxMetadataExtensions,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -232,6 +232,9 @@ struct EnqueueEffects<'message> {
     )>,
     /// #182: the share row that commits with its packet (an approval or an ask).
     dm_history_share: Option<crate::DmHistoryShareCommit<'message>>,
+    /// Hostile audit of land/c2 (B2.4): the packet is a friend re-sync answer, an automatic
+    /// delivery that replaces the one pending to the same peer.
+    resync_answer: bool,
 }
 
 pub struct OutboxRepository<'store> {
@@ -1769,8 +1772,8 @@ mod tests {
 
     /// Never-brick R4: messages pending past 30 days, and friend controls past a year, leave the
     /// queue as `DeadLetter` and free the pending quota (a control younger than a year stays);
-    /// a late receipt still turns a given-up message into delivered; an ended friendship
-    /// cancels its pending messages. All page through the pending index.
+    /// an ended friendship cancels its pending messages. All page through the pending index.
+    /// A late receipt is [`a_late_receipt_flips_a_given_up_message_only_from_a_current_device`]'s.
     #[test]
     fn undelivered_deliveries_are_given_up_and_an_ended_route_is_cancelled() {
         let temp = tempfile::tempdir().unwrap();
@@ -1889,41 +1892,6 @@ mod tests {
         assert_eq!(late.given_up, vec![(peer, control)]);
         assert_eq!(state(fresh), OutboxState::Pending);
 
-        // The peer comes back and answers a given-up message: it was delivered after all.
-        let receipt = peer_device
-            .sign_receipt(ReceiptUnsigned {
-                version: WireVersion::new(),
-                delivery_id: old[0].delivery_id,
-                delivery_revision: old[0].delivery_revision,
-                packet_id: old[0].packet_id,
-                sender_account: local,
-                receiver_account: peer,
-                receiving_device: peer_device.device_id(),
-                receiving_device_generation: peer_device.generation(),
-                recipient_manifest_id: peer_manifest.manifest_id,
-                receipt_seq: 1,
-                status: ReceiptStatus::RECEIVED,
-                received_at_ms: now + 1,
-                ext: Default::default(),
-            })
-            .unwrap();
-        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
-        let applied = store
-            .outbox()
-            .apply_receipt_with_historical_authority(verified, &peer_manifest, now + 2)
-            .unwrap();
-        assert_eq!(applied.state, OutboxState::Delivered);
-        assert_eq!(state(old[0].delivery_id), OutboxState::Delivered);
-        assert_eq!(
-            store
-                .outbox()
-                .status(old[0].delivery_id)
-                .unwrap()
-                .unwrap()
-                .terminal_at_ms,
-            Some(now),
-            "the terminal time and its index row stay the give-up's"
-        );
         store.outbox().audit(sender).unwrap();
         audit_terminal_index(&store.database()).unwrap();
 
@@ -1936,6 +1904,289 @@ mod tests {
         assert_eq!(state(fresh), OutboxState::Cancelled);
         assert_eq!(usage(), 0);
         audit_pending_index(&store.database()).unwrap();
+    }
+
+    /// Never-brick R4, hostile audit of land/c2: a receipt arriving for a message given up as
+    /// not delivered turns it delivered only when it names the given-up revision's own packet
+    /// and recipient manifest and its device is active in the peer's current manifest. A
+    /// device the peer revoked since, signing under the manifest the message was sealed to,
+    /// changes nothing; a device still active does, and the row keeps its give-up time.
+    #[test]
+    fn a_late_receipt_flips_a_given_up_message_only_from_a_current_device() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_root = AccountMnemonic::import(PEER_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let peer = peer_root.account_id();
+        let kept = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let revoked = DeviceKeyBundle::generate(1, &mut PatternEntropy(31)).unwrap();
+        let authorize_kept = peer_root
+            .authorize_device(
+                &kept,
+                IrohEndpointId::from_bytes(*kept.device_id().as_bytes()),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let authorize_revoked = peer_root
+            .authorize_device(
+                &revoked,
+                IrohEndpointId::from_bytes(*revoked.device_id().as_bytes()),
+                GovernanceRefs::new(vec![authorize_kept.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let mut operations = vec![authorize_kept, authorize_revoked];
+        let sealed_to = hub_viewbase::validate_complete_governance(peer, &operations)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer, &operations)
+            .unwrap();
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let seal = |allocation: OutboxAllocation, entropy: &mut PatternEntropy| {
+            encrypt_packet_with_nonce(
+                &local_device,
+                &local_manifest,
+                &sealed_to,
+                PacketMetadata {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms: 1_000,
+                    expires_at_ms: None,
+                    kind: PacketKind::GENERIC,
+                    content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                    schema_version: 1,
+                    payload_class: PayloadClass::INLINE,
+                },
+                allocation.nonce,
+                b"never answered",
+                entropy,
+            )
+        };
+        let first = store
+            .outbox()
+            .enqueue_new(sender, peer, &mut PatternEntropy(100), seal)
+            .unwrap()
+            .envelope;
+        // The message is resealed once (an edit or a manifest refresh) before it is given up.
+        let envelope = store
+            .outbox()
+            .refresh_revision(first.delivery_id, &mut PatternEntropy(101), seal)
+            .unwrap()
+            .envelope;
+        assert_eq!(envelope.delivery_revision, 1);
+        set_queued_at(&store, envelope.delivery_id, 1_000);
+        let now = 1_000 + UNDELIVERED_AFTER_MS;
+        let given_up = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: now,
+                    messages_before_ms: Some(now - UNDELIVERED_AFTER_MS),
+                    controls_before_ms: None,
+                },
+                now,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(given_up.given_up, vec![(peer, envelope.delivery_id)]);
+        let state = || {
+            store
+                .outbox()
+                .status(envelope.delivery_id)
+                .unwrap()
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(), OutboxState::DeadLetter);
+
+        // The peer revokes a device; that device still answers under the old manifest.
+        let revoke = peer_root
+            .revoke_device(
+                revoked.device_id(),
+                revoked.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![operations[1].unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
+        operations.push(revoke);
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer, &operations)
+            .unwrap();
+        let receipt_for = |revision: &PacketEnvelope, device: &DeviceKeyBundle, seq: u64| {
+            let receipt = device
+                .sign_receipt(ReceiptUnsigned {
+                    version: WireVersion::new(),
+                    delivery_id: revision.delivery_id,
+                    delivery_revision: revision.delivery_revision,
+                    packet_id: revision.packet_id,
+                    sender_account: local,
+                    receiver_account: peer,
+                    receiving_device: device.device_id(),
+                    receiving_device_generation: device.generation(),
+                    recipient_manifest_id: sealed_to.manifest_id,
+                    receipt_seq: seq,
+                    status: ReceiptStatus::RECEIVED,
+                    received_at_ms: now + 1,
+                    ext: Default::default(),
+                })
+                .unwrap();
+            verify_receipt_for_manifest(&receipt, &sealed_to).unwrap()
+        };
+        let receipt_from = |device: &DeviceKeyBundle, seq: u64| receipt_for(&envelope, device, seq);
+        // A receipt for the older revision proves only that revision arrived: the given-up row
+        // keeps its last revision alone, so it is refused by design and the message stays not
+        // delivered (the person can send it again).
+        assert!(
+            store
+                .outbox()
+                .apply_receipt_with_historical_authority(
+                    receipt_for(&first, &kept, 1),
+                    &sealed_to,
+                    now + 2
+                )
+                .is_err(),
+            "a receipt for an older revision is refused"
+        );
+        assert_eq!(state(), OutboxState::DeadLetter);
+        assert!(
+            store
+                .outbox()
+                .apply_receipt_with_historical_authority(
+                    receipt_from(&revoked, 2),
+                    &sealed_to,
+                    now + 2
+                )
+                .is_err(),
+            "a revoked device's receipt is refused"
+        );
+        assert_eq!(state(), OutboxState::DeadLetter);
+
+        let applied = store
+            .outbox()
+            .apply_receipt_with_historical_authority(receipt_from(&kept, 3), &sealed_to, now + 3)
+            .unwrap();
+        assert_eq!(applied.state, OutboxState::Delivered);
+        assert_eq!(state(), OutboxState::Delivered);
+        assert_eq!(
+            store
+                .outbox()
+                .status(envelope.delivery_id)
+                .unwrap()
+                .unwrap()
+                .terminal_at_ms,
+            Some(now),
+            "the terminal time and its index row stay the give-up's"
+        );
+        store.outbox().audit(sender).unwrap();
+        audit_terminal_index(&store.database()).unwrap();
+    }
+
+    /// Hostile audit of land/c2 (B2.4): automatic deliveries are counted apart from the user's own
+    /// and are latest-state per kind: seventy pending messages the user wrote to a friend never
+    /// keep its re-sync answer out, twenty answers in a row leave one pending, and a profile-card
+    /// ask replaces the one pending the same way.
+    #[test]
+    fn user_messages_never_block_a_resync_answer_and_answers_replace() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let friend = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let friend_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let friend_manifest = test_manifest(friend, &friend_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, friend);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let enqueue = |seed: u8, content_type: &str, resync_answer: bool| {
+            store.outbox().enqueue_new_inner(
+                sender,
+                friend,
+                &mut PatternEntropy(seed),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &friend_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new(content_type.to_owned()).unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"payload",
+                        entropy,
+                    )
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
+                },
+                None,
+                None,
+                None,
+                Some(EnqueueEffects {
+                    profile_publication: None,
+                    archive: None,
+                    follow_up: None,
+                    mailbox: None,
+                    acceptance: None,
+                    dm_history_share: None,
+                    resync_answer,
+                }),
+            )
+        };
+        for seed in 0..70 {
+            enqueue(seed, "application/octet-stream", false).unwrap();
+        }
+        let answers: Vec<DeliveryId> = (100..120)
+            .map(|seed| {
+                enqueue(seed, "application/octet-stream", true)
+                    .expect("a re-sync answer always queues")
+                    .envelope
+                    .delivery_id
+            })
+            .collect();
+        let state = |id| store.outbox().status(id).unwrap().unwrap().state;
+        for replaced in &answers[..answers.len() - 1] {
+            assert_eq!(state(*replaced), OutboxState::Cancelled);
+        }
+        assert_eq!(state(*answers.last().unwrap()), OutboxState::Pending);
+        let ask = hub_core::profile_card::PROFILE_CARD_REQUEST_CONTENT_TYPE;
+        let first_ask = enqueue(200, ask, false).unwrap().envelope.delivery_id;
+        let second_ask = enqueue(201, ask, false).unwrap().envelope.delivery_id;
+        assert_eq!(state(first_ask), OutboxState::Cancelled);
+        assert_eq!(state(second_ask), OutboxState::Pending);
+        store.outbox().audit(sender).unwrap();
     }
 
     /// Never-brick R4: the give-up measures a delivery's age from when this device queued it,

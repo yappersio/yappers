@@ -526,7 +526,9 @@ pub(crate) fn control_monitor(
 }
 
 /// A monitor's physical rectangle in logical points, as macOS's
-/// `CGEvent`/`CGWindowList` coordinates name it.
+/// `CGEvent`/`CGWindowList` coordinates name it: Quartz global display
+/// coordinates, origin at the main display's top-left, y growing down (the
+/// monitor position is that origin times the monitor's own scale).
 #[cfg(any(target_os = "macos", test))]
 fn logical_rect(area: Area, scale_milli: u32) -> MonitorRect {
     let scale = i64::from(scale_milli.max(1));

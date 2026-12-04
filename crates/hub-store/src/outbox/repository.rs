@@ -171,6 +171,7 @@ impl<'store> OutboxRepository<'store> {
                 acceptance: None,
                 mailbox: None,
                 dm_history_share: None,
+                resync_answer: false,
                 archive: Some(MessageArchiveHook {
                     own_history: None,
                     local_device,
@@ -528,6 +529,15 @@ impl<'store> OutboxRepository<'store> {
                 expected_frontier,
             )?;
         }
+        // Hostile audit of land/c2 (B2.4): an automatic delivery replaces the one of its kind
+        // pending to the same peer, so at most one per kind is ever pending to a peer.
+        let automatic = AutomaticKind::of(
+            envelope.content_type.as_str(),
+            effects.is_some_and(|effects| effects.resync_answer),
+        );
+        if let Some(kind) = automatic {
+            self.replace_pending_automatic_in_write(&write, sender.account_id, to_account, kind)?;
+        }
 
         let delivery;
         {
@@ -627,6 +637,12 @@ impl<'store> OutboxRepository<'store> {
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
             };
+        }
+        if let Some(kind) = automatic {
+            write.open_table(schema::OUTBOX_AUTOMATIC)?.insert(
+                automatic_key(sender.account_id, to_account, kind).as_slice(),
+                allocation.delivery_id.as_bytes().as_slice(),
+            )?;
         }
         // This device's own edit or delete must change one of its own DMs (P-MULTI-DEVICE-DM,
         // D4); nothing waits for a DM it wrote. The sibling carrier intent of the row the change
@@ -1673,17 +1689,62 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         let receipt = verified.receipt();
         let canonical_receipt = encode_canonical_body(receipt)?;
-        let write = crate::durable_write(&self.store.database())?;
+        // A late receipt (never-brick R4) is checked against the peer's current manifest, read
+        // with its frontier guard before the write so the write only compares the frontier.
+        // Review minor (land/c2): whether the delivery was given up is read again inside the
+        // write; one given up between the two reads is read once more with its guard, so a
+        // real receipt racing the give-up sweep is never refused for want of one.
+        let historical = matches!(authority, ReceiptSettlementAuthority::Historical(_));
+        let mut late_guard = if historical {
+            self.late_receipt_guard(receipt)?
+        } else {
+            None
+        };
+        let mut write = crate::durable_write(&self.store.database())?;
+        if historical
+            && late_guard.is_none()
+            && delivery_given_up_in_write(&write, receipt.unsigned.delivery_id)?
+        {
+            drop(write);
+            late_guard = self.late_receipt_guard(receipt)?;
+            write = crate::durable_write(&self.store.database())?;
+        }
         let outcome = apply_receipt_in_write(
             &write,
             receipt,
             &canonical_receipt,
             authority,
+            late_guard.as_ref(),
             observed_at_ms,
             record_direct_attempt,
         )?;
         write.commit()?;
         Ok(outcome)
+    }
+
+    /// For a receipt naming a delivery given up as not delivered: the peer's current authority
+    /// and the frontier it was read at (hostile audit of land/c2), else `None`.
+    fn late_receipt_guard(
+        &self,
+        receipt: &Receipt,
+    ) -> Result<Option<crate::PeerGovernanceFrontierGuard>, OutboxStoreError> {
+        let unsigned = &receipt.unsigned;
+        let read = self.store.database().begin_read()?;
+        let given_up = read
+            .open_table(schema::OUTBOX)?
+            .get(unsigned.delivery_id.as_bytes().as_slice())?
+            .map(|meta| decode_meta(meta.value()))
+            .transpose()?
+            .is_some_and(|meta| meta.state == OutboxState::DeadLetter);
+        if !given_up {
+            return Ok(None);
+        }
+        let (_, guard) = crate::peer_governance::snapshot_with_guard_in_read(
+            &read,
+            unsigned.sender_account,
+            unsigned.receiver_account,
+        )?;
+        Ok(Some(guard))
     }
 
     fn transition_terminal(
@@ -1753,6 +1814,12 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::NotExpired);
             }
             drop(revision);
+            if target == OutboxState::DeadLetter {
+                meta.ext.given_up = Some(given_up_digest(
+                    envelope.packet_id,
+                    envelope.recipient_manifest_id,
+                ));
+            }
             if target == OutboxState::Cancelled {
                 super::mailbox::cancel_compact(
                     write,
@@ -1761,6 +1828,16 @@ impl<'store> OutboxRepository<'store> {
                     meta.active_revision,
                     now_ms,
                 )?;
+                // A friend decision a newer one replaced takes the ticket exchange waiting on
+                // it along: that exchange is never sent before its decision.
+                if envelope.kind == PacketKind::FRIEND_DECISION {
+                    crate::mailbox::send_intent::cancel_follow_up_in_write(
+                        write,
+                        delivery_id,
+                        now_ms,
+                    )
+                    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+                }
             }
             prune_terminal_history(
                 write,
@@ -1844,6 +1921,7 @@ fn apply_receipt_in_write(
     receipt: &Receipt,
     canonical_receipt: &[u8],
     authority: ReceiptSettlementAuthority<'_>,
+    late_guard: Option<&crate::PeerGovernanceFrontierGuard>,
     observed_at_ms: u64,
     record_direct_attempt: bool,
 ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
@@ -1870,6 +1948,7 @@ fn apply_receipt_in_write(
             receipt,
             canonical_receipt,
             &authority,
+            late_guard,
             meta,
             &mut outbox,
             &mut receipts,
@@ -2100,49 +2179,180 @@ fn apply_receipt_in_write(
     })
 }
 
+/// Hostile audit of land/c2 (B2.4): the kinds of automatic delivery -- answers this device's user
+/// did not write -- each latest-state per peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutomaticKind {
+    ProfileCard = 1,
+    ProfileCardAsk = 2,
+    ResyncAnswer = 3,
+}
+
+impl AutomaticKind {
+    fn of(content_type: &str, resync_answer: bool) -> Option<Self> {
+        if resync_answer {
+            return Some(Self::ResyncAnswer);
+        }
+        match content_type {
+            hub_core::profile_card::PROFILE_CARD_CONTENT_TYPE => Some(Self::ProfileCard),
+            hub_core::profile_card::PROFILE_CARD_REQUEST_CONTENT_TYPE => Some(Self::ProfileCardAsk),
+            _ => None,
+        }
+    }
+}
+
+/// The automatic-delivery row of one kind from `local` to `peer`.
+fn automatic_key(local: AccountId, peer: AccountId, kind: AutomaticKind) -> [u8; 65] {
+    let mut key = [0_u8; 65];
+    key[..32].copy_from_slice(local.as_bytes());
+    key[32..64].copy_from_slice(peer.as_bytes());
+    key[64] = kind as u8;
+    key
+}
+
+impl OutboxRepository<'_> {
+    /// Cancels the delivery of `kind` still pending from `local` to `peer`, which a newer one
+    /// replaces: each automatic kind is latest-state per peer, so a peer holds at most one
+    /// pending delivery of each and never fills the shared queue. Reads one row.
+    fn replace_pending_automatic_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        local: AccountId,
+        peer: AccountId,
+        kind: AutomaticKind,
+    ) -> Result<(), OutboxStoreError> {
+        let pending = |id: DeliveryId| -> Result<bool, OutboxStoreError> {
+            let outbox = write.open_table(schema::OUTBOX)?;
+            Ok(match outbox.get(id.as_bytes().as_slice())? {
+                Some(meta) => decode_meta(meta.value())?.state == OutboxState::Pending,
+                None => false,
+            })
+        };
+        let held = |kind: AutomaticKind| -> Result<Option<DeliveryId>, OutboxStoreError> {
+            let table = write.open_table(schema::OUTBOX_AUTOMATIC)?;
+            let row = table.get(automatic_key(local, peer, kind).as_slice())?;
+            Ok(match row {
+                Some(value) => {
+                    Some(DeliveryId::from_bytes(value.value().try_into().map_err(
+                        |_| OutboxStoreError::Corrupt("automatic delivery row"),
+                    )?))
+                }
+                None => None,
+            })
+        };
+        if let Some(replaced) = held(kind)? {
+            if pending(replaced)? {
+                self.transition_terminal_in_write(
+                    write,
+                    replaced,
+                    OutboxState::Cancelled,
+                    hub_core::time::unix_now_ms_saturating(),
+                    false,
+                )?;
+            }
+            write
+                .open_table(schema::OUTBOX_AUTOMATIC)?
+                .remove(automatic_key(local, peer, kind).as_slice())?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether the delivery `delivery_id` is given up as not delivered, read inside `write`.
+fn delivery_given_up_in_write(
+    write: &redb::WriteTransaction,
+    delivery_id: DeliveryId,
+) -> Result<bool, OutboxStoreError> {
+    Ok(write
+        .open_table(schema::OUTBOX)?
+        .get(delivery_id.as_bytes().as_slice())?
+        .map(|meta| decode_meta(meta.value()))
+        .transpose()?
+        .is_some_and(|meta| meta.state == OutboxState::DeadLetter))
+}
+
+/// The digest a given-up delivery keeps of its last revision's packet and recipient manifest.
+fn given_up_digest(
+    packet_id: hub_core::ids::PacketId,
+    recipient_manifest_id: hub_core::ids::ManifestId,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.outbox.given-up-revision.v1");
+    hasher.update(packet_id.as_bytes());
+    hasher.update(recipient_manifest_id.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 /// Never-brick R4: a delivery given up as not delivered whose receipt still arrives (the peer
 /// came back while a copy was held) was delivered after all: a real receipt is never ignored.
 /// Its revisions are gone, so the receipt is matched by what the given-up row still names: its
-/// own delivery id (only this device makes it), its route and a revision it reached; the peer's
-/// signature was verified by the caller and is checked against current authority here. The
-/// row keeps its terminal time and terminal index entry and archives the receipt.
+/// own delivery id (only this device makes it), its route, the given-up revision itself and
+/// that revision's packet id and recipient manifest id (kept as one digest). The peer's
+/// signature was verified by the caller; hostile audit of land/c2: the receiving device must
+/// also be active in the peer's current manifest, whatever closure the receipt was judged
+/// under, so a device the peer revoked since never settles it. The row keeps its terminal
+/// time and terminal index entry and archives the receipt.
 fn apply_late_receipt_in_write(
     write: &redb::WriteTransaction,
     receipt: &Receipt,
     canonical_receipt: &[u8],
     authority: &ReceiptSettlementAuthority<'_>,
+    late_guard: Option<&crate::PeerGovernanceFrontierGuard>,
     mut meta: DeliveryMeta,
     outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
     let unsigned = &receipt.unsigned;
     if unsigned.status != ReceiptStatus::RECEIVED
-        || unsigned.delivery_revision > meta.active_revision
+        || unsigned.delivery_revision != meta.active_revision
         || unsigned.sender_account != meta.sender.account_id
         || unsigned.receiver_account != meta.to_account
+        || meta.ext.given_up
+            != Some(given_up_digest(
+                unsigned.packet_id,
+                unsigned.recipient_manifest_id,
+            ))
     {
         return Err(OutboxStoreError::ReceiptMismatch);
     }
-    if let ReceiptSettlementAuthority::Current(authority_guard) = authority {
-        if authority_guard.local_account() != unsigned.sender_account
-            || authority_guard.peer_account() != unsigned.receiver_account
-        {
-            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+    let guard = match authority {
+        ReceiptSettlementAuthority::Current(guard) => *guard,
+        ReceiptSettlementAuthority::Historical(_) => {
+            late_guard.ok_or(OutboxStoreError::ReceiptAuthorityMismatch)?
         }
-        match crate::peer_governance::assert_frontier_guard_in_write(write, authority_guard) {
-            Ok(()) => {}
-            Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
-                return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
-            }
-            Err(error) => return Err(error.into()),
+    };
+    if guard.local_account() != unsigned.sender_account
+        || guard.peer_account() != unsigned.receiver_account
+    {
+        return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+    }
+    match crate::peer_governance::assert_frontier_guard_in_write(write, guard) {
+        Ok(()) => {}
+        Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+            return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
         }
-        if authority_guard.refresh_required()
-            || authority_guard
-                .current_manifest()
-                .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
-        {
-            return Err(OutboxStoreError::ReceiptAuthorityMismatch);
-        }
+        Err(error) => return Err(error.into()),
+    }
+    if guard.refresh_required()
+        || !guard.current_manifest().is_some_and(|manifest| {
+            manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == unsigned.receiving_device
+                        && entry.device_generation == unsigned.receiving_device_generation
+                })
+        })
+    {
+        return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+    }
+    if let ReceiptSettlementAuthority::Current(authority_guard) = authority
+        && authority_guard
+            .current_manifest()
+            .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
+    {
+        return Err(OutboxStoreError::ReceiptAuthorityMismatch);
     }
     let archive_key = receipt_key(
         unsigned.delivery_id,

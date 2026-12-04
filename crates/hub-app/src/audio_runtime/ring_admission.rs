@@ -127,7 +127,10 @@ impl RingLoadError<AdmissionError> {
 pub(super) struct RingPeer {
     pub(super) account_id: AccountId,
     pub(super) device: (DeviceId, u32),
-    pub(super) endpoint_id: IrohEndpointId,
+    /// The endpoint this device holds for that device, asked first; `None`
+    /// when it holds none. Never one a hello claims (hostile audit of
+    /// land/c2).
+    pub(super) endpoint_id: Option<IrohEndpointId>,
 }
 
 /// Brings a ring's stale authority up to date (see the module doc's "Stale
@@ -202,8 +205,9 @@ impl RingAuthorityRefresh for AppRingRefresh {
             if !PEER_REFRESH_GATE.admit(peer.account_id, std::time::Instant::now()) {
                 return;
             }
-            let preferred = endpoint_addr_from_id(peer.endpoint_id)
-                .ok()
+            let preferred = peer
+                .endpoint_id
+                .and_then(|endpoint_id| endpoint_addr_from_id(endpoint_id).ok())
                 .map(|destination| (peer.device.0, peer.device.1, destination));
             let refreshed = app
                 .manifest_refresh()
@@ -611,7 +615,7 @@ pub(crate) async fn prepare_ring(
     let peer = RingPeer {
         account_id: peer_account_id,
         device: (peer_device.device_id, peer_device.device_generation),
-        endpoint_id: peer_device.iroh_endpoint_id,
+        endpoint_id: Some(peer_device.iroh_endpoint_id),
     };
     let peer_device = peer.device;
     let refresh = AppRingRefresh::new(
@@ -694,14 +698,27 @@ pub(super) async fn admit_ring_refreshing(
     app: &HubApp,
     local_account_id: AccountId,
     local_device: &DeviceKeyBundle,
+    transport_endpoint: IrohEndpointId,
     parameters: AudioSessionParameters,
     refresh: &impl RingAuthorityRefresh,
 ) -> Result<RingSnapshot, AudioHandshakeError> {
+    // Hostile audit of land/c2: a hello from a transport endpoint other than
+    // the offerer endpoint it claims is refused before anything is refreshed
+    // or dialled, and a refresh dials only an endpoint this device stored for
+    // the named device, never the hello's.
+    if transport_endpoint != parameters.offerer.endpoint_id {
+        return Err(AudioHandshakeError::EndpointOrRoleMismatch);
+    }
     let offerer = parameters.context.offerer;
     let peer = RingPeer {
         account_id: offerer.account_id,
         device: (offerer.device_id, offerer.device_generation),
-        endpoint_id: parameters.offerer.endpoint_id,
+        endpoint_id: stored_device_endpoint(
+            app,
+            local_account_id,
+            offerer.account_id,
+            (offerer.device_id, offerer.device_generation),
+        ),
     };
     let now_ms = unix_time_ms()?;
     check_refreshing(
@@ -712,6 +729,29 @@ pub(super) async fn admit_ring_refreshing(
         || check_ring(app, local_account_id, local_device, parameters),
     )
     .await
+}
+
+/// The endpoint of `peer_account_id`'s device `device` in the manifest this
+/// device holds for that account, if it holds one listing it.
+fn stored_device_endpoint(
+    app: &HubApp,
+    local_account_id: AccountId,
+    peer_account_id: AccountId,
+    device: (DeviceId, u32),
+) -> Option<IrohEndpointId> {
+    let (_, guard) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(local_account_id, peer_account_id)
+        .ok()?;
+    guard
+        .current_manifest()?
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device.0 && entry.device_generation == device.1)
+        .map(|entry| entry.iroh_endpoint_id)
 }
 
 /// One check of [`admit_ring`]: parameters naming a manifest other than the
@@ -781,6 +821,7 @@ pub(super) async fn ring_responder(
         &app,
         local_account_id,
         &local_device,
+        peer.endpoint_id(),
         initiator.parameters,
         &refresh,
     )

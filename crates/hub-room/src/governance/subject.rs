@@ -210,8 +210,20 @@ impl SubjectId {
             Self::Assign(membership, role_id) => {
                 vec![Watch::AssignOf(membership), Watch::RoleHolders(role_id)]
             }
+            Self::Access(channel_id, GranteeId::Role(role_id)) => {
+                vec![Watch::AccessOf(channel_id), Watch::RoleTargets(role_id)]
+            }
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
+            Self::Override(channel_id, RoomPermissionOverrideTarget::Role { role_id }) => {
+                vec![Watch::OverridesOf(channel_id), Watch::RoleTargets(role_id)]
+            }
             Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
+            Self::CategoryOverride(category_id, RoomPermissionOverrideTarget::Role { role_id }) => {
+                vec![
+                    Watch::CategoryOverridesOf(category_id),
+                    Watch::RoleTargets(role_id),
+                ]
+            }
             Self::CategoryOverride(category_id, _) => {
                 vec![Watch::CategoryOverridesOf(category_id)]
             }
@@ -315,7 +327,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::SpaceSoundUpdated(update) => vec![update.sound_id],
         Action::SpaceSoundRemoved(removal) => vec![removal.sound_id],
         Action::OnboardingAccepted(accepted) => vec![accepted.membership_operation_id],
-        Action::OnboardingSet(_) => Vec::new(),
+        Action::OnboardingSet(_) | Action::CreationBucketOpened(_) => Vec::new(),
         Action::ThreadUpdated(update) => vec![update.thread_id],
         Action::ThreadCreated(_) | Action::ForumTagsSet(_) => Vec::new(),
         Action::SpaceCreated(_)
@@ -564,7 +576,8 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::MemberPurged(_)
         | Action::ContentPruned(_)
         | Action::LossVoided(_)
-        | Action::MemberTimedOut(_) => Vec::new(),
+        | Action::MemberTimedOut(_)
+        | Action::CreationBucketOpened(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
         Action::ChannelAppSet(_) => vec![field_of(ChannelField::App)?],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],

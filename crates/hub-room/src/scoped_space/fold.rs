@@ -3750,6 +3750,14 @@ fn authorize_governance(
             RoomPermissions::NONE,
             ScopedRejectReason::OnboardingMembershipMismatch,
         ),
+        // B1.3: a step of its author's own Space chain; the buckets it opens are the
+        // evaluator's (the fold reads no anchor).
+        DecodedRoomScopedControlAction::CreationBucketOpened(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_CHANNELS,
+            ScopedRejectReason::ChannelCreatePermissionDenied,
+        ),
         DecodedRoomScopedControlAction::SpaceSoundAdded(_) => require_permission(
             state,
             operation,
@@ -9629,6 +9637,7 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
         | DecodedRoomScopedControlAction::OnboardingSet(_)
         | DecodedRoomScopedControlAction::OnboardingAccepted(_)
+        | DecodedRoomScopedControlAction::CreationBucketOpened(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

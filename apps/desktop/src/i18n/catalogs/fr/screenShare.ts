@@ -251,7 +251,7 @@ export const screenShareMessages = {
   controlRequestTitle: (name: string) =>
     `${name} wants to control your mouse and keyboard.`,
   controlRequestBody:
-    "They will be able to do anything you can on this computer.",
+    "Cette personne aura un accès complet à ton bureau sur l'écran partagé et pourra y ouvrir n'importe quelle app ou réglage, même avec les raccourcis système désactivés.",
   controlAllowShortcuts: "Allow system shortcuts",
   controlAllowShortcutsHint:
     "Windows, Alt+Tab and similar system shortcuts. Off by default.",
