@@ -388,12 +388,22 @@ pub(crate) fn prune_below_base_in_write(
         .map(|operation| operation.unsigned.governance_op_id)
         .filter(|id| !above.contains(id))
         .collect::<Vec<_>>();
+    prune_operations_in_write(write, account_id, &below)
+}
+
+/// Deletes `below`, the operations under the account's prunable base a caller's own reduction
+/// found, without validating the account's governance again.
+pub(crate) fn prune_operations_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    below: &[GovernanceOpId],
+) -> Result<usize, GovernanceStoreError> {
     if below.is_empty() {
         return Ok(0);
     }
     let mut operations = write.open_table(schema::GOVERNANCE)?;
     let mut referenced = write.open_table(schema::GOVERNANCE_REFERENCED)?;
-    for id in &below {
+    for id in below {
         let key = operation_key(account_id, *id);
         operations.remove(key.as_slice())?;
         referenced.remove(key.as_slice())?;

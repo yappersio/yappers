@@ -38,6 +38,8 @@ const TAG_OUTCOME: u8 = 16;
 const TAG_GUARD_KEY: u8 = 17;
 const TAG_GUARD_EXPECTED: u8 = 18;
 const TAG_GUARD_PROPOSED: u8 = 19;
+const TAG_PRUNE_COUNT: u8 = 20;
+const TAG_PRUNE_ITEM: u8 = 21;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedGovernanceOperation {
@@ -88,6 +90,10 @@ pub struct PreparedGovernanceDelta {
     derived_encoded_bytes: usize,
     validated_authority: GovernanceAuthoritySnapshot,
     outcome: GovernanceDeltaApplyOutcome,
+    /// MAJOR 4: the operations below the resulting closure's prunable base, read from the
+    /// reduction this preparation already did, so applying it never validates the account's
+    /// whole governance again.
+    prune: Vec<GovernanceOpId>,
     digest: [u8; 32],
     _seal: PreparedGovernanceDeltaSeal,
 }
@@ -390,6 +396,17 @@ fn prepare_in_read(
             return Err(GovernanceDeltaPrepareError::CurrentConflict);
         }
     }
+    let prune = complete
+        .reduction()
+        .prunable_base
+        .map(|base| {
+            let above = super::descendants_and_self(&all, base);
+            all.iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .filter(|id| !above.contains(id))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let authority = complete
         .authority_snapshot()
         .map_err(|_| GovernanceDeltaPrepareError::InvalidClosure)?;
@@ -525,6 +542,7 @@ fn prepare_in_read(
         derived_encoded_bytes,
         validated_authority: authority,
         outcome,
+        prune,
         digest: [0; 32],
         _seal: PreparedGovernanceDeltaSeal,
     };
@@ -573,10 +591,12 @@ fn apply_prepared_in_write(
     apply_raw_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.frontier)?;
     crate::account_evidence::touch_account_in_write(write, prepared.account_id)
         .map_err(GovernanceDeltaApplyError::Store)?;
-    super::prune_below_base_in_write(write, prepared.account_id).map_err(|error| match error {
-        GovernanceStoreError::Store(error) => GovernanceDeltaApplyError::Store(error),
-        _ => GovernanceDeltaApplyError::InvalidPrepared,
-    })?;
+    super::prune_operations_in_write(write, prepared.account_id, &prepared.prune).map_err(
+        |error| match error {
+            GovernanceStoreError::Store(error) => GovernanceDeltaApplyError::Store(error),
+            _ => GovernanceDeltaApplyError::InvalidPrepared,
+        },
+    )?;
     Ok(GovernanceDeltaApplyOutcome::Applied)
 }
 
@@ -801,6 +821,10 @@ fn prepared_digest(prepared: &PreparedGovernanceDelta) -> Result<[u8; 32], ()> {
             GovernanceDeltaApplyOutcome::AlreadyCurrent => 1,
         }],
     )?;
+    digest_count(&mut hasher, TAG_PRUNE_COUNT, prepared.prune.len())?;
+    for operation_id in &prepared.prune {
+        digest_field(&mut hasher, TAG_PRUNE_ITEM, operation_id.as_bytes())?;
+    }
     Ok(*hasher.finalize().as_bytes())
 }
 
