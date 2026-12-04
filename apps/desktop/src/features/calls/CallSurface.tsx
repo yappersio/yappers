@@ -17,6 +17,7 @@ import {
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
+import { useStripWheel } from "./stripWheel";
 import {
   useMediaVersion, useShareState,
 } from "../screenShare/useScreenShare";
@@ -210,6 +211,8 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
   const surfaceBox = useBoxSize(surfaceNode);
   const beside = !mobile && (strip || surfaceBox.width > 1000);
   const stripEdges = useStripOverflow(stripNode);
+  useStripWheel(stripNode);
+  useStripWheel(gridNode);
   const stripBox = useBoxSize(stripNode);
   const stripColumns = stripColumnCount(stripBox.width);
   // A compact Canvas panel has no room for a grid beside a live screen: the open screen fills it.
