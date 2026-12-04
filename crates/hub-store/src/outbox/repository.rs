@@ -2291,6 +2291,7 @@ fn given_up_digest(
 /// also be active in the peer's current manifest, whatever closure the receipt was judged
 /// under, so a device the peer revoked since never settles it. The row keeps its terminal
 /// time and terminal index entry and archives the receipt.
+#[allow(clippy::too_many_arguments)]
 fn apply_late_receipt_in_write(
     write: &redb::WriteTransaction,
     receipt: &Receipt,
