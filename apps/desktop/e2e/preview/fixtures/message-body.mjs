@@ -129,6 +129,15 @@ const CAPTION_LINK_DMS = [
     [{ file: "uskudar-evening.jpg", type: "image/jpeg", bytes: 1_812_007, state: "available", failure: null }]],
   ["out", 2, "The walk route, and the video: https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     [{ file: "balat-walk-route.pdf", type: "application/pdf", bytes: 802_118, state: "available", failure: null }]],
+  // A video and a file in every download state: not fetched yet (Download starts them), and failed.
+  ["in", 1, "The trailer and the photo archive", [
+    { file: "trailer.mp4", type: "video/mp4", bytes: 23_383_244, state: "not_downloaded", failure: null },
+    { file: "kadikoy-archive.zip", type: "application/zip", bytes: 18_403_221, state: "not_downloaded", failure: null },
+  ]],
+  ["in", 1, "And the ones that did not come through", [
+    { file: "trailer-cut.mp4", type: "video/mp4", bytes: 23_383_244, state: "failed", failure: "dm_attachment_sender_unreachable" },
+    { file: "kadikoy-notes.pdf", type: "application/pdf", bytes: 1_402_118, state: "failed", failure: "dm_attachment_sender_unreachable" },
+  ]],
 ];
 
 /**

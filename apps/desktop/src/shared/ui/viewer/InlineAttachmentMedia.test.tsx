@@ -1,9 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../../test/markup";
+import { HubAttachmentCard } from "../composite/HubAttachmentCard";
 import { imageFrame, InlineAttachmentBody, type InlineAttachmentBodyProps } from "./InlineAttachmentMedia";
+
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
 
 describe.each(["en", "tr"] as const)("InlineAttachmentBody (%s)", (locale) => {
   const source = { fileName: "clip.webm", mediaType: "video/webm", sizeBytes: 1_000,
@@ -50,5 +53,48 @@ describe("imageFrame", () => {
       image: { width: 360, height: 18 }, frame: { width: 360, height: 18 }, bandBelow: true });
     expect(imageFrame({ width: 24, height: 24 })).toEqual({
       image: { width: 24, height: 24 }, frame: { width: 176, height: 24 }, bandBelow: true });
+  });
+});
+
+// Owner 2026-12-04: a video or picture still arriving is one clean tile -- the well, and the
+// file's card as the tile's own footer with one caption line, the cancel at that line's end and
+// the download as a slim bar on the tile's bottom edge; no Play floats over it while it arrives.
+describe("a picture or video still arriving", () => {
+  const source = { fileName: "trailer.mp4", mediaType: "video/mp4", sizeBytes: 23_383_244,
+    load: async () => new ArrayBuffer(1) };
+  const meta = "22.3 MB · 14% · 259.9 KB/s";
+  const html = renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <InlineAttachmentBody source={source} kind="video" preview={null} requested={false} playable
+        onPlay={() => undefined} onFailed={() => undefined} onOpen={() => undefined}
+        band={<HubAttachmentCard variant="band" name="trailer.mp4" mediaType="video/mp4" meta={meta}
+          state="transferring" progress={0.14}
+          action={<button type="button" aria-label="Cancel download">x</button>} />} />
+    </I18nProvider>,
+  );
+
+  it("keeps the card inside the tile, with one caption line, its action and a progress bar", () => {
+    const body = html.indexOf('data-part="body"');
+    const band = html.indexOf('data-part="band"');
+    expect(body).toBeGreaterThan(-1);
+    expect(band).toBeGreaterThan(body);
+    expect(html.match(/data-part="meta"/g)).toHaveLength(1);
+    expect(html).toContain(meta);
+    expect(html).toContain('data-state="transferring"');
+    expect(html).toContain('data-part="progress"');
+    expect(html).toContain('data-part="action"');
+    expect(byRole(html, "button", "Cancel download")).not.toBeNull();
+    expect(html).not.toContain("data-ready");
+  });
+
+  it("styles the arriving tile's card as its flush footer, the bar on its edge and no floating Play", () => {
+    const css = readFileSync(new URL("../../../styles/features/attachment-viewer.css", import.meta.url), "utf8");
+    const notReady = ".hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band";
+    expect(css).toContain(`${notReady} {
+  /* Inside the well's own edge`);
+    expect(css).toContain("inset: auto var(--hub-line-width, 0px) var(--hub-line-width, 0px);");
+    expect(css).toContain(`${notReady}
+  .hub-scope-attachment-card.hub-part-progress {`);
+    expect(css).toMatch(/:has\(\.hub-scope-attachment-card\.hub-part-root\[data-state="transferring"\]\)\s*> \.hub-part-placeholder > \.hub-part-play \{\s*display: none;/);
   });
 });
