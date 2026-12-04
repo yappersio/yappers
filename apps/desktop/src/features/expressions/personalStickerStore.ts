@@ -125,6 +125,11 @@ function validPack(value: unknown): value is PersonalPack {
   );
 }
 
+/** A pack the person installed rather than made: from the catalog, a link or a peer's copy. */
+function installedPack(pack: PersonalPack): boolean {
+  return pack.catalog !== undefined || pack.source !== undefined || pack.copiedFrom !== undefined;
+}
+
 /** Reads the document; any other version, a missing pack list or a failed parse starts empty (rule 12). */
 export function parsePersonalStickerDocument(raw: string | null): PersonalStickerDocument {
   if (raw === null) return structuredClone(EMPTY);
@@ -280,7 +285,10 @@ interface PersonalStickerState {
    * joins the pack.
    */
   add(sticker: Omit<PersonalSticker, "createdAtMs" | "keywords"> & { keywords?: string[] }, packId?: string): void;
-  /** Removes a sticker from every pack and deletes its file. */
+  /**
+   * Removes a sticker from the person's own packs. An installed pack (catalog, linked or copied)
+   * keeps it, and its file stays while any pack holds it.
+   */
   remove(id: string): void;
   /** Takes a sticker out of one pack; one in no pack any more is removed. */
   removeFromPack(packId: string, stickerId: string): void;
@@ -357,7 +365,8 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
       const document = get().document;
       commit(prune({
         ...document,
-        packs: document.packs.map((pack) => ({ ...pack, stickerIds: pack.stickerIds.filter((entry) => entry !== id) })),
+        packs: document.packs.map((pack) =>
+          installedPack(pack) ? pack : { ...pack, stickerIds: pack.stickerIds.filter((entry) => entry !== id) }),
       }));
     },
     removeFromPack(packId, stickerId) {
