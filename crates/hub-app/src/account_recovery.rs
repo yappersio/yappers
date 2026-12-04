@@ -958,34 +958,47 @@ mod tests {
         first_server.shutdown().await.unwrap();
     }
 
-    /// A recovery whose holder already pruned its governance below a checkpoint: the holder
-    /// keeps only the checkpoint and what is above it, and a freshly seeded device still joins
-    /// it and both end on the same authority.
-    #[tokio::test]
-    #[ignore = "FAILS: a pruned holder no longer serves recovery (its own authorization is \
-                below the checkpoint) and cannot union a seed device's independent genesis; \
-                needs the recovery claim redesign in the handoff"]
-    async fn recovery_from_a_holder_that_pruned_below_a_checkpoint() {
-        let first_dir = tempfile::tempdir().unwrap();
-        let second_dir = tempfile::tempdir().unwrap();
-        let first = Arc::new(HubApp::open(Some(first_dir.path())).unwrap());
-        let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
-        let first_identity = seeded(&first).account().identity();
-        seeded(&second);
-        let account_id = first_identity.account_id();
+    /// Commits `operations` (the app's own governance and whatever it is handed) as one
+    /// validated merge, then rebuilds the account authority and view.
+    fn commit_governance(app: &HubApp, account_id: AccountId, operations: &[GovernanceEnvelope]) {
+        let mut operations = operations.to_vec();
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        operations.dedup_by_key(|operation| operation.unsigned.governance_op_id);
+        let complete = hub_viewbase::validate_complete_governance(account_id, &operations).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        app.store()
+            .merge_governance_with_manifest(
+                &operations,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+        app.rebuild_current_account_authority(account_id).unwrap();
+        app.rebuild_account_view(account_id).unwrap();
+    }
+
+    /// `cycles` root authorize + revoke pairs of throwaway devices over `app`'s current heads.
+    fn device_cycles(
+        app: &HubApp,
+        account_id: AccountId,
+        cycles: usize,
+    ) -> Vec<GovernanceEnvelope> {
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let material = AccountMnemonic::import(MNEMONIC)
-            .unwrap()
-            .derive_recovery_material()
+        let reduction = load_current_governance(app.store(), account_id).unwrap();
+        let reduction = reduction.complete().reduction();
+        let mut heads = reduction.governance_heads.as_slice().to_vec();
+        let mut height = reduction
+            .accepted
+            .iter()
+            .map(|node| node.logical_height)
+            .max()
             .unwrap();
-        let original = load_current_governance(first.store(), account_id).unwrap();
-        let mut operations = original.operations().to_vec();
-        let mut head = operations[0].unsigned.governance_op_id;
-        let mut height = 0;
-        for _ in 0..40 {
+        let mut operations = Vec::new();
+        for _ in 0..cycles {
             let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
             height += 1;
             let authorization = root
@@ -996,12 +1009,10 @@ mod tests {
                             .public()
                             .as_bytes(),
                     ),
-                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    hub_core::governance::GovernanceRefs::new(heads).unwrap(),
                     height,
                 )
                 .unwrap();
-            head = authorization.unsigned.governance_op_id;
-            operations.push(authorization);
             height += 1;
             let revoke = root
                 .revoke_device(
@@ -1009,26 +1020,100 @@ mod tests {
                     1,
                     0,
                     None,
-                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    hub_core::governance::GovernanceRefs::new(vec![
+                        authorization.unsigned.governance_op_id,
+                    ])
+                    .unwrap(),
                     height,
                 )
                 .unwrap();
-            head = revoke.unsigned.governance_op_id;
+            heads = vec![revoke.unsigned.governance_op_id];
+            operations.push(authorization);
             operations.push(revoke);
         }
-        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
-        let complete = hub_viewbase::validate_complete_governance(account_id, &operations).unwrap();
-        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
-        let mut catalog = hub_viewbase::ManifestCatalog::new();
-        catalog.validate_and_insert(&manifest, &operations).unwrap();
-        first
-            .store()
-            .merge_governance_with_manifest(
-                &operations,
-                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
-            )
+        operations
+    }
+
+    fn governance_of(app: &HubApp, account_id: AccountId) -> Vec<GovernanceEnvelope> {
+        load_current_governance(app.store(), account_id)
+            .unwrap()
+            .operations()
+            .to_vec()
+    }
+
+    async fn exchange(claimant: &Arc<HubApp>, holder: &Arc<HubApp>) {
+        let material = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_recovery_material()
             .unwrap();
-        let device = first
+        let context = AccountRecoveryContext::load(claimant, material).unwrap();
+        let claimant_server =
+            AccountProtocolServer::start(Arc::clone(claimant), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        let holder_server =
+            AccountProtocolServer::start(Arc::clone(holder), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        assert!(
+            holder_server.recovery_context().is_some(),
+            "the holder offers recovery"
+        );
+        recover_from_endpoint(
+            claimant,
+            claimant_server.endpoint(),
+            &context,
+            holder_server.endpoint_addr(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+        holder_server.shutdown().await.unwrap();
+        claimant_server.shutdown().await.unwrap();
+    }
+
+    fn assert_same_authority(apps: [&Arc<HubApp>; 2], account_id: AccountId) {
+        let [first, second] = apps.map(|app| {
+            let governance = load_current_governance(app.store(), account_id).unwrap();
+            (
+                governance.frontier().to_vec(),
+                governance
+                    .complete()
+                    .authority_snapshot()
+                    .unwrap()
+                    .manifest()
+                    .clone(),
+            )
+        });
+        assert_eq!(first.1.id_body.active_devices.len(), 2);
+        assert_eq!(first, second);
+    }
+
+    /// Two members of one account that share a base: `first` checkpoints a long history, and
+    /// with `prune` the second device sees the checkpoint and `first` prunes below it (its own
+    /// authorization included). Then `first` goes on (one more cycle) and `second` lags.
+    async fn members_over_a_checkpoint(
+        prune: bool,
+    ) -> (Arc<HubApp>, Arc<HubApp>, AccountId, [tempfile::TempDir; 2]) {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let first = Arc::new(HubApp::open(Some(dirs[0].path())).unwrap());
+        let second = Arc::new(HubApp::open(Some(dirs[1].path())).unwrap());
+        let account_id = seeded(&first).account().identity().account_id();
+        seeded(&second);
+        // Both become members of one history before any checkpoint: from here on they share
+        // its base like a paired device does.
+        exchange(&second, &first).await;
+        assert_same_authority([&first, &second], account_id);
+
+        let cycles = device_cycles(&first, account_id, 40);
+        let mut operations = governance_of(&first, account_id);
+        operations.extend(cycles);
+        commit_governance(&first, account_id, &operations);
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let first_device = first
             .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
             .unwrap()
             .into_shared_signing_device();
@@ -1036,7 +1121,7 @@ mod tests {
         assert!(
             crate::governance_checkpoint_writer::write_checkpoint_if_due(
                 &root,
-                &device,
+                &first_device,
                 first.store(),
                 &snapshot,
             )
@@ -1044,43 +1129,108 @@ mod tests {
         );
         first.rebuild_current_account_authority(account_id).unwrap();
         first.rebuild_account_view(account_id).unwrap();
-        let pruned = load_current_governance(first.store(), account_id).unwrap();
-        assert!(pruned.complete().reduction().base_checkpoint.is_some());
-        assert!(
-            pruned.operations().len() < operations.len(),
-            "the holder pruned below its checkpoint"
-        );
+        if prune {
+            let mut operations = governance_of(&second, account_id);
+            operations.extend(governance_of(&first, account_id));
+            commit_governance(&second, account_id, &operations);
+            let second_device = second
+                .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
+                .unwrap()
+                .into_shared_signing_device();
+            assert!(
+                crate::governance_checkpoint_writer::sign_checkpoint_seen_if_due(
+                    second.store(),
+                    &second_device,
+                    account_id,
+                )
+                .unwrap()
+            );
+            second
+                .rebuild_current_account_authority(account_id)
+                .unwrap();
+            second.rebuild_account_view(account_id).unwrap();
+            // `first` takes only the second device's SEEN, which lets it prune.
+            let held = governance_of(&first, account_id)
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect::<BTreeSet<_>>();
+            let full = governance_of(&second, account_id);
+            let mut operations = governance_of(&first, account_id);
+            operations.extend(
+                full.iter()
+                    .filter(|operation| {
+                        operation.unsigned.id_body.action_kind
+                            == GovernanceActionKind::CHECKPOINT_SEEN
+                            && !held.contains(&operation.unsigned.governance_op_id)
+                    })
+                    .cloned(),
+            );
+            commit_governance(&first, account_id, &operations);
+            let pruned = load_current_governance(first.store(), account_id).unwrap();
+            assert!(pruned.complete().reduction().prunable_base.is_some());
+            assert!(
+                pruned.operations().len() < full.len(),
+                "the holder pruned below its checkpoint"
+            );
+            let first_identity = first.store().local_identity().unwrap().unwrap();
+            let own = pruned
+                .complete()
+                .reduction()
+                .devices
+                .iter()
+                .find(|device| device.device_id == first_identity.device_id())
+                .and_then(|device| device.generations.first())
+                .and_then(|generation| generation.selected_authorization_id)
+                .unwrap();
+            assert!(
+                pruned
+                    .operations()
+                    .iter()
+                    .all(|operation| operation.unsigned.governance_op_id != own),
+                "the holder's own authorization is below the checkpoint"
+            );
+        }
+        // `first` goes on above the checkpoint; `second` lags behind it.
+        let more = device_cycles(&first, account_id, 1);
+        let mut operations = governance_of(&first, account_id);
+        operations.extend(more);
+        commit_governance(&first, account_id, &operations);
+        (first, second, account_id, dirs)
+    }
 
-        let second_context = AccountRecoveryContext::load(&second, material).unwrap();
-        let first_server =
-            AccountProtocolServer::start(Arc::clone(&first), EndpointMode::LocalOnly)
-                .await
-                .unwrap();
-        let second_server =
-            AccountProtocolServer::start(Arc::clone(&second), EndpointMode::LocalOnly)
-                .await
-                .unwrap();
-        recover_from_endpoint(
-            &second,
-            second_server.endpoint(),
-            &second_context,
-            first_server.endpoint_addr(),
-            &mut OsEntropy,
-        )
-        .await
-        .unwrap();
-        let manifests = [&first, &second].map(|app| {
-            load_current_governance(app.store(), account_id)
+    /// A holder that pruned its governance below a checkpoint, its own authorization included,
+    /// still offers recovery and proves itself through the checkpoint; a lagging member that
+    /// shares its base recovers from it, the pruned holder recovers from that member too, and
+    /// both end on the same authority while the holder stays pruned.
+    #[tokio::test]
+    async fn recovery_from_a_holder_that_pruned_below_a_checkpoint() {
+        let (first, second, account_id, _dirs) = members_over_a_checkpoint(true).await;
+        let held = governance_of(&first, account_id).len();
+        exchange(&second, &first).await;
+        assert_same_authority([&first, &second], account_id);
+        exchange(&first, &second).await;
+        assert_same_authority([&first, &second], account_id);
+        assert!(
+            load_current_governance(first.store(), account_id)
                 .unwrap()
                 .complete()
-                .authority_snapshot()
-                .unwrap()
-                .manifest()
-                .clone()
-        });
-        assert_eq!(manifests[0].id_body.active_devices.len(), 2);
-        assert_eq!(manifests[0], manifests[1]);
-        second_server.shutdown().await.unwrap();
-        first_server.shutdown().await.unwrap();
+                .reduction()
+                .base_checkpoint
+                .is_some()
+        );
+        assert!(governance_of(&first, account_id).len() <= held);
+    }
+
+    /// The same over a holder that wrote a checkpoint but cannot prune yet (the lagging member
+    /// has not seen it): the holder keeps its whole history and the member below the base
+    /// recovers the checkpoint and everything above it.
+    #[tokio::test]
+    async fn recovery_from_a_holder_that_has_not_pruned_its_checkpoint() {
+        let (first, second, account_id, _dirs) = members_over_a_checkpoint(false).await;
+        let held = governance_of(&first, account_id).len();
+        exchange(&second, &first).await;
+        assert_same_authority([&first, &second], account_id);
+        assert_eq!(governance_of(&first, account_id).len(), held);
+        assert_eq!(governance_of(&second, account_id).len(), held);
     }
 }
