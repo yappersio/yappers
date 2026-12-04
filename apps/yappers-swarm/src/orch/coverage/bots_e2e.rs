@@ -13,16 +13,18 @@
 //!    A second run for the same message is refused `already_ran`.
 //! 3. **Spacecoin held by the bot.** `/coin start`; the member claims twice from the card (the
 //!    second answers `cooldown`), pays the owner by wallet code (asked, then confirmed with the
-//!    owner's name) and by `/coin transfer`, is refused a purchase without coins; the member's
-//!    `/coinadmin grant` is dropped by the host, the owner's lands; the member buys elma. Every
-//!    answer carries the caller's own figures only; the card's updates carry no balance.
-//! 4. **Spacecoin held by a person.** The owner posts the Yapp (no bot); the owner's and the
-//!    member's actions are request updates made by the Yapp's own code
-//!    (`bots/examples/spacecoin/e2e/spacecoin-cli.mjs`, each device with its own key); the
-//!    owner's holding page is the same code over the owner's update log and a ledger file. A
-//!    request waits while the holder does not pass, a second claim answers `cooldown`, the
-//!    member opens only the answers sealed to it, a member's forged answer is ignored, and no
-//!    update carries a balance.
+//!    owner's name and code) and by `/coin transfer` (answered to the member alone), is refused
+//!    a purchase without coins; the member's `/coinadmin grant` is dropped by the host, the
+//!    owner's lands; the member buys elma. Every answer carries the caller's own figures only;
+//!    the card's updates carry no balance and name no one.
+//! 4. **Spacecoin held by a person.** The owner posts the Yapp (no bot); the owner's holding
+//!    page (the Yapp's own host.js under node, over the owner's update log and a ledger file)
+//!    announces the key requests are sealed to. The owner's and the member's actions are request
+//!    updates made by the Yapp's own code (`bots/examples/spacecoin/e2e/spacecoin-cli.mjs`, each
+//!    device with its own key), their bodies sealed to the holder and padded. A request waits
+//!    while the holder does not pass, a second claim answers `cooldown`, the member opens only
+//!    the answers sealed to it, a member's forged answer is ignored, no update carries a
+//!    balance, and no request shows its action, amount or recipient.
 //!
 //! Needs `node` on PATH (the bots' runtime) and `--network public`, like rank 69.
 
@@ -392,10 +394,14 @@ impl Ctx<'_> {
                 &self.member,
                 &instance,
                 "transfer",
-                json!({"to": &owner_addr[..8], "amount": 4}),
+                json!({"to": &owner_addr[..12], "amount": 4}),
             )
             .await?;
-        if asked["ok"] != true || !asked["to_name"].is_string() || !asked["balance"].is_null() {
+        if asked["ok"] != true
+            || !asked["to_name"].is_string()
+            || asked["to_code"] != owner_addr[..12]
+            || !asked["balance"].is_null()
+        {
             return Err(format!("the transfer request answered {asked}"));
         }
         let paid = self
@@ -466,10 +472,23 @@ impl Ctx<'_> {
         if owner_info["balance"] != 17 {
             return Err(format!("the owner's own balance is {owner_info}"));
         }
-        // The card's updates carry prices, the cooldown and a few lines: never a balance.
+        // The card's updates carry prices, the cooldown and a few anonymous lines: never a
+        // balance, an address or a name.
         for device in [&self.owner, &self.member] {
             let log = self.log(device, &message).await?;
             no_balance(&log)?;
+            let published = Value::Array(
+                log["updates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|update| update["payload"].clone())
+                    .collect(),
+            )
+            .to_string();
+            if published.contains(&owner_addr) || published.contains("\"a\"") {
+                return Err(format!("the card's lines name a member: {published}"));
+            }
             no_raw_account(
                 &log["updates"],
                 &[self.owner_id.as_str(), self.member_id.as_str()],
@@ -502,11 +521,13 @@ impl Ctx<'_> {
         let member_key = dir.join("member.key");
         let owner_key = dir.join("owner.key");
         let ledger = dir.join("ledger.json");
-        // The host is away: the member's claim waits, and nothing answers it.
+        // The holder opens once: it announces the key requests are sealed to.
+        self.host_pass(&message, &ledger, 0).await?;
+        // Then the host is away: the member's claim waits, and nothing answers it.
         self.ask(&self.member, &member_key, &message, "claim", json!({}))
             .await?;
         let member_addr = self
-            .wait_sender(&message, |payload| payload["kind"] == "claim")
+            .wait_sender(&message, |payload| payload["type"] == "req")
             .await?;
         // The host opens the Yapp: one pass answers the queue.
         self.host_pass(&message, &ledger, 1).await?;
@@ -555,7 +576,7 @@ impl Ctx<'_> {
             &owner_key,
             &message,
             "grant",
-            json!({"to": &member_addr[..8], "amount": 100}),
+            json!({"to": &member_addr[..12], "amount": 100}),
         )
         .await?;
         self.host_pass(&message, &ledger, 1).await?;
@@ -572,7 +593,7 @@ impl Ctx<'_> {
             &member_key,
             &message,
             "transfer",
-            json!({"to": &owner_addr[..8], "amount": 7}),
+            json!({"to": &owner_addr[..12], "amount": 7}),
         )
         .await?;
         // A member's own "answers" are never taken for the holder's.
@@ -599,12 +620,15 @@ impl Ctx<'_> {
             return Err(format!("the owner's answers are {owner_answers:?}"));
         }
         for device in [&self.owner, &self.member] {
-            no_balance(&self.log(device, &message).await?)?;
+            let log = self.log(device, &message).await?;
+            no_balance(&log)?;
+            sealed_requests(&log)?;
         }
         Ok(json!({"member": last, "owner_grant": owner_answers[1]}))
     }
 
-    /// A request update of `device`, made by the Yapp's own code with that device's key.
+    /// A request update of `device`, made by the Yapp's own code with that device's key and
+    /// sealed to the holder its log announces (it waits for the announcement to arrive).
     async fn ask(
         &self,
         device: &str,
@@ -613,11 +637,23 @@ impl Ctx<'_> {
         kind: &str,
         params: Value,
     ) -> Result<(), String> {
-        let made = cli(
-            "request",
-            &json!({"key_file": key, "kind": kind, "params": params}),
-        )
-        .await?;
+        let deadline = Instant::now() + WAIT;
+        let made = loop {
+            let log = self.log(device, message).await?;
+            match cli(
+                "request",
+                &json!({"key_file": key, "kind": kind, "params": params,
+                    "deployer": log["deployer"], "updates": log["updates"]}),
+            )
+            .await
+            {
+                Ok(made) => break made,
+                Err(error) if error.contains("no holder") && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         self.update(device, message, made["payload"].clone()).await
     }
 
@@ -719,6 +755,38 @@ impl Ctx<'_> {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
+}
+
+/// Every request of the card's log is sealed: an id, a key and ciphertext of one size, never the
+/// action, an amount or a recipient in the clear.
+fn sealed_requests(log: &Value) -> Result<(), String> {
+    let requests: Vec<&Value> = log["updates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|update| &update["payload"])
+        .filter(|payload| payload["type"] == "req")
+        .collect();
+    let mut sizes = std::collections::BTreeSet::new();
+    for payload in &requests {
+        let mut keys: Vec<&str> = payload
+            .as_object()
+            .map(|object| object.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        keys.sort_unstable();
+        if keys != ["ct", "epk", "id", "iv", "pk", "type", "v"] {
+            return Err(format!("a request shows more than ciphertext: {payload}"));
+        }
+        sizes.insert(payload["ct"].as_str().map_or(0, str::len));
+    }
+    if requests.is_empty() || sizes.len() != 1 {
+        return Err(format!(
+            "{} requests in {} sizes",
+            requests.len(),
+            sizes.len()
+        ));
+    }
+    Ok(())
 }
 
 /// No update of the card's log carries a balance, a member table or a ledger in the clear.
