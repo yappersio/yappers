@@ -108,6 +108,7 @@ server_install() {
         WORK_DIR=$temp
         fetch "https://github.com/$RELEASES_REPO/releases/download/$tag/SHA256SUMS" \
             "$WORK_DIR/SHA256SUMS" || exit 1
+        verify_sums_signature "$tag" || exit 1
         stage_release_helpers "$tag" || exit 1
         YAPPERS_RELEASES_REPO="$RELEASES_REPO" bash "$WORK_DIR/install.sh" --version "$tag"
     )

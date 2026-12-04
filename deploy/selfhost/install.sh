@@ -826,6 +826,47 @@ release_tag() {
     printf '%s\n' "$tag"
 }
 
+# The update public key (a public key): the same one deploy/server/install.sh and
+# deploy/docker/fetch-release.sh verify releases with.
+UPDATE_PUBLIC_KEY='aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI='
+
+# Fails unless release TAG's SHA256SUMS carries a valid SHA256SUMS.sig from the update key, over
+# the same message deploy/server/sign-release.py --sums signs and fetch-release.sh checks. The
+# checksums then vouch for every binary and helper: a replaced asset plus a recomputed
+# SHA256SUMS no longer passes. Needs OpenSSL 3 (Ed25519); it fails closed without it.
+verify_sums_signature() {
+    local tag=$1 base found
+    base="https://github.com/$RELEASES_REPO/releases/download/$tag"
+    command -v openssl >/dev/null 2>&1 &&
+        [[ $(openssl version) == 'OpenSSL '[34].* ]] ||
+        die "OpenSSL 3 is needed to verify the release signature"
+    fetch "$base/VERSION" "$WORK_DIR/VERSION" || die "could not download the release VERSION"
+    fetch "$base/SHA256SUMS.sig" "$WORK_DIR/SHA256SUMS.sig" ||
+        die "release $tag has no SHA256SUMS.sig; nothing was installed"
+    found=$(tr -d '\r\n' <"$WORK_DIR/VERSION")
+    found=${found#v}
+    [[ $found == "${tag#v}" ]] ||
+        die "release $tag says it is version $found; refusing a mismatched release"
+    openssl dgst -sha256 -binary -out "$WORK_DIR/sums.digest" "$WORK_DIR/SHA256SUMS" >/dev/null 2>&1 ||
+        die "could not hash SHA256SUMS"
+    {
+        printf 'yappers-release-sums-v1\n'
+        printf '%s\n' "$found"
+        cat "$WORK_DIR/sums.digest"
+    } >"$WORK_DIR/sums.message"
+    {
+        printf '%s\n' '-----BEGIN PUBLIC KEY-----'
+        printf 'MCowBQYDK2VwAyEA%s\n' "$UPDATE_PUBLIC_KEY" | fold -w 64
+        printf '%s\n' '-----END PUBLIC KEY-----'
+    } >"$WORK_DIR/update-key.pem"
+    tr -d '\r\n' <"$WORK_DIR/SHA256SUMS.sig" |
+        openssl base64 -d -A -out "$WORK_DIR/sums.sig.bin" 2>/dev/null ||
+        die "could not decode SHA256SUMS.sig"
+    openssl pkeyutl -verify -pubin -inkey "$WORK_DIR/update-key.pem" -rawin \
+        -in "$WORK_DIR/sums.message" -sigfile "$WORK_DIR/sums.sig.bin" >/dev/null 2>&1 ||
+        die "the signature of SHA256SUMS of release $tag is not valid; nothing was installed"
+}
+
 # The release's file NAME, checked against its SHA256SUMS; prints its local path.
 release_file() {
     local tag=$1 name=$2 expected
@@ -852,6 +893,7 @@ install_release() {
     say "Fetching Yappers $RELEASE_TAG for $ARCH"
     fetch "https://github.com/$RELEASES_REPO/releases/download/$RELEASE_TAG/SHA256SUMS" \
         "$WORK_DIR/SHA256SUMS"
+    verify_sums_signature "$RELEASE_TAG"
     MAILBOX_UNIT_FILE=$(release_file "$RELEASE_TAG" hub-mailbox.service)
     for name in "${names[@]}"; do
         binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH") || return 1

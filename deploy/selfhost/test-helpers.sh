@@ -263,6 +263,7 @@ if server_main uninstall --invalid >/dev/null 2>&1; then exit 1; fi
 
 # SRV-09: reinstall and upgrade execute only checksum-verified release helpers.
 (
+    verify_sums_signature() { :; } # the signature has its own test below
     LIB_DIR="$TEST_DIR/lib" OPT_DIR="$TEST_DIR/opt" RELEASES_REPO=example/yappers
     assets="$TEST_DIR/cli-assets"
     mkdir -p "$LIB_DIR" "$OPT_DIR"
@@ -336,6 +337,7 @@ EOF
 
 # Reinstall verifies already-executable binaries too (all host operations mocked).
 (
+    verify_sums_signature() { :; } # the signature has its own test below
     WORK_DIR="$TEST_DIR/binary-stage" OPT_DIR="$TEST_DIR/binary-opt"
     RELEASE_TAG=v1.2.3 ARCH=x86_64 WITH_PKARR=0 RELEASES_REPO=example/yappers
     assets="$TEST_DIR/binary-assets"
@@ -715,4 +717,39 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     )
 )
 
-printf 'Self-host helper tests passed.\n'
+# RT-4: SHA256SUMS counts only with a valid SHA256SUMS.sig from the update key.
+(
+    RELEASES_REPO=example/yappers
+    WORK_DIR="$TEST_DIR/sig-work"
+    assets="$TEST_DIR/sig-assets"
+    mkdir -p "$WORK_DIR" "$assets"
+    openssl genpkey -algorithm ed25519 -out "$assets/key.pem" 2>/dev/null
+    UPDATE_PUBLIC_KEY=$(openssl pkey -in "$assets/key.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)
+    printf 'abc  hub-mailbox-linux-x86_64
+' >"$assets/SHA256SUMS"
+    printf '1.2.3
+' >"$assets/VERSION"
+    sign_sums() {
+        openssl dgst -sha256 -binary -out "$assets/digest" "$assets/SHA256SUMS"
+        { printf 'yappers-release-sums-v1
+1.2.3
+'; cat "$assets/digest"; } >"$assets/message"
+        openssl pkeyutl -sign -inkey "$assets/key.pem" -rawin -in "$assets/message" -out "$assets/sig.bin"
+        openssl base64 -A -in "$assets/sig.bin" >"$assets/SHA256SUMS.sig"
+    }
+    sign_sums
+    fetch() { cp "$assets/${1##*/}" "$2"; }
+    cp "$assets/SHA256SUMS" "$WORK_DIR/SHA256SUMS"
+    verify_sums_signature v1.2.3
+    # A binary and a recomputed checksum file without a fresh signature must fail.
+    printf 'def  hub-mailbox-linux-x86_64
+' >"$WORK_DIR/SHA256SUMS"
+    if (verify_sums_signature v1.2.3) >/dev/null 2>&1; then exit 1; fi
+    # No signature at all fails too.
+    cp "$assets/SHA256SUMS" "$WORK_DIR/SHA256SUMS"
+    rm "$assets/SHA256SUMS.sig"
+    if (verify_sums_signature v1.2.3) >/dev/null 2>&1; then exit 1; fi
+)
+
+printf 'Self-host helper tests passed.
+'
