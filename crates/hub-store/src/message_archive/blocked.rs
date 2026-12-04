@@ -52,7 +52,6 @@ fn purge(
             peer_account_id: peer,
             target,
             reactor: peer,
-            index: [0; 32],
         },
     ];
     for seed in seeds {
@@ -138,12 +137,9 @@ fn remove_subject(
             }
         }
         LogSubject::Reaction {
-            target,
-            reactor,
-            index,
-            ..
+            target, reactor, ..
         } if reactor == peer => {
-            remove_reaction(write, account, peer, target, index, intervals)?;
+            remove_reaction(write, account, peer, target, intervals)?;
         }
         _ => {}
     }
@@ -155,17 +151,9 @@ fn remove_reaction(
     account: AccountId,
     peer: AccountId,
     target: DeliveryId,
-    index: [u8; 32],
     intervals: &[BlockInterval],
 ) -> Result<(), MessageArchiveStoreError> {
-    let key = [
-        account.as_bytes().as_slice(),
-        peer.as_bytes().as_slice(),
-        target.as_bytes().as_slice(),
-        peer.as_bytes().as_slice(),
-        &index,
-    ]
-    .concat();
+    let key = super::reactions::log_subject_key(account, peer, target, peer);
     let reaction = write
         .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?
         .get(key.as_slice())?

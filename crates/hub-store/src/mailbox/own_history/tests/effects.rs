@@ -129,8 +129,10 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
                 target: crate::dm_id_fixtures::bound_id(account, 11),
                 reaction_delivery_id: DeliveryId::from_bytes([14; 16]),
                 reactor: account,
-                emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-                present: true,
+                emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+                    .try_into()
+                    .unwrap(),
+                revision: 1,
                 reacted_at_ms: 1600,
                 ext: Default::default(),
             }),
@@ -216,8 +218,10 @@ fn received_direction_or_foreign_reactor_never_gets_an_own_copy_ack() {
             target: crate::dm_id_fixtures::bound_id(f.peer.account(), 21),
             reaction_delivery_id: DeliveryId::from_bytes([22; 16]),
             reactor: outsider,
-            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-            present: true,
+            emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+                .try_into()
+                .unwrap(),
+            revision: 1,
             reacted_at_ms: 1600,
             ext: Default::default(),
         }),

@@ -881,8 +881,10 @@ async fn single_device_account_writes_and_submits_nothing() {
     let reaction = encode_canonical_body(&DirectMessageReaction {
         version: WireVersion::new(),
         target: second,
-        emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     })
     .unwrap();
@@ -1746,7 +1748,7 @@ async fn a_pin_reaches_an_offline_sibling_through_the_own_mailbox_carrier() {
 mod shutdown;
 
 #[test]
-fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
+fn a_reaction_after_clock_correction_supersedes_the_held_set_by_revision() {
     let fixture = AcceptedFixture::new();
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();
@@ -1782,8 +1784,10 @@ fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
     let mut reaction = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     let ahead = 20_000 + hub_core::message_clock::FLOOR_AHEAD_MS;
@@ -1794,14 +1798,16 @@ fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
         81,
     );
     fixture.app.message_clock.set_for_test(1_000, 4_000);
-    reaction.present = false;
-    let removed = send(
+    // The withdrawal is stamped by the corrected clock, far below the held set's time, yet
+    // supersedes it: sets order by revision, never by time.
+    reaction.emojis = Default::default();
+    reaction.revision = 2;
+    send(
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
         &encode_canonical_body(&reaction).unwrap(),
         4_000,
         82,
     );
-    assert_eq!(removed.created_at_ms, ahead + 1);
     let rows = fixture
         .app
         .store()
@@ -1809,18 +1815,27 @@ fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
         .reactions(account, peer, target)
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert!(!rows[0].open(&device).unwrap().present);
-    reaction.emoji = ChannelReactionEmoji::new("\u{1f389}".to_owned()).unwrap();
-    reaction.present = true;
+    assert!(rows[0].open(&device).unwrap().emojis.is_empty());
+    reaction.emojis = vec![ChannelReactionEmoji::new("\u{1f389}".to_owned()).unwrap()]
+        .try_into()
+        .unwrap();
+    reaction.revision = 3;
     fixture.app.message_clock.set_for_test(1_000, 4_000);
-    let other = send(
+    send(
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
         &encode_canonical_body(&reaction).unwrap(),
         4_000,
         83,
     );
+    let rows = fixture
+        .app
+        .store()
+        .message_archive()
+        .reactions(account, peer, target)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
     assert_eq!(
-        other.created_at_ms, 5_000,
-        "another emoji uses the corrected clock independently"
+        rows[0].open(&device).unwrap().emojis.as_slice(),
+        [ChannelReactionEmoji::new("\u{1f389}".to_owned()).unwrap()]
     );
 }

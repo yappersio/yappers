@@ -178,11 +178,15 @@ fn block_arriving_after_prepare_fences_edits_deletes_and_reactions_in_the_writer
                 encode_canonical_body(&DirectMessageReaction {
                     version: WireVersion::new(),
                     target,
-                    emoji: hub_core::channel_reaction::ChannelReactionEmoji::new(
-                        "\u{1f44d}".to_owned(),
-                    )
+                    emojis: vec![
+                        hub_core::channel_reaction::ChannelReactionEmoji::new(
+                            "\u{1f44d}".to_owned(),
+                        )
+                        .unwrap(),
+                    ]
+                    .try_into()
                     .unwrap(),
-                    present: true,
+                    revision: 1,
                     ext: Default::default(),
                 })
                 .unwrap(),

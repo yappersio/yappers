@@ -394,11 +394,23 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
         decode_canonical_body::<DirectMessageDelete>(&encoded).unwrap(),
         delete(5)
     );
+    let set = |emojis: &[&str]| {
+        hub_core::direct_message::DirectMessageReactionSet::new(
+            emojis
+                .iter()
+                .map(|emoji| {
+                    hub_core::channel_reaction::ChannelReactionEmoji::new((*emoji).to_owned())
+                        .unwrap()
+                })
+                .collect(),
+        )
+        .unwrap()
+    };
     let reaction = DirectMessageReaction {
         version: WireVersion::new(),
         target: DeliveryId::from_bytes([5; 16]),
-        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: set(&["👍"]),
+        revision: 1,
         ext: Default::default(),
     };
     assert_eq!(
@@ -406,16 +418,21 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
         "application/vnd.hub.direct-message-reaction.v1"
     );
     let encoded = encode_canonical_body(&reaction).unwrap();
-    assert_eq!(hex(&encoded), format!("01{}04f09f918d01", "05".repeat(16)));
+    assert_eq!(
+        hex(&encoded),
+        format!("01{}0104f09f918d01", "05".repeat(16))
+    );
     assert_eq!(
         decode_canonical_body::<DirectMessageReaction>(&encoded).unwrap(),
         reaction
     );
-    let mut removed = reaction.clone();
-    removed.present = false;
+    // D1-01: a withdrawal is the whole set without the emoji.
+    let mut withdrawn = reaction.clone();
+    withdrawn.emojis = set(&[]);
+    withdrawn.revision = 2;
     assert_eq!(
-        hex(&encode_canonical_body(&removed).unwrap()),
-        format!("01{}04f09f918d00", "05".repeat(16))
+        hex(&encode_canonical_body(&withdrawn).unwrap()),
+        format!("01{}0002", "05".repeat(16))
     );
     let mut even = encoded.clone();
     even.extend([3, 2, 1, 0xaa]);
@@ -432,20 +449,28 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
     let mut zero = reaction.clone();
     zero.target = DeliveryId::from_bytes([0; 16]);
     assert!(encode_canonical_body(&zero).is_err());
+    let mut unrevised = reaction.clone();
+    unrevised.revision = 0;
+    assert!(encode_canonical_body(&unrevised).is_err());
     for emoji in ["", " ", "👍👍", "\n"] {
         let mut invalid = reaction.clone();
-        invalid.emoji =
-            hub_core::channel_reaction::ChannelReactionEmoji::new(emoji.to_owned()).unwrap();
+        invalid.emojis = set(&[emoji]);
         assert!(encode_canonical_body(&invalid).is_err());
     }
+    for unordered in [&["b", "a"][..], &["a", "a"][..]] {
+        let mut invalid = reaction.clone();
+        invalid.emojis = set(unordered);
+        assert!(encode_canonical_body(&invalid).is_err(), "{unordered:?}");
+    }
     assert!(hub_core::channel_reaction::ChannelReactionEmoji::new("x".repeat(65)).is_err());
+    let widest: Vec<String> = (b'a'..)
+        .take(hub_core::direct_message::MAX_DM_REACTION_EMOJI)
+        .map(|first| format!("{}{}", first as char, "\u{20dd}".repeat(21)))
+        .collect();
+    assert!(widest.iter().all(|emoji| emoji.len() == 64));
     let mut maximum = reaction;
-    maximum.emoji = hub_core::channel_reaction::ChannelReactionEmoji::new(format!(
-        "a{}",
-        "\u{20dd}".repeat(21)
-    ))
-    .unwrap();
-    assert_eq!(maximum.emoji.as_str().len(), 64);
+    maximum.emojis = set(&widest.iter().map(String::as_str).collect::<Vec<_>>());
+    maximum.revision = u64::MAX;
     assert_eq!(
         encode_canonical_body(&maximum).unwrap().len(),
         DIRECT_MESSAGE_REACTION_BYTES
@@ -544,8 +569,11 @@ fn edit_and_delete_reject_unknown_version_and_trailing_or_truncated_bytes() {
         encode_canonical_body(&DirectMessageReaction {
             version: WireVersion::new(),
             target: DeliveryId::from_bytes([5; 16]),
-            emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-            present: true,
+            emojis: hub_core::direct_message::DirectMessageReactionSet::new(vec![
+                hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+            ])
+            .unwrap(),
+            revision: 1,
             ext: Default::default(),
         })
         .unwrap(),

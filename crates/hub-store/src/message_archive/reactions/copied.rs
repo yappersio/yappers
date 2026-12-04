@@ -36,8 +36,8 @@ pub(crate) fn prepare_copied_reaction(
     let body = DirectMessageReaction {
         version: hub_core::wire::WireVersion::new(),
         target: copied.target,
-        emoji: copied.emoji.clone(),
-        present: copied.present,
+        emojis: copied.emojis.clone(),
+        revision: copied.revision,
         ext: copied.ext.clone(),
     };
     let row = prepare_reaction(

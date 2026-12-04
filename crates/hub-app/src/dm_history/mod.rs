@@ -205,7 +205,6 @@ impl DmHistoryError {
                         | Archive::EditNotDue { .. }
                         | Archive::InvalidConversation
                         | Archive::ReactionTargetUnavailable
-                        | Archive::ReactionAtCapacity
                         | Archive::CopiedEditNeedsOriginal
                         | Archive::ChangeRefused,
                 )

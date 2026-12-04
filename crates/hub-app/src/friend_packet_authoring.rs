@@ -11,7 +11,7 @@ use hub_core::{
         DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
         DIRECT_MESSAGE_POLL_CONTENT_TYPE, DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
         DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DirectMessagePin, DirectMessagePollVote, DirectMessageReaction,
+        DirectMessagePin, DirectMessagePollVote,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
@@ -348,28 +348,6 @@ impl<'app> FriendPacketAuthoring<'app> {
                 .map_or(0, |held| held.changed_at_ms);
             let now = self.app.message_clock.now_ms(created_at_ms);
             now.max(seen.saturating_add(1))
-        } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_REACTION_CONTENT_TYPE {
-            let reaction = decode_canonical_body::<DirectMessageReaction>(payload)?;
-            let mut greatest = None;
-            for winner in self
-                .app
-                .store()
-                .message_archive()
-                .reactions(local_account, peer_account, reaction.target)
-                .map_err(hub_store::OutboxStoreError::from)?
-            {
-                if winner.reactor() == local_account
-                    && winner
-                        .open(device)
-                        .map_err(hub_store::OutboxStoreError::from)?
-                        .emoji
-                        == reaction.emoji
-                {
-                    greatest = Some(greatest.unwrap_or(0).max(winner.reacted_at_ms()));
-                }
-            }
-            let now = self.app.message_clock.now_ms(created_at_ms);
-            greatest.map_or(now, |seen| now.max(seen.saturating_add(1)))
         } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE {
             let vote = decode_canonical_body::<DirectMessagePollVote>(payload)?;
             let seen = self

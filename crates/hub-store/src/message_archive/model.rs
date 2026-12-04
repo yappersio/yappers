@@ -1062,8 +1062,6 @@ pub enum MessageArchiveStoreError {
     Governance(#[from] crate::GovernanceStoreError),
     #[error("reaction target is unavailable in this conversation")]
     ReactionTargetUnavailable,
-    #[error("this actor's emoji limit for the target is reached")]
-    ReactionAtCapacity,
     #[error("message archive local clock precedes the Unix epoch")]
     Clock,
     #[error("message archive local clock does not fit milliseconds")]

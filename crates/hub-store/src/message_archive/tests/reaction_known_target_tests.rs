@@ -8,7 +8,8 @@ use super::super::{
 };
 use super::*;
 use hub_core::{
-    channel_reaction::ChannelReactionEmoji, direct_message::DirectMessageReaction,
+    channel_reaction::ChannelReactionEmoji,
+    direct_message::{DirectMessageReaction, DirectMessageReactionSet},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use redb::ReadableTableMetadata;
@@ -40,6 +41,8 @@ pub(super) fn fixture() -> (
     (dir, store, device, account, peer, packet.delivery_id)
 }
 
+/// A reactor's set of one emoji (`present`) or the empty set (a withdrawal). The fixture's
+/// revision is its `time`, so the ordering tests read as they did when time ranked the rows.
 #[expect(
     clippy::too_many_arguments,
     reason = "The signed reaction fixture binds account, peer, target, reactor, emoji, presence and timestamp to exact keys."
@@ -59,8 +62,14 @@ pub(super) fn prepared(
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
-        present,
+        emojis: if present {
+            vec![ChannelReactionEmoji::new(emoji.to_owned()).unwrap()]
+        } else {
+            Vec::new()
+        }
+        .try_into()
+        .unwrap(),
+        revision: time,
         ext: Default::default(),
     };
     prepare_reaction(
@@ -94,7 +103,6 @@ pub(super) fn read(
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    emoji: &str,
 ) -> Option<PreparedReaction> {
     read_reaction(
         device,
@@ -103,7 +111,6 @@ pub(super) fn read(
         peer,
         target,
         reactor,
-        ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
     )
     .unwrap()
 }
@@ -127,13 +134,13 @@ fn known_reaction_winner_tie_remove_and_restart_preserve_sealed_payload() {
         &store, &device, account, peer, target, peer, "👍", true, 1000, 10,
     );
     assert_eq!(apply(&store, &late_tie), ReactionOutcome::Older);
-    let row = read(&store, &device, account, peer, target, peer, "👍").unwrap();
-    assert!(!open_reaction(&device, &row).unwrap().present);
+    let row = read(&store, &device, account, peer, target, peer).unwrap();
+    assert!(open_reaction(&device, &row).unwrap().emojis.is_empty());
     drop(store);
     let reopened = Store::open(Some(dir.path())).unwrap();
-    let row = read(&reopened, &device, account, peer, target, peer, "👍").unwrap();
-    assert!(!open_reaction(&device, &row).unwrap().present);
-    assert_eq!(row.rank(), (1000, DeliveryId::from_bytes([11; 16])));
+    let row = read(&reopened, &device, account, peer, target, peer).unwrap();
+    assert!(open_reaction(&device, &row).unwrap().emojis.is_empty());
+    assert_eq!(row.ranked(), (1000, DeliveryId::from_bytes([11; 16])));
 }
 
 #[test]
@@ -142,8 +149,10 @@ fn known_reaction_future_timestamp_is_clamped_before_winner_comparison() {
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     let row = prepare_reaction(
@@ -161,10 +170,10 @@ fn known_reaction_future_timestamp_is_clamped_before_winner_comparison() {
         &mut TestEntropy(91),
     )
     .unwrap();
-    assert_eq!(row.rank().0, 1000 + ALLOWED_CLOCK_SKEW_MS);
+    assert_eq!(row.reacted_at(), 1000 + ALLOWED_CLOCK_SKEW_MS);
     assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
-    let opened = read(&store, &device, account, peer, target, account, "👍").unwrap();
-    assert_eq!(opened.rank().0, 1000 + ALLOWED_CLOCK_SKEW_MS);
+    let opened = read(&store, &device, account, peer, target, account).unwrap();
+    assert_eq!(opened.reacted_at(), 1000 + ALLOWED_CLOCK_SKEW_MS);
 }
 
 #[test]
@@ -173,8 +182,10 @@ fn known_reaction_requires_participant_and_matching_existing_target() {
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     assert!(matches!(
@@ -256,69 +267,33 @@ fn known_reaction_group_cas_refuses_stale_prepare_without_erasing_newer_winner()
     );
     assert_eq!(apply(&store, &fresh), ReactionOutcome::Older);
     assert!(
-        !open_reaction(
+        open_reaction(
             &device,
-            &read(&store, &device, account, peer, target, account, "👍").unwrap()
+            &read(&store, &device, account, peer, target, account).unwrap()
         )
         .unwrap()
-        .present
+        .emojis
+        .is_empty()
     );
 }
 
 #[test]
-fn known_reaction_bounds_count_present_emoji_and_keep_every_removal_per_reactor() {
+fn known_reaction_holds_one_row_per_reactor_whatever_the_history() {
     let (_dir, store, device, account, peer, target) = fixture();
     let emoji = [
         "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
         "😘", "😗", "😚", "😙", "🥲", "😋",
     ];
-    for (i, emoji) in emoji[..20].iter().enumerate() {
-        let row = prepared(
-            &store,
-            &device,
-            account,
-            peer,
-            target,
-            account,
-            emoji,
-            true,
-            1000 + i as u64,
-            10 + i as u8,
-        );
-        assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
-    }
-    let full = prepared(
-        &store, &device, account, peer, target, account, emoji[20], true, 2000, 40,
+    // The set is the bound: 21 emoji cannot be built into one.
+    assert!(
+        DirectMessageReactionSet::new(
+            emoji
+                .iter()
+                .map(|emoji| ChannelReactionEmoji::new((*emoji).to_owned()).unwrap())
+                .collect()
+        )
+        .is_err()
     );
-    assert_eq!(apply(&store, &full), ReactionOutcome::AtCapacity);
-    let other_reactor = prepared(
-        &store, &device, account, peer, target, peer, emoji[20], true, 2000, 41,
-    );
-    assert_eq!(apply(&store, &other_reactor), ReactionOutcome::Applied);
-    for (i, time) in [(0, 3000), (1, 4000)] {
-        let removal = prepared(
-            &store,
-            &device,
-            account,
-            peer,
-            target,
-            account,
-            emoji[i],
-            false,
-            time,
-            50 + i as u8,
-        );
-        assert_eq!(apply(&store, &removal), ReactionOutcome::Applied);
-    }
-    let new = prepared(
-        &store, &device, account, peer, target, account, emoji[20], true, 5000, 60,
-    );
-    assert_eq!(apply(&store, &new), ReactionOutcome::Applied);
-    // D1-01: the slot's reuse keeps both removals for siblings that have not read them.
-    for emoji in &emoji[..2] {
-        let retained = read(&store, &device, account, peer, target, account, emoji).unwrap();
-        assert!(!open_reaction(&device, &retained).unwrap().present);
-    }
     let rows = |store: &Store| {
         store
             .database()
@@ -329,43 +304,34 @@ fn known_reaction_bounds_count_present_emoji_and_keep_every_removal_per_reactor(
             .len()
             .unwrap()
     };
-    assert_eq!(rows(&store), 22);
-    // Removals fill the group to its row bound; past it a new emoji is refused, never evicting.
-    let more = [
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
-        "s", "t",
-    ];
-    for (i, emoji) in more[..19].iter().enumerate() {
-        let at = 6000 + 10 * i as u64;
-        let marker = 70 + 2 * i as u8;
-        let add = prepared(
-            &store, &device, account, peer, target, account, emoji, true, at, marker,
-        );
-        assert_eq!(apply(&store, &add), ReactionOutcome::Applied);
-        let remove = prepared(
+    // Many alternating sets for one reactor replace each other in its single row.
+    for i in 0..=40_u64 {
+        let row = prepared(
             &store,
             &device,
             account,
             peer,
             target,
             account,
-            emoji,
-            false,
-            at + 1,
-            marker + 1,
+            emoji[i as usize % 20],
+            i % 2 == 0,
+            1000 + i,
+            10 + i as u8,
         );
-        assert_eq!(apply(&store, &remove), ReactionOutcome::Applied);
+        assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
+        assert_eq!(rows(&store), 1);
     }
-    assert_eq!(rows(&store), 41);
-    let past_bound = prepared(
-        &store, &device, account, peer, target, account, more[19], true, 9000, 120,
+    let other_reactor = prepared(
+        &store, &device, account, peer, target, peer, emoji[20], true, 2000, 60,
     );
-    assert_eq!(apply(&store, &past_bound), ReactionOutcome::AtCapacity);
-    let again = prepared(
-        &store, &device, account, peer, target, account, emoji[0], true, 9001, 121,
+    assert_eq!(apply(&store, &other_reactor), ReactionOutcome::Applied);
+    assert_eq!(rows(&store), 2);
+    let held = read(&store, &device, account, peer, target, account).unwrap();
+    assert_eq!(
+        open_reaction(&device, &held).unwrap().emojis.as_slice(),
+        [ChannelReactionEmoji::new(emoji[0].to_owned()).unwrap()]
     );
-    assert_eq!(apply(&store, &again), ReactionOutcome::Applied);
-    assert_eq!(rows(&store), 41);
+    assert_eq!(held.ranked(), (1040, DeliveryId::from_bytes([50; 16])));
     assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 
@@ -499,8 +465,8 @@ fn known_reaction_sealed_ciphertext_tamper_and_wrong_device_cannot_be_promoted()
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: false,
+        emojis: Default::default(),
+        revision: 1100,
         ext: Default::default(),
     };
     assert!(
@@ -534,7 +500,7 @@ fn known_reaction_sealed_ciphertext_tamper_and_wrong_device_cannot_be_promoted()
 }
 
 #[test]
-fn known_reaction_keys_hold_only_fixed_opaque_device_indexes() {
+fn known_reaction_key_is_exactly_the_group_and_holds_no_emoji() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, peer, "👍", true, 1000, 10,
@@ -543,19 +509,24 @@ fn known_reaction_keys_hold_only_fixed_opaque_device_indexes() {
     let read = store.database().begin_read().unwrap();
     let table = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
     let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
-    let index = hub_crypto::local_message::local_reaction_emoji_index(
-        &device,
-        &ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(key.value().len(), 144);
-    assert_eq!(&key.value()[112..], index.as_bytes());
-    assert_eq!(open_reaction(&device, &row).unwrap().emoji.as_str(), "👍");
+    let expected = [
+        account.as_bytes().as_slice(),
+        peer.as_bytes().as_slice(),
+        target.as_bytes().as_slice(),
+        peer.as_bytes().as_slice(),
+    ]
+    .concat();
+    assert_eq!(key.value().len(), 112);
+    assert_eq!(key.value(), expected.as_slice());
+    assert_eq!(
+        open_reaction(&device, &row).unwrap().emojis.as_slice(),
+        [ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+    );
 }
 
 #[test]
 fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_copy() {
-    for mutation in 0..3 {
+    for mutation in 0..2 {
         let (_dir, store, device, account, peer, target) = fixture();
         let row = prepared(
             &store, &device, account, peer, target, peer, "👍", true, 1000, 10,
@@ -573,10 +544,7 @@ fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_cop
             let mut key = original_key;
             let mut value = original_value;
             match mutation {
-                0 => {
-                    key.pop();
-                }
-                1 => key.push(0),
+                0 => key.push(0),
                 _ => value.resize(super::super::reactions::max_value_bytes() + 1, 0),
             }
             table.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -585,8 +553,8 @@ fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_cop
         let body = DirectMessageReaction {
             version: WireVersion::new(),
             target,
-            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-            present: false,
+            emojis: Default::default(),
+            revision: 1100,
             ext: Default::default(),
         };
         assert!(matches!(
@@ -610,7 +578,7 @@ fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_cop
 }
 
 #[test]
-fn known_reaction_target_delete_has_an_eighty_plus_one_scan_guard_and_rolls_back() {
+fn known_reaction_target_delete_has_a_two_plus_one_scan_guard_and_rolls_back() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, peer, "👍", true, 1000, 10,
@@ -625,9 +593,9 @@ fn known_reaction_target_delete_has_an_eighty_plus_one_scan_guard_and_rolls_back
             (key.value().to_vec(), value.value().to_vec())
         };
         table.remove(key.as_slice()).unwrap();
-        for marker in 0..81_u8 {
+        for marker in 0..3_u8 {
             let mut key = key.clone();
-            key[143] = marker;
+            key[111] = marker;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
         }
     }
@@ -663,7 +631,7 @@ fn known_reaction_target_delete_has_an_eighty_plus_one_scan_guard_and_rolls_back
             .unwrap()
             .len()
             .unwrap(),
-        81
+        3
     );
 }
 
@@ -681,8 +649,10 @@ fn known_reaction_preserves_a_valid_full_1024_byte_opaque_extension_region() {
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext,
     };
     let row = prepare_reaction(
@@ -701,7 +671,7 @@ fn known_reaction_preserves_a_valid_full_1024_byte_opaque_extension_region() {
     )
     .unwrap();
     assert_eq!(apply(&store, &row), ReactionOutcome::Applied);
-    let kept = read(&store, &device, account, peer, target, peer, "👍").unwrap();
+    let kept = read(&store, &device, account, peer, target, peer).unwrap();
     assert_eq!(open_reaction(&device, &kept).unwrap().ext, body.ext);
 }
 
@@ -755,18 +725,7 @@ fn reaction_pending_survives_target_and_restart_until_prepared_settlement_then_d
     )
     .unwrap();
     assert_eq!(pending_bytes(&store), before);
-    assert!(
-        read(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            peer,
-            "👍"
-        )
-        .is_none()
-    );
+    assert!(read(&store, &device, account, peer, packet.delivery_id, peer).is_none());
     drop(store);
     let store = Store::open(Some(dir.path())).unwrap();
     assert_eq!(pending_bytes(&store), before);
@@ -1110,18 +1069,9 @@ fn prepared_target_settles_matching_pending_lww_and_publishes_only_sealed_winner
     let plan = prepare_target(&store, &device, account, &packet, &text_body("late"));
     commit_target(&store, &plan).unwrap();
     assert!(pending_bytes(&store).is_empty());
-    let kept = read(
-        &store,
-        &device,
-        account,
-        peer,
-        packet.delivery_id,
-        peer,
-        "👍",
-    )
-    .unwrap();
-    assert!(!open_reaction(&device, &kept).unwrap().present);
-    assert_eq!(kept.rank(), (102, DeliveryId::from_bytes([10; 16])));
+    let kept = read(&store, &device, account, peer, packet.delivery_id, peer).unwrap();
+    assert!(open_reaction(&device, &kept).unwrap().emojis.is_empty());
+    assert_eq!(kept.ranked(), (102, DeliveryId::from_bytes([10; 16])));
     let entries = store
         .message_archive()
         .history_page(account, 0, 64, usize::MAX)
@@ -1139,7 +1089,7 @@ fn prepared_target_settles_matching_pending_lww_and_publishes_only_sealed_winner
         .collect::<Vec<_>>();
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].target(), packet.delivery_id);
-    assert!(!reactions[0].open(&device).unwrap().present);
+    assert!(reactions[0].open(&device).unwrap().emojis.is_empty());
     assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 #[test]
@@ -1178,18 +1128,7 @@ fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins()
     commit_target(&store, &plan).unwrap();
     drain_pending_cleanup(&store, account);
     assert!(pending_bytes(&store).is_empty());
-    assert!(
-        read(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            peer,
-            "👍"
-        )
-        .is_some()
-    );
+    assert!(read(&store, &device, account, peer, packet.delivery_id, peer).is_some());
     assert!(
         read(
             &store,
@@ -1197,8 +1136,7 @@ fn settlement_never_opens_wrong_conversation_ciphertext_and_discards_its_twins()
             account,
             foreign_peer,
             packet.delivery_id,
-            foreign_peer,
-            "👍"
+            foreign_peer
         )
         .is_none()
     );
@@ -1258,21 +1196,13 @@ fn matching_pending_change_after_prepare_rejects_without_partial_target_or_consu
     .unwrap();
     assert!(pending_bytes(&store).is_empty());
     assert!(
-        !open_reaction(
+        open_reaction(
             &device,
-            &read(
-                &store,
-                &device,
-                account,
-                peer,
-                packet.delivery_id,
-                peer,
-                "👍"
-            )
-            .unwrap()
+            &read(&store, &device, account, peer, packet.delivery_id, peer).unwrap()
         )
         .unwrap()
-        .present
+        .emojis
+        .is_empty()
     );
 }
 #[test]
@@ -1301,12 +1231,13 @@ fn existing_target_group_change_rejects_pending_plan_without_consuming_originals
     ));
     assert_eq!(pending_bytes(&store), before);
     assert!(
-        !open_reaction(
+        open_reaction(
             &device,
-            &read(&store, &device, account, peer, target, peer, "👍").unwrap()
+            &read(&store, &device, account, peer, target, peer).unwrap()
         )
         .unwrap()
-        .present
+        .emojis
+        .is_empty()
     );
 }
 #[test]
@@ -1387,14 +1318,16 @@ fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair(
 }
 
 #[test]
-fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_independent() {
+fn pending_settlement_keeps_the_newest_set_per_reactor_and_the_other_reactor_independent() {
     let (_dir, store, device, account, peer, _) = fixture();
     let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
-    let emoji = [
-        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
-        "😘", "😗", "😚", "😙", "🥲", "😋",
-    ];
-    for (i, emoji) in emoji[..20].iter().enumerate() {
+    // One reactor's sets arrive out of order; the newest (202) wins whatever the arrival order.
+    for (emoji, present, time, marker) in [
+        ("😋", true, 202, 42),
+        ("😀", true, 100, 10),
+        ("😀", false, 201, 41),
+        ("😀", true, 200, 40),
+    ] {
         queue(
             &store,
             &prepared(
@@ -1405,9 +1338,9 @@ fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_indep
                 packet.delivery_id,
                 account,
                 emoji,
-                true,
-                100 + i as u64,
-                10 + i as u8,
+                present,
+                time,
+                marker,
             ),
         );
     }
@@ -1419,53 +1352,8 @@ fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_indep
             account,
             peer,
             packet.delivery_id,
-            account,
-            emoji[20],
-            true,
-            200,
-            40,
-        ),
-    );
-    queue(
-        &store,
-        &prepared(
-            &store,
-            &device,
-            account,
             peer,
-            packet.delivery_id,
-            account,
-            emoji[0],
-            false,
-            201,
-            41,
-        ),
-    );
-    queue(
-        &store,
-        &prepared(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            account,
-            emoji[20],
-            true,
-            202,
-            42,
-        ),
-    );
-    queue(
-        &store,
-        &prepared(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            peer,
-            emoji[20],
+            "😋",
             true,
             200,
             43,
@@ -1477,43 +1365,14 @@ fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_indep
     )
     .unwrap();
     assert!(pending_bytes(&store).is_empty());
-    let removed = read(
-        &store,
-        &device,
-        account,
-        peer,
-        packet.delivery_id,
-        account,
-        emoji[0],
-    )
-    .unwrap();
-    assert!(!open_reaction(&device, &removed).unwrap().present);
+    let own = read(&store, &device, account, peer, packet.delivery_id, account).unwrap();
     assert_eq!(
-        read(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            account,
-            emoji[20]
-        )
-        .unwrap()
-        .rank(),
-        (202, DeliveryId::from_bytes([42; 16]))
+        open_reaction(&device, &own).unwrap().emojis.as_slice(),
+        [ChannelReactionEmoji::new("😋".to_owned()).unwrap()]
     );
-    assert!(
-        read(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            peer,
-            emoji[20]
-        )
-        .is_some()
-    );
+    assert_eq!(own.ranked(), (202, DeliveryId::from_bytes([42; 16])));
+    let other = read(&store, &device, account, peer, packet.delivery_id, peer).unwrap();
+    assert_eq!(other.ranked(), (200, DeliveryId::from_bytes([43; 16])));
     let entries = store
         .message_archive()
         .history_page(account, 0, 64, usize::MAX)
@@ -1524,7 +1383,7 @@ fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_indep
             .iter()
             .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
             .count(),
-        22
+        2
     );
     assert!(super::super::audit::audit(&store.database()).is_ok());
 }
@@ -2500,8 +2359,11 @@ fn parked_reaction_real_group_cas_reprepares_after_one_race_and_preserves_exact_
         let body = DirectMessageReaction {
             version: WireVersion::new(),
             target,
-            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-            present: true,
+            emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+                .try_into()
+                .unwrap(),
+            // Above every set the competing writer prepares (revisions 20_000 and up).
+            revision: 50_000,
             ext: Default::default(),
         };
         let plaintext = hub_core::codec::encode_canonical_body(&body).unwrap();
@@ -2574,7 +2436,11 @@ fn parked_reaction_real_group_cas_reprepares_after_one_race_and_preserves_exact_
                 store.parked_unknown_below(hub_core::FORMAT_LEVEL).unwrap(),
                 Some(vec![parked])
             );
-            assert!(read(&store, &device, account, peer, target, peer, "👍").is_none());
+            let held = read(&store, &device, account, peer, target, peer).unwrap();
+            assert_eq!(
+                open_reaction(&device, &held).unwrap().emojis.as_slice(),
+                [ChannelReactionEmoji::new("👎".to_owned()).unwrap()]
+            );
         } else {
             outcome.unwrap();
             assert_eq!(mutations.get(), 1);
@@ -2584,17 +2450,24 @@ fn parked_reaction_real_group_cas_reprepares_after_one_race_and_preserves_exact_
                     .unwrap()
                     .is_empty()
             );
-            assert!(read(&store, &device, account, peer, target, peer, "👍").is_some());
+            let held = read(&store, &device, account, peer, target, peer).unwrap();
+            assert_eq!(
+                open_reaction(&device, &held).unwrap().emojis.as_slice(),
+                [ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            );
+            assert_eq!(held.ranked().0, 50_000);
         }
-        assert_eq!(
-            read(&store, &device, account, peer, target, peer, "👎")
-                .unwrap()
-                .rank(),
-            (
-                20_000 + u64::from(mutations.get() - 1),
-                DeliveryId::from_bytes([99 + mutations.get(); 16])
-            )
-        );
+        if exhaust {
+            assert_eq!(
+                read(&store, &device, account, peer, target, peer)
+                    .unwrap()
+                    .ranked(),
+                (
+                    20_000 + u64::from(mutations.get() - 1),
+                    DeliveryId::from_bytes([99 + mutations.get(); 16])
+                )
+            );
+        }
     }
 }
 
@@ -2610,8 +2483,10 @@ fn parked_reaction_entropy_failure_is_effect_free_and_keeps_original_for_retry()
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     let plaintext = hub_core::codec::encode_canonical_body(&body).unwrap();
@@ -2652,7 +2527,7 @@ fn parked_reaction_entropy_failure_is_effect_free_and_keeps_original_for_retry()
             .unwrap(),
         vec![parked]
     );
-    assert!(read(&store, &device, account, peer, target, peer, "👍").is_none());
+    assert!(read(&store, &device, account, peer, target, peer).is_none());
 }
 
 fn local_floor(store: &Store, account: AccountId, peer: AccountId, through: u64) {

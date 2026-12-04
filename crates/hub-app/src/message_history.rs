@@ -797,37 +797,42 @@ impl<'app> MessageHistoryUseCases<'app> {
             .ok_or(MessageHistoryError::ReactionTargetUnavailable)?;
         message.binding(device)?;
         let emoji = hub_core::channel_reaction::ChannelReactionEmoji::new(emoji.to_owned())?;
-        let body = DirectMessageReaction {
-            version: WireVersion::new(),
-            target,
-            emoji,
-            present,
-            ext: Default::default(),
-        };
-        let payload = encode_canonical_body(&body)?;
-        let rows = self
+        // D1-01: the record is this account's whole set on the target, the one this device
+        // holds with `emoji` added or withdrawn, one revision past it.
+        let held = self
             .app
             .store()
             .message_archive()
-            .reactions(local_account, peer, target)?;
-        let mut own = Vec::new();
-        for row in rows
+            .reactions(local_account, peer, target)?
             .into_iter()
-            .filter(|row| row.reactor() == local_account)
-        {
-            own.push(row.open(device)?);
+            .find(|row| row.reactor() == local_account)
+            .map(|row| row.open(device))
+            .transpose()?;
+        let mut emojis = held
+            .as_ref()
+            .map(|held| held.emojis.as_slice().to_vec())
+            .unwrap_or_default();
+        match (emojis.iter().position(|held| *held == emoji), present) {
+            (None, true) => {
+                if emojis.len() >= hub_core::direct_message::MAX_DM_REACTION_EMOJI {
+                    return Err(MessageHistoryError::ReactionAtCapacity);
+                }
+                emojis.push(emoji);
+                emojis.sort_by(|first, second| first.as_str().cmp(second.as_str()));
+            }
+            (Some(at), false) => {
+                emojis.remove(at);
+            }
+            (Some(_), true) | (None, false) => {}
         }
-        // The archive's bounds: emoji present at once, and rows a withdrawal keeps (D1-01).
-        let known = own.iter().any(|known| known.emoji == body.emoji);
-        let present_others = own
-            .iter()
-            .filter(|known| known.present && known.emoji != body.emoji)
-            .count();
-        if (!known && own.len() >= hub_store::MAX_DM_REACTION_ROWS)
-            || (body.present && present_others >= hub_store::MAX_DM_REACTION_EMOJI)
-        {
-            return Err(MessageHistoryError::ReactionAtCapacity);
-        }
+        let body = DirectMessageReaction {
+            version: WireVersion::new(),
+            target,
+            emojis: BoundedVec::new(emojis)?,
+            revision: held.map_or(1, |held| held.revision.saturating_add(1)),
+            ext: Default::default(),
+        };
+        let payload = encode_canonical_body(&body)?;
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned())?,
             payload,
@@ -1065,8 +1070,8 @@ impl<'app> MessageHistoryUseCases<'app> {
                     continue;
                 }
             };
-            if body.present {
-                let actors = opened.entry(body.emoji.as_str().to_owned()).or_default();
+            for emoji in body.emojis.as_slice() {
+                let actors = opened.entry(emoji.as_str().to_owned()).or_default();
                 if !actors.contains(&row.reactor()) {
                     actors.push(row.reactor());
                 }
@@ -1379,8 +1384,8 @@ impl<'app> MessageHistoryUseCases<'app> {
                         target: reaction.target(),
                         reaction_delivery_id: reaction.delivery_id(),
                         reactor: reaction.reactor(),
-                        emoji: body.emoji,
-                        present: body.present,
+                        emojis: body.emojis,
+                        revision: body.revision,
                         reacted_at_ms: reaction.reacted_at_ms(),
                         ext: body.ext,
                     }),
@@ -2187,7 +2192,6 @@ impl From<MessageArchiveStoreError> for MessageHistoryError {
     fn from(error: MessageArchiveStoreError) -> Self {
         match error {
             MessageArchiveStoreError::ReactionTargetUnavailable => Self::ReactionTargetUnavailable,
-            MessageArchiveStoreError::ReactionAtCapacity => Self::ReactionAtCapacity,
             error => Self::Store(error),
         }
     }

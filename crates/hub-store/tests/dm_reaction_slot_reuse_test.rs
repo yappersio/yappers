@@ -1,8 +1,10 @@
-//! D1-01: an offline sibling receives a removal before its emoji slot is reused.
+//! D1-01: each reactor's reactions on one DM are one latest-state set, so a sibling that missed
+//! changes converges on the newest set it receives, in any order, with no withdrawal kept.
 use std::collections::BTreeSet;
 
 use hub_core::{
     channel_reaction::ChannelReactionEmoji,
+    direct_message::DirectMessageReactionSet,
     dm_history::DmHistoryReaction,
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
 };
@@ -48,13 +50,20 @@ fn target(store: &Store, device: &DeviceKeyBundle) {
         .unwrap();
 }
 
-fn change(emoji: &str, present: bool, marker: u8, at: u64) -> DmHistoryReaction {
+/// The account's whole set `emojis` (ascending) at `revision`, sent as delivery `[marker; 16]`.
+fn change(emojis: &[&str], revision: u64, marker: u8, at: u64) -> DmHistoryReaction {
     DmHistoryReaction {
         target: target_id(),
         reaction_delivery_id: DeliveryId::from_bytes([marker; 16]),
         reactor: ACCOUNT,
-        emoji: ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
-        present,
+        emojis: DirectMessageReactionSet::new(
+            emojis
+                .iter()
+                .map(|emoji| ChannelReactionEmoji::new((*emoji).to_owned()).unwrap())
+                .collect(),
+        )
+        .unwrap(),
+        revision,
         reacted_at_ms: at,
         ext: Default::default(),
     }
@@ -67,48 +76,56 @@ fn admit(store: &Store, device: &DeviceKeyBundle, change: &DmHistoryReaction) ->
         .unwrap()
 }
 
-fn present(store: &Store, device: &DeviceKeyBundle) -> BTreeSet<String> {
-    store
+fn held(store: &Store, device: &DeviceKeyBundle) -> BTreeSet<String> {
+    let rows = store
         .message_archive()
         .reactions(ACCOUNT, PEER, target_id())
-        .unwrap()
-        .into_iter()
-        .map(|row| row.open(device).unwrap())
-        .filter(|body| body.present)
-        .map(|body| body.emoji.as_str().to_owned())
+        .unwrap();
+    assert!(rows.len() <= 1, "one row per reactor");
+    rows.into_iter()
+        .flat_map(|row| row.open(device).unwrap().emojis.as_slice().to_vec())
+        .map(|emoji| emoji.as_str().to_owned())
         .collect()
+}
+
+fn fresh() -> (tempfile::TempDir, Store, DeviceKeyBundle) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let key = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    (dir, store, key)
 }
 
 #[test]
 fn reusing_a_removed_emoji_slot_converges_for_an_offline_sibling() {
-    let first_dir = tempfile::tempdir().unwrap();
-    let sibling_dir = tempfile::tempdir().unwrap();
-    let first = Store::open(Some(first_dir.path())).unwrap();
-    let sibling = Store::open(Some(sibling_dir.path())).unwrap();
-    let first_key = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-    let sibling_key = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let (_first_dir, first, first_key) = fresh();
+    let (sibling_dir, sibling, sibling_key) = fresh();
     target(&first, &first_key);
     target(&sibling, &sibling_key);
-    for (index, emoji) in EMOJI[..20].iter().enumerate() {
-        let added = change(emoji, true, 10 + index as u8, 3_000 + index as u64);
+    for count in 1..=20 {
+        let added = change(
+            &EMOJI[..count],
+            count as u64,
+            10 + count as u8,
+            3_000 + count as u64,
+        );
         assert!(admit(&first, &first_key, &added));
         assert!(admit(&sibling, &sibling_key, &added));
     }
     let (_, followed_through) = first.message_archive().history_log().unwrap();
 
     // While the sibling is offline, the user removes one reaction and adds another.
-    // The active set never exceeds the product's twenty-emoji limit.
+    // The set never exceeds the product's twenty-emoji limit.
     assert!(admit(
         &first,
         &first_key,
-        &change(EMOJI[0], false, 100, 4_000)
+        &change(&EMOJI[1..20], 21, 100, 4_000)
     ));
     assert!(admit(
         &first,
         &first_key,
-        &change(EMOJI[20], true, 101, 5_000)
+        &change(&EMOJI[1..21], 22, 101, 5_000)
     ));
-    let expected = present(&first, &first_key);
+    let expected = held(&first, &first_key);
     assert_eq!(expected.len(), 20);
     assert!(!expected.contains(EMOJI[0]));
     assert!(expected.contains(EMOJI[20]));
@@ -127,8 +144,8 @@ fn reusing_a_removed_emoji_slot_converges_for_an_offline_sibling() {
                 target: reaction.target(),
                 reaction_delivery_id: reaction.delivery_id(),
                 reactor: reaction.reactor(),
-                emoji: body.emoji,
-                present: body.present,
+                emojis: body.emojis,
+                revision: body.revision,
                 reacted_at_ms: reaction.reacted_at_ms(),
                 ext: body.ext,
             };
@@ -138,8 +155,58 @@ fn reusing_a_removed_emoji_slot_converges_for_an_offline_sibling() {
     drop(sibling);
     let sibling = Store::open(Some(sibling_dir.path())).unwrap();
     assert_eq!(
-        present(&sibling, &sibling_key),
+        held(&sibling, &sibling_key),
         expected,
         "following the complete changed history must remove the old emoji and install its replacement, also after restart"
     );
+}
+
+/// A late add the reactor made before withdrawing it never brings the emoji back: the
+/// withdrawal is a newer set, whatever its clock says.
+#[test]
+fn a_late_add_after_a_withdrawal_from_the_same_reactor_stays_withdrawn() {
+    let (_dir, store, key) = fresh();
+    target(&store, &key);
+    assert!(admit(&store, &key, &change(&["a", "b"], 2, 11, 3_000)));
+    assert!(admit(&store, &key, &change(&["b"], 3, 12, 2_000)));
+    assert!(!admit(&store, &key, &change(&["a"], 1, 10, 9_000)));
+    assert!(!admit(&store, &key, &change(&["a", "b"], 2, 11, 3_000)));
+    assert_eq!(held(&store, &key), BTreeSet::from(["b".to_owned()]));
+}
+
+/// Both arrival orders end on the same set: a known target, and a target that arrives after
+/// the sets (the pending settlement). Equal revisions fall to the greater delivery id.
+#[test]
+fn every_arrival_order_converges_on_the_newest_set() {
+    let sets = [
+        change(&["a", "b"], 5, 10, 1_500),
+        change(&["b"], 6, 11, 1_400),
+        change(&["c"], 7, 20, 1_600),
+        change(&["d"], 7, 21, 1_300),
+    ];
+    let expected = BTreeSet::from(["d".to_owned()]);
+    for target_first in [true, false] {
+        for reversed in [false, true] {
+            let (_dir, store, key) = fresh();
+            if target_first {
+                target(&store, &key);
+            }
+            let order: Vec<_> = if reversed {
+                sets.iter().rev().collect()
+            } else {
+                sets.iter().collect()
+            };
+            for set in order {
+                admit(&store, &key, set);
+            }
+            if !target_first {
+                target(&store, &key);
+            }
+            assert_eq!(
+                held(&store, &key),
+                expected,
+                "target first: {target_first}, reversed: {reversed}"
+            );
+        }
+    }
 }

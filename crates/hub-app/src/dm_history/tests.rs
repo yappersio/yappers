@@ -417,9 +417,12 @@ fn friend_reaction(
         target,
         reaction_delivery_id: DeliveryId::from_bytes([marker; 16]),
         reactor,
-        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("\u{1f44d}".to_owned())
-            .unwrap(),
-        present: true,
+        emojis: vec![
+            hub_core::channel_reaction::ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
+        ]
+        .try_into()
+        .unwrap(),
+        revision: 1,
         reacted_at_ms: 9_000,
         ext: Default::default(),
     })
@@ -1205,9 +1208,12 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
                 target: first,
                 reaction_delivery_id: DeliveryId::from_bytes([119; 16]),
                 reactor: fixture.peer,
-                emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned())
-                    .unwrap(),
-                present: true,
+                emojis: vec![
+                    hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+                ]
+                .try_into()
+                .unwrap(),
+                revision: 1,
                 reacted_at_ms: 4000,
                 ext: Default::default(),
             },
@@ -2303,6 +2309,8 @@ async fn send_delete_from_authenticated_sibling(
     router.shutdown().await.unwrap();
 }
 
+/// A copied reactor set of one emoji (`present`) or the empty set. The fixture's revision is its
+/// `time`, so a later `time` supersedes an earlier one.
 fn copied_reaction(
     target: DeliveryId,
     reactor: AccountId,
@@ -2314,8 +2322,14 @@ fn copied_reaction(
         target,
         reactor,
         reaction_delivery_id: DeliveryId::from_bytes([source; 16]),
-        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present,
+        emojis: if present {
+            vec![hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+        } else {
+            Vec::new()
+        }
+        .try_into()
+        .unwrap(),
+        revision: time,
         reacted_at_ms: time,
         ext: Default::default(),
     }
@@ -2373,7 +2387,13 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
             }
         })
         .unwrap();
-    assert!(reaction.open(&fixture.devices[0]).unwrap().present);
+    assert!(
+        !reaction
+            .open(&fixture.devices[0])
+            .unwrap()
+            .emojis
+            .is_empty()
+    );
     assert!(reaction.open(&fixture.devices[1]).is_err());
     let opened = fixture.apps[0]
         .message_history()
@@ -2450,7 +2470,13 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
         })
         .collect::<Vec<_>>();
     assert_eq!(reactions.len(), 1);
-    assert!(!reactions[0].open(&fixture.devices[0]).unwrap().present);
+    assert!(
+        reactions[0]
+            .open(&fixture.devices[0])
+            .unwrap()
+            .emojis
+            .is_empty()
+    );
     let opened = fixture.apps[0]
         .message_history()
         .page(&fixture.devices[0], fixture.account, fixture.peer, None, 64)
@@ -2592,7 +2618,13 @@ async fn reaction_ciphertext_failure_during_real_sync_preserves_cursor_and_commi
         .unwrap();
     assert_eq!(reaction.delivery_id(), old.reaction_delivery_id);
     assert!(reaction.open(&fixture.devices[0]).is_err());
-    assert!(reaction.open(&fixture.devices[1]).unwrap().present);
+    assert!(
+        !reaction
+            .open(&fixture.devices[1])
+            .unwrap()
+            .emojis
+            .is_empty()
+    );
     fixture.router.shutdown().await.unwrap();
 }
 
