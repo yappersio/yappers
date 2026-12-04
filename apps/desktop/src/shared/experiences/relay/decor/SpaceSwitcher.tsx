@@ -39,7 +39,7 @@ import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
@@ -156,14 +156,14 @@ function SpaceDoor({
     </button>
   );
   return (
-    <HubHoverCard
+    <SpaceHover item={item}
       label={item.name}
       size="sm"
       placement={props.orientation === "vertical" ? "right-start" : "bottom-start"}
       content={<Peek item={item} anchor={null} />}
     >
       {door}
-    </HubHoverCard>
+    </SpaceHover>
   );
 }
 

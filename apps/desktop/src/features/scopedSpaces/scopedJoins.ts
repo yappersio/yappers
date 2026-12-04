@@ -9,6 +9,7 @@
 // Pure rules and a plain store; the owner wires them to the bridge, the toasts and the router.
 
 import { createStore } from "zustand/vanilla";
+import { useMemo } from "react";
 import { useStore } from "zustand";
 
 import type { ScopedJoinRequestCount, ScopedPendingJoin } from "../../bridge/scopedJoinBridge";
@@ -64,8 +65,16 @@ export interface ScopedJoinsState {
   read: ScopedJoinsRead | null;
   /** The Space whose Join requests sheet is open. */
   sheetSpaceId: string | null;
+  /**
+   * Requests just answered (the Space admitted the reader) whose Space is not in the Space list
+   * yet: the switcher keeps their pending tile until the Space takes its place, so the tile never
+   * blinks out between the two reads.
+   */
+  settling: readonly ScopedPendingJoin[];
   activate(accountId: string | null): void;
   apply(read: ScopedJoinsRead): void;
+  settle(join: ScopedPendingJoin): void;
+  unsettle(spaceId: string): void;
   openSheet(spaceId: string | null): void;
 }
 
@@ -73,8 +82,12 @@ export const scopedJoinsStore = createStore<ScopedJoinsState>()((set) => ({
   accountId: null,
   read: null,
   sheetSpaceId: null,
-  activate: (accountId) => set({ accountId, read: null, sheetSpaceId: null }),
+  settling: [],
+  activate: (accountId) => set({ accountId, read: null, sheetSpaceId: null, settling: [] }),
   apply: (read) => set({ read }),
+  settle: (join) => set((state) => ({ settling: [...state.settling.filter((row) => row.spaceId !== join.spaceId), join] })),
+  unsettle: (spaceId) => set((state) => state.settling.some((row) => row.spaceId === spaceId)
+    ? { settling: state.settling.filter((row) => row.spaceId !== spaceId) } : state),
   openSheet: (sheetSpaceId) => set({ sheetSpaceId }),
 }));
 
@@ -93,4 +106,16 @@ export function useScopedPendingJoins(): readonly ScopedPendingJoin[] {
 export function useScopedJoinRequestCount(spaceId: string | null): number {
   return useScopedJoins((state) =>
     spaceId === null ? 0 : (state.read?.counts.find((entry) => entry.spaceId === spaceId)?.count ?? 0));
+}
+
+/**
+ * The requests the switcher shows as pending Spaces: every unanswered one, then the answered ones
+ * still waiting for their Space to reach the list (one entry per Space).
+ */
+export function useSwitcherPendingJoins(): readonly ScopedPendingJoin[] {
+  const pending = useScopedPendingJoins();
+  const settling = useScopedJoins((state) => state.settling);
+  return useMemo(() => settling.length === 0 ? pending
+    : [...pending, ...settling.filter((join) => !pending.some((row) => row.spaceId === join.spaceId))],
+  [pending, settling]);
 }

@@ -19,7 +19,7 @@ import { catalogBitmap } from "../../../ui/art/catalogImages";
 import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { portalStore } from "../../../ui/portal/portalStore";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
@@ -168,9 +168,9 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </button>
       );
       return (
-        <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
+        <SpaceHover item={item} label={item.name} size="sm" content={<Peek item={item} anchor={anchor} />}>
           {button}
-        </HubHoverCard>
+        </SpaceHover>
       );
     }
     case "group":

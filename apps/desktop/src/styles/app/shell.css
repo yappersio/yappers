@@ -335,6 +335,36 @@
   pointer-events: none;
 }
 
+/* A join request not answered yet sits in the dock as a pending Space: its tile dimmed and a small
+ * clock on the bottom start corner (a cross once declined), the same in every look; nothing in
+ * the item's flow changes, so approving it swaps the look in place. The hover says what it waits for. */
+.hub-scope-switcher.hub-part-item[data-pending-join] .hub-part-thumb {
+  opacity: 0.55;
+  transition: opacity var(--hub-motion-fast, 150ms) ease;
+}
+
+.hub-scope-switcher.hub-part-item[data-pending-join]::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  inline-size: 14px;
+  block-size: 14px;
+  background-color: var(--hub-text-on-chrome, currentColor);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  filter: drop-shadow(0 0 2px var(--hub-surface-nav-solid, var(--hub-surface-raised)))
+    drop-shadow(0 0 1px var(--hub-surface-nav-solid, var(--hub-surface-raised)));
+  pointer-events: none;
+}
+
+.hub-scope-switcher.hub-part-item[data-pending-join="declined"]::after {
+  background-color: var(--hub-danger, currentColor);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m15 9-6 6M9 9l6 6'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m15 9-6 6M9 9l6 6'/%3E%3C/svg%3E");
+}
+
 .hub-scope-switcher.hub-part-item:hover {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-hover);

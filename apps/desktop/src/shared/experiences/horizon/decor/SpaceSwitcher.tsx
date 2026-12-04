@@ -21,7 +21,7 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
-import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
+import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { arcActionLimit, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
@@ -178,14 +178,14 @@ const BeaconBody = memo(function BeaconBody({ props, index, position, onFocusBea
   return (
     <>
       {item.kind === "space" ? (
-        <HubHoverCard
+        <SpaceHover item={item}
           label={item.name}
           size="sm"
           placement="bottom"
           content={<Peek item={item} anchor={null} />}
         >
           {beacon}
-        </HubHoverCard>
+        </SpaceHover>
       ) : (
         <HubTooltip content={item.label}>{beacon}</HubTooltip>
       )}
