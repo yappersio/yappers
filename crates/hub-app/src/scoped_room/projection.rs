@@ -3111,12 +3111,17 @@ impl ScopedRoomUseCases {
                 },
                 true,
             ) => {
-                let media_types: Vec<&str> = attachments
+                let files: Vec<_> = attachments
                     .iter()
-                    .map(|attachment| attachment.media_type.as_str())
+                    .map(|attachment| {
+                        crate::link_preview::space_preview_attachment(
+                            &attachment.media_type,
+                            &attachment.file_name,
+                            attachment.plaintext_bytes,
+                        )
+                    })
                     .collect();
-                crate::readable_link_preview(ext.link_preview.as_ref(), text, &media_types)
-                    .map(Box::new)
+                crate::readable_link_preview(ext.link_preview.as_ref(), text, &files).map(Box::new)
             }
             _ => None,
         };

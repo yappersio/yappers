@@ -465,17 +465,11 @@ impl DirectMessageDraft {
             }
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
                 let mut body = decode_canonical_body::<DirectMessageAttachments>(&self.payload)?;
-                let media_types: Vec<&str> = body
-                    .attachments
-                    .as_slice()
-                    .iter()
-                    .map(|attachment| attachment.media_type.as_str())
-                    .collect();
+                let files =
+                    crate::link_preview::dm_preview_attachments(body.attachments.as_slice());
                 if body.ext.app.is_some()
                     || body.ext.sticker.is_some()
-                    || preview
-                        .for_message(body.text.as_str(), &media_types)
-                        .is_err()
+                    || preview.for_message(body.text.as_str(), &files).is_err()
                 {
                     return Err(MessageHistoryError::InvalidLinkPreview);
                 }
@@ -1828,12 +1822,8 @@ impl<'app> MessageHistoryUseCases<'app> {
             });
             let poll_marker = body.poll;
             let link_preview = {
-                let media_types: Vec<&str> = body
-                    .attachments
-                    .iter()
-                    .map(|attachment| attachment.media_type.as_str())
-                    .collect();
-                crate::readable_link_preview(body.link_preview.as_ref(), &body.text, &media_types)
+                let files = crate::link_preview::dm_preview_attachments(&body.attachments);
+                crate::readable_link_preview(body.link_preview.as_ref(), &body.text, &files)
             };
             let direction = message.direction();
             let reply_to = match message.reply_to() {

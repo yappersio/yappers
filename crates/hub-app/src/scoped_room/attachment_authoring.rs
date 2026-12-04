@@ -1197,15 +1197,21 @@ impl ScopedRoomUseCases {
         let caption = scoped_attachment_caption(&text)?;
         let text = text.as_str();
         // A preview that no longer fits the caption as authored is left out.
-        let media_types: Vec<&str> = staged
+        let files: Vec<_> = staged
             .attachments
             .iter()
-            .map(|attachment| attachment.media_type.as_str())
+            .map(|attachment| {
+                crate::link_preview::space_preview_attachment(
+                    attachment.media_type.as_str(),
+                    attachment.file_name.as_str(),
+                    attachment.reference_plaintext_bytes,
+                )
+            })
             .collect();
         let link_preview = staged
             .link_preview
             .clone()
-            .filter(|preview| sticker.is_none() && preview.for_message(text, &media_types).is_ok());
+            .filter(|preview| sticker.is_none() && preview.for_message(text, &files).is_ok());
         // A thumbnail message whose preview was dropped would leave the picture as a plain file:
         // nothing is signed, and the caller sends the text alone.
         if staged.link_preview.is_some() && link_preview.is_none() {
