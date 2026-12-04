@@ -751,5 +751,4 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     if (verify_sums_signature v1.2.3) >/dev/null 2>&1; then exit 1; fi
 )
 
-printf 'Self-host helper tests passed.
-'
+printf 'Self-host helper tests passed.\n'
