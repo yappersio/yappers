@@ -33,9 +33,12 @@ use crate::webxdc::archive::XdcArchive;
 /// so it gets the same prelude, headers and engine block as any app.
 const PAGE: &str = include_str!("self_test.html");
 
-/// The three realms the page checks, and the five capabilities in each.
+/// The realms the page checks, and the five capabilities in each: the main
+/// frame, a src-less and an about:blank iframe, a src-less iframe read from
+/// its own load handler (review YA-9: it runs inside the inserting call) and
+/// an iframe `document.write` makes from a tag split over its arguments.
 /// `resourceHints` is `absent` when a hint set from script was dropped.
-const FRAMES: [&str; 3] = ["main", "srcless", "blank"];
+const FRAMES: [&str; 5] = ["main", "srcless", "blank", "onload", "written"];
 const CAPABILITIES: [&str; 5] = [
     "RTCPeerConnection",
     "webkitRTCPeerConnection",
@@ -268,7 +271,13 @@ mod tests {
         });
         let mut value = serde_json::json!({
             "type": "self-test",
-            "frames": { "main": frame.clone(), "srcless": frame.clone(), "blank": frame },
+            "frames": {
+                "main": frame.clone(),
+                "srcless": frame.clone(),
+                "blank": frame.clone(),
+                "onload": frame.clone(),
+                "written": frame,
+            },
         });
         edit(&mut value);
         value.to_string()
@@ -384,6 +393,8 @@ mod tests {
             assert!(PAGE.contains(name), "the self-test page must cover {name}");
         }
         assert!(PAGE.contains("about:blank"));
+        assert!(PAGE.contains("element.onload"));
+        assert!(PAGE.contains("document.write(\"<ifr\", "));
         assert!(PAGE.contains("window.ipc.postMessage"));
     }
 
