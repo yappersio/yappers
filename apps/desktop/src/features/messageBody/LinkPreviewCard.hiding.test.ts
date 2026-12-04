@@ -1,14 +1,13 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+
+import card from "./LinkPreviewCard.tsx?raw";
+import timeline from "../messages/MessageTimeline.tsx?raw";
+import scopedRow from "../scopedSpaces/ScopedMessageRow.tsx?raw";
 
 describe("link preview picture hiding (MEDIA-M2)", () => {
   it("never hides a sender file because of its name and type alone", () => {
-    for (const path of [
-      "./LinkPreviewCard.tsx",
-      "../messages/MessageTimeline.tsx",
-      "../scopedSpaces/ScopedMessageRow.tsx",
-    ]) {
-      expect(readFileSync(new URL(path, import.meta.url), "utf8")).not.toContain("isOrphanPreviewThumbnail");
+    for (const source of [card, timeline, scopedRow]) {
+      expect(source).not.toContain("isOrphanPreviewThumbnail");
     }
   });
 });

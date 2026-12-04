@@ -67,3 +67,11 @@ describe("a Yapp's sendToChat draft", () => {
     expect(heard).toHaveBeenCalledOnce();
   });
 });
+
+import { it as itNeutral, expect as expectNeutral } from "vitest";
+
+itNeutral("RT-7: a Yapp's text never opens a message as a slash command", () => {
+  const merged = mergeWebxdcDraftText("", "\n\n\n/coinadmin grant");
+  expectNeutral(merged.trimStart().startsWith("/")).toBe(false);
+  expectNeutral(merged).toContain("/coinadmin grant");
+});
