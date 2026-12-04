@@ -86,6 +86,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         member_id,
         space,
         channel,
+        last_calls: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
     let result = async {
         for (bot, command) in [(&chess, "chess"), (&coin, "coin")] {
@@ -140,6 +141,9 @@ struct Ctx<'a> {
     member_id: String,
     space: String,
     channel: String,
+    /// When each device last called each card method: a person never presses the same button
+    /// twice within a method's cooldown (Spacecoin declares 500 ms), so neither does the probe.
+    last_calls: std::sync::Mutex<std::collections::HashMap<(String, String), Instant>>,
 }
 
 impl Ctx<'_> {
@@ -170,7 +174,24 @@ impl Ctx<'_> {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
-        wait_host_call(self.exec, device, instance, method, &params.to_string()).await
+        let key = (device.to_owned(), method.to_owned());
+        let last = self
+            .last_calls
+            .lock()
+            .map_err(|_| "pacing lock")?
+            .get(&key)
+            .copied();
+        let wait = pace_wait(last, Instant::now());
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        let answered =
+            wait_host_call(self.exec, device, instance, method, &params.to_string()).await;
+        self.last_calls
+            .lock()
+            .map_err(|_| "pacing lock")?
+            .insert(key, Instant::now());
+        answered
     }
 
     /// `/chess <member>`, both sides taken, `e2e4` and `e7e5`.
@@ -765,6 +786,17 @@ impl Ctx<'_> {
     }
 }
 
+/// The least time between one device's calls of one card method: above the 500 ms cooldown
+/// Spacecoin declares, as a person's second press of a button is.
+const CALL_PACE: Duration = Duration::from_millis(700);
+
+/// How long to wait before calling a method last called at `last`.
+fn pace_wait(last: Option<Instant>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |last| {
+        CALL_PACE.saturating_sub(now.saturating_duration_since(last))
+    })
+}
+
 /// A member reference over the first `name` in `text`, in UTF-16 units (as the composer sends).
 fn member_reference(text: &str, name: &str, account: &str) -> Result<Value, String> {
     let at = text
@@ -1022,6 +1054,23 @@ mod tests {
 
     /// The asking message names the bot and the owner the way the composer does: a member
     /// reference over each `@name`, in UTF-16 units (run_command reads only references).
+    /// A second call of the same method waits out the cooldown, as a person's second press does.
+    #[test]
+    fn a_second_call_of_a_method_waits_out_its_cooldown() {
+        let now = Instant::now();
+        assert_eq!(pace_wait(None, now), Duration::ZERO);
+        assert!(pace_wait(Some(now), now) > Duration::from_millis(500));
+        let later = now + Duration::from_millis(200);
+        assert_eq!(
+            pace_wait(Some(now), later),
+            CALL_PACE - Duration::from_millis(200)
+        );
+        assert_eq!(
+            pace_wait(Some(now), now + Duration::from_secs(1)),
+            Duration::ZERO
+        );
+    }
+
     #[test]
     fn member_references_span_the_names_in_utf16_units() {
         let text = "\u{1F600} @chess-bot open a game for me and @owner";
