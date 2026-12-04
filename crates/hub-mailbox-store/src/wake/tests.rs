@@ -461,8 +461,8 @@ fn strangers_never_spend_the_device_message_wake_budget() {
     // as their copies would.
     f.store
         .write(f.clock, false, |tx, now| {
-            let mut row = tables::get::<CopyMetaRow>(tx, schema::COPY_META, &[0xa7; 32])?
-                .expect("the stranger's copy is stored");
+            // The stranger's copy admitted above is stored.
+            let mut row = tables::get::<CopyMetaRow>(tx, schema::COPY_META, &[0xa7; 32])?.unwrap();
             let slots = f.store.active_slots(tx, f.allocation)?;
             for request in 1..200_u8 {
                 row.ext.sender = Some([request % 30; 32]);

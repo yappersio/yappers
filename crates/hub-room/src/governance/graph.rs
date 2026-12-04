@@ -719,6 +719,9 @@ impl LinkClasses {
 /// creations open a new one.
 pub(super) type CreationBucket = (AccountId, DeviceId, u32, u64);
 
+/// A channel creation's author device: (account, device, generation).
+pub(super) type CreationDevice = (AccountId, DeviceId, u32);
+
 /// The most answers [`Graph::reaches_memo`] keeps before it starts over.
 const REACH_MEMO_ENTRIES: usize = 1 << 20;
 
@@ -1015,8 +1018,7 @@ pub(super) struct Graph {
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Never-brick SP-1: every present channel creation, by author device (account, device,
     /// generation), ordered by (signed time, operation id).
-    pub(super) channel_creations:
-        BTreeMap<(AccountId, DeviceId, u32), BTreeSet<(u64, RoomOperationId)>>,
+    pub(super) channel_creations: BTreeMap<CreationDevice, BTreeSet<(u64, RoomOperationId)>>,
     /// Hostile audit review of land/c2 (B1.3): every present channel creation by its bucket
     /// ([`CreationBucket`]), ordered by (signed time, operation id).
     pub(super) creation_buckets: BTreeMap<CreationBucket, BTreeSet<(u64, RoomOperationId)>>,
@@ -1387,7 +1389,7 @@ impl Graph {
     /// The static creation buckets of `device` keyed in `[start, end)`.
     pub(super) fn creations_in(
         &self,
-        device: (AccountId, DeviceId, u32),
+        device: CreationDevice,
         (start, end): (u64, u64),
     ) -> impl Iterator<Item = &BTreeSet<(u64, RoomOperationId)>> + '_ {
         let (account, id, generation) = device;
@@ -1398,7 +1400,7 @@ impl Graph {
 
     /// The effective bucket range of the present creation `node` by the verdicts this graph
     /// holds now (what a creation's arrival wakes; the rule reads the verdicts itself).
-    fn creation_range(&self, node: NodeId) -> Option<((AccountId, DeviceId, u32), (u64, u64))> {
+    fn creation_range(&self, node: NodeId) -> Option<(CreationDevice, (u64, u64))> {
         let (account, device, generation, held) = *self.creation_bucket.get(&node)?;
         let range = match self.creation_floor.get(&node) {
             Some((chain, _)) => self.effective_bucket(*chain, held, |own| {

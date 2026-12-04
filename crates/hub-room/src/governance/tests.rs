@@ -13163,8 +13163,8 @@ fn self_role_override_judgments(members: usize) -> u64 {
     .unwrap();
     let onboarding = story.space_record(0, &set, Vec::new());
     let (channel, creation) = story.create_channel(0);
-    for author in first..authors.len() {
-        let account = authors[author].account;
+    for (author, cast_member) in authors.iter().enumerate().skip(first) {
+        let account = cast_member.account;
         let invite = story.invite(0, account, Vec::new());
         let joined = story.accept(author, invite, vec![invite, onboarding]);
         story.tick();
