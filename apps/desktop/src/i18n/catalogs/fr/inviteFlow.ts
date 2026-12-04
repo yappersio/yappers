@@ -208,7 +208,7 @@ export const inviteFlowMessages = {
     approvalHint: "Active l’approbation des arrivées dans les réglages du Space pour tenir les inconnus à l’écart.",
     rotate: "Renouveler le code",
     rotateTitle: "Renouveler le code court ?",
-    rotateDetail: "Tu obtiens un nouveau code court et l’ancien cesse de fonctionner pour les nouvelles recherches. Les personnes qui l’ont déjà utilisé ne sont écartées qu’en révoquant le lien. Le code YAPPERS et le lien complet continuent de fonctionner.",
+    rotateDetail: "Tu obtiens un nouveau code court et l’ancien cesse de fonctionner pour les nouvelles recherches. Les personnes qui l’ont déjà utilisé ne sont écartées qu’en révoquant le code (Révoquer le code). Le code YAPPERS et le lien complet continuent de fonctionner.",
     rotateConfirm: "Renouveler le code",
     lifetimeTitle: "Changer la durée du code court ?",
     lifetimeDetail: "Cela crée un nouveau code court et l’actuel cesse de fonctionner. Le code YAPPERS et le lien complet continuent de fonctionner.",

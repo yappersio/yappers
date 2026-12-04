@@ -200,7 +200,7 @@ export const inviteFlowMessages = {
     approvalHint: "Schalte in den Space-Einstellungen die Beitrittsfreigabe ein, damit Fremde draußen bleiben.",
     rotate: "Code erneuern",
     rotateTitle: "Kurzcode erneuern?",
-    rotateDetail: "Du bekommst einen neuen Kurzcode, und der alte funktioniert für neue Abfragen nicht mehr. Wer ihn schon benutzt hat, wird nur ausgeschlossen, wenn du den Link widerrufst. Der YAPPERS-Code und der vollständige Link funktionieren weiter.",
+    rotateDetail: "Du bekommst einen neuen Kurzcode, und der alte funktioniert für neue Abfragen nicht mehr. Wer ihn schon benutzt hat, wird nur ausgeschlossen, wenn du den Code widerrufst (Code widerrufen). Der YAPPERS-Code und der vollständige Link funktionieren weiter.",
     rotateConfirm: "Code erneuern",
     lifetimeTitle: "Gültigkeit des Kurzcodes ändern?",
     lifetimeDetail: "Dadurch entsteht ein neuer Kurzcode, und der aktuelle funktioniert nicht mehr. Der YAPPERS-Code und der vollständige Link funktionieren weiter.",

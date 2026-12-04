@@ -206,7 +206,7 @@ export const inviteFlowMessages = {
     approvalHint: "Activa la aprobación de entrada en los ajustes del Space para dejar fuera a los desconocidos.",
     rotate: "Renovar código",
     rotateTitle: "¿Renovar el código corto?",
-    rotateDetail: "Recibes un código corto nuevo y el anterior deja de funcionar para nuevas consultas. A quienes ya lo usaron solo se les corta el acceso revocando el enlace. El código YAPPERS y el enlace completo siguen funcionando.",
+    rotateDetail: "Recibes un código corto nuevo y el anterior deja de funcionar para nuevas consultas. A quienes ya lo usaron solo se les corta el acceso revocando el código (Revocar código). El código YAPPERS y el enlace completo siguen funcionando.",
     rotateConfirm: "Renovar código",
     lifetimeTitle: "¿Cambiar cuánto dura el código corto?",
     lifetimeDetail: "Esto crea un código corto nuevo y el actual deja de funcionar. El código YAPPERS y el enlace completo siguen funcionando.",
