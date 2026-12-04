@@ -146,6 +146,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let reduction_table = read.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
     let reservation_table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
     let usage_table = read.open_table(schema::RELATIONSHIP_USAGE)?;
+    let mut checkpoint_freezes = CheckpointFreezeIndex::new();
 
     if events_table
         .len()?
@@ -443,7 +444,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                                 "relationship Automerge freeze record is invalid",
                             )
                         })?;
-                validate_freeze_governance(&read, *local_account, document, &opening)?;
+                validate_freeze_governance(
+                    &read,
+                    &mut checkpoint_freezes,
+                    *local_account,
+                    document,
+                    &opening,
+                )?;
                 continue;
             }
             if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
@@ -707,20 +714,50 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     Ok(())
 }
 
+#[derive(Clone)]
 struct CheckedFreeze {
     device_id: hub_core::ids::DeviceId,
     device_generation: u32,
     relationship_lane_map_root: hub_core::wire::SparseMerkleRoot,
 }
 
+/// Every removal the stored governance checkpoints of a local account and a peer state, by
+/// removal id: each pair's checkpoints are decoded once per audit, not once per freeze opening.
+type CheckpointFreezeIndex = BTreeMap<
+    (AccountId, AccountId),
+    BTreeMap<hub_core::ids::GovernanceOpId, (AccountId, CheckedFreeze)>,
+>;
+
 /// The removal `removal` as a stored governance checkpoint of the local or the peer account
 /// states it, once its own operation was pruned below that checkpoint.
 fn checkpointed_freeze(
     read: &redb::ReadTransaction,
+    index: &mut CheckpointFreezeIndex,
     local_account: AccountId,
     peer_account: AccountId,
     removal: hub_core::ids::GovernanceOpId,
 ) -> Result<Option<(AccountId, CheckedFreeze)>, RelationshipStoreError> {
+    if let std::collections::btree_map::Entry::Vacant(entry) =
+        index.entry((local_account, peer_account))
+    {
+        entry.insert(checkpoint_freezes(read, local_account, peer_account)?);
+    }
+    Ok(index
+        .get(&(local_account, peer_account))
+        .and_then(|freezes| freezes.get(&removal))
+        .cloned())
+}
+
+/// The removals the stored checkpoints of `local_account` and `peer_account` state; the
+/// local account's checkpoints first, so its statement of a removal wins.
+fn checkpoint_freezes(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<
+    BTreeMap<hub_core::ids::GovernanceOpId, (AccountId, CheckedFreeze)>,
+    RelationshipStoreError,
+> {
     let local = crate::governance::snapshot_in_read(read, local_account)
         .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?
         .operations;
@@ -728,6 +765,7 @@ fn checkpointed_freeze(
         .map_err(|_| RelationshipStoreError::Corrupt("peer freeze governance is invalid"))?
         .map(|snapshot| snapshot.operations)
         .unwrap_or_default();
+    let mut freezes = BTreeMap::new();
     for envelope in local.iter().chain(peer.iter()) {
         let body = &envelope.unsigned.id_body;
         if body.action_kind != GovernanceActionKind::CHECKPOINT {
@@ -740,32 +778,35 @@ fn checkpointed_freeze(
         };
         for device in payload.devices.as_slice() {
             for (index, generation) in device.generations.as_slice().iter().enumerate() {
-                let found = generation
+                let device_generation = u32::try_from(index + 1).map_err(|_| {
+                    RelationshipStoreError::Corrupt("checkpoint generation overflows")
+                })?;
+                for freeze in generation
                     .freezes
                     .as_slice()
                     .iter()
                     .chain(generation.restatements.as_slice().iter().map(|r| &r.freeze))
-                    .find(|freeze| freeze.governance_op_id == removal);
-                if let Some(freeze) = found {
-                    return Ok(Some((
-                        body.account_id,
-                        CheckedFreeze {
-                            device_id: device.device_id,
-                            device_generation: u32::try_from(index + 1).map_err(|_| {
-                                RelationshipStoreError::Corrupt("checkpoint generation overflows")
-                            })?,
-                            relationship_lane_map_root: freeze.relationship_lane_map_root,
-                        },
-                    )));
+                {
+                    freezes.entry(freeze.governance_op_id).or_insert_with(|| {
+                        (
+                            body.account_id,
+                            CheckedFreeze {
+                                device_id: device.device_id,
+                                device_generation,
+                                relationship_lane_map_root: freeze.relationship_lane_map_root,
+                            },
+                        )
+                    });
                 }
             }
         }
     }
-    Ok(None)
+    Ok(freezes)
 }
 
 fn validate_freeze_governance(
     read: &redb::ReadTransaction,
+    checkpoint_freezes: &mut CheckpointFreezeIndex,
     local_account: AccountId,
     document: &crate::documents::RelationshipDocumentAuditSummary,
     opening: &RelationshipLaneFreezeOpening,
@@ -819,6 +860,7 @@ fn validate_freeze_governance(
         // A pruned removal: the base governance checkpoint states it.
         None => checkpointed_freeze(
             read,
+            checkpoint_freezes,
             local_account,
             peer_account,
             opening.revoke_governance_op_id,

@@ -45,7 +45,9 @@ pub enum RecoveryReadError {
     /// The friend's snapshot declares a history larger than one read may hold. Refused before
     /// any page is read; ask a friend or own device that holds a newer governance checkpoint.
     #[error(
-        "account history is {declared} bytes, over the {limit}-byte limit of one recovery read;          restore from a device or friend that holds a newer checkpoint"
+        "this account's history ({declared} bytes) is larger than one restore can read \
+         ({limit} bytes); restore from a friend or device that synced more recently, which holds \
+         a newer checkpoint of it"
     )]
     HistoryTooLarge {
         /// The closure bytes the snapshot declares.
