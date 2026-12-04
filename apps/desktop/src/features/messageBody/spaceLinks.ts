@@ -3,7 +3,8 @@
 // and which of them get a card. Four forms are links: a raw invite link (`yapinvite1:...`), a
 // raw join link (`yapjoin1:...`), the deep link that wraps one
 // (`yappers://spaces/join?link=...`), and the shared link that wraps one
-// (`https://yapp.contact/#yapinvite1:...` or `#yapjoin1:...`); the same rule that reads a whole
+// (`https://yapp.contact/#yapinvite1:...` or `#yapjoin1:...`), and a Space code's link
+// (`https://yapp.contact/space#XXXXX-XXXXX`, with or without the dash); the same rule that reads a whole
 // message (`detectSpaceInviteLinkMessage`) decides each one, and this never decodes a ticket. A
 // link is base64url, so a run of underscores right after one (the closing of `__link__`) reads as
 // part of it; the marks that are not base64url (`**`, `~~`, `||`) end it.
@@ -28,14 +29,14 @@ const MAX_CANDIDATES = 48;
 /** How many trailing characters of a deep link are tried off before it is given up as invalid. */
 const MAX_DEEP_LINK_TRIMS = 8;
 
-const CANDIDATE = /(?:https?:\/\/)?yapp\.contact\/#|yapinvite1:|yapjoin1:|yappers:\/\//giu;
+const CANDIDATE = /(?:https?:\/\/)?yapp\.contact\/(?:space\/?)?#|yapinvite1:|yapjoin1:|yappers:\/\//giu;
 const LINK_BODY = /[A-Za-z0-9_-]/u;
 const WORD_BEFORE = /[A-Za-z0-9]/u;
 const WHITESPACE = /\s/u;
 
 /** Whether `prefix` is a URL that may carry the link in its fragment or query. */
 function isWrappedPrefix(prefix: string): boolean {
-  return prefix.startsWith("yappers://") || prefix.toLowerCase().includes("yapp.contact/#");
+  return prefix.startsWith("yappers://") || prefix.toLowerCase().includes("yapp.contact/");
 }
 
 /** Where the link that begins at `start` ends, or null when it is not one. */

@@ -38,14 +38,15 @@ export const messageBodyMessages = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Invitation à un Space",
-    kind: (kind: "invite" | "join") => (kind === "invite" ? "Lien d'invitation personnel" : "Lien d'adhésion au Space"),
+    kind: (kind: "invite" | "join" | "code") =>
+      kind === "invite" ? "Lien d'invitation personnel" : kind === "join" ? "Lien d'adhésion au Space" : "Lien avec code du Space",
     waiting: "Recherche de cette invitation…",
     members: (count: number) => {
       const plural = new Intl.PluralRules("fr-FR").select(count);
       return plural === "one" ? `${count} membre` : `${count} membres`;
     },
     online: (count: number) => `${count} en ligne`,
-    invitedBy: (name: string, kind: "invite" | "join") =>
+    invitedBy: (name: string, kind: "invite" | "join" | "code") =>
       kind === "invite" ? `Invité par ${name}` : `Partagé par ${name}`,
     needsApproval: "L'adhésion nécessite une approbation",
     expires: (when: string) => `Expire ${when}`,

@@ -36,7 +36,8 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Space daveti",
-    kind: (kind) => (kind === "invite" ? "Kişisel davet bağlantısı" : "Space katılım bağlantısı"),
+    kind: (kind) =>
+      kind === "invite" ? "Kişisel davet bağlantısı" : kind === "join" ? "Space katılım bağlantısı" : "Space kodu bağlantısı",
     waiting: "Davet yükleniyor…",
     members: (count) => `${count} üye`,
     online: (count) => `${count} çevrimiçi`,
