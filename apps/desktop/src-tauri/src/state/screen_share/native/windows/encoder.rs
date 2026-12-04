@@ -21,8 +21,12 @@
 //! device manager), so nothing is read back or uploaded again; the software
 //! one takes them from memory. After each input the hardware encoder's
 //! output is waited for a moment ([`OUTPUT_WAIT`]), so a frame leaves in the
-//! step it was captured in rather than the next. A hardware encoder that fails mid-stream gives
-//! way to the software one, whose first frame is a keyframe: an error event
+//! step it was captured in rather than the next.
+//!
+//! The encoders are tried in order ([`ladder_after`]): a hardware encoder of
+//! the capture's GPU fed its textures, a hardware encoder of any GPU fed
+//! memory, the software one. One that fails, at the start or mid-stream,
+//! gives way to the next, whose first frame is a keyframe: an error event
 //! (`MEError`, or an event with a failed status) is a failure, and so is an
 //! encoder that asks for no input within [`INPUT_WAIT`], so a stuck one never
 //! holds the capture's thread.
@@ -42,18 +46,18 @@ use windows::{
             MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
             MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
             MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
-            MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
+            MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
             MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
             MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE, MFSampleExtension_CleanPoint,
-            MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
-            MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-            MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
+            MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+            MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
             MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
             MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-            MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-            MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-            eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
-            eAVEncH264VProfile_High,
+            MFTEnum2, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+            MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+            MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_CBR,
+            eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
         },
         System::{Com::CoTaskMemFree, Variant::VARIANT},
     },
@@ -72,7 +76,10 @@ use hub_app::ShareBestFor;
 use super::super::{CaptureConfig, NativeFrame, RateTargets, plan::AvcLevel};
 use super::capture::Encode;
 use super::gpu::{Gpu, Nv12};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+use windows::Win32::{
+    Foundation::LUID,
+    Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D},
+};
 
 /// How long the asynchronous encoder may take to ask for the next input.
 pub(crate) const INPUT_WAIT: Duration = Duration::from_millis(500);
@@ -266,7 +273,12 @@ pub(crate) enum Kind {
 }
 
 /// The encoders of `kind` that take NV12 in and make H.264, best first.
-fn encoders(kind: Kind) -> Vec<IMFActivate> {
+///
+/// With `adapter`, only the hardware encoders of that GPU (its LUID): the
+/// capture's device can be shared only with an encoder on the same GPU (a
+/// laptop's discrete GPU's encoder cannot take the integrated GPU's
+/// textures).
+fn encoders(kind: Kind, adapter: Option<LUID>) -> Vec<IMFActivate> {
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_NV12,
@@ -284,17 +296,42 @@ fn encoders(kind: Kind) -> Vec<IMFActivate> {
     // SAFETY: the enumeration hands back a CoTaskMem array of `count`
     // activation objects, each taken out once and the array freed.
     unsafe {
-        if MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            flags,
-            Some(&input),
-            Some(&output),
-            &mut list,
-            &mut count,
-        )
-        .is_err()
-            || list.is_null()
-        {
+        let listed = match adapter {
+            None => MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                Some(&input),
+                Some(&output),
+                &mut list,
+                &mut count,
+            ),
+            Some(luid) => {
+                let mut attributes = None;
+                let made = MFCreateAttributes(&mut attributes, 1).and_then(|()| {
+                    let attributes = attributes
+                        .as_ref()
+                        .ok_or_else(windows::core::Error::empty)?;
+                    let mut bytes = [0_u8; 8];
+                    bytes[..4].copy_from_slice(&luid.LowPart.to_le_bytes());
+                    bytes[4..].copy_from_slice(&luid.HighPart.to_le_bytes());
+                    attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &bytes)
+                });
+                match (made, attributes) {
+                    (Ok(()), Some(attributes)) => MFTEnum2(
+                        MFT_CATEGORY_VIDEO_ENCODER,
+                        flags,
+                        Some(&input),
+                        Some(&output),
+                        &attributes,
+                        &mut list,
+                        &mut count,
+                    ),
+                    (Err(error), _) => Err(error),
+                    (Ok(()), None) => Err(windows::core::Error::empty()),
+                }
+            }
+        };
+        if listed.is_err() || list.is_null() {
             return Vec::new();
         }
         let found = (0..count as usize)
@@ -433,8 +470,23 @@ struct Mft {
 }
 
 impl Mft {
-    /// The encoder of `activate`, set up for `config`.
+    /// The encoder of `activate`, set up for `config`; an encoder that does
+    /// not take the stream is shut down, which lets a hardware session go.
     fn new(
+        kind: Kind,
+        activate: &IMFActivate,
+        config: CaptureConfig,
+        device: Option<&ID3D11Device>,
+    ) -> windows::core::Result<Self> {
+        let made = Self::set_up(kind, activate, config, device);
+        if made.is_err() {
+            // SAFETY: lets go of an encoder this call activated.
+            let _ = unsafe { activate.ShutdownObject() };
+        }
+        made
+    }
+
+    fn set_up(
         kind: Kind,
         activate: &IMFActivate,
         config: CaptureConfig,
@@ -550,6 +602,15 @@ impl Mft {
             sample.SetSampleTime(i64::try_from(timestamp_us * 10).unwrap_or(i64::MAX))?;
             sample.SetSampleDuration(i64::try_from(self.frame_us * 10).unwrap_or(i64::MAX))?;
             Ok(sample)
+        }
+    }
+
+    /// Which rung of [`ladder_after`] this encoder is.
+    fn choice(&self) -> Choice {
+        match (self.kind, self.manager.is_some()) {
+            (Kind::Software, _) => Choice::Software,
+            (Kind::Hardware, true) => Choice::HardwareTextures,
+            (Kind::Hardware, false) => Choice::HardwareMemory,
         }
     }
 
@@ -712,6 +773,9 @@ impl Drop for MediaFoundation {
 /// The encoder a native capture feeds: Media Foundation's H.264.
 pub(crate) struct MfEncoder {
     config: CaptureConfig,
+    /// The capture's device and its GPU, for an encoder that takes textures.
+    device: ID3D11Device,
+    adapter: Option<LUID>,
     rate: RateTargets,
     mft: Mft,
     /// The parameter sets of the last keyframe that carried them.
@@ -720,37 +784,88 @@ pub(crate) struct MfEncoder {
     _media: MediaFoundation,
 }
 
+/// The encoders a capture tries, in order (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Choice {
+    /// A hardware encoder of the capture's GPU, fed its textures.
+    HardwareTextures,
+    /// A hardware encoder of any GPU, fed pictures in memory.
+    HardwareMemory,
+    Software,
+}
+
+/// What is tried after `current` failed (`None`: at the start).
+pub(crate) const fn ladder_after(current: Option<Choice>) -> &'static [Choice] {
+    match current {
+        None => &[
+            Choice::HardwareTextures,
+            Choice::HardwareMemory,
+            Choice::Software,
+        ],
+        Some(Choice::HardwareTextures) => &[Choice::HardwareMemory, Choice::Software],
+        Some(Choice::HardwareMemory) => &[Choice::Software],
+        Some(Choice::Software) => &[],
+    }
+}
+
 impl MfEncoder {
     /// Starts Media Foundation on this thread and the best encoder that
-    /// takes `config`: the hardware one, else the software one.
+    /// takes `config` ([`ladder_after`]).
     pub(crate) fn new(config: CaptureConfig, gpu: &Gpu) -> windows::core::Result<Self> {
         let media = MediaFoundation::start()?;
         let device = gpu.device.clone();
-        let mft = Self::best(config, Kind::Hardware, Some(&device))
-            .or_else(|_| Self::best(config, Kind::Software, None))?;
+        let adapter = gpu.adapter_luid();
+        let mft = Self::first(config, None, &device, adapter)?;
         Ok(Self {
             config,
             rate: config.rate,
+            device,
+            adapter,
             mft,
             sets: Vec::new(),
             _media: media,
         })
     }
 
-    fn best(
+    /// The first encoder after `current` that takes `config`.
+    fn first(
         config: CaptureConfig,
-        kind: Kind,
-        device: Option<&ID3D11Device>,
+        current: Option<Choice>,
+        device: &ID3D11Device,
+        adapter: Option<LUID>,
     ) -> windows::core::Result<Mft> {
         let mut last = windows::core::Error::empty();
-        for activate in encoders(kind) {
-            match Mft::new(kind, &activate, config, device) {
-                // The encoder keeps its activation object and shuts it down when dropped.
+        for choice in ladder_after(current) {
+            let made = match choice {
+                Choice::HardwareTextures => match adapter {
+                    Some(luid) => Self::best(config, Kind::Hardware, Some(luid), Some(device)),
+                    None => continue,
+                },
+                Choice::HardwareMemory => Self::best(config, Kind::Hardware, None, None),
+                Choice::Software => Self::best(config, Kind::Software, None, None),
+            };
+            match made {
                 Ok(mft) => return Ok(mft),
                 Err(error) => last = error,
             }
-            // SAFETY: lets go of an encoder that did not take the stream.
-            let _ = unsafe { activate.ShutdownObject() };
+        }
+        Err(last)
+    }
+
+    fn best(
+        config: CaptureConfig,
+        kind: Kind,
+        adapter: Option<LUID>,
+        device: Option<&ID3D11Device>,
+    ) -> windows::core::Result<Mft> {
+        let mut last = windows::core::Error::empty();
+        for activate in encoders(kind, adapter) {
+            // The encoder keeps its activation object and shuts it down when
+            // dropped; one that did not take the stream is shut down already.
+            match Mft::new(kind, &activate, config, device) {
+                Ok(mft) => return Ok(mft),
+                Err(error) => last = error,
+            }
         }
         Err(last)
     }
@@ -765,15 +880,16 @@ impl Encode for MfEncoder {
     ) -> windows::core::Result<Vec<NativeFrame>> {
         let made = match self.mft.encode(input, timestamp_us, keyframe) {
             Ok(made) => made,
-            Err(error) if self.mft.kind == Kind::Hardware => {
-                tracing::warn!(%error, "screen share: the hardware encoder failed, software takes over");
+            Err(error) if self.mft.choice() != Choice::Software => {
+                let current = self.mft.choice();
+                tracing::warn!(%error, ?current, "screen share: the encoder failed, the next one takes over");
                 let mut config = self.config;
                 config.rate = self.rate;
-                self.mft = Self::best(config, Kind::Software, None)?;
-                // The software encoder's keyframe carries its own parameter sets.
+                self.mft = Self::first(config, Some(current), &self.device, self.adapter)?;
+                // Its keyframe carries its own parameter sets.
                 self.sets.clear();
-                // It reads memory: the capture hands it pictures from the next
-                // step on, this one is not encoded.
+                // It reads memory: a texture is not encoded, the capture hands
+                // it pictures from the next step on (`takes_textures`).
                 match input {
                     Input::Memory(_) => self.mft.encode(input, timestamp_us, true)?,
                     Input::Texture(_) => Vec::new(),
@@ -979,6 +1095,28 @@ mod tests {
             value(MF_MT_VIDEO_NOMINAL_RANGE),
             Some(MFNominalRange_16_235.0 as u32)
         );
+    }
+
+    #[test]
+    fn a_failed_encoder_gives_way_to_the_next_rung_never_back() {
+        assert_eq!(
+            ladder_after(None),
+            [
+                Choice::HardwareTextures,
+                Choice::HardwareMemory,
+                Choice::Software
+            ]
+        );
+        // A hardware encoder that fails on textures tries memory before software.
+        assert_eq!(
+            ladder_after(Some(Choice::HardwareTextures)),
+            [Choice::HardwareMemory, Choice::Software]
+        );
+        assert_eq!(
+            ladder_after(Some(Choice::HardwareMemory)),
+            [Choice::Software]
+        );
+        assert!(ladder_after(Some(Choice::Software)).is_empty());
     }
 
     #[test]

@@ -408,6 +408,9 @@ impl Setup {
                     );
                     report.counters.time(Stage::Encode, micros_since(at));
                     match encoded {
+                        // The encoder failed and the next one reads memory:
+                        // this texture was not encoded, its keyframe waits.
+                        Ok(_) if !self.encoder.takes_textures() => pump.missed(tag.keyframe),
                         Ok(frames) => out.deliver(tag, frames, control, sink, &mut pump, report),
                         Err(error) => {
                             tracing::warn!(%error, "screen share: a native frame failed");
@@ -467,25 +470,31 @@ impl Setup {
         out: &mut Out,
         report: &mut Report,
     ) -> windows::core::Result<()> {
-        let Some((slot, wait)) = ring.oldest() else {
-            return Ok(());
-        };
-        let at = Instant::now();
-        if !self.converter.read(&self.gpu, slot, wait, picture)? {
-            return Ok(());
+        // Every picture the GPU finished, oldest first, so the ring never
+        // grows by itself; only a full ring waits for its oldest.
+        while let Some((slot, wait, tag)) = ring.oldest() {
+            if pump.broken() && tag.keyframe.is_none() {
+                // The share would turn it back: not read, not encoded.
+                ring.read();
+                continue;
+            }
+            let at = Instant::now();
+            if !self.converter.read(&self.gpu, slot, wait, picture)? {
+                return Ok(());
+            }
+            report.counters.time(Stage::Read, micros_since(at));
+            let Some(tag) = ring.read() else {
+                return Ok(());
+            };
+            let at = Instant::now();
+            let frames = self.encoder.encode(
+                Input::Memory(picture),
+                tag.timestamp_us,
+                tag.keyframe.is_some(),
+            )?;
+            report.counters.time(Stage::Encode, micros_since(at));
+            out.deliver(tag, frames, control, sink, pump, report);
         }
-        report.counters.time(Stage::Read, micros_since(at));
-        let Some(tag) = ring.read() else {
-            return Ok(());
-        };
-        let at = Instant::now();
-        let frames = self.encoder.encode(
-            Input::Memory(picture),
-            tag.timestamp_us,
-            tag.keyframe.is_some(),
-        )?;
-        report.counters.time(Stage::Encode, micros_since(at));
-        out.deliver(tag, frames, control, sink, pump, report);
         Ok(())
     }
 
@@ -608,6 +617,7 @@ impl Out {
                 .then(|| self.asked.pop_front().unwrap_or(KeyframeCause::Encoder));
             match sink.video(frame) {
                 FrameVerdict::Taken => {
+                    pump.taken();
                     control.sent.fetch_add(1, Ordering::Relaxed);
                     self.window.sent += 1;
                     report.counters.sent(bytes, made);
@@ -660,6 +670,7 @@ impl Report {
             height: setup.config.height,
             target_bps: setup.config.rate.bitrate_bps,
             target_fps: setup.config.rate.fps,
+            gpu_priority_raised: setup.gpu.priority_raised,
         };
         self.counters.take(window_ms, shape).log();
         self.since = Instant::now();
@@ -686,6 +697,8 @@ struct Sources {
     /// The step shows the crop's last picture while the window's own capture
     /// starts.
     holding: bool,
+    /// Since when it has wanted to hold the crop's picture.
+    holding_since: Option<Instant>,
     /// When this step's new picture was presented, on the performance
     /// counter in 100 ns units, where the source said.
     presented_100ns: Option<i64>,
@@ -705,6 +718,7 @@ impl Sources {
             coverer: None,
             cover_changed: false,
             holding: false,
+            holding_since: None,
             presented_100ns: None,
         }
     }
@@ -872,7 +886,17 @@ impl Sources {
             .duplicator
             .as_ref()
             .is_some_and(Duplicator::has_picture);
-        self.holding = holds_crop(self.way, window_has_picture, crop_has_picture);
+        let wanted = holds_crop(self.way, window_has_picture, crop_has_picture);
+        if !wanted {
+            self.holding_since = None;
+        }
+        let held_for = self
+            .holding_since
+            .get_or_insert_with(Instant::now)
+            .elapsed();
+        // A window capture that brings no picture for as long as a lost
+        // duplication may stay unmade: no picture rather than an old one.
+        self.holding = wanted && held_for < LOST_FOR;
         self.holding
     }
 

@@ -71,6 +71,11 @@ impl CapturePlatform for WinPlatform {
         sink: Arc<dyn CaptureSink>,
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let target = target_of(source);
+        if matches!(target, Some(Target::Window(_))) {
+            // Asked off the capture's thread; a later window capture of this
+            // share goes without the border once Windows said it may.
+            gpu::ask_borderless();
+        }
         Box::pin(async move {
             let target = target.ok_or(CaptureFailure::Failed)?;
             let factory: capture::EncoderFactory = Box::new(|gpu, config| {

@@ -11,13 +11,16 @@
 //!   copies;
 //! - keyframes go through one limiter: at most one every
 //!   [`KEYFRAME_INTERVAL_US`], whatever asked (the share for a viewer, or a
-//!   frame the share turned back); only the first picture skips it. A request
-//!   is served from the last picture if nothing new came;
+//!   frame the share turned back); only the capture's start skips it: its
+//!   first picture, and every refusal until the share took a frame (a
+//!   capture that replaces another runs before the share takes its frames,
+//!   so its first keyframes are turned back). A request is served from the
+//!   last picture if nothing new came;
 //! - frames are dropped *before* they are encoded: while the share's queue is
 //!   under pressure, and after a frame it turned back until the keyframe
 //!   that starts the chain again (a frame encoded meanwhile would only be
 //!   turned back too). A new picture dropped is encoded at the next step that
-//!   may;
+//!   may; a repeat of a still picture is not due then, nothing is dropped;
 //! - one picture per step at most, so the output never bursts.
 
 use super::super::report::KeyframeCause;
@@ -64,6 +67,8 @@ pub(crate) struct Pump {
     broken: bool,
     /// A new picture was dropped and not encoded yet.
     unsent: bool,
+    /// The share took one of this capture's frames.
+    taken: bool,
 }
 
 impl Pump {
@@ -78,6 +83,7 @@ impl Pump {
             keyframe_before_us: None,
             broken: false,
             unsent: false,
+            taken: false,
         }
     }
 
@@ -100,11 +106,27 @@ impl Pump {
         self.wanted.get_or_insert(cause);
     }
 
+    /// The share took a frame.
+    pub(crate) fn taken(&mut self) {
+        self.taken = true;
+    }
+
     /// The share turned a frame back: nothing more is encoded until the
-    /// keyframe the limiter allows next.
+    /// keyframe the limiter allows next. Before the share took any frame of
+    /// this capture, the start's keyframe is simply wanted again, past the
+    /// limiter.
     pub(crate) fn refused(&mut self) {
+        if !self.taken {
+            self.wanted = Some(KeyframeCause::Start);
+            return;
+        }
         self.broken = true;
         self.request_keyframe(KeyframeCause::Refusal);
+    }
+
+    /// Whether the chain is broken until the next keyframe.
+    pub(crate) const fn broken(&self) -> bool {
+        self.broken
     }
 
     /// A step that had no picture to encode after all: a keyframe it was to
@@ -155,7 +177,11 @@ impl Pump {
             self.last_fresh_us = Some(now_us);
         }
         if pressured || (self.broken && !due) {
-            self.unsent |= fresh;
+            if !fresh {
+                // Only the still picture again: nothing new is lost.
+                return Step::Idle;
+            }
+            self.unsent = true;
             return Step::Drop {
                 pressure: pressured,
             };
@@ -292,6 +318,7 @@ mod tests {
     fn a_refused_frame_drops_frames_before_the_encoder_until_the_next_allowed_keyframe() {
         let mut pump = Pump::new(30);
         pump.step(0, true, false, false);
+        pump.taken();
         pump.refused();
         let mut dropped = 0;
         let mut index = 1_u64;
@@ -334,6 +361,51 @@ mod tests {
             Step::Fresh { keyframe: None }
         );
         assert_eq!(pump.step(50_000, false, true, false), Step::Idle);
+    }
+
+    #[test]
+    fn a_refused_start_keyframe_is_made_again_at_the_next_step() {
+        // A capture that replaces another: the share takes its frames only
+        // once it is the current one.
+        let mut pump = Pump::new(30);
+        assert_eq!(
+            pump.step(0, true, false, false),
+            Step::Fresh { keyframe: START }
+        );
+        pump.refused();
+        assert_eq!(
+            pump.step(33_333, true, true, false),
+            Step::Fresh { keyframe: START }
+        );
+        // A delta refused before the share took any frame asks the same.
+        assert_eq!(
+            pump.step(66_666, true, true, false),
+            Step::Fresh { keyframe: None }
+        );
+        pump.refused();
+        assert_eq!(
+            pump.step(99_999, true, true, false),
+            Step::Fresh { keyframe: START }
+        );
+        // Once taken, a refusal goes through the limiter.
+        pump.taken();
+        pump.refused();
+        assert!(matches!(
+            pump.step(133_332, true, true, false),
+            Step::Drop { pressure: false }
+        ));
+    }
+
+    #[test]
+    fn a_still_picture_under_pressure_or_a_broken_chain_counts_no_drop() {
+        let mut pump = Pump::new(30);
+        pump.step(0, true, false, false);
+        pump.taken();
+        // A repeat falls due 250 ms later, under pressure: nothing new is lost.
+        assert_eq!(pump.step(250_000, false, true, true), Step::Idle);
+        pump.refused();
+        assert_eq!(pump.step(500_000, false, true, false), Step::Idle);
+        assert!(pump.broken());
     }
 
     #[test]

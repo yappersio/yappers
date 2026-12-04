@@ -28,7 +28,7 @@ use windows::{
     },
     Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
-        Foundation::{HMODULE, HWND, RECT},
+        Foundation::{HMODULE, HWND, LUID, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::{
@@ -60,6 +60,7 @@ use windows::{
                 IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
             },
         },
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
         System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -136,6 +137,9 @@ pub(crate) struct Gpu {
     video_context: ID3D11VideoContext,
     adapter: IDXGIAdapter1,
     adapter_index: u32,
+    /// Whether DXGI raised the device's GPU thread priority (it may refuse
+    /// without elevation).
+    pub(crate) priority_raised: bool,
 }
 
 impl Gpu {
@@ -167,11 +171,16 @@ impl Gpu {
             }
             // A game that keeps the GPU busy must not starve the capture: its
             // work goes ahead of normal-priority work, as OBS's does.
-            if let Ok(dxgi) = device.cast::<IDXGIDevice>()
-                && let Err(error) = dxgi.SetGPUThreadPriority(GPU_THREAD_PRIORITY)
-            {
-                tracing::debug!(%error, "screen share: the GPU priority stays normal");
-            }
+            let priority_raised = match device.cast::<IDXGIDevice>() {
+                Ok(dxgi) => match dxgi.SetGPUThreadPriority(GPU_THREAD_PRIORITY) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::info!(%error, "screen share: the GPU priority stays normal");
+                        false
+                    }
+                },
+                Err(_) => false,
+            };
             Ok(Self {
                 video_device: device.cast()?,
                 video_context: context.cast()?,
@@ -179,8 +188,18 @@ impl Gpu {
                 context,
                 adapter,
                 adapter_index,
+                priority_raised,
             })
         }
+    }
+
+    /// The LUID of this device's adapter, which names its GPU to Media
+    /// Foundation.
+    pub(crate) fn adapter_luid(&self) -> Option<LUID> {
+        // SAFETY: reads the description of an adapter this value owns.
+        unsafe { self.adapter.GetDesc1() }
+            .ok()
+            .map(|desc| desc.AdapterLuid)
     }
 
     /// The monitors of this device's adapter, in desktop coordinates.
@@ -499,38 +518,79 @@ impl Duplicator {
 
 // -- Windows Graphics Capture of a window --
 
-/// How long the request to capture without the border may take.
-const BORDERLESS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long the request to capture without the border is waited for.
+const BORDERLESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Whether Windows lets this app capture without the yellow border: asked
-/// once per process (Windows 11; Windows 10 has no such access and always
-/// draws it). The answer is waited for at most [`BORDERLESS_WAIT`].
-fn borderless_allowed() -> bool {
-    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(|| {
-        let Ok(asked) =
-            GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
-        else {
-            return false;
-        };
-        let deadline = std::time::Instant::now() + BORDERLESS_WAIT;
-        loop {
-            match asked.Status() {
-                Ok(AsyncStatus::Completed) => {
-                    return asked
+/// Windows' answer to the request to capture without the yellow border, once
+/// it gave one (Windows 11; Windows 10 has no such access and always draws it).
+static BORDERLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// A request is out.
+static ASKING_BORDERLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks Windows, on a thread of its own, whether this app may capture
+/// without the border; called when a window share starts, so no capture
+/// thread ever waits for the answer. Only an answer is kept: a request that
+/// timed out or was cancelled is asked again at the next share.
+pub(crate) fn ask_borderless() {
+    if BORDERLESS.get().is_some()
+        || ASKING_BORDERLESS.swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("share-borderless".into())
+        .spawn(|| {
+            // SAFETY: plain COM initialization of this thread, balanced below.
+            let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            if let Some(answer) = request_borderless() {
+                let _ = BORDERLESS.set(answer);
+            }
+            if joined {
+                // SAFETY: balances the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            ASKING_BORDERLESS.store(false, std::sync::atomic::Ordering::Release);
+        });
+    if spawned.is_err() {
+        ASKING_BORDERLESS.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Windows' answer to the borderless request; `None` without one (timed
+/// out, cancelled).
+fn request_borderless() -> Option<bool> {
+    // No such access (Windows 10): an answer.
+    let Ok(asked) =
+        GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+    else {
+        return Some(false);
+    };
+    let deadline = std::time::Instant::now() + BORDERLESS_WAIT;
+    loop {
+        match asked.Status() {
+            Ok(AsyncStatus::Completed) => {
+                return Some(
+                    asked
                         .GetResults()
-                        .is_ok_and(|status| status == AppCapabilityAccessStatus::Allowed);
-                }
-                Ok(AsyncStatus::Started) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                _ => {
-                    let _ = asked.Cancel();
-                    return false;
-                }
+                        .is_ok_and(|status| status == AppCapabilityAccessStatus::Allowed),
+                );
+            }
+            Ok(AsyncStatus::Error) => return Some(false),
+            Ok(AsyncStatus::Started) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = asked.Cancel();
+                return None;
             }
         }
-    })
+    }
+}
+
+/// Whether a window capture may go without the border now: only once
+/// Windows said so ([`ask_borderless`]).
+fn borderless_allowed() -> bool {
+    BORDERLESS.get().copied().unwrap_or(false)
 }
 
 /// One window's capture.
@@ -702,12 +762,15 @@ impl<T> ReadbackRing<T> {
         (slot, dropped)
     }
 
-    /// The oldest picture waiting, and whether a read must wait for it (the
-    /// ring is full, so the next submit would give it up).
-    pub(crate) fn oldest(&self) -> Option<(usize, bool)> {
+    /// The oldest picture waiting, whether a read must wait for it (the ring
+    /// is full, so the next submit would give it up), and its tag.
+    pub(crate) fn oldest(&self) -> Option<(usize, bool, T)>
+    where
+        T: Copy,
+    {
         self.waiting
             .front()
-            .map(|(slot, _)| (*slot, self.waiting.len() >= self.slots))
+            .map(|(slot, tag)| (*slot, self.waiting.len() >= self.slots, *tag))
     }
 
     /// The oldest picture was read: its tag.
@@ -984,6 +1047,8 @@ impl Converter {
         unsafe {
             gpu.context
                 .CopyResource(&self.staging[slot], &self.outputs[self.current]);
+            // Sent to the GPU now, so it is done by the time it is read.
+            gpu.context.Flush();
         }
     }
 
@@ -1065,13 +1130,13 @@ mod tests {
         let mut ring = ReadbackRing::new(3);
         assert_eq!(ring.oldest(), None);
         assert_eq!(ring.submit('a'), (0, None));
-        assert_eq!(ring.oldest(), Some((0, false)));
+        assert_eq!(ring.oldest(), Some((0, false, 'a')));
         assert_eq!(ring.submit('b'), (1, None));
         assert_eq!(ring.submit('c'), (2, None));
         // Full: a read must wait for the oldest.
-        assert_eq!(ring.oldest(), Some((0, true)));
+        assert_eq!(ring.oldest(), Some((0, true, 'a')));
         assert_eq!(ring.read(), Some('a'));
-        assert_eq!(ring.oldest(), Some((1, false)));
+        assert_eq!(ring.oldest(), Some((1, false, 'b')));
         assert_eq!(ring.submit('d'), (0, None));
         // Full again and not read: the oldest is given up for the newest.
         assert_eq!(ring.submit('e'), (1, Some('b')));

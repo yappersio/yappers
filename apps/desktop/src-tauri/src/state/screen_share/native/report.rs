@@ -231,6 +231,7 @@ impl PipelineCounters {
             height: shape.height,
             target_bps: shape.target_bps,
             target_fps: shape.target_fps,
+            gpu_priority_raised: shape.gpu_priority_raised,
             window_ms,
             steps: taken.steps,
             late_steps: taken.late_steps,
@@ -266,6 +267,8 @@ pub(crate) struct PipelineShape {
     pub(crate) height: u16,
     pub(crate) target_bps: u32,
     pub(crate) target_fps: u8,
+    /// Whether DXGI raised the capture device's GPU priority.
+    pub(crate) gpu_priority_raised: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -299,6 +302,7 @@ pub(crate) struct PipelineReport {
     height: u16,
     target_bps: u32,
     target_fps: u8,
+    gpu_priority_raised: bool,
     window_ms: u32,
     steps: u64,
     late_steps: u64,
@@ -333,6 +337,7 @@ mod tests {
             height: 1080,
             target_bps: 7_000_000,
             target_fps: 60,
+            gpu_priority_raised: false,
         }
     }
 
@@ -393,6 +398,7 @@ mod tests {
         assert_eq!(json["timings_us"]["poll"]["count"], 0);
         assert_eq!(json["final"], false);
         assert_eq!(json["source"], "window");
+        assert_eq!(json["gpu_priority_raised"], false);
     }
 
     #[test]
