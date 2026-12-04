@@ -189,6 +189,9 @@ pub struct SwarmArgs {
     /// Overrides `network.mode`: `public` or `local_only`.
     #[arg(long)]
     pub network: Option<String>,
+    /// Overrides `network.path_mode`: `default`, `relay` or `direct`.
+    #[arg(long)]
+    pub path_mode: Option<String>,
     /// Overrides `space_relay`: the public relay the `relay_route` probe pins.
     #[arg(long)]
     pub space_relay: Option<String>,
@@ -477,7 +480,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 52] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 53] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -530,6 +533,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 52] = [
     ("voice-reports", 90),
     ("bots-ai", 91),
     ("yapp-crowd", 92),
+    ("cross-restore", 93),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -550,8 +554,12 @@ fn remote_unsupported(args: &SwarmArgs, config: &Config) -> Option<&'static str>
         Some("the infra-off gate")
     } else if config.bloat.enabled {
         Some("the bloat scenario")
-    } else if !config.coverage.is_empty() {
-        Some("the coverage probes")
+    } else if config
+        .coverage
+        .iter()
+        .any(|rank| !coverage::REMOTE_SAFE.contains(rank))
+    {
+        Some("a coverage probe outside the devices across machines suite")
     } else if config.mirror.enabled {
         Some("the mirror step (set \"mirror\": {\"enabled\": false})")
     } else {
@@ -703,6 +711,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(space_relay) = &args.space_relay {
         config.space_relay.clone_from(space_relay);
     }
+    if let Some(path_mode) = &args.path_mode {
+        config.network.path_mode.clone_from(path_mode);
+    }
+    if hub_net::swarm_hooks::PathMode::parse(&config.network.path_mode).is_none() {
+        eprintln!(
+            "yappers-swarm: unknown network.path_mode `{}` (`default`, `relay` or `direct`)",
+            config.network.path_mode
+        );
+        return ExitCode::from(2);
+    }
     if let Err(message) = relay_route_network_ok(&config) {
         eprintln!("{message}");
         return ExitCode::from(2);
@@ -827,6 +845,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .flat_map(mirror::plan::MirrorPlan::devices),
         )
         .collect();
+    // The coverage probes' own devices are placed too, so a hosts file can pin them to the
+    // machines the devices across machines suite names.
+    for rank in &config.coverage {
+        all_devices.extend(coverage::fixture_devices(&plan, *rank));
+    }
     all_devices.sort();
     all_devices.dedup();
     let mut hosts = hosts;
@@ -1194,6 +1217,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
         "HUB_SWARM_MAILBOX_MODE".into(),
         config.network.mailbox.clone(),
     ));
+    env.push((
+        hub_net::swarm_hooks::PATH_MODE_ENV.to_owned(),
+        config.network.path_mode.clone(),
+    ));
     if let Some(gateway) = &local_push {
         let bytes = match std::fs::read(&catalog_file) {
             Ok(bytes) => bytes,
@@ -1206,7 +1233,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if config
         .coverage
         .iter()
-        .any(|rank| matches!(rank, 9 | 20 | 38))
+        .any(|rank| matches!(rank, 9 | 20 | 38 | 93))
     {
         env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
@@ -1608,6 +1635,15 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     phase("files");
     verify_files(run).await;
+    phase("paths");
+    let devices: Vec<String> = run.fleet.slots().map(|slot| slot.id.clone()).collect();
+    let paths = coverage::paths::collect(exec, &devices, &run.config.network.path_mode).await;
+    write_json(&run.run_dir.join("paths.json"), &paths.evidence);
+    run.outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extra
+        .extend(paths.findings(None));
     if !run.config.coverage.is_empty() {
         // Base snapshots and file checks are complete. Free its discovery
         // ports and background traffic before the independent probe fleets.

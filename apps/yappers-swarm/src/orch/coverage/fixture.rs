@@ -39,7 +39,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         // 79: the owner, the code joiner, the link joiner and the refused one. 85: the group
         // owner, its member and the two accounts the member invites.
         4
-    } else if matches!(rank, 81 | 83 | 86 | 89) {
+    } else if matches!(rank, 81 | 83 | 86 | 89 | 93) {
         // 81 and 86: the hub, the sender and the third party. 83: the owner, the member and
         // the outsider. 89: the owner, the honest member and the flooder.
         3
@@ -162,6 +162,19 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             at_ms: None,
         });
     }
+    if rank == 93 {
+        // A's two spare slots: fresh devices the account is restored on (`cross_restore`).
+        for suffix in super::cross_restore::SPARES {
+            let id = format!("{}{suffix}", plan.accounts[0].id);
+            plan.devices.push(PlanDevice {
+                id: id.clone(),
+                account: plan.accounts[0].id.clone(),
+                index: plan.accounts[0].devices.len() as u32,
+                endpoint_mode: None,
+            });
+            plan.accounts[0].devices.push(id);
+        }
+    }
     if rank == 45 {
         // The third account becomes a friend during the probe, from the synced account's sibling.
         plan.friendships.truncate(1);
@@ -190,6 +203,15 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         }
     }
     plan
+}
+
+/// The device ids [`fixture_plan`] makes for `rank`.
+pub(super) fn fixture_devices(base: &Plan, rank: u8) -> Vec<String> {
+    fixture_plan(base, rank)
+        .devices
+        .into_iter()
+        .map(|device| device.id)
+        .collect()
 }
 
 pub(super) async fn fixture(
@@ -232,6 +254,16 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
         {
             continue;
         }
+        // Rank 93's spare slots stay fresh and offline until the probe restores onto them.
+        let account = &crate::orch::plan::PlanAccount {
+            devices: account
+                .devices
+                .iter()
+                .filter(|device| !super::cross_restore::is_spare(device))
+                .cloned()
+                .collect(),
+            ..account.clone()
+        };
         online(exec, account, true).await?;
         if exec.plan.coverage[0] == 71
             && index == 0
@@ -296,6 +328,9 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 if exec.plan.coverage == [71] && d.ends_with("-d2") {
                     continue;
                 }
+                if super::cross_restore::is_spare(d) {
+                    continue;
+                }
                 if exec.plan.coverage != [17] || d.ends_with("-d1") {
                     wait_contact(exec, d, &peer, "accepted").await?;
                 }
@@ -323,7 +358,7 @@ mod isolation_tests {
             .chain(50..=56)
             .chain([58, 59, 60, 61, 63, 65, 68])
             .chain([70, 71, 72, 73, 74, 75])
-            .chain(78..=92)
+            .chain(78..=93)
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -539,6 +574,7 @@ mod isolation_tests {
             (90, vec![1, 1]),
             (91, vec![1, 1]),
             (92, vec![1; 11]),
+            (93, vec![3, 1, 1]),
         ] {
             assert_eq!(shape(rank), devices, "rank {rank}");
             let plan = fixture_plan(&base, rank);

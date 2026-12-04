@@ -178,6 +178,11 @@ impl Driver {
                 match action {
                     Action::AddLastResort => {
                         for config in self.last_resort.relays::<Vec<_>>() {
+                            // Test-only: the swarm's direct path mode adds no relay.
+                            #[cfg(feature = "swarm-hooks")]
+                            if !crate::swarm_hooks::relays_allowed() {
+                                continue;
+                            }
                             self.endpoint.insert_relay(config.url.clone(), config).await;
                         }
                         // A probe found ours dead: no path over them may hold up the

@@ -85,28 +85,19 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         .fleet
         .slot(&recovering.devices[0])
         .ok_or("REC-11 slot missing")?;
-    let data_dir = slot.data_dir.clone();
-    let store = data_dir.join("hub.redb");
-    crate::store_stamp::write(&store, Some(999), Some(999))?;
-    let moved = data_dir.with_file_name(format!(
-        "{}.moved-{}",
-        data_dir
-            .file_name()
-            .ok_or("REC-11 data folder name missing")?
-            .to_string_lossy(),
-        crate::now_ms()
-    ));
-    if moved.exists() {
-        return Err(format!("REC-11 moved folder already exists: {moved:?}"));
-    }
-    std::fs::rename(&data_dir, &moved).map_err(|error| format!("move aside: {error}"))?;
-    std::fs::create_dir_all(&data_dir).map_err(|error| format!("fresh data folder: {error}"))?;
-    let request = json!({"source": moved.to_string_lossy()});
-    std::fs::write(
-        data_dir.join("salvage-source.json"),
-        serde_json::to_vec(&request).map_err(|error| error.to_string())?,
+    slot.stamp_store(999).await?;
+    let moved = slot
+        .move_data_aside(&format!("moved-{}", crate::now_ms()))
+        .await
+        .map_err(|error| format!("move aside: {error}"))?;
+    let request = json!({"source": moved});
+    slot.write_data_file(
+        "salvage-source.json",
+        &serde_json::to_vec(&request).map_err(|error| error.to_string())?,
     )
+    .await
     .map_err(|error| format!("salvage request: {error}"))?;
+    let store = format!("{}/hub.redb", slot.bot_data_dir());
     exec.log.write(&json!({
         "event": "coverage_recover_source",
         "store": store,

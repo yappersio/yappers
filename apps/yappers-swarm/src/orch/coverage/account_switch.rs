@@ -33,9 +33,7 @@ pub(super) async fn account_switch(exec: &Exec) -> Result<(), String> {
         .fleet
         .slot(own)
         .ok_or("X's slot is missing")?
-        .data_dir
-        .display()
-        .to_string();
+        .bot_data_dir();
     let seed = exec.config.seed;
     let hosted = |nonce: &str| json!({"dataDir": data_dir, "peer": fid, "nonce": nonce});
 

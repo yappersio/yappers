@@ -45,6 +45,9 @@ pub const SPACE_LINK_PREFIX: &str = "https://yapp.contact/space#";
 #[allow(clippy::too_many_lines)]
 pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResult> {
     Some(match cmd {
+        // Cross-machine runs: every connection this process made or took, with the path class
+        // its handshake selected and the bytes each path carried (`hub_net::swarm_hooks`).
+        "path_ledger" => Ok(path_ledger()),
         // Rank 78: link previews.
         "link_previews_set" => {
             async { to_json(&bot.state.link_previews_set(flag(args, "enabled"))?) }.await
@@ -602,6 +605,36 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             .await
         }
         _ => return None,
+    })
+}
+
+fn path_ledger() -> Value {
+    let entries = hub_net::swarm_hooks::path_ledger();
+    let mut classes = serde_json::Map::new();
+    let connections: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            for (class, bytes, _) in &entry.paths {
+                let held = classes
+                    .entry(class.clone())
+                    .or_insert_with(|| json!({"connections": 0, "bytes": 0}));
+                held["connections"] = json!(held["connections"].as_u64().unwrap_or(0) + 1);
+                held["bytes"] = json!(held["bytes"].as_u64().unwrap_or(0) + bytes);
+            }
+            json!({
+                "remote": entry.remote,
+                "handshake": entry.handshake,
+                "live": entry.live,
+                "paths": entry.paths.iter().map(|(class, bytes, selected)| {
+                    json!({"class": class, "bytes": bytes, "selected": selected})
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "mode": hub_net::swarm_hooks::path_mode().name(),
+        "classes": classes,
+        "connections": connections,
     })
 }
 

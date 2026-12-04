@@ -778,14 +778,42 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             )
             .await
             .map_err(|e| CmdError::new("backup_export", e))?;
+            // A probe that carries the file to another machine asks for its bytes.
+            if a.bool_or("inline", false) {
+                let bytes = std::fs::read(bot.work_dir.join("coverage.yappers-backup"))
+                    .map_err(|e| CmdError::new("backup_export", e.to_string()))?;
+                return Ok(json!({"saved":true,
+                    "backupBase64": data_encoding::BASE64.encode(&bytes)}));
+            }
             Ok(json!({"saved":true}))
+        }
+        // The restore fixture's recovery words, for a restore on another device.
+        "recovery_words" => {
+            let words = std::fs::read_to_string(bot.work_dir.join("recovery-words"))
+                .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+            Ok(json!({"words": words.trim()}))
         }
         "restore_begin" => {
             if std::env::var("HUB_SWARM_RESTORE_FIXTURE").as_deref() != Ok("1") {
                 return Err(CmdError::bad_args("restore fixture not enabled"));
             }
-            let words = std::fs::read_to_string(bot.work_dir.join("recovery-words"))
-                .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+            // Words and a backup file another device carried here (a restore on another
+            // machine), else this device's own fixture files.
+            let words = match a.opt_str("words") {
+                Some(words) => words,
+                None => std::fs::read_to_string(bot.work_dir.join("recovery-words"))
+                    .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?,
+            };
+            if let Some(backup) = a.opt_str("backupBase64") {
+                let bytes = data_encoding::BASE64
+                    .decode(backup.as_bytes())
+                    .map_err(|_| CmdError::bad_args("backupBase64"))?;
+                std::fs::create_dir_all(&bot.work_dir)
+                    .and_then(|()| {
+                        std::fs::write(bot.work_dir.join("coverage.yappers-backup"), bytes)
+                    })
+                    .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+            }
             bot.state.import_account_with_password(words, None).await?;
             if a.bool_or("file", false) {
                 swarm_hooks::restore_file(

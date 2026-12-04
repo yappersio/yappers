@@ -108,11 +108,7 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
     .await?;
 
     online(exec, &a, false).await?;
-    let archived = slot.data_dir.with_extension("before-dm-history-restore");
-    if archived.exists() {
-        return Err("DM history restore archive already exists".into());
-    }
-    std::fs::rename(&slot.data_dir, &archived).map_err(|e| e.to_string())?;
+    slot.move_data_aside("before-dm-history-restore").await?;
     online(exec, &a, true).await?;
     call(exec, source, "restore_begin", json!({"accountId": aid})).await?;
     // Rank 9: the buddy's startup discovery finds the held copy and offers it.
@@ -300,7 +296,7 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
     }
 
     declined_pair(exec, &c, &d, &cid, &did).await?;
-    std::fs::remove_file(slot.work_dir.join("recovery-words")).map_err(|e| e.to_string())?;
+    slot.remove_work_file("recovery-words").await?;
     Ok(())
 }
 

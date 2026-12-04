@@ -235,6 +235,11 @@ impl EndpointConfig {
     /// The relay mode the bind sets, if any; without one the endpoint binds
     /// no relay.
     fn relay_mode(&self) -> Option<RelayMode> {
+        // Test-only: the bot swarm's direct path mode binds no relay (`swarm_hooks`).
+        #[cfg(feature = "swarm-hooks")]
+        if !crate::swarm_hooks::relays_allowed() {
+            return None;
+        }
         match self.mode {
             EndpointMode::Public | EndpointMode::RelayOnly => self.relays.relay_mode(),
             EndpointMode::LocalOnly => None,
@@ -243,7 +248,26 @@ impl EndpointConfig {
 
     /// Binds without silently replacing the caller-owned stable endpoint key.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
-        self.bind_with_discovery(DiscoveryMode::Published).await
+        // Test-only: the bot swarm's path modes (`swarm_hooks`). Relay binds a public endpoint
+        // as a relay-only one (and no local-network socket, below); direct binds a relay-only
+        // one as a public one, with no relay.
+        #[cfg(feature = "swarm-hooks")]
+        let this = {
+            let mut this = self;
+            match (crate::swarm_hooks::path_mode(), this.mode) {
+                (crate::swarm_hooks::PathMode::Relay, EndpointMode::Public) => {
+                    this.mode = EndpointMode::RelayOnly;
+                }
+                (crate::swarm_hooks::PathMode::Direct, EndpointMode::RelayOnly) => {
+                    this.mode = EndpointMode::Public;
+                }
+                _ => {}
+            }
+            this
+        };
+        #[cfg(not(feature = "swarm-hooks"))]
+        let this = self;
+        this.bind_with_discovery(DiscoveryMode::Published).await
     }
 
     async fn bind_with_discovery(self, discovery: DiscoveryMode) -> Result<Endpoint, BindError> {
@@ -288,7 +312,9 @@ impl EndpointConfig {
                 .collect();
             // Test-only: the bot swarm's peers on other networks (`swarm_hooks`).
             #[cfg(feature = "swarm-hooks")]
-            let lan = if crate::swarm_hooks::private_lan_off() {
+            let lan = if crate::swarm_hooks::private_lan_off()
+                || crate::swarm_hooks::path_mode() == crate::swarm_hooks::PathMode::Relay
+            {
                 Vec::new()
             } else {
                 lan
@@ -426,6 +452,10 @@ pub async fn wait_until_reachable_or_last_resort(
         .is_ok()
     {
         return Ok(());
+    }
+    #[cfg(feature = "swarm-hooks")]
+    if !crate::swarm_hooks::relays_allowed() {
+        return wait_until_reachable(endpoint, mode, relay_wait).await;
     }
     for config in last_resort.relays::<Vec<_>>() {
         endpoint.insert_relay(config.url.clone(), config).await;

@@ -22,6 +22,7 @@ mod clock_skew;
 mod clock_skew_grid;
 mod covers;
 mod creation_flood;
+mod cross_restore;
 mod demotion;
 mod device_remove;
 mod dm_history;
@@ -55,6 +56,7 @@ mod offline_signup;
 mod onboarding;
 mod ownership;
 mod pairing;
+pub(super) mod paths;
 mod polls;
 mod pressure;
 mod push;
@@ -270,7 +272,7 @@ async fn poll(
                     | 64
                     | 69
                     | 70..=75
-                    | 78..=92,
+                    | 78..=93,
                 ]
             ) {
                 180
@@ -313,6 +315,20 @@ pub(super) fn refused(result: Result<Value, String>) -> Result<String, String> {
 /// Ranks whose accounts and mailbox traffic must stay on stores this run
 /// owns, never the configured operator mailbox.
 pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) -> Option<String> {
+    run_owned_store_guard_on(rank, config, false)
+}
+
+/// [`run_owned_store_guard`] for a run whose bots span machines (`remote`): the run-owned
+/// stores still serve them (their catalog travels to each host, `orch::procs`), while the base
+/// run uses the operator mailbox, as a multi-host run must.
+pub(super) fn run_owned_store_guard_on(
+    rank: u8,
+    config: &crate::config::Config,
+    remote: bool,
+) -> Option<String> {
+    if remote && matches!(rank, 16..=18 | 22 | 24 | 54) {
+        return None;
+    }
     if rank == 54 && config.network.mailbox.starts_with("file:") {
         return None;
     }
@@ -325,6 +341,18 @@ pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) ->
         ));
     }
     None
+}
+
+/// The ranks that run with bots on other machines (`--hosts`): each acts only through bot
+/// commands and the slots' own file operations (`orch::procs::BotSlot`), never on a local
+/// path a remote bot cannot see. The devices across machines suite runs these.
+pub(crate) const REMOTE_SAFE: &[u8] = &[
+    9, 16, 17, 18, 20, 22, 24, 32, 33, 35, 36, 37, 38, 44, 45, 47, 54, 93,
+];
+
+/// The coverage fixture's device ids for `rank` under `base`, so a hosts file can pin them.
+pub(crate) fn fixture_devices(base: &crate::orch::plan::Plan, rank: u8) -> Vec<String> {
+    fixture::fixture_devices(base, rank)
 }
 
 /// The prefix of a probe's error that is a skip, not a failure: a service the probe needs is
@@ -357,7 +385,8 @@ pub async fn run(
             });
             continue;
         }
-        if let Some(detail) = run_owned_store_guard(*rank, &exec.config) {
+        let remote = exec.fleet.remote();
+        if let Some(detail) = run_owned_store_guard_on(*rank, &exec.config, remote) {
             findings.push(Finding {
                 category: format!("coverage_rank_{rank}"),
                 hard: true,
@@ -386,7 +415,7 @@ pub async fn run(
         let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70 | 71 | 73)
             && !external_mailbox
         {
-            if exec.config.network.mailbox != "local" {
+            if exec.config.network.mailbox != "local" && !remote {
                 findings.push(Finding {
                     category: format!("coverage_rank_{rank}"),
                     hard: true,
@@ -475,6 +504,20 @@ pub async fn run(
                     Err(error) => Err(format!("fixture: {error}")),
                     Ok(()) => run_rank(probe, *rank, gateway, stores.as_mut()).await,
                 };
+                // The path proof: what every probe device's connections did, judged by the
+                // run's path mode; a forbidden path fails the rank.
+                let devices: Vec<String> =
+                    probe.fleet.slots().map(|slot| slot.id.clone()).collect();
+                let paths = paths::collect(probe, &devices, &exec.config.network.path_mode).await;
+                let result = match result {
+                    Ok(()) if !paths.violations.is_empty() => Err(format!(
+                        "{} forbidden paths, first: {} {}",
+                        paths.violations.len(),
+                        paths.violations[0].0,
+                        paths.violations[0].1
+                    )),
+                    other => other,
+                };
                 probe.stop_probes();
                 probe.fleet.stop_all(true).await;
                 let path = probe
@@ -490,6 +533,10 @@ pub async fn run(
                     .parent()
                     .unwrap()
                     .join(format!("coverage-{rank}-ledger.json"));
+                let _ = std::fs::write(
+                    path.with_file_name(format!("coverage-{rank}-paths.json")),
+                    serde_json::to_vec_pretty(&paths.evidence).unwrap_or_default(),
+                );
                 let evidence = serde_json::to_vec_pretty(&*ledger::lock(&probe.ledger))
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
@@ -700,6 +747,7 @@ coverage_ranks! {
     92 => tokio::time::timeout(yapp_crowd::TIMEOUT, yapp_crowd::run(exec))
         .await
         .map_err(|_| "coverage rank 92 (yapp-crowd) timed out".to_owned())?,
+    93 => cross_restore::run(exec).await,
 }
 
 #[cfg(test)]

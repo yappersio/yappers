@@ -258,6 +258,10 @@ pub struct NetworkConfig {
     pub bot_log_filter: String,
     /// Sets `HUB_TRACE_LATENCY` for the bots (latency trace lines in their logs).
     pub trace_latency: bool,
+    /// Which paths the bots' connections may take (`hub_net::swarm_hooks::PathMode`):
+    /// `default` (the product's), `relay` (every byte through a relay) or `direct` (no relay
+    /// at all). Every rank and the base run fail when a byte went the other way.
+    pub path_mode: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -516,6 +520,7 @@ impl Default for NetworkConfig {
                 .to_owned()
                 + ",mainline=error",
             trace_latency: false,
+            path_mode: "default".to_owned(),
         }
     }
 }
