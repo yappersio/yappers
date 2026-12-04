@@ -71,6 +71,7 @@ use tokio::sync::{mpsc, watch};
 pub mod app_live;
 pub mod coverage;
 pub mod faults;
+pub mod features;
 mod soundboard_log;
 mod synthetic_voice;
 pub use hub_app::swarm_hooks as modified_client;

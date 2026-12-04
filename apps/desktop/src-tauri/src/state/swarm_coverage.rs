@@ -687,6 +687,74 @@ pub fn export_channel_records(
     Ok(serde_json::json!({ "operations": operations, "objects": objects }))
 }
 
+/// A Space id as the commands parse it.
+pub fn parse_room(space_id: &str) -> Result<hub_core::ids::RoomId, String> {
+    super::scoped_spaces::parse_scoped_room_id(space_id).map_err(|error| format!("{error:?}"))
+}
+
+/// The binding the app's Storage and cache commands carry: this device's current session, as
+/// the webview reads it before it asks.
+pub async fn local_binding(state: &DesktopState) -> Result<super::LocalDeviceBinding, String> {
+    let context = state
+        .capture_network_operation_context(super::DesktopStateError::StateUnavailable)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(super::LocalDeviceBinding::from_context(context))
+}
+
+/// How many times this process asked a preview service for a link it sends
+/// (`DesktopState::fetch_outgoing_link_preview`), and the last url it asked for. A reader that
+/// only shows an embedded preview never moves it.
+static LINK_PREVIEW_FETCHES: std::sync::Mutex<(u64, Option<String>)> =
+    std::sync::Mutex::new((0, None));
+
+pub(super) fn note_link_preview_fetch(url: &str) {
+    let mut fetches = LINK_PREVIEW_FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fetches.0 += 1;
+    fetches.1 = Some(url.to_owned());
+}
+
+/// Rank 78: the preview fetches this process made, and, for `url`, what each of this account's
+/// preview hosts answers when asked directly (an outcome byte, or the error that ended the ask:
+/// a host without the service refuses the protocol).
+pub async fn link_preview_probe(
+    state: &DesktopState,
+    url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let (fetches, last) = LINK_PREVIEW_FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let mut answer = serde_json::json!({
+        "fetches": fetches,
+        "lastUrl": last,
+        "settings": state.link_previews_get(),
+    });
+    if let Some(url) = url {
+        let endpoint = {
+            state.open_network_content().await;
+            let mut network = state.network.lock().await;
+            network
+                .account_endpoint(std::sync::Arc::clone(&state.app))
+                .await
+                .map_err(|error| format!("{error:?}"))?
+        };
+        let hosts = state.app.link_preview_hosts();
+        let answers = hub_app::probe_link_preview_hosts(&endpoint, &hosts, &url).await;
+        answer["hosts"] = serde_json::json!(hosts.len());
+        answer["answers"] = answers
+            .into_iter()
+            .map(|answer| match answer {
+                Ok(outcome) => serde_json::json!({"outcome": outcome}),
+                Err(error) => serde_json::json!({"error": error}),
+            })
+            .collect();
+    }
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

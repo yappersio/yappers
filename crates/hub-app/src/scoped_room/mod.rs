@@ -2060,6 +2060,17 @@ impl ScopedRoomUseCases {
         // at once never both read a bucket at N-1.
         let standing =
             governance::own_creation_standing(&self.app, room_id, account_id, device, now_ms)?;
+        // A modified client (swarm only) skips both: its flood is the receivers' to judge.
+        #[cfg(feature = "swarm-hooks")]
+        let standing = if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_CREATION_LIMITS) {
+            hub_room::OwnCreationStanding {
+                rate_reached: false,
+                bucket_creations: 0,
+                ..standing
+            }
+        } else {
+            standing
+        };
         if standing.rate_reached {
             return Err(ScopedRoomError::Rejected(
                 ScopedRejectReason::ChannelCreationRate,
@@ -7157,6 +7168,15 @@ pub(crate) fn lab_session_events() -> String {
 /// show what every member does with a removed device's backdated record.
 #[cfg(any(test, feature = "swarm-hooks"))]
 static HISTORICAL_SIGNER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `room_id`'s governance as every read sees it now, for the swarm's probes.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn governance_state_for_hooks(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<std::sync::Arc<hub_room::GovernanceState>, String> {
+    governance::state(app, room_id).map_err(|error| error.to_string())
+}
 
 /// Sets the historical signer ([`HISTORICAL_SIGNER`]).
 #[cfg(feature = "swarm-hooks")]

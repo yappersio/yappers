@@ -115,7 +115,7 @@ fn command_error(error: StickerCatalogError) -> CommandError {
 
 /// Whether this account already answered the notice, and whether this platform
 /// is allowed to ask. No socket opens before both.
-fn consent(state: &Active, acknowledge: bool) -> Result<bool, CommandError> {
+fn consent(state: &crate::state::DesktopState, acknowledge: bool) -> Result<bool, CommandError> {
     if crate::signed_catalog::pinned_keys().is_empty() {
         return Err(command_error(StickerCatalogError::NotConfigured));
     }
@@ -133,10 +133,18 @@ pub(crate) async fn sticker_catalog_fetch(
     state: Active,
     request: CatalogFetchRequest,
 ) -> Result<StickerCatalog, CommandError> {
+    fetch_catalog(&state, request).await
+}
+
+/// [`sticker_catalog_fetch`] on the account's state.
+pub(crate) async fn fetch_catalog(
+    state: &crate::state::DesktopState,
+    request: CatalogFetchRequest,
+) -> Result<StickerCatalog, CommandError> {
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
-    let confirmed = consent(&state, request.acknowledge_ip)?;
+    let confirmed = consent(state, request.acknowledge_ip)?;
     if !confirmed {
         return Err(command_error(StickerCatalogError::PrivacyRequired));
     }
@@ -197,6 +205,14 @@ pub(crate) async fn sticker_catalog_cover(
 pub(crate) async fn sticker_catalog_install(
     pack_id: String,
     state: Active,
+) -> Result<StickerCatalogInstall, CommandError> {
+    install_pack(&state, pack_id).await
+}
+
+/// [`sticker_catalog_install`] on the account's state.
+pub(crate) async fn install_pack(
+    state: &crate::state::DesktopState,
+    pack_id: String,
 ) -> Result<StickerCatalogInstall, CommandError> {
     let account = state
         .event_account_id()

@@ -137,7 +137,10 @@ impl From<&hub_core::link_preview::LinkPreview> for LinkPreviewSnapshot {
     fn from(preview: &hub_core::link_preview::LinkPreview) -> Self {
         Self {
             url: preview.url.as_str().to_owned(),
-            title: preview.title.as_ref().map(|value| value.as_str().to_owned()),
+            title: preview
+                .title
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
             description: preview
                 .description
                 .as_ref()
@@ -193,9 +196,7 @@ impl DesktopState {
     /// Prepares the preview of `url`, a link the user is typing, so a send finds it ready.
     /// Nothing happens while previews may not be built, or for a url no preview names.
     pub async fn link_preview_prepare(&self, url: String) {
-        if !self.link_previews_allowed()
-            || !hub_core::link_preview::preview_url_is_valid(&url)
-        {
+        if !self.link_previews_allowed() || !hub_core::link_preview::preview_url_is_valid(&url) {
             return;
         }
         let cell = self.link_previews.prepared(&url, Instant::now());
@@ -225,19 +226,21 @@ impl DesktopState {
     }
 
     /// Asks this account's mailbox hosts for `url`'s preview, never the site.
-    async fn fetch_outgoing_link_preview(&self, url: String) -> Option<hub_app::OutgoingLinkPreview> {
+    async fn fetch_outgoing_link_preview(
+        &self,
+        url: String,
+    ) -> Option<hub_app::OutgoingLinkPreview> {
         if !self.link_previews_allowed() {
             return None;
         }
         let endpoint = {
             self.open_network_content().await;
             let mut network = self.network.lock().await;
-            network
-                .account_endpoint(Arc::clone(&self.app))
-                .await
-                .ok()?
+            network.account_endpoint(Arc::clone(&self.app)).await.ok()?
         };
         let hosts = self.app.link_preview_hosts();
+        #[cfg(feature = "swarm-hooks")]
+        super::swarm_coverage::note_link_preview_fetch(&url);
         #[cfg(feature = "runtime-e2e")]
         crate::runtime_e2e::capture_outbound("link-preview", &url);
         hub_app::fetch_outgoing_link_preview(&endpoint, &hosts, &url).await
@@ -296,7 +299,10 @@ mod tests {
         .await;
         let later = start + NO_PREVIEW_FOR + Duration::from_secs(1);
         assert!(
-            previews.prepared("https://a.example/", later).get().is_none(),
+            previews
+                .prepared("https://a.example/", later)
+                .get()
+                .is_none(),
             "a missing preview is asked again"
         );
         assert!(

@@ -81,6 +81,8 @@ mod biometric_unlock;
 mod chat_lock;
 mod clean_image;
 mod link_preview;
+#[cfg(feature = "swarm-hooks")]
+pub use link_preview::probe_link_preview_hosts;
 pub use link_preview::{
     OutgoingLinkPreview, PREVIEW_HOST_TRIES, PreviewHost, fetch_outgoing_link_preview,
     outgoing_preview, readable_link_preview,

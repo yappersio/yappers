@@ -212,9 +212,14 @@ fn keep(
 
 #[tauri::command]
 pub(crate) fn my_yapps_list(state: Active) -> MyYappsList {
+    list(&state)
+}
+
+/// The official Yapps and the ones this account kept ([`my_yapps_list`]).
+pub(crate) fn list(state: &crate::state::DesktopState) -> MyYappsList {
     MyYappsList {
         official: official().iter().map(|(yapp, _)| yapp.clone()).collect(),
-        yapps: store_of(&state).list(),
+        yapps: store_of(state).list(),
     }
 }
 
@@ -293,6 +298,14 @@ pub(crate) async fn my_yapps_save_instance(
     state: Active,
     request: SaveInstanceRequest,
 ) -> Result<MyYapp, CommandError> {
+    save_instance(&state, request).await
+}
+
+/// [`my_yapps_save_instance`] on the account's state.
+pub(crate) async fn save_instance(
+    state: &crate::state::DesktopState,
+    request: SaveInstanceRequest,
+) -> Result<MyYapp, CommandError> {
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
@@ -304,7 +317,7 @@ pub(crate) async fn my_yapps_save_instance(
         return Err(CommandError::from_code("chat_locked"));
     }
     let id = data_encoding::HEXLOWER.encode(&record.bundle_hash);
-    if let Some(kept) = store_of(&state)
+    if let Some(kept) = store_of(state)
         .list()
         .into_iter()
         .find(|yapp| yapp.id == id)
@@ -318,8 +331,8 @@ pub(crate) async fn my_yapps_save_instance(
     let catalog = request
         .catalog_app_id
         .as_deref()
-        .and_then(|app_id| crate::webxdc_catalog::verified_catalog_app(&state, app_id, &bytes));
-    save_bundle(&state, &bytes, &record.manifest_name, catalog)
+        .and_then(|app_id| crate::webxdc_catalog::verified_catalog_app(state, app_id, &bytes));
+    save_bundle(state, &bytes, &record.manifest_name, catalog)
 }
 
 /// Keeps a chat Yapp's `bytes` ([`my_yapps_save_instance`]); the same bundle again answers the
@@ -474,13 +487,21 @@ pub(crate) fn my_yapps_bundle(
     state: Active,
     request: IdRequest,
 ) -> Result<MyYappBundle, CommandError> {
+    bundle(&state, request)
+}
+
+/// [`my_yapps_bundle`] on the account's state.
+pub(crate) fn bundle(
+    state: &crate::state::DesktopState,
+    request: IdRequest,
+) -> Result<MyYappBundle, CommandError> {
     if let Some((yapp, bytes)) = official().iter().find(|(yapp, _)| yapp.id == request.id) {
         return Ok(MyYappBundle {
             file_name: yapp.file_name.clone(),
             bytes: bytes.to_vec(),
         });
     }
-    let (yapp, bytes) = store_of(&state)
+    let (yapp, bytes) = store_of(state)
         .get(&request.id)
         .map_err(storage_error)?
         .ok_or_else(|| CommandError::from_code("my_yapps_missing"))?;
