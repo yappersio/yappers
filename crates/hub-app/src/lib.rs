@@ -733,8 +733,9 @@ pub use shared_content::{
 };
 pub use short_codes::{
     BOT_ADD_CODE_LIFETIME_MS, BotAddCode, FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS,
-    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
-    ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,
+    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, SharedSpaceShort,
+    ShortCodeRepublishReport, ShortCodeUseError, ShortCodes, SpaceShortCode,
+    SpaceShortCodeLifetime, spawn_short_code_republisher,
 };
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,

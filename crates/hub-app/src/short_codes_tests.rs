@@ -48,6 +48,8 @@ use crate::{
 mod lifecycle;
 #[path = "short_codes_tests/replicas.rs"]
 mod replicas;
+#[path = "short_codes_tests/space_short.rs"]
+mod space_short;
 
 const ALICE_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -186,7 +188,7 @@ async fn retry_fixture(
     let now = super::republish_now_ms().unwrap();
     let code = app
         .short_codes()
-        .create_space_code(&registry.inner, &link, Some(now + DAY_MS), now)
+        .create_space_code(&registry.inner, &link, Some(now + DAY_MS), None, now)
         .await
         .unwrap()
         .code;
@@ -252,7 +254,8 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
     }
     registry.failures_left.store(0, Ordering::Release);
     tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
-    registry.wait_for_attempts(10).await;
+    // The pass that succeeds writes the lookup code and its short code.
+    registry.wait_for_attempts(11).await;
     // The relay loses the record: the periodic pass reads it back and
     // publishes it again (a fresh ticket that reads back is left alone).
     registry.inner.clear();
@@ -261,9 +264,9 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
         periodic_due - tokio::time::Instant::now() - std::time::Duration::from_secs(1),
     )
     .await;
-    assert_eq!(registry.attempts.lock().unwrap().len(), 10);
+    assert_eq!(registry.attempts.lock().unwrap().len(), 11);
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    registry.wait_for_attempts(11).await;
+    registry.wait_for_attempts(13).await;
     cancel.cancel();
     task.await.unwrap();
 }
@@ -305,9 +308,17 @@ async fn a_failed_republish_retries_only_the_failed_code() {
             &registry.inner,
             &join_link_text(0x34),
             Some(now + DAY_MS),
+            None,
             now,
         )
         .await
+        .unwrap();
+    let failed_short = app
+        .short_codes()
+        .space_code(&failed_code, now)
+        .unwrap()
+        .unwrap()
+        .short
         .unwrap()
         .code;
     registry.inner.clear();
@@ -315,15 +326,18 @@ async fn a_failed_republish_retries_only_the_failed_code() {
     let cancel = tokio_util::sync::CancellationToken::new();
     let task =
         super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
-    registry.wait_for_attempts(2).await;
-    tokio::time::advance(super::SHORT_CODE_RETRY_INITIAL).await;
+    // The failed lookup code's short code waits with it; the healthy code writes both forms.
     registry.wait_for_attempts(3).await;
+    tokio::time::advance(super::SHORT_CODE_RETRY_INITIAL).await;
+    registry.wait_for_attempts(5).await;
     assert_eq!(
         *registry.seeds.lock().unwrap(),
         vec![
             *failed_code.record_seed(0),
-            *healthy.record_seed(0),
-            *failed_code.record_seed(0)
+            *healthy.code.record_seed(0),
+            *healthy.short.unwrap().code.record_seed(0),
+            *failed_code.record_seed(0),
+            *failed_short.record_seed(0),
         ]
     );
     cancel.cancel();
@@ -348,6 +362,7 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
             &registry.inner,
             &join_link_text(0x35),
             Some(now + DAY_MS),
+            None,
             now,
         )
         .await
@@ -425,7 +440,8 @@ async fn partial_relay_acceptance_keeps_a_code_resolvable_without_early_retries(
         receiver,
         cancel.child_token(),
     );
-    registry.wait_for_attempts(1).await;
+    // The lookup code and its short code.
+    registry.wait_for_attempts(2).await;
     assert_eq!(
         app.short_codes()
             .resolve(
@@ -438,7 +454,7 @@ async fn partial_relay_acceptance_keeps_a_code_resolvable_without_early_retries(
         ResolvedShortCode::SpaceJoin { link_text: link }
     );
     tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
-    assert_eq!(registry.attempts.lock().unwrap().len(), 1);
+    assert_eq!(registry.attempts.lock().unwrap().len(), 2);
     cancel.cancel();
     task.await.unwrap();
 }
@@ -997,7 +1013,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let shared = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &link, Some(NOW_MS + DAY_MS), NOW_MS)
+        .create_space_code(&registry, &link, Some(NOW_MS + DAY_MS), None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(shared.room_id, RoomId::from_bytes([0x11; 32]));
@@ -1010,7 +1026,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .short_codes()
             .space_codes(shared.room_id, NOW_MS)
             .unwrap(),
-        vec![shared]
+        vec![shared.clone()]
     );
     let found = alice
         .app
@@ -1063,6 +1079,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             &registry,
             &join_link_text(0x16),
             Some(NOW_MS + DAY_MS),
+            None,
             NOW_MS,
         )
         .await
@@ -1087,24 +1104,32 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let kept = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &join_link_text(0x15), None, NOW_MS)
+        .create_space_code(&registry, &join_link_text(0x15), None, None, NOW_MS)
         .await
         .unwrap();
     assert_eq!(kept.expires_at_ms, None);
     let again = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &join_link_text(0x15), None, NOW_MS + 30 * DAY_MS)
+        .create_space_code(
+            &registry,
+            &join_link_text(0x15),
+            None,
+            None,
+            NOW_MS + 30 * DAY_MS,
+        )
         .await
         .unwrap();
     assert_eq!(again.code, kept.code);
+    // Its week-long short code ended meanwhile: asking again made a new one.
+    assert_ne!(again.short, kept.short);
     assert_eq!(
         alice
             .app
             .short_codes()
             .space_codes(kept.room_id, NOW_MS + 30 * DAY_MS)
             .unwrap(),
-        vec![kept]
+        vec![again]
     );
     assert_eq!(
         bob.app
@@ -1137,6 +1162,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
             &registry,
             &join_link_text(0x12),
             Some(NOW_MS + 7 * DAY_MS),
+            None,
             NOW_MS,
         )
         .await
@@ -1148,6 +1174,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
             &registry,
             &join_link_text(0x13),
             Some(NOW_MS + DAY_MS),
+            None,
             NOW_MS,
         )
         .await
@@ -1160,7 +1187,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(friend.clone())));
     assert_eq!(
         codes.space_codes(lasting.room_id, NOW_MS).unwrap(),
-        vec![lasting]
+        vec![lasting.clone()]
     );
     assert!(codes.has_codes().unwrap());
 
@@ -1173,7 +1200,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     assert!(report.renewed_friend_code);
     assert_eq!(
         codes.space_codes(lasting.room_id, later).unwrap(),
-        vec![lasting]
+        vec![lasting.clone()]
     );
     assert!(codes.space_codes(brief.room_id, later).unwrap().is_empty());
     let renewed = codes.current_friend_code(later).unwrap().unwrap();
@@ -1451,6 +1478,7 @@ async fn codes_fail_as_they_should() {
                 &registry,
                 &join_link_text(0x14),
                 Some(NOW_MS + DAY_MS),
+                None,
                 NOW_MS
             )
             .await,
@@ -1463,13 +1491,19 @@ async fn codes_fail_as_they_should() {
     registry.set_unreachable(false);
     assert_eq!(
         codes
-            .create_space_code(&registry, "yapinvite1:AAAA", Some(NOW_MS + DAY_MS), NOW_MS)
+            .create_space_code(
+                &registry,
+                "yapinvite1:AAAA",
+                Some(NOW_MS + DAY_MS),
+                None,
+                NOW_MS
+            )
             .await,
         Err(ShortCodeUseError::TicketMalformed)
     );
     assert_eq!(
         codes
-            .create_space_code(&registry, &join_link_text(0x14), Some(NOW_MS), NOW_MS)
+            .create_space_code(&registry, &join_link_text(0x14), Some(NOW_MS), None, NOW_MS)
             .await,
         Err(ShortCodeUseError::Expired)
     );
