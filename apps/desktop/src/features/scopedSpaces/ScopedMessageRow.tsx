@@ -766,7 +766,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         toolbar={
           toolbarItems.length === 0 ? undefined : <HubToolbar items={toolbarItems} label={text.messageActions} />
         }
-        actionsOpen={pickerOpen || phonePicker !== null}
+        actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
         marker={
           (message.pinned && live) || (message.forwarded === true && live) ? (
             <>

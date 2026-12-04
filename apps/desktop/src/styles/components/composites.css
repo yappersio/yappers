@@ -480,7 +480,7 @@ button.hub-scope-message-group.hub-part-author:hover {
   transition: opacity var(--hub-motion-route) var(--hub-ease-standard);
 }
 
-.hub-scope-message-row.hub-part-row:is(:hover, :focus-within)::before {
+.hub-scope-message-row.hub-part-row:is(:hover, :focus-visible, :has(:focus-visible))::before {
   opacity: 1;
 }
 
@@ -501,11 +501,11 @@ button.hub-scope-message-group.hub-part-author:hover {
 /* The header and the first row are one band (#141), and it lights only when the pointer is on
  * one of them (test 0.0.1 #219): no generic group hover, so the group's own spacing never lights
  * a band for a message the pointer is not over. A follow-up lights only its own row. */
-.hub-scope-message-group.hub-part-group:has(> .hub-part-header:is(:hover, :focus-within))
+.hub-scope-message-group.hub-part-group:has(> .hub-part-header:is(:hover, :has(:focus-visible)))
   > .hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
 .hub-scope-message-group.hub-part-group
   > .hub-part-rows
-  > .hub-scope-message-row.hub-part-row:first-child:is(:hover, :focus-within)::before {
+  > .hub-scope-message-row.hub-part-row:first-child:is(:hover, :focus-visible, :has(:focus-visible))::before {
   opacity: 1;
 }
 
@@ -542,7 +542,7 @@ button.hub-scope-message-group.hub-part-author:hover {
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-.hub-scope-message-row.hub-part-row:is(:hover, :focus-within) .hub-part-time {
+.hub-scope-message-row.hub-part-row:is(:hover, :focus-visible, :has(:focus-visible)) .hub-part-time {
   opacity: 1;
 }
 
@@ -657,7 +657,9 @@ button.hub-scope-message-group.hub-part-author:hover {
   text-overflow: ellipsis;
 }
 
-/* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */
+/* The toolbar: an overlay at the row's top-end corner, revealed on hover, on keyboard focus
+ * (`:focus-visible`, never after a mouse click, which focuses the row but must not pin the bar) and
+ * while a layer it opened (a menu, the reaction picker) is open. */
 .hub-scope-message-row.hub-part-toolbar {
   position: absolute;
   inset-block-start: calc(-1 * var(--hub-space-3));
@@ -673,7 +675,7 @@ button.hub-scope-message-group.hub-part-author:hover {
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-.hub-scope-message-row.hub-part-row:is(:hover, :focus-within, [data-actions-open]) > .hub-part-toolbar {
+.hub-scope-message-row.hub-part-row:is(:hover, :focus-visible, :has(:focus-visible), [data-actions-open]) > .hub-part-toolbar {
   opacity: 1;
   pointer-events: auto;
 }
