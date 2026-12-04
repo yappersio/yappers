@@ -35,7 +35,7 @@ describe("SettingsPage optional header copy", () => {
   });
 
   it("keeps a one-line IP exposure note on each compact connection card", () => {
-    const html = renderToStaticMarkup(<I18nProvider><ConnectionPrivacyCards compact value="standard" onChange={() => undefined} /></I18nProvider>);
+    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}><ConnectionPrivacyCards compact value="standard" onChange={() => undefined} /></I18nProvider>);
     expect(html).toContain("network address");
     expect(html).toContain("relay servers see your address");
   });
