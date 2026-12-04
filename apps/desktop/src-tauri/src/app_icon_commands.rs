@@ -171,10 +171,17 @@ fn apply<R: tauri::Runtime>(
         .find(|(id, _)| *id == look)
         .map(|(_, ico)| *ico)
         .ok_or_else(|| format!("no Windows icon for {look}"))?;
-    let small = windows_icon::system_size(true);
-    let big = windows_icon::system_size(false);
     let mut changed = 0;
+    let mut tray_small = None;
     for window in app.webview_windows().values() {
+        // Each window's own monitor DPI: the small and big sizes differ per monitor.
+        let dpi = window
+            .scale_factor()
+            .ok()
+            .map(|scale| (scale * f64::from(windows_icon::BASE_DPI)).round() as u32);
+        let small = windows_icon::system_size(true, dpi);
+        let big = windows_icon::system_size(false, dpi);
+        tray_small.get_or_insert(small);
         let hwnd = match window.hwnd() {
             Ok(hwnd) => hwnd.0 as isize,
             Err(error) => {
@@ -191,6 +198,7 @@ fn apply<R: tauri::Runtime>(
     }
     windows_icon::release_previous(2 * changed);
     if let Some(tray) = app.tray_by_id(crate::window_lifecycle::TRAY_ID) {
+        let small = tray_small.unwrap_or_else(|| windows_icon::system_size(true, None));
         let frame = ico_frame(ico, small).ok_or("the icon has no frames")?;
         let image = Image::from_bytes(frame).map_err(|error| error.to_string())?;
         tray.set_icon(Some(image))
@@ -234,19 +242,31 @@ mod windows_icon {
     use std::sync::Mutex;
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL,
-        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+        CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON,
+        ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
     };
+
+    /// The DPI at which one device pixel is one logical pixel (100% scaling).
+    pub(super) const BASE_DPI: u32 = 96;
+
+    /// `CreateIconFromResourceEx`'s `dwVer` for an icon resource: the version Windows documents
+    /// as 0x00030000.
+    const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 
     /// The icons the windows show now, as raw handles; the previous set is
     /// destroyed once every window has the new one.
     static CURRENT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
-    /// The pixel size of the small (title bar, tray) or big (taskbar, Alt+Tab) icon.
-    pub(super) fn system_size(small: bool) -> u32 {
+    /// The pixel size of the small (title bar, tray) or big (taskbar, Alt+Tab) icon, at the
+    /// window's monitor DPI when it is known (per-monitor DPI), else the system's.
+    pub(super) fn system_size(small: bool, dpi: Option<u32>) -> u32 {
         let metric = if small { SM_CXSMICON } else { SM_CXICON };
-        let size = unsafe { GetSystemMetrics(metric) };
+        let size = match dpi.filter(|dpi| *dpi > 0) {
+            Some(dpi) => unsafe { GetSystemMetricsForDpi(metric, dpi) },
+            None => unsafe { GetSystemMetrics(metric) },
+        };
         u32::try_from(size)
             .ok()
             .filter(|size| *size > 0)
@@ -257,7 +277,7 @@ mod windows_icon {
         let frame = super::ico_frame(ico, size).ok_or("the icon has no frames")?;
         let side = i32::try_from(size).map_err(|error| error.to_string())?;
         // A PNG frame is a valid icon resource on Vista and later.
-        unsafe { CreateIconFromResourceEx(frame, true, 0x0003_0000, side, side, LR_DEFAULTCOLOR) }
+        unsafe { CreateIconFromResourceEx(frame, true, ICON_RESOURCE_VERSION, side, side, LR_DEFAULTCOLOR) }
             .map_err(|error| error.to_string())
     }
 
