@@ -360,6 +360,8 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
 pub(crate) async fn restart_app(app: &AppHandle) {
+    // A copied recovery phrase must not outlive the process.
+    crate::recovery_clipboard::clear_now();
     // No native mini-app child and no pending storage save may outlive the process.
     crate::webxdc::close_for_account_change(app).await;
     // H1: a harness run owns the restart and starts the client again itself.
@@ -764,7 +766,6 @@ pub fn run() {
             webxdc::webxdc_remove_instance,
             webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
-            webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
@@ -786,6 +787,8 @@ pub fn run() {
             sticker_catalog::sticker_catalog_fetch,
             sticker_catalog::sticker_catalog_cover,
             sticker_catalog::sticker_catalog_install,
+            #[cfg(feature = "runtime-e2e")]
+            webxdc::webxdc_e2e_forget_instance,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]

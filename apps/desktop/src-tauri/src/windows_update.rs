@@ -215,6 +215,7 @@ fn stage_in(
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+    crate::recovery_clipboard::clear_now();
     app.exit(0);
     Ok(())
 }

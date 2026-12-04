@@ -15,8 +15,14 @@ export function RecoveryWordsGrid({ words: phrase, hidden = false }: { words: re
         data-part="word-grid"
         data-hidden={hidden ? "" : undefined}
         aria-label={copy.seedWords}
-        // Words copied by hand from a selection leave the clipboard after a minute too.
-        onCopy={() => recoveryClipboard.watch(window.getSelection()?.toString() ?? "")}
+        // Words copied by hand from a selection take the same hinted host path as the Copy button
+        // (and its timed clear), not the webview's own copy that clipboard history would keep.
+        onCopy={(event) => {
+          const selection = window.getSelection()?.toString() ?? "";
+          if (selection.trim() === "") return;
+          event.preventDefault();
+          void recoveryClipboard.copy(selection);
+        }}
         className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-grid"
       >
         {phrase.map((word, index) => (

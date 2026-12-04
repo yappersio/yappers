@@ -151,6 +151,13 @@ describe("matchLinkAt", () => {
 });
 
 describe("linkFacts", () => {
+  it("never shows a label's site or text as the address that opens", () => {
+    const facts = linkFacts("Sign in: https://accounts.gооgle.com/", "https://evil.example/x")!;
+    expect(facts.host).toBe("evil.example");
+    expect(facts.hostShown).toBe("evil.example");
+    expect(`${facts.before}${facts.hostShown}${facts.after}`).toBe("https://evil.example/x");
+  });
+
   it("splits an address round its host", () => {
     const facts = linkFacts(
       "https://Docs.Example.com:8080/guide?page=2",

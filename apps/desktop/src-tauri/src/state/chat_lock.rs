@@ -1784,4 +1784,24 @@ mod tests {
         assert!(!state.chat_lock.is_locked(&state.app, dm()));
         assert!(!state.chat_lock_status(false).await.unwrap().entry_visible);
     }
+
+    /// DI-1: the Storage commands refuse a locked chat while its session is closed.
+    #[tokio::test]
+    async fn storage_refuses_a_locked_chat_while_the_session_is_closed() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        state.chat_lock_close();
+        assert!(state.chat_lock_blocks(dm()));
+        let result = state
+            .storage_unshare(crate::state::StorageUnshareInput {
+                kind: "chat".to_owned(),
+                key: format!("dm:{}", crate::state::encode_id(&[7; 32])),
+                unshared: true,
+            })
+            .await;
+        assert_eq!(result, Err("chat_locked"));
+    }
 }

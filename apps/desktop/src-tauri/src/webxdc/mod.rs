@@ -492,6 +492,17 @@ pub(crate) async fn webxdc_manifest(
     request: WebxdcManifestRequest,
 ) -> Result<archive::ManifestMetadata, CommandError> {
     let expected = parse_bundle_hash(&request.expected_bundle_hash)?;
+    // The trust card of a locked chat's Yapp is the chat's content: the same refusal as an open.
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    if let Some(record) = state
+        .webxdc_instance(account, &request.instance)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+        && state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record))
+    {
+        return Err(CommandError::from_code("chat_locked"));
+    }
     let prepared = state
         .webxdc_storage_open(&request.instance, Some(expected))
         .await
@@ -950,22 +961,6 @@ async fn open_input(
     })
 }
 
-/// Delete everything the instance's mini app stored. The host calls this when
-/// the message, pin or room that named the instance is deleted.
-#[tauri::command]
-pub(crate) async fn webxdc_forget_instance(
-    state: Active,
-    instance: String,
-) -> Result<(), CommandError> {
-    validate_instance(&instance)?;
-    state
-        .webxdc_storage_forget_instance(&instance)
-        .map_err(|error| {
-            tracing::warn!(?error, "mini app storage could not be deleted");
-            CommandError::from_code("webxdc_storage_unavailable")
-        })
-}
-
 #[tauri::command]
 pub(crate) async fn webxdc_close(app: AppHandle) -> WebxdcStatus {
     status_slot().runner.close(&app).await
@@ -1378,6 +1373,23 @@ pub(crate) struct WebxdcE2eOpenRequest {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) probe: String,
+}
+
+/// The probe harness's own cleanup between runs: drops the probe instance's stored state. Compiled
+/// only into an unsigned runtime-e2e build; the product has no page command that deletes it.
+#[cfg(feature = "runtime-e2e")]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_forget_instance(
+    state: Active,
+    instance: String,
+) -> Result<(), CommandError> {
+    validate_instance(&instance)?;
+    let account = state
+        .event_account_id()
+        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+    state
+        .webxdc_storage_forget(account, &instance)
+        .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))
 }
 
 /// The probe harness's only entry: the same product runner, the hostile fixture
@@ -2009,6 +2021,20 @@ next: milk"
         assert!(
             !path.with_extension("json.tmp").exists(),
             "the atomic write must not leave its temporary file"
+        );
+    }
+
+    /// DI-12: every page command that takes a Yapp instance asks the chat lock, and the destructive
+    /// forget is not a page command.
+    #[test]
+    fn instance_commands_ask_the_chat_lock() {
+        let source = include_str!("mod.rs").replace("\r\n", "\n");
+        assert!(!source.contains("fn webxdc_forget_instance("));
+        let body = source.split_once("fn webxdc_manifest(").unwrap().1;
+        let body = body.split_once("\n}\n").unwrap().0;
+        assert!(
+            body.contains("chat_lock_blocks"),
+            "webxdc_manifest never asks the chat lock"
         );
     }
 }
