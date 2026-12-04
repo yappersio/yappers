@@ -2,13 +2,20 @@
 //! view of exactly the app configuration loads a built-in page that checks,
 //! from its main frame, a src-less iframe and an `about:blank` iframe, that
 //! WebRTC and camera/microphone capture are absent or throw, and that the
-//! prelude's resource-hint block is live in that realm. Any usable one, a
-//! missing frame or a malformed report closes the feature for the rest of the
-//! process (`webxdc_engine_check_failed`). A check that could not finish (the
-//! view did not build, closed or did not report in time) refuses that open
-//! (`webxdc_engine_check_unfinished`) and runs again on the next one: no app
-//! opens before a pass either way (owner bug 2026-12-04, where one slow first
-//! start turned Yapps off until a restart, as "not available on this platform").
+//! prelude's resource-hint block is live in that realm. Any usable one or a
+//! missing frame closes the feature for the rest of the process
+//! (`webxdc_engine_check_failed`). A check that could not finish (the view did
+//! not build, closed, did not report in time or sent a report that does not
+//! parse) refuses that open (`webxdc_engine_check_unfinished`) and runs again
+//! on the next one: no app opens before a pass either way (owner bug
+//! 2026-12-04, where one slow first start turned Yapps off until a restart, as
+//! "not available on this platform").
+//!
+//! The page runs under the same prelude as any app, so the view also posts the
+//! prelude's own messages (its watchdog heartbeat first of all, before the
+//! page's script runs). Only a message typed `self-test` is the report (Mac QA
+//! 2026-12-04: WKWebView delivered the first heartbeat, which was read as a
+//! malformed report and turned Yapps off on macOS).
 
 use std::{
     collections::BTreeMap,
@@ -54,9 +61,9 @@ static VERDICT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 pub(super) struct Failure {
     /// What was reachable, or what kept the check from finishing.
     pub(super) reason: String,
-    /// The page reported and something was reachable (or the report was
-    /// malformed): Yapps stay off for the process. `false`: the check did not
-    /// finish, and the next open runs it again.
+    /// The page reported and something was reachable or a frame was missing:
+    /// Yapps stay off for the process. `false`: the check did not finish, and
+    /// the next open runs it again.
     pub(super) definitive: bool,
 }
 
@@ -135,10 +142,10 @@ impl ReportSender {
         Self(Arc::new(Mutex::new(Some(sender))))
     }
 
-    /// Take the first report from the self-test document; later messages and
-    /// messages from any other source are ignored.
+    /// Take the first report from the self-test document; the prelude's own
+    /// messages, later reports and messages from any other source are ignored.
     pub(super) fn deliver(&self, request: Request<String>) {
-        if !crate::webxdc::is_xdc_url(&request.uri().to_string()) {
+        if !crate::webxdc::is_xdc_url(&request.uri().to_string()) || !is_report(request.body()) {
             return;
         }
         let sender = self
@@ -185,11 +192,22 @@ async fn run_in(app: &AppHandle) -> Result<(), Failure> {
         .await
         .map_err(|_| Failure::unfinished("the self-test page did not report in time"))?
         .map_err(|_| Failure::unfinished("the self-test view closed before it reported"))?;
-    verdict(&report).map_err(|reason| Failure {
-        reason,
-        definitive: true,
-    })
+    verdict(&report)
 }
+
+/// Whether a message from the view is the page's report rather than one the
+/// prelude posts on its own (the heartbeat, storage writes).
+fn is_report(message: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Kind {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    serde_json::from_str::<Kind>(message).is_ok_and(|message| message.kind == REPORT_TYPE)
+}
+
+/// The `type` the self-test page gives its report.
+const REPORT_TYPE: &str = "self-test";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,12 +218,17 @@ struct Report {
 }
 
 /// Decide from the page's report: every frame present, every capability
-/// `absent` or `throws`. Anything else names what was reachable.
-fn verdict(report: &str) -> Result<(), String> {
-    let report: Report = serde_json::from_str(report)
-        .map_err(|error| format!("the self-test report is malformed: {error}"))?;
-    if report.kind != "self-test" {
-        return Err("the self-test report has the wrong type".to_owned());
+/// `absent` or `throws`. Anything else names what was reachable. A report that
+/// does not parse proves nothing either way: that open is refused and the next
+/// one runs the check again.
+fn verdict(report: &str) -> Result<(), Failure> {
+    let report: Report = serde_json::from_str(report).map_err(|error| {
+        Failure::unfinished(format!("the self-test report is malformed: {error}"))
+    })?;
+    if report.kind != REPORT_TYPE {
+        return Err(Failure::unfinished(
+            "the self-test report has the wrong type",
+        ));
     }
     let mut reachable = Vec::new();
     for frame in FRAMES {
@@ -224,10 +247,10 @@ fn verdict(report: &str) -> Result<(), String> {
     if reachable.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "reachable in the app view: {}",
-            reachable.join(", ")
-        ))
+        Err(Failure {
+            reason: format!("reachable in the app view: {}", reachable.join(", ")),
+            definitive: true,
+        })
     }
 }
 
@@ -290,6 +313,8 @@ mod tests {
                     value["frames"][frame][capability] = "usable".into();
                 }))
                 .expect_err("a usable capability must fail the self-test");
+                assert!(failed.definitive, "a reachable capability closes Yapps");
+                let failed = failed.reason;
                 assert!(
                     failed.contains(&format!("{frame}.{capability}=usable")),
                     "the reason must name the frame and capability: {failed}"
@@ -321,7 +346,8 @@ mod tests {
             value["frames"].as_object_mut().unwrap().remove("srcless");
         }))
         .unwrap_err();
-        assert!(missing_frame.contains("srcless: frame missing"));
+        assert!(missing_frame.definitive);
+        assert!(missing_frame.reason.contains("srcless: frame missing"));
         let missing_capability = verdict(&report(|value| {
             value["frames"]["main"]
                 .as_object_mut()
@@ -329,15 +355,27 @@ mod tests {
                 .remove("RTCDataChannel");
         }))
         .unwrap_err();
-        assert!(missing_capability.contains("main.RTCDataChannel not reported"));
+        assert!(
+            missing_capability
+                .reason
+                .contains("main.RTCDataChannel not reported")
+        );
     }
 
+    /// A report that does not parse refuses the open but proves nothing about
+    /// the engine, so it does not turn Yapps off for the process.
     #[test]
-    fn a_malformed_or_foreign_report_fails_closed() {
-        assert!(verdict("").is_err());
-        assert!(verdict("null").is_err());
-        assert!(verdict(&report(|value| value["type"] = "heartbeat".into())).is_err());
-        assert!(verdict(&report(|value| value["extra"] = true.into())).is_err());
+    fn a_malformed_or_foreign_report_refuses_the_open_without_closing_yapps() {
+        for malformed in [
+            String::new(),
+            "null".to_owned(),
+            r#"{"type":"heartbeat"}"#.to_owned(),
+            report(|value| value["type"] = "heartbeat".into()),
+            report(|value| value["extra"] = true.into()),
+        ] {
+            let failure = verdict(&malformed).expect_err("a malformed report must fail closed");
+            assert!(!failure.definitive, "{malformed}: {}", failure.reason);
+        }
     }
 
     #[test]
@@ -352,26 +390,52 @@ mod tests {
     #[test]
     fn only_the_first_report_from_the_view_counts() {
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
-        let report = ReportSender(Arc::new(Mutex::new(Some(sender))));
+        let channel = ReportSender(Arc::new(Mutex::new(Some(sender))));
+        let first = report(|_| {});
+        let second = report(|value| value["frames"]["main"]["getUserMedia"] = "usable".into());
         let foreign = Request::builder()
             .uri("https://example.com/")
-            .body("foreign".to_owned())
+            .body(second.clone())
             .unwrap();
-        report.deliver(foreign);
+        channel.deliver(foreign);
         assert!(
             receiver.try_recv().is_err(),
             "a foreign source must be ignored"
         );
         let page = Request::builder()
             .uri(format!("{VIEW_ORIGIN}/index.html"))
-            .body("first".to_owned())
+            .body(first.clone())
             .unwrap();
-        report.deliver(page);
+        channel.deliver(page);
         let again = Request::builder()
             .uri(format!("{VIEW_ORIGIN}/index.html"))
-            .body("second".to_owned())
+            .body(second)
             .unwrap();
-        report.deliver(again);
-        assert_eq!(receiver.try_recv().unwrap(), "first");
+        channel.deliver(again);
+        assert_eq!(receiver.try_recv().unwrap(), first);
+    }
+
+    /// Mac QA 2026-12-04: the prelude's heartbeat reached the report channel
+    /// before the page's report on WKWebView.
+    #[test]
+    fn the_preludes_own_messages_are_not_the_report() {
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        let channel = ReportSender::new(sender);
+        let from_view = |body: String| {
+            Request::builder()
+                .uri(format!("{VIEW_ORIGIN}/index.html"))
+                .body(body)
+                .unwrap()
+        };
+        channel.deliver(from_view(r#"{"type":"heartbeat"}"#.to_owned()));
+        channel.deliver(from_view(r#"{"type":"storage","op":"clear"}"#.to_owned()));
+        channel.deliver(from_view("not json".to_owned()));
+        assert!(
+            receiver.try_recv().is_err(),
+            "the prelude's messages are ignored"
+        );
+        let expected = report(|_| {});
+        channel.deliver(from_view(expected.clone()));
+        assert_eq!(receiver.try_recv().unwrap(), expected);
     }
 }

@@ -355,14 +355,25 @@ mod tests {
         let host = Arc::new(Mutex::new(HostState::default()));
         let (request, mut receiver) = request(&host);
         let generation = register(request, ViewKind::SelfTest).unwrap().generation;
-        message(generation + 1, ORIGIN, "stale".to_owned());
-        message(generation, "https://example.com", "foreign".to_owned());
+        message(generation + 1, ORIGIN, r#"{"type":"self-test"}"#.to_owned());
+        message(
+            generation,
+            "https://example.com",
+            r#"{"type":"self-test"}"#.to_owned(),
+        );
         assert!(
             receiver.try_recv().is_err(),
             "a stale view or a foreign origin is dropped"
         );
-        message(generation, ORIGIN, "report".to_owned());
-        assert_eq!(receiver.try_recv().unwrap(), "report");
+        // The prelude's heartbeat comes first on every engine; it is not the report.
+        message(generation, ORIGIN, r#"{"type":"heartbeat"}"#.to_owned());
+        assert!(
+            receiver.try_recv().is_err(),
+            "the heartbeat is not the report"
+        );
+        let report = r#"{"type":"self-test","frames":{}}"#;
+        message(generation, ORIGIN, report.to_owned());
+        assert_eq!(receiver.try_recv().unwrap(), report);
         forget(generation);
     }
 
