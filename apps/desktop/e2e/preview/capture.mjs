@@ -177,6 +177,9 @@ const ROUTES = {
       ["contribution", "downloads"],
       ["notifications", "sounds"],
       ["network", "server"],
+      ["about", "licences"],
+      ["storage", "files"],
+      ["storage", "limits"],
     ].map(([section, tab]) => [`settings-${section}-${tab}`, `/settings/${section}?tab=${tab}`]),
   ),
 };
