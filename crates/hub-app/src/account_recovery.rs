@@ -471,7 +471,9 @@ pub enum AccountRecoveryError {
     /// The governance history to transfer is larger than one recovery exchange holds. Refused
     /// before the transfer starts.
     #[error(
-        "account history is {declared} bytes, over the {limit}-byte limit of one recovery          exchange; recover from a device that holds a newer checkpoint"
+        "this account's history ({declared} bytes) is larger than one recovery can carry \
+         ({limit} bytes); recover from a device that synced more recently, which holds a newer \
+         checkpoint of it"
     )]
     HistoryTooLarge { declared: u64, limit: u64 },
     #[error("recovery authorization is invalid")]
@@ -900,6 +902,130 @@ mod tests {
                 2
             );
         }
+        second_server.shutdown().await.unwrap();
+        first_server.shutdown().await.unwrap();
+    }
+
+    /// A recovery whose holder already pruned its governance below a checkpoint: the holder
+    /// keeps only the checkpoint and what is above it, and a freshly seeded device still joins
+    /// it and both end on the same authority.
+    #[tokio::test]
+    #[ignore = "FAILS: rebuild_account_view on the pruned holder refuses with Manifest(EvidenceOutsideAnchor); next lane"]
+    async fn recovery_from_a_holder_that_pruned_below_a_checkpoint() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let first = Arc::new(HubApp::open(Some(first_dir.path())).unwrap());
+        let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
+        let first_identity = seeded(&first).account().identity();
+        seeded(&second);
+        let account_id = first_identity.account_id();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let material = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_recovery_material()
+            .unwrap();
+        let original = load_current_governance(first.store(), account_id).unwrap();
+        let mut operations = original.operations().to_vec();
+        let mut head = operations[0].unsigned.governance_op_id;
+        let mut height = 0;
+        for _ in 0..40 {
+            let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+            height += 1;
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes(
+                        *iroh::SecretKey::from_bytes(device.device_id().as_bytes())
+                            .public()
+                            .as_bytes(),
+                    ),
+                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    height,
+                )
+                .unwrap();
+            head = authorization.unsigned.governance_op_id;
+            operations.push(authorization);
+            height += 1;
+            let revoke = root
+                .revoke_device(
+                    device.device_id(),
+                    1,
+                    0,
+                    None,
+                    hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
+                    height,
+                )
+                .unwrap();
+            head = revoke.unsigned.governance_op_id;
+            operations.push(revoke);
+        }
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let complete = hub_viewbase::validate_complete_governance(account_id, &operations).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = hub_viewbase::ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        first
+            .store()
+            .merge_governance_with_manifest(
+                &operations,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+        let device = first
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
+            .unwrap()
+            .into_shared_signing_device();
+        let snapshot = load_current_governance(first.store(), account_id).unwrap();
+        assert!(
+            crate::governance_checkpoint_writer::write_checkpoint_if_due(
+                &root,
+                &device,
+                first.store(),
+                &snapshot,
+            )
+            .unwrap()
+        );
+        first.rebuild_current_account_authority(account_id).unwrap();
+        first.rebuild_account_view(account_id).unwrap();
+        let pruned = load_current_governance(first.store(), account_id).unwrap();
+        assert!(pruned.complete().reduction().base_checkpoint.is_some());
+        assert!(
+            pruned.operations().len() < operations.len(),
+            "the holder pruned below its checkpoint"
+        );
+
+        let second_context = AccountRecoveryContext::load(&second, material).unwrap();
+        let first_server =
+            AccountProtocolServer::start(Arc::clone(&first), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        let second_server =
+            AccountProtocolServer::start(Arc::clone(&second), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        recover_from_endpoint(
+            &second,
+            second_server.endpoint(),
+            &second_context,
+            first_server.endpoint_addr(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+        let manifests = [&first, &second].map(|app| {
+            load_current_governance(app.store(), account_id)
+                .unwrap()
+                .complete()
+                .authority_snapshot()
+                .unwrap()
+                .manifest()
+                .clone()
+        });
+        assert_eq!(manifests[0].id_body.active_devices.len(), 2);
+        assert_eq!(manifests[0], manifests[1]);
         second_server.shutdown().await.unwrap();
         first_server.shutdown().await.unwrap();
     }
