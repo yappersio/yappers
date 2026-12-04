@@ -87,9 +87,9 @@ pub use crate::state::{
     DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
     ProfileBannerInput, PublishStickerInput, RelaySetting, ScopedAttachmentSelectionRef,
     ScopedChannelAccessChoice, ScopedChannelGranteeInput, ScopedExportAttachmentResponse,
-    ScopedForumTagsDto, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings, StickerPackSourceInput,
-    StickerSendInput,
+    ScopedForumTagsDto, ScopedPermissionTargetInput, ScopedTextReferenceInput,
+    ScopedWordFilterEntryInput, ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
+    StickerPackSourceInput, StickerSendInput,
 };
 
 pub use crate::headless_runtime::{network_start, open, spawn_network_start, start_services};

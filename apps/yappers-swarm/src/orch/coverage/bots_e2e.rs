@@ -270,13 +270,19 @@ impl Ctx<'_> {
         }
         let nonce = crate::nonce::item_nonce(self.exec.config.seed, "cov77-ask");
         let marker = crate::nonce::item_marker(&nonce);
+        // Sent as the composer sends a picked mention: the account list and a member
+        // reference over each `@name` (run_command reads the references).
+        let text = format!("@chess-bot open a chess game for me and @owner {marker}");
         call(
             self.exec,
             &self.member,
             "send_space",
-            json!({"spaceId": self.space, "channelId": self.channel,
-                "text": format!("@chess-bot open a chess game for me and @owner {marker}"),
-                "mentions": [bot_account, self.owner_id]}),
+            json!({"spaceId": self.space, "channelId": self.channel, "text": text,
+            "mentions": [bot_account, self.owner_id],
+            "references": [
+                member_reference(&text, "@chess-bot", bot_account)?,
+                member_reference(&text, "@owner", &self.owner_id)?,
+            ]}),
         )
         .await?;
 
@@ -757,6 +763,16 @@ impl Ctx<'_> {
     }
 }
 
+/// A member reference over the first `name` in `text`, in UTF-16 units (as the composer sends).
+fn member_reference(text: &str, name: &str, account: &str) -> Result<Value, String> {
+    let at = text
+        .find(name)
+        .ok_or_else(|| format!("{name} is not in the message"))?;
+    let start = text[..at].encode_utf16().count();
+    let end = start + name.encode_utf16().count();
+    Ok(json!({"start": start, "end": end, "kind": "member", "id": account}))
+}
+
 /// Every request of the card's log is sealed: an id, a key and ciphertext of one size, never the
 /// action, an amount or a recipient in the clear.
 fn sealed_requests(log: &Value) -> Result<(), String> {
@@ -995,5 +1011,28 @@ async fn wait_key_match(
             return Err(format!("no {prefix} value matched"));
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The asking message names the bot and the owner the way the composer does: a member
+    /// reference over each `@name`, in UTF-16 units (run_command reads only references).
+    #[test]
+    fn member_references_span_the_names_in_utf16_units() {
+        let text = "\u{1F600} @chess-bot open a game for me and @owner";
+        let bot = member_reference(text, "@chess-bot", "b0").unwrap();
+        assert_eq!(
+            bot,
+            json!({"start": 3, "end": 13, "kind": "member", "id": "b0"})
+        );
+        let owner = member_reference(text, "@owner", "0f").unwrap();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let start = usize::try_from(owner["start"].as_u64().unwrap()).unwrap();
+        let end = usize::try_from(owner["end"].as_u64().unwrap()).unwrap();
+        assert_eq!(String::from_utf16(&units[start..end]).unwrap(), "@owner");
+        assert!(member_reference(text, "@nobody", "00").is_err());
     }
 }

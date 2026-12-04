@@ -15,7 +15,7 @@ use std::{
 use hub_desktop_lib::swarm_hooks::{
     self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
     ReceivedAttachmentFetchPurpose, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedChannelGranteeInput,
+    ScopedChannelGranteeInput, ScopedTextReferenceInput,
 };
 use serde_json::{Value, json};
 
@@ -2071,6 +2071,15 @@ async fn create_private_channel(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    // The composer's references (`[{start, end, kind, id}]`, UTF-16 spans): a mention picked in
+    // the app is one, and only a reference names a member to readers and bots.
+    let references = match a.0.get("references") {
+        Some(value) => Some(
+            serde_json::from_value::<Vec<ScopedTextReferenceInput>>(value.clone())
+                .map_err(|error| CmdError::bad_args(format!("references: {error}")))?,
+        ),
+        None => None,
+    };
     let mut sent = to_json(
         &bot.state
             .scoped_send_text_for_request(
@@ -2080,7 +2089,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 None,
                 None,
                 a.strings("mentions"),
-                None,
+                references,
                 a.opt_str("requestId"),
             )
             .await?,
