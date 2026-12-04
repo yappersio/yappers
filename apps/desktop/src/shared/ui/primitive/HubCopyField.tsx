@@ -16,6 +16,8 @@ export interface HubCopyFieldProps {
   /** Shown in the reserved message line (and announced) when the clipboard write fails (design-system 6.41). */
   failedLabel?: string;
   className?: string;
+  /** A short code typed or read aloud: shown whole on one wrapping run, never cut with an ellipsis. */
+  noCut?: boolean;
 }
 
 const COPIED_HOLD_MS = 1200;
@@ -39,6 +41,7 @@ export function HubCopyField({
   copiedLabel,
   failedLabel,
   className,
+  noCut = false,
 }: HubCopyFieldProps) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -75,21 +78,21 @@ export function HubCopyField({
       data-scope="copy-field"
       data-part="root"
       data-state={status}
+      data-nocut={noCut ? "" : undefined}
     >
       {/* The read-only text field's own frame (6.11), so every look draws it as it draws a field. */}
+      <HubTooltip kind="truncation" content={value} disabled={noCut}>
       <span data-scope="text-field" data-part="control" data-size="md" data-readonly=""
         className="hub-has-scope hub-scope-text-field hub-has-part hub-part-control">
-        <HubTooltip kind="truncation" content={value}>
           <span data-scope="copy-field" data-part="value" data-type="code" translate="no" aria-hidden="true"
             className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
-            <span data-scope="copy-field" data-part="head" data-truncate=""
+            <span data-scope="copy-field" data-part="head" data-truncate={noCut ? undefined : ""}
               className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-head">{head}</span>
             {tail !== "" && (
               <span data-scope="copy-field" data-part="tail"
                 className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-tail">{tail}</span>
             )}
           </span>
-        </HubTooltip>
         <HubVisuallyHidden>{value}</HubVisuallyHidden>
         <span id={actionId} hidden>
           {copied ? copiedLabel : copyLabel}
@@ -107,6 +110,7 @@ export function HubCopyField({
           data-state={copied ? "done" : "idle"}
         />
       </span>
+      </HubTooltip>
       {failedLabel !== undefined && (
         <span data-scope="copy-field" data-part="message" data-type="caption" className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-message">
           {status === "failed" ? failedLabel : null}

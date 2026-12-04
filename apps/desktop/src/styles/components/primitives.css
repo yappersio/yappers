@@ -1595,6 +1595,12 @@
 .hub-scope-copy-field.hub-part-tail {
   flex: none;
 }
+/* noCut: a short code is shown whole; it wraps at any character instead of ending in an ellipsis. */
+.hub-scope-copy-field.hub-part-root[data-nocut] .hub-scope-copy-field.hub-part-value {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .hub-scope-copy-field.hub-part-message {
   min-block-size: 1lh;
   color: var(--hub-danger-ink);

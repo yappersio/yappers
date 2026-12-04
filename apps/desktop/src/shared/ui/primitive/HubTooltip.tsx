@@ -193,7 +193,7 @@ export function HubTooltip({
     },
     onFocus(event: FocusEvent<HTMLElement>) {
       props.onFocus?.(event);
-      if (!staticSpecimen && event.currentTarget.matches(":focus-visible")) setOpen(true);
+      if (!staticSpecimen && (event.target as HTMLElement).matches(":focus-visible")) setOpen(true);
     },
     onBlur(event: FocusEvent<HTMLElement>) {
       props.onBlur?.(event);

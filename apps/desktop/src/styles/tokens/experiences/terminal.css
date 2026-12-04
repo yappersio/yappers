@@ -84,11 +84,11 @@
   --hub-type-channel-title-stretch: 100%;
   --hub-type-channel-title-tracking: 0;
   --hub-type-channel-title-case: none;
-  --hub-type-panel-title: 400 var(--hub-font-size-3xl)/var(--hub-line-solid) "Threshold Grid", var(--hub-font-ui);
+  --hub-type-panel-title: 400 var(--hub-font-size-3xl)/var(--hub-line-title-tight) "Threshold Grid", var(--hub-font-ui);
   --hub-type-panel-title-stretch: 100%;
   --hub-type-panel-title-tracking: 0;
   --hub-type-panel-title-case: none;
-  --hub-type-dialog-title: 400 var(--hub-font-size-3xl)/var(--hub-line-solid) "Threshold Grid", var(--hub-font-ui);
+  --hub-type-dialog-title: 400 var(--hub-font-size-3xl)/var(--hub-line-title-tight) "Threshold Grid", var(--hub-font-ui);
   --hub-type-dialog-title-stretch: 100%;
   --hub-type-dialog-title-tracking: 0;
   --hub-type-dialog-title-case: none;

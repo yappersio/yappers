@@ -767,6 +767,15 @@ describe("slider, tabs, disclosure, file trigger, copy field, search field (Y16,
     expect(partAttrs(html, "text-field", "control")[0]).toMatchObject({ "data-readonly": "" });
   });
 
+  it("HubCopyField noCut shows a typed code whole: no truncation marker on any part", () => {
+    const html = renderToStaticMarkup(
+      <HubCopyField noCut value="ABCD-EFGH-JKLM" label="Code" copyLabel="Copy" copiedLabel="Copied" />,
+    );
+    expect(partAttrs(html, "copy-field", "head")[0]["data-truncate"]).toBeUndefined();
+    expect(partAttrs(html, "copy-field", "root")[0]).toHaveProperty("data-nocut", "");
+    expect(html).toContain(">ABCD-EFGH-JKLM<");
+  });
+
   it("HubSearchField hides its visual Kbd and puts aria-keyshortcuts on the input", () => {
     const html = renderToStaticMarkup(
       <HubSearchField
