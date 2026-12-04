@@ -52,7 +52,7 @@ pub use evidence::{SendEvidence, next_send_due, reduce_evidence};
 pub(crate) use frozen::freeze_send_in_write;
 pub use frozen::{FrozenSend, materialize_send};
 pub(crate) use lifecycle::refresh_revision_in_write;
-pub(crate) use lifecycle::{cancel_follow_ups_in_write, cancel_revision_in_write};
+pub(crate) use lifecycle::{cancel_follow_up_in_write, cancel_revision_in_write};
 pub(crate) use persistence::transition_send_in_write;
 pub use queries::{SendPage, SendScanIssue, SendScanIssueKind, due_send_cursor};
 pub use retirement::{

@@ -276,6 +276,11 @@ pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
 // peer account and kind and holding its delivery id. A newer one replaces the pending one.
 pub(crate) const OUTBOX_AUTOMATIC: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_automatic");
+// Re-review of fix/security-fixes (B2.4): the ticket exchange waiting on one friend decision,
+// keyed by the decision's delivery id and holding the exchange's send key, so cancelling the
+// decision cancels it in one read. Pruned with the decision's terminal row.
+pub(crate) const OUTBOX_FOLLOW_UPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_follow_ups");
 // The same pending deliveries by sender account and next retry time, so the earliest retry of a
 // sender is one row away (code review P1 #9). Derived like the route index.
 pub(crate) const OUTBOX_PENDING_DUE: TableDefinition<&[u8], u64> =

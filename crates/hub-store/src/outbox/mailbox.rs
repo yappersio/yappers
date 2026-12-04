@@ -87,6 +87,10 @@ pub(super) fn insert_follow_up(
             .after_decision(packet)?
             .with_ticket_snapshot(&ticket.stores()?)?;
         insert_compact_send_in_write(tx, &draft)?;
+        tx.open_table(crate::schema::OUTBOX_FOLLOW_UPS)?.insert(
+            packet.delivery_id.as_bytes().as_slice(),
+            draft.key().encode().as_slice(),
+        )?;
         Ok::<_, crate::mailbox::MailboxError>(())
     };
     prepare().map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))

@@ -1830,9 +1830,8 @@ impl<'store> OutboxRepository<'store> {
                 // A friend decision a newer one replaced takes the ticket exchange waiting on
                 // it along: that exchange is never sent before its decision.
                 if envelope.kind == PacketKind::FRIEND_DECISION {
-                    crate::mailbox::send_intent::cancel_follow_ups_in_write(
+                    crate::mailbox::send_intent::cancel_follow_up_in_write(
                         write,
-                        meta.sender.account_id,
                         delivery_id,
                         now_ms,
                     )

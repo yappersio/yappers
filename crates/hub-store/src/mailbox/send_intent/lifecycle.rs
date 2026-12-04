@@ -120,37 +120,28 @@ pub(crate) fn cancel_revision_in_write(
     Ok(true)
 }
 
-/// Hostile audit of land/c2 (B2.4): cancels every ticket exchange of `account` still waiting
-/// for the friend decision `decision`, which a newer re-sync answer replaced. The exchange is
-/// sent only after its decision is ([`CompactSend::after_decision`]), so it would otherwise wait
-/// forever; the newer answer stages its own. Reads `account`'s send rows once.
-pub(crate) fn cancel_follow_ups_in_write(
+/// Hostile audit of land/c2 (B2.4): cancels the ticket exchange still waiting for the friend
+/// decision `decision`, which a newer re-sync answer replaced. The exchange is sent only after
+/// its decision is ([`CompactSend::after_decision`]), so it would otherwise wait forever; the
+/// newer answer stages its own. One read of the follow-up index, which then drops the row.
+pub(crate) fn cancel_follow_up_in_write(
     tx: &WriteTransaction,
-    account: AccountId,
     decision: DeliveryId,
     now_ms: u64,
 ) -> MailboxResult<()> {
-    let mut start = [0_u8; KEY_BYTES];
-    start[..32].copy_from_slice(account.as_bytes());
-    let mut end = [u8::MAX; KEY_BYTES];
-    end[..32].copy_from_slice(account.as_bytes());
-    let mut waiting = Vec::new();
-    {
-        let metadata = tx.open_table(schema::MAILBOX_SEND_META)?;
-        for entry in metadata.range(start.as_slice()..=end.as_slice())? {
-            let (_, value) = entry?;
-            let row: ClientSendRow = match persistence::decode(value.value()) {
-                Ok(row) => row,
-                Err(MailboxError::Unsupported(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            if row.kind == InnerKind::TICKET_EXCHANGE && row.ext.after_decision == Some(decision) {
-                waiting.push(SendKey::of(&row));
-            }
-        }
+    let waiting = tx
+        .open_table(crate::schema::OUTBOX_FOLLOW_UPS)?
+        .remove(decision.as_bytes().as_slice())?
+        .map(|key| key.value().to_vec());
+    let Some(waiting) = waiting else {
+        return Ok(());
+    };
+    let key = super::queries::decode_key(&waiting)?;
+    if key.kind != InnerKind::TICKET_EXCHANGE {
+        return Err(MailboxError::Integrity(
+            "follow-up index names no ticket exchange",
+        ));
     }
-    for key in waiting {
-        cancel_revision_in_write(tx, key, now_ms)?;
-    }
+    cancel_revision_in_write(tx, key, now_ms)?;
     Ok(())
 }

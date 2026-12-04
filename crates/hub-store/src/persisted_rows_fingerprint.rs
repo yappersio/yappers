@@ -109,6 +109,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "outbox",
     "outbox_attempts",
     "outbox_automatic",
+    "outbox_follow_ups",
     "outbox_receipts",
     "outbox_revisions",
     "outbox_terminal_index",
@@ -370,6 +371,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "outbox",
     "outbox_attempts",
     "outbox_automatic",
+    "outbox_follow_ups",
     "outbox_pending_due",
     "outbox_pending_routes",
     "outbox_receipts",
@@ -852,7 +854,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            263 + crate::mailbox::schema::TABLES.len()
+            264 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
