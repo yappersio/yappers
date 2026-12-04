@@ -319,8 +319,8 @@ async fn a_failed_republish_retries_only_the_failed_code() {
         .unwrap()
         .unwrap()
         .short
-        .unwrap()
-        .code;
+        .map(|short| ShortCode::parse(&short.code).unwrap())
+        .unwrap();
     registry.inner.clear();
     let (_sender, receiver) = tokio::sync::watch::channel(device);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -335,7 +335,9 @@ async fn a_failed_republish_retries_only_the_failed_code() {
         vec![
             *failed_code.record_seed(0),
             *healthy.code.record_seed(0),
-            *healthy.short.unwrap().code.record_seed(0),
+            *ShortCode::parse(&healthy.short.unwrap().code)
+                .unwrap()
+                .record_seed(0),
             *failed_code.record_seed(0),
             *failed_short.record_seed(0),
         ]

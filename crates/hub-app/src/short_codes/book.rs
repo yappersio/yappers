@@ -197,6 +197,10 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     bytes
 }
 
+/// The characters a short code's normalized text is made of (Crockford base32, as
+/// `hub_crypto::short_code` writes it).
+const SHORT_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
 /// A retirement's form byte: a lookup code's, or a Space short code's.
 const RETIRED_LOOKUP: u8 = 2;
 const RETIRED_SHORT: u8 = 1;
@@ -298,11 +302,14 @@ fn decode_into(bytes: &[u8], book: &mut ShortCodeBook) -> Option<()> {
         let ticket = reader.ticket()?;
         let short = if reader.flag()? {
             let lifetime = SpaceShortCodeLifetime::from_code(reader.byte()?)?;
-            let code =
-                ShortCode::parse(std::str::from_utf8(&reader.array::<SHORT_CODE_CHARS>()?).ok()?)
-                    .ok()?;
+            // Checked as code text only: its memory-hard record root waits for a publish,
+            // off the async workers, never this read under the book's lock.
+            let chars = reader.array::<SHORT_CODE_CHARS>()?;
+            if !chars.iter().all(|byte| SHORT_CODE_ALPHABET.contains(byte)) {
+                return None;
+            }
             Some(KeptSpaceShort {
-                code,
+                chars,
                 secret: reader.array::<SHORT_CODE_SECRET_BYTES>()?,
                 lifetime,
                 ends_at_ms: reader.end()?,

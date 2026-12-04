@@ -288,7 +288,7 @@ fn space_short_code_dto(code: SpaceShortCode) -> SpaceShortCodeDto {
             .invite_operation_id
             .map(|operation_id| encode_id(operation_id.as_bytes())),
         expires_at_ms: code.expires_at_ms,
-        short_code: code.short.as_ref().map(|short| short.code.display()),
+        short_code: code.short.as_ref().map(|short| short.code.clone()),
         short_code_lifetime: code.short_lifetime.map(SpaceShortCodeLifetime::name),
         short_code_expires_at_ms: code.short.and_then(|short| short.ends_at_ms),
     }

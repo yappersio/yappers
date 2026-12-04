@@ -161,7 +161,7 @@ pub(super) fn space_retirements(
             short,
             kept.room_id,
             lifecycle
-                .short_sealed(&short.code)
+                .short_sealed(&short.chars())
                 .unwrap_or_else(|| space_ticket_expiry(ticket_now)),
             ticket_now,
         ));
@@ -196,8 +196,9 @@ pub(super) struct Lifecycle {
     forgets: Mutex<ForgetLog>,
     /// The expiry of the ticket last sealed for each Space code.
     space_tickets: Mutex<HashMap<PermanentCode, u64>>,
-    /// The expiry of the ticket last sealed for each Space short code.
-    short_tickets: Mutex<HashMap<ShortCode, u64>>,
+    /// The expiry of the ticket last sealed for each Space short code, by its
+    /// normalized text.
+    short_tickets: Mutex<HashMap<[u8; SHORT_CODE_CHARS], u64>>,
     /// The permanent friend code and the expiry of its ticket sealed last.
     friend_ticket: Mutex<Option<(PermanentCode, u64)>>,
 }
@@ -270,7 +271,7 @@ impl Lifecycle {
             .remove(code);
     }
 
-    pub(super) fn short_sealed(&self, code: &ShortCode) -> Option<u64> {
+    pub(super) fn short_sealed(&self, code: &[u8; SHORT_CODE_CHARS]) -> Option<u64> {
         self.short_tickets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -278,14 +279,14 @@ impl Lifecycle {
             .copied()
     }
 
-    pub(super) fn note_short_sealed(&self, code: ShortCode, expires_at_ms: u64) {
+    pub(super) fn note_short_sealed(&self, code: [u8; SHORT_CODE_CHARS], expires_at_ms: u64) {
         self.short_tickets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(code, expires_at_ms);
     }
 
-    pub(super) fn drop_short_sealed(&self, code: &ShortCode) {
+    pub(super) fn drop_short_sealed(&self, code: &[u8; SHORT_CODE_CHARS]) {
         self.short_tickets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -296,7 +297,7 @@ impl Lifecycle {
     pub(super) fn drop_space_sealed(&self, kept: &KeptSpaceCode) {
         self.drop_sealed(&kept.code);
         if let Some(short) = &kept.short {
-            self.drop_short_sealed(&short.code);
+            self.drop_short_sealed(&short.chars());
         }
     }
 
@@ -350,32 +351,50 @@ pub(super) async fn publish_retirement(
             let CodeSubject::Room(room_id) = retirement.subject else {
                 return Err(ShortCodeUseError::Storage);
             };
-            let code = parse_short_off_workers(chars).await?;
-            let chunks = seal_space_short_retirement(
-                &code,
-                &retirement.secret,
-                publisher,
-                room_id,
-                ends_at_ms,
-                ticket_now,
-                &mut OsEntropy,
-            )?;
+            // Parsing the text and sealing (which binds the code again) are memory-hard: both
+            // run off the async workers.
+            let secret = retirement.secret;
+            let publisher = publisher.clone();
+            let (code, chunks) = off_workers(move || {
+                let code = parse_short(chars)?;
+                let chunks = seal_space_short_retirement(
+                    &code,
+                    &secret,
+                    &publisher,
+                    room_id,
+                    ends_at_ms,
+                    ticket_now,
+                    &mut OsEntropy,
+                )?;
+                Ok((code, chunks))
+            })
+            .await?;
             publish_chunks(registry, |index| code.record_seed(index), &chunks).await
         }
     }
 }
 
-/// Parses a kept short code's normalized text, its memory-hard record root
-/// off the async workers.
+/// Runs `work`, memory-hard, on a blocking thread instead of an async worker.
+async fn off_workers<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ShortCodeUseError> + Send + 'static,
+) -> Result<T, ShortCodeUseError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ShortCodeUseError::BindingUnavailable)?
+}
+
+/// A kept short code's normalized text parsed, its record root computed
+/// (memory-hard: call it off the async workers).
+fn parse_short(chars: [u8; SHORT_CODE_CHARS]) -> Result<ShortCode, ShortCodeUseError> {
+    ShortCode::parse(std::str::from_utf8(&chars).map_err(|_| ShortCodeUseError::Storage)?)
+        .map_err(ShortCodeUseError::from)
+}
+
+/// [`parse_short`] off the async workers.
 pub(super) async fn parse_short_off_workers(
     chars: [u8; SHORT_CODE_CHARS],
 ) -> Result<ShortCode, ShortCodeUseError> {
-    tokio::task::spawn_blocking(move || {
-        ShortCode::parse(std::str::from_utf8(&chars).map_err(|_| ShortCodeUseError::Storage)?)
-            .map_err(ShortCodeUseError::from)
-    })
-    .await
-    .map_err(|_| ShortCodeUseError::BindingUnavailable)?
+    off_workers(move || parse_short(chars)).await
 }
 
 /// Publishes the Space short code `short` of `kept`, sealed afresh by
@@ -389,24 +408,33 @@ pub(super) async fn publish_space_short(
     ticket_now: u64,
 ) -> Result<u64, ShortCodeUseError> {
     let expiry = space_short_ticket_expiry(short, ticket_now);
-    let ticket = ShortTicket {
-        kind: kept.kind,
-        ticket: &kept.ticket,
-        label: None,
-        expires_at_ms: Some(expiry),
-        friend_request_work_bits: 0,
-    };
-    let chunks = seal_space_short_ticket(
-        &short.code,
-        &short.secret,
-        publisher,
-        kept.room_id,
-        short.ends_at_ms,
-        &ticket,
-        ticket_now,
-        &mut OsEntropy,
-    )?;
-    publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
+    // Parsing the text and sealing (which binds the code again) are memory-hard: both run off
+    // the async workers.
+    let (chars, secret, ends_at_ms) = (short.chars(), short.secret, short.ends_at_ms);
+    let (kind, room_id, ticket) = (kept.kind, kept.room_id, kept.ticket.clone());
+    let publisher = publisher.clone();
+    let (code, chunks) = off_workers(move || {
+        let code = parse_short(chars)?;
+        let chunks = seal_space_short_ticket(
+            &code,
+            &secret,
+            &publisher,
+            room_id,
+            ends_at_ms,
+            &ShortTicket {
+                kind,
+                ticket: &ticket,
+                label: None,
+                expires_at_ms: Some(expiry),
+                friend_request_work_bits: 0,
+            },
+            ticket_now,
+            &mut OsEntropy,
+        )?;
+        Ok((code, chunks))
+    })
+    .await?;
+    publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
     Ok(expiry)
 }
 
@@ -550,7 +578,7 @@ impl ShortCodes<'_> {
             return Ok(false);
         };
         let lifecycle = &self.app.short_code_state().lifecycle;
-        let sealed = lifecycle.short_sealed(&short.code).filter(|sealed| {
+        let sealed = lifecycle.short_sealed(&short.chars()).filter(|sealed| {
             sealed.saturating_sub(ticket_now) > LOOKUP_RENEW_LEFT_MS
                 || short
                     .ends_at_ms
@@ -561,7 +589,7 @@ impl ShortCodes<'_> {
             && self
                 .reads_back(
                     registry,
-                    ShortCodeLookup::Short(&short.code),
+                    ShortCodeLookup::Short(&short.code().await?),
                     now_ms,
                     |opened| {
                         opened.kind == kept.kind
@@ -574,7 +602,7 @@ impl ShortCodes<'_> {
             return Ok(false);
         }
         let expiry = publish_space_short(registry, publisher, kept, short, ticket_now).await?;
-        lifecycle.note_short_sealed(short.code.clone(), expiry);
+        lifecycle.note_short_sealed(short.chars(), expiry);
         Ok(true)
     }
 

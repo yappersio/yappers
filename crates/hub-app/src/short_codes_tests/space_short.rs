@@ -36,7 +36,7 @@ fn short_text(shared: &SpaceShortCode) -> String {
         .as_ref()
         .expect("a live short code")
         .code
-        .display()
+        .clone()
 }
 
 /// Each lifetime makes a short code that ends when it should and resolves,
@@ -80,7 +80,7 @@ async fn a_space_short_code_lives_the_lifetime_picked() {
         assert_eq!(
             bob.app
                 .short_codes()
-                .resolve(&registry, &short.code.display(), NOW_MS + 1)
+                .resolve(&registry, &short.code, NOW_MS + 1)
                 .await,
             Ok(ResolvedShortCode::SpaceJoin {
                 link_text: join_link_text(room)
@@ -159,7 +159,7 @@ async fn an_ended_short_code_stops_and_a_new_one_keeps_its_lifetime() {
         .unwrap();
     assert_eq!(again.code, shared.code);
     let renewed = again.short.clone().unwrap();
-    assert_ne!(renewed.code.display(), old);
+    assert_ne!(renewed.code, old);
     assert_eq!(renewed.lifetime, SpaceShortCodeLifetime::Day);
     assert_eq!(renewed.ends_at_ms, Some(later + DAY_MS));
 }
@@ -317,5 +317,71 @@ async fn rotating_or_revoking_retires_the_short_code() {
             .rotate_space_short_code(&registry, &shared.code, None, NOW_MS + 70)
             .await,
         Err(ShortCodeUseError::NotFound)
+    );
+}
+
+/// Review minor 4: asking again for a kept code (an invite dialog opening) whose fresh tickets
+/// the relays still answer writes nothing; a new ticket for it is written.
+#[tokio::test]
+async fn asking_again_for_a_kept_code_writes_nothing_while_it_reads_back() {
+    let alice = local_account(ALICE_WORDS, "item6-ask-again-alice", 69).await;
+    let registry = CountRegistry::default();
+    let link = join_link_text(0x79);
+    let codes = alice.app.short_codes();
+    let shared = codes
+        .create_space_code(&registry, &link, None, None, NOW_MS)
+        .await
+        .unwrap();
+    let writes = registry.writes.load(Ordering::Relaxed);
+    assert!(writes >= 2, "both forms were written");
+    let again = codes
+        .create_space_code(&registry, &link, None, None, NOW_MS + 10)
+        .await
+        .unwrap();
+    assert_eq!(again, shared);
+    assert_eq!(registry.writes.load(Ordering::Relaxed), writes);
+
+    // The relay lost the records: they are written again.
+    registry.inner.clear();
+    codes
+        .create_space_code(&registry, &link, None, None, NOW_MS + 20)
+        .await
+        .unwrap();
+    assert!(registry.writes.load(Ordering::Relaxed) >= 2 * writes);
+}
+
+/// Review minor 3: reading the book (on open, and for the Space's codes) computes no short
+/// code's memory-hard record root; a publish does, off the async workers.
+#[tokio::test]
+async fn reading_the_book_computes_no_short_code_record_root() {
+    let alice = local_account(ALICE_WORDS, "item6-lazy-alice", 70).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let shared = alice
+        .app
+        .short_codes()
+        .create_space_code(&registry, &join_link_text(0x7a), None, None, NOW_MS)
+        .await
+        .unwrap();
+    let short = short_text(&shared);
+    let LocalAccount { directory, app, .. } = alice;
+    drop(app);
+    hub_crypto::forget_record_root_for_test(&short);
+    let before = hub_crypto::record_root_computations_for_test(&short);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let codes = reopened.short_codes();
+    assert_eq!(
+        codes.space_codes(shared.room_id, NOW_MS).unwrap(),
+        vec![shared.clone()]
+    );
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(&short),
+        before
+    );
+
+    codes.republish(&registry, NOW_MS + 1_000).await.unwrap();
+    assert_eq!(
+        hub_crypto::record_root_computations_for_test(&short),
+        before + 1
     );
 }
