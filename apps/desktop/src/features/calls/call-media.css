@@ -872,6 +872,30 @@
   .call-tile-bar {
     z-index:var(--hub-layer-local-tooltip);
   }
+  /* The bar always fits its tile (the tile clips): it never grows past the tile's own width, its
+   * keys keep their size, the volume slider shrinks first and goes below 360px (the mute key stays),
+   * and a tile too narrow even for the keys wraps them onto a second row rather than losing one. */
+  .call-tile-bar {
+    box-sizing:border-box;
+    max-inline-size:calc(100% - 2 * var(--hub-space-2));
+    flex-wrap:wrap;
+    justify-content:flex-end;
+  }
+  .call-tile-bar > * {
+    flex:none;
+  }
+  .call-tile-bar > .hub-scope-stream-volume.hub-part-root {
+    flex:0 1 auto;
+    min-inline-size:0;
+  }
+  .call-tile-bar .hub-scope-stream-volume .hub-scope-slider.hub-part-root {
+    inline-size:clamp(3rem, 22cqi, 7.5rem);
+  }
+  @container (max-inline-size:360px) {
+    .call-tile-bar .hub-scope-stream-volume .hub-scope-slider.hub-part-root {
+      display:none;
+    }
+  }
   /* A watched screen in a tile too narrow for the name and the bar side by side (a focused share
    * over a half-height stage): the name rides above the bar, never under its keys. */
   @container (max-inline-size:560px) {
