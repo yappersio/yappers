@@ -84,23 +84,56 @@ function sent(index: number): ScopedMessageSentResponse {
 }
 
 describe("the durable send queue (FE-02)", () => {
-  it("keeps a message natively before it queues it, and names its request when it sends it", async () => {
+  it("shows the row at once, keeps the message natively meanwhile, and names its request when it sends it", async () => {
     const { queue, calls, store, rows } = durableQueue();
     const localId = await queue.submit(TARGET, "hello");
+    // The writer is free and the pending row is there before the native write has been awaited.
+    expect(queue.store.getState().rows[KEY]?.[0]?.localId).toBe(localId);
+    expect(rows()).toEqual([{ text: "hello", requestId: "r1", state: "queued", errorCode: null }]);
+    await settle();
     expect(store.kept).toEqual([{ requestId: "r1", text: "hello" }]);
     expect(rows()).toEqual([{ text: "hello", requestId: "r1", state: "sending", errorCode: null }]);
-    expect(queue.store.getState().rows[KEY]?.[0]?.localId).toBe(localId);
-    await settle();
     expect(calls.map((call) => [call.text, call.requestId])).toEqual([["hello", "r1"]]);
   });
 
-  it("queues nothing it could not keep, so the composer keeps the draft", async () => {
+  it("does not wait for a slow native write to clear the writer, and sends only once it is written", async () => {
+    const { queue, calls, store } = durableQueue();
+    let finish!: () => void;
+    store.durability.put = (requestId, _target, text) =>
+      new Promise<void>((resolve) => { finish = () => { store.kept.push({ requestId, text }); resolve(); }; });
+    let returned = false;
+    void queue.submit(TARGET, "slow").then(() => { returned = true; });
+    await settle();
+    expect(returned).toBe(true);
+    expect(calls).toEqual([]);
+    finish();
+    await settle();
+    expect(calls.map((call) => [call.text, call.requestId])).toEqual([["slow", "r1"]]);
+  });
+
+  it("keeps several quick messages in the order written, one send at a time", async () => {
+    const { queue, calls } = durableQueue();
+    await queue.submit(TARGET, "one");
+    await queue.submit(TARGET, "two");
+    await queue.submit(TARGET, "three");
+    await settle();
+    expect(calls.map((call) => call.text)).toEqual(["one"]);
+    calls[0]!.resolve(sent(1));
+    await settle();
+    expect(calls.map((call) => call.text)).toEqual(["one", "two"]);
+  });
+
+  it("loses nothing when the native write fails: the message still goes, held by this session alone", async () => {
     const { queue, calls, store, rows } = durableQueue();
     store.refuseWith({ code: "pending_sends_full" });
-    await expect(queue.submit(TARGET, "hello")).rejects.toEqual({ code: "pending_sends_full" });
+    await queue.submit(TARGET, "hello");
+    expect(rows()).toHaveLength(1);
     await settle();
-    expect(rows()).toEqual([]);
-    expect(calls).toEqual([]);
+    expect(calls.map((call) => [call.text, call.requestId])).toEqual([["hello", null]]);
+    calls[0]!.reject({ code: "scoped_network_unavailable" });
+    await settle();
+    // A failure shows on the row, which stays for Retry.
+    expect(rows()).toEqual([{ text: "hello", requestId: null, state: "failed", errorCode: "scoped_network_unavailable" }]);
   });
 
   it("keeps only the messages the queue keeps; another goes out under no request", async () => {

@@ -118,9 +118,12 @@ export interface SendQueue<Target> {
   /** Queues `text` for `target` and starts sending; returns the row's local id. Only this session holds it. */
   enqueue(target: Target, text: string): string;
   /**
-   * Keeps `text` for `target` natively when the queue keeps such messages, then queues it (FE-02);
-   * resolves to the row's local id once it is kept, and rejects with the keeping's error -- queuing
-   * nothing -- when it could not be kept, so the composer clears only a kept message.
+   * Queues `text` for `target` at once -- its pending row shows and the composer may clear in the
+   * same breath -- and keeps it natively meanwhile when the queue keeps such messages (FE-02):
+   * the row waits for the keeping (its send names the kept request) but the writer never does.
+   * Resolves to the row's local id. A keeping that fails does not lose the message: it goes out
+   * as one only this session holds (the way `enqueue` sends), so a slow or failing native write
+   * never holds the composer.
    */
   submit(target: Target, text: string): Promise<string>;
   /** Puts kept messages back after a restart, before the rows this session wrote, skipping any already here. */
@@ -162,6 +165,8 @@ export function createSendQueue<Target, Result>(
   const transientRetries = new Map<string, number>();
   let held = dependencies.heldAtStart === true;
   const writes = new Map<string, Promise<unknown>>();
+  // Per local id: resolves true once its kept request is written, false when keeping failed.
+  const keepings = new Map<string, Promise<boolean>>();
   const discards = new Map<string, Promise<boolean>>();
 
   function setStatus(localId: string, status: SendStatus) {
@@ -243,8 +248,26 @@ export function createSendQueue<Target, Result>(
           const state = status[row.localId]?.state;
           return state === "queued" || state === "failed";
         });
-        const next = waiting[0];
+        let next = waiting[0];
         if (next === undefined || status[next.localId]?.state !== "queued") return;
+        // A message still being kept natively waits for it, so its send finds its kept request.
+        const keeping = keepings.get(next.localId);
+        if (keeping !== undefined) {
+          const kept = await keeping;
+          keepings.delete(next.localId);
+          if (!kept) {
+            // Not kept: it still goes, held by this session alone.
+            const unkept = { ...next, requestId: null };
+            store.setState((state) => {
+              const list = state.rows[key];
+              if (list === undefined) return state;
+              return { rows: { ...state.rows, [key]: list.map((row) => (row.localId === unkept.localId ? unkept : row)) } };
+            });
+            next = unkept;
+          }
+          // Held, discarded or settled meanwhile: look again.
+          continue;
+        }
         setStatus(next.localId, { state: "sending", errorCode: null, confirmationId: null });
         const started = dependencies.now();
         dependencies.trace?.("send.start", { key, localId: next.localId });
@@ -300,7 +323,7 @@ export function createSendQueue<Target, Result>(
     void persist(row, change).catch(() => undefined);
   }
 
-  function queue(target: Target, text: string, requestId: string | null): string {
+  function queue(target: Target, text: string, requestId: string | null, keeping?: Promise<boolean>): string {
     const key = dependencies.keyOf(target);
     const localId = dependencies.newLocalId();
     const row: PendingSend<Target> = { localId, requestId, key, target, text, createdAtMs: dependencies.now() };
@@ -308,6 +331,7 @@ export function createSendQueue<Target, Result>(
       rows: { ...state.rows, [key]: [...(state.rows[key] ?? NO_ROWS), row] },
       status: { ...state.status, [localId]: { state: "queued", errorCode: null, confirmationId: null } },
     }));
+    if (keeping !== undefined) keepings.set(localId, keeping);
     void drain(key);
     return localId;
   }
@@ -321,8 +345,12 @@ export function createSendQueue<Target, Result>(
       const durability = dependencies.durability;
       if (durability === undefined || !durability.keeps(target)) return queue(target, text, null);
       const requestId = durability.newRequestId();
-      await durability.put(requestId, target, text);
-      return queue(target, text, requestId);
+      const write = durability.put(requestId, target, text);
+      const kept = write.then(() => true, () => false);
+      writes.set(requestId, kept);
+      const clean = () => { if (writes.get(requestId) === kept) writes.delete(requestId); };
+      void kept.then(clean);
+      return queue(target, text, requestId, kept);
     },
     hydrate(sends) {
       const state = store.getState();
