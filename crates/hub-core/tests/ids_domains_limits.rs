@@ -1138,7 +1138,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES, 230);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
-        64 * 1024 * 1024
+        512 * 1_000_000
     );
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,

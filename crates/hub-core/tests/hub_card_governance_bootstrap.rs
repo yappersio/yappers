@@ -369,12 +369,22 @@ fn inline_policy_and_public_shape_bounds_are_exact() {
         hub_card_governance_bootstrap_path(513, Some(&inline_proof), 1_024),
         Ok(HubCardGovernanceBootstrapPath::PublicPages)
     );
+    // The shared governance reachability ceiling (never-brick L6).
+    assert_eq!(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS, 1_000_000);
     assert_eq!(
-        hub_card_governance_bootstrap_path(100_000, None, 1_024),
+        hub_card_governance_bootstrap_path(
+            MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
+            None,
+            1_024
+        ),
         Ok(HubCardGovernanceBootstrapPath::PublicPages)
     );
     assert_eq!(
-        hub_card_governance_bootstrap_path(100_001, None, 1_024),
+        hub_card_governance_bootstrap_path(
+            MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS + 1,
+            None,
+            1_024
+        ),
         Err(HubCardGovernanceBootstrapShapeError::InvalidPolicy)
     );
     assert!(ManifestProofBytes::new(vec![0; MANIFEST_PROOF_BYTES]).is_ok());
