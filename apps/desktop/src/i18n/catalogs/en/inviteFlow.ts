@@ -189,7 +189,7 @@ export const inviteFlowMessages = {
     approvalHint: "Turn on join approval in Space settings to keep strangers out.",
     rotate: "Rotate code",
     rotateTitle: "Rotate the short code?",
-    rotateDetail: "You get a new short code, and the current one stops working, so short codes you already shared no longer let anyone in. The YAPPERS code and the full link keep working.",
+    rotateDetail: "You get a new short code, and the old one stops working for new lookups. People who already used it are cut off only by revoking the link. The YAPPERS code and the full link keep working.",
     rotateConfirm: "Rotate code",
     lifetimeTitle: "Change how long the short code works?",
     lifetimeDetail: "This makes a new short code, and the current one stops working. The YAPPERS code and the full link keep working.",

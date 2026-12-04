@@ -182,7 +182,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     approvalHint: "Yabancıları dışarıda tutmak için Space ayarlarından katılma onayını aç.",
     rotate: "Kodu yenile",
     rotateTitle: "Kısa kod yenilensin mi?",
-    rotateDetail: "Yeni bir kısa kod alırsın ve şimdiki çalışmayı bırakır; daha önce paylaştığın kısa kodlarla artık kimse katılamaz. YAPPERS kodu ve tam bağlantı çalışmaya devam eder.",
+    rotateDetail: "Yeni bir kısa kod alırsın ve eski kod yeni aramalar için çalışmayı bırakır. Eski kodu daha önce kullanmış kişilerin erişimi yalnızca bağlantıyı iptal ederek kesilir. YAPPERS kodu ve tam bağlantı çalışmaya devam eder.",
     rotateConfirm: "Kodu yenile",
     lifetimeTitle: "Kısa kodun süresi değişsin mi?",
     lifetimeDetail: "Bu yeni bir kısa kod oluşturur ve şimdiki çalışmayı bırakır. YAPPERS kodu ve tam bağlantı çalışmaya devam eder.",
