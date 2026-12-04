@@ -399,15 +399,21 @@ mod platform {
         )
     }
 
+    /// Whether this is a Wayland session: the one test the startup gate and the X11 focus judge
+    /// share (review of land/c2), so neither trusts X11 where the other would not.
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_session() -> bool {
+        std::env::var("WAYLAND_DISPLAY").is_ok()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn backend() -> (
         Arc<dyn InputInjector>,
         Arc<dyn WindowJudge>,
         Arc<dyn IdleSource>,
     ) {
-        let wayland = std::env::var("WAYLAND_DISPLAY").is_ok()
-            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland");
-        if wayland {
+        if wayland_session() {
             return (
                 Arc::new(Unsupported(ControlAvailability::Wayland)),
                 Arc::new(NoWindows),
@@ -2597,7 +2603,7 @@ mod platform {
                 use x11rb::protocol::xproto::ConnectionExt as _;
                 // Under Wayland, X11 sees only XWayland windows and not the
                 // real focus: refuse.
-                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if super::wayland_session() {
                     return false;
                 }
                 self.with(|connection, root| {
