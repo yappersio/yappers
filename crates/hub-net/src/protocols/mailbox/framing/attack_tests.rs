@@ -317,7 +317,8 @@ async fn established_allocations_never_take_each_others_slice() {
     drop((held, strangers));
 }
 
-/// A connection whose allocation is no longer established loses its reserve at once.
+/// A connection whose allocation is no longer established loses its reserve as soon as its
+/// cached standing answer expires (at most `STANDING_CHECK_CACHE_MS`).
 #[tokio::test(start_paused = true)]
 async fn a_de_established_connection_loses_its_reserve() {
     let shared = ReceiveBudget::default();
@@ -334,6 +335,10 @@ async fn a_de_established_connection_loses_its_reserve() {
         .unwrap();
     pending_is_admitted(&budget).await;
     standing.store(false, std::sync::atomic::Ordering::Relaxed);
+    // The standing cache runs on the wall clock, not tokio's paused clock.
+    std::thread::sleep(std::time::Duration::from_millis(
+        super::receive_budget::STANDING_CHECK_CACHE_MS + 50,
+    ));
     assert!(matches!(
         read_pending(&budget).await,
         Err(ClientError::Capacity)
