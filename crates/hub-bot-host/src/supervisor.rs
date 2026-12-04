@@ -234,6 +234,25 @@ impl Drop for Handle {
     }
 }
 
+/// A handle with no process behind it, and the events queued to it (tests stand in a script).
+#[cfg(test)]
+pub(crate) fn detached_handle() -> (Handle, mpsc::Receiver<Value>) {
+    let (events, queue) = mpsc::channel(64);
+    let (stop, _stopped) = watch::channel(false);
+    let (_finished, finished) = watch::channel(true);
+    (
+        Handle {
+            events,
+            dropped_events: Arc::new(AtomicU64::new(0)),
+            starts: Arc::new(AtomicU64::new(0)),
+            pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            stop,
+            finished,
+        },
+        queue,
+    )
+}
+
 /// Starts supervising `spec`; the bot runs until the handle is stopped or dropped.
 pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
     let (events, mut queue) = mpsc::channel(limits.event_queue.max(1));

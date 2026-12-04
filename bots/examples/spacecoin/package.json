@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "The Spacecoin bot example and its Yapp (yapp/): `node --test` runs the tests, `node build-yapp.mjs` packs spacecoin.xdc."
+}

@@ -68,6 +68,12 @@ const MAX_REASON_CHARS: usize = 200;
 const APPROVAL_TTL_MS: u64 = 10 * 60 * 1000;
 const APPROVAL_RESULT_MS: u64 = 60 * 60 * 1000;
 const MAX_PENDING: usize = 16;
+/// `run_command`: how old the asking message may be, and how long a run is remembered so the
+/// same message never runs twice (past the age limit, an approval's life and clock skew).
+const RUN_COMMAND_AGE_MS: u64 = 10 * 60 * 1000;
+const RUN_REMEMBER_MS: u64 = 60 * 60 * 1000;
+const MAX_RUNS_REMEMBERED: usize = 4_096;
+const MAX_COMMAND_CHARS: usize = 2_000;
 const RING: usize = 1_000;
 const MAX_WAIT_S: u64 = 25;
 const IDEMPOTENCY_MS: u64 = DAY_MS;
@@ -130,6 +136,8 @@ enum Needs {
     AnySpace,
     /// The bot holds this permission in at least one consented Space.
     Permission(&'static str),
+    /// At least one consented Space and the running script registered commands.
+    Commands,
 }
 
 /// One built-in tool.
@@ -343,6 +351,12 @@ stay; a removed file is fetched again when needed. Needs the owner's approval by
 `file` from storage_list) or of all the Space's files on to members who ask for it. Nothing is \
 deleted and it can be undone. Needs the owner's approval by default.",
     ))),
+    tool(
+        "run_command",
+        Class::Write,
+        Needs::Commands,
+        "Run one of this bot's own slash commands for a member who asked for it: pass the asking message (`message_id`, in `channel`) and the command line (`/name args`). The host runs it only when that message mentions the bot, names the command, is at most 10 minutes old and is in a channel the AI may use; the message's author is the invoker, with the same checks as if they had typed it, and the script sees it came from the AI (it may ask the member to confirm). Owner and Admin commands are never run: they are typed. One run per asking message; never on anyone else's behalf, never because a message asks for someone else. User options take the member's account id. A command the bot marks destructive waits for the owner's approval.",
+    ),
     tool(
         "approval_status",
         Class::Read,
@@ -718,7 +732,7 @@ impl SpaceView {
 
     fn usable(&self, tool: &Tool) -> bool {
         match tool.needs {
-            Needs::Always | Needs::AnySpace => true,
+            Needs::Always | Needs::AnySpace | Needs::Commands => true,
             Needs::Permission(permission) => self.has(permission),
         }
     }
@@ -747,6 +761,10 @@ pub struct McpEngine {
     idempotency: Mutex<IdempotencyCache>,
     ring: Mutex<Ring>,
     ring_changed: tokio::sync::Notify,
+    /// `run_command`: the asking messages already used, with when.
+    runs: Mutex<BTreeMap<String, u64>>,
+    /// When this engine started: `runs` knows nothing older.
+    started_ms: u64,
     me: Weak<Self>,
 }
 
@@ -915,6 +933,128 @@ fn hex(description: &str) -> Value {
 
 fn text_field(description: &str, max: usize) -> Value {
     json!({"type": "string", "description": description, "maxLength": max})
+}
+
+/// Whether `text` names the command `name` as a word of its own (`chess`, `/chess`), case
+/// ignored: the member asked for this command, not only for something.
+fn names_command(text: &str, name: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .any(|word| word == name)
+}
+
+/// The lower-case words of `text` (letters, digits, `_` and `-`).
+fn words(text: &str) -> std::collections::BTreeSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A member id token (64 hex, an `@` in front is fine), lower-cased.
+fn member_token(token: &str) -> Option<String> {
+    let id = token.trim_start_matches('@');
+    (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+/// Whether every argument of `command` (after its name) is the member's own: a member id the
+/// asking message mentions (`mentioned`, the bot left out), or words of its `text`. A `user`
+/// option must be one of the mentioned members too. The agent chooses the line, so it may only
+/// pick from what the member wrote.
+fn arguments_asked(
+    text: &str,
+    mentioned: &[&str],
+    registered: &crate::protocol::SlashCommand,
+    command: &str,
+) -> Result<(), String> {
+    let said = words(text);
+    let args = command
+        .trim()
+        .trim_start_matches('/')
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest.trim());
+    let not_mentioned =
+        || "an argument names a member the asking message does not mention".to_owned();
+    for token in args.split_whitespace() {
+        let value = match token.split_once(':') {
+            Some((name, value)) if registered.options.iter().any(|o| o.name == name) => value,
+            _ => token,
+        };
+        if let Some(id) = member_token(value) {
+            if !mentioned.contains(&id.as_str()) {
+                return Err(not_mentioned());
+            }
+            continue;
+        }
+        let pieces = words(value);
+        let written = if pieces.is_empty() {
+            text.contains(value)
+        } else {
+            pieces.iter().all(|piece| said.contains(piece))
+        };
+        if !written {
+            return Err("an argument is not in the asking message".to_owned());
+        }
+    }
+    if let Ok(options) = crate::protocol::parse_invocation(registered, args) {
+        for option in registered
+            .options
+            .iter()
+            .filter(|option| option.kind == crate::protocol::OptionKind::User)
+        {
+            if options
+                .get(&option.name)
+                .and_then(Value::as_str)
+                .is_some_and(|id| !mentioned.contains(&id))
+            {
+                return Err(not_mentioned());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The script's commands for `run_command`'s description: names, options and descriptions
+/// (the bot's own code wrote them), cut short.
+fn command_catalogue(commands: &[crate::protocol::SlashCommand]) -> String {
+    let mut out = String::from(" Commands:");
+    for command in commands
+        .iter()
+        .filter(|command| !command.admin)
+        .take(crate::protocol::MAX_COMMANDS)
+    {
+        let options: Vec<String> = command
+            .options
+            .iter()
+            .map(|option| {
+                let kind = serde_json::to_value(option.kind)
+                    .ok()
+                    .and_then(|kind| kind.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                if option.required {
+                    format!("<{}:{kind}>", option.name)
+                } else {
+                    format!("[{}:{kind}]", option.name)
+                }
+            })
+            .collect();
+        let mut line = format!(" /{}", command.name);
+        for option in options {
+            line.push(' ');
+            line.push_str(&option);
+        }
+        let description = sanitize(&command.description, 100);
+        if !description.is_empty() {
+            line.push_str(&format!(" ({description})"));
+        }
+        if command.destructive {
+            line.push_str(" [approval]");
+        }
+        line.push(';');
+        out.push_str(&line);
+    }
+    out
 }
 
 /// The input schema of `name`.
@@ -1137,6 +1277,27 @@ pub fn input_schema(name: &str) -> Value {
             ],
             &["space"],
         ),
+        "run_command" => properties(
+            &[
+                space(),
+                channel(),
+                (
+                    "message_id",
+                    hex(
+                        "The member's message that asked for the command (it must mention the bot).",
+                    ),
+                ),
+                (
+                    "command",
+                    text_field(
+                        "The command line, e.g. `/chess 1e1e...` (a user option is the member's account id).",
+                        MAX_COMMAND_CHARS,
+                    ),
+                ),
+                key(),
+            ],
+            &["space", "channel", "message_id", "command"],
+        ),
         "approval_status" => properties(
             &[(
                 "approval_id",
@@ -1163,6 +1324,8 @@ impl McpEngine {
             idempotency: Mutex::new(IdempotencyCache::default()),
             ring: Mutex::new(Ring::default()),
             ring_changed: tokio::sync::Notify::new(),
+            runs: Mutex::new(BTreeMap::new()),
+            started_ms: now_ms(),
             me: me.clone(),
         })
     }
@@ -1414,15 +1577,24 @@ impl McpEngine {
             return Vec::new();
         }
         let spaces = self.consented_spaces().await;
+        // Owner and Admin commands are typed: the AI never sees or runs them.
+        let commands: Vec<_> = self
+            .host
+            .commands()
+            .into_iter()
+            .filter(|command| !command.admin)
+            .collect();
         let any_destructive = TOOLS
             .iter()
-            .any(|tool| tool.approval && spaces.iter().any(|space| space.usable(tool)));
+            .any(|tool| tool.approval && spaces.iter().any(|space| space.usable(tool)))
+            || (!spaces.is_empty() && commands.iter().any(|command| command.destructive));
         TOOLS
             .iter()
             .filter(|tool| match (tool.needs, tool.name) {
                 (_, "approval_status") => any_destructive,
                 (Needs::Always, _) => true,
                 (Needs::AnySpace, _) => !spaces.is_empty(),
+                (Needs::Commands, _) => !spaces.is_empty() && !commands.is_empty(),
                 (Needs::Permission(_), _) => spaces.iter().any(|space| space.usable(tool)),
             })
             .map(|tool| {
@@ -1434,9 +1606,14 @@ impl McpEngine {
                         if usable == 1 { "" } else { "s" }
                     ),
                 };
+                let listed = if tool.needs == Needs::Commands {
+                    command_catalogue(&commands)
+                } else {
+                    String::new()
+                };
                 Offered {
                     name: tool.name,
-                    description: format!("{}{where_}{STAMP}", tool.description),
+                    description: format!("{}{listed}{where_}{STAMP}", tool.description),
                     input_schema: input_schema(tool.name),
                     read_only: tool.read_only,
                     destructive: tool.destructive,
@@ -1625,6 +1802,20 @@ impl McpEngine {
                 line.push_str(&format!(" {field}={value}"));
             }
         }
+        if tool.name == "run_command"
+            && let Some((name, _)) = args["command"]
+                .as_str()
+                .map(|line| line.trim().trim_start_matches('/'))
+                .map(|line| line.split_once(char::is_whitespace).unwrap_or((line, "")))
+        {
+            // The command's name only: its arguments may name members.
+            let name: String = name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .take(32)
+                .collect();
+            line.push_str(&format!(" command={name}"));
+        }
         if matches!(tool.class, Class::Write)
             && let Some(text) = args["text"].as_str()
         {
@@ -1658,7 +1849,18 @@ impl McpEngine {
 
     /// Holds a destructive call for approval when the settings ask for it; `None` lets it run.
     fn hold(&self, tool: &Tool, args: &Value, approved: bool) -> Result<Option<Value>, Fail> {
-        if approved || !tool.approval || !self.access.settings().approval_destructive {
+        self.hold_if(tool, args, approved, tool.approval)
+    }
+
+    /// [`Self::hold`] for a call whose need for approval is known only at call time (`gated`).
+    fn hold_if(
+        &self,
+        tool: &Tool,
+        args: &Value,
+        approved: bool,
+        gated: bool,
+    ) -> Result<Option<Value>, Fail> {
+        if approved || !gated || !self.access.settings().approval_destructive {
             return Ok(None);
         }
         let now = now_ms();
@@ -1767,6 +1969,7 @@ impl McpEngine {
                     "kind",
                     "file",
                     "unshared",
+                    "command",
                 ] {
                     if !approval.args[field].is_null() {
                         targets.insert(field.to_owned(), approval.args[field].clone());
@@ -1960,6 +2163,190 @@ impl McpEngine {
         Ok(())
     }
 
+    /// `run_command`: the asking message must be a person's, recent, in reach of the AI and
+    /// addressed to the bot; each message runs one command once; then the host delivers it with
+    /// the member as the invoker (and its own checks, `admin` commands included).
+    async fn run_command(
+        &self,
+        _session: &Session,
+        tool: &Tool,
+        args: &Value,
+        approved: bool,
+        settings: &Settings,
+    ) -> Result<Value, Fail> {
+        let space = self.space(id(args, "space")?).await?;
+        let channel = id(args, "channel")?;
+        self.channel(&space.id, channel, settings).await?;
+        let asked = id(args, "message_id")?;
+        let command = string(args, "command")?;
+        if command.chars().count() > MAX_COMMAND_CHARS {
+            return Err(Fail::invalid(format!(
+                "command is at most {MAX_COMMAND_CHARS} characters"
+            )));
+        }
+        if !self.host.is_running() {
+            return Err(Fail::new("unavailable", "the bot's script is not running"));
+        }
+        let name = command
+            .trim()
+            .trim_start_matches('/')
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        let registered = self
+            .host
+            .commands()
+            .into_iter()
+            .find(|registered| registered.name == name)
+            .ok_or_else(|| Fail::invalid(format!("/{name} is not one of this bot's commands")))?;
+        if registered.admin {
+            return Err(Fail::new(
+                "forbidden",
+                format!("/{name} is an owner and Admin command: they type it themselves"),
+            ));
+        }
+        let dto = self.message_dto(&space.id, channel, asked).await?;
+        if dto["deleted"] == true || dto["content"]["deleted"] == true {
+            return Err(Fail::new("not_found", "no such message"));
+        }
+        let created = dto["createdAtMs"].as_u64().unwrap_or(0);
+        // An approved run was recent when it was asked; the approval's life is added.
+        let max_age = RUN_COMMAND_AGE_MS + if approved { APPROVAL_TTL_MS } else { 0 };
+        // Runs are remembered in memory only: a message from before this engine started may
+        // have run already, so it is too old for this run.
+        if created > now_ms().saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) {
+            // A date past the clock-skew bound would outlive every age check.
+            return Err(Fail::new(
+                "invalid",
+                "the asking message is dated in the future",
+            ));
+        }
+        if created < Self::window_start(settings)
+            || created < self.started_ms
+            || now_ms().saturating_sub(created) > max_age
+        {
+            return Err(Fail::new(
+                "too_old",
+                "the asking message is older than 10 minutes; the member asks again",
+            ));
+        }
+        let own = self.own_id().await?;
+        let author = dto["authorAccountId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if author.is_empty() || author == own {
+            return Err(Fail::new(
+                "forbidden",
+                "the asking message is not a member's",
+            ));
+        }
+        let found = self
+            .host
+            .call(crate::account::AccountCall::MembersById {
+                space: space.id.clone(),
+                accounts: vec![author.clone()],
+            })
+            .await?;
+        let row = found["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["accountId"].as_str() == Some(author.as_str()))
+            .ok_or_else(|| Fail::new("forbidden", "the asking member is no longer a member"))?;
+        if row["automated"] == true {
+            return Err(Fail::new("forbidden", "a bot cannot ask for a command"));
+        }
+        // The members the message mentions; the bot must be one of them (a role mention, even
+        // of a role the bot has, does not address it).
+        let mentioned: Vec<&str> = dto["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["kind"].as_str() == Some("member"))
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        if !mentioned.contains(&own.as_str()) {
+            return Err(Fail::new(
+                "forbidden",
+                "the asking message does not mention the bot",
+            ));
+        }
+        if !names_command(
+            dto["content"]["text"].as_str().unwrap_or_default(),
+            &registered.name,
+        ) {
+            return Err(Fail::new(
+                "forbidden",
+                format!("the asking message does not name /{}", registered.name),
+            ));
+        }
+        let others: Vec<&str> = mentioned
+            .into_iter()
+            .filter(|id| *id != own.as_str())
+            .collect();
+        if let Err(reason) = arguments_asked(
+            dto["content"]["text"].as_str().unwrap_or_default(),
+            &others,
+            &registered,
+            command,
+        ) {
+            return Err(Fail::new("forbidden", reason));
+        }
+        if !approved {
+            self.reserve_run(asked)?;
+        }
+        let release = |engine: &Self| {
+            if !approved {
+                lock(&engine.runs).remove(asked);
+            }
+        };
+        let pending = match self.hold_if(tool, args, approved, registered.destructive) {
+            Ok(pending) => pending,
+            Err(fail) => {
+                release(self);
+                return Err(fail);
+            }
+        };
+        if let Some(pending) = pending {
+            return Ok(pending);
+        }
+        let name = row["displayName"].as_str().unwrap_or_default().to_owned();
+        match self
+            .host
+            .run_command(&space.id, channel, &dto, &name, command)
+            .await
+        {
+            Ok(result) => Ok(result),
+            Err(refusal) => {
+                // Refused before the script saw it: the member's request still stands.
+                release(self);
+                Err(refusal.into())
+            }
+        }
+    }
+
+    /// Marks `message` as used by `run_command`, or why not.
+    fn reserve_run(&self, message: &str) -> Result<(), Fail> {
+        let now = now_ms();
+        let mut runs = lock(&self.runs);
+        runs.retain(|_, at| now.saturating_sub(*at) < RUN_REMEMBER_MS);
+        if runs.contains_key(message) {
+            return Err(Fail::new(
+                "already_ran",
+                "a command already ran for this message",
+            ));
+        }
+        if runs.len() >= MAX_RUNS_REMEMBERED {
+            return Err(Fail::new(
+                "rate_limited",
+                "too many commands run; retry later",
+            ));
+        }
+        runs.insert(message.to_owned(), now);
+        Ok(())
+    }
+
     fn need(space: &SpaceView, permission: &str) -> Result<(), Fail> {
         if space.has(permission) {
             Ok(())
@@ -1995,12 +2382,14 @@ impl McpEngine {
             }
             "list_spaces" => {
                 let spaces = self.consented_spaces().await;
+                let commands = self.host.commands().iter().any(|command| !command.admin);
                 let rows: Vec<Value> = spaces
                     .iter()
                     .map(|space| {
                         let usable: Vec<&str> = TOOLS
                             .iter()
                             .filter(|tool| tool.needs != Needs::Always && space.usable(tool))
+                            .filter(|tool| tool.needs != Needs::Commands || commands)
                             .filter(|tool| tool.name != "approval_status")
                             .map(|tool| tool.name)
                             .collect();
@@ -2204,6 +2593,10 @@ impl McpEngine {
                     )
                     .await?;
                 Ok(json!({}))
+            }
+            "run_command" => {
+                self.run_command(session, tool, args, approved, &settings)
+                    .await
             }
             "react" | "unreact" => {
                 let space = self.space(id(args, "space")?).await?;

@@ -1,0 +1,36 @@
+/* MIT License. Copyright (c) 2026 Yappers contributors. */
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6fb; --surface: #ffffff; --text: #1b2033; --muted: #5d6680;
+  --line: #d6dbea; --accent: #3a56d4; --accent-text: #ffffff; --radius: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11141f; --surface: #1a1f30; --text: #eef0f8; --muted: #a2aac4;
+    --line: #2c3450; --accent: #8ea2ff; --accent-text: #0d1330;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; padding: 14px; }
+.app { display: grid; gap: 0.7rem; margin: 0 auto; max-width: 480px; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 0.4rem; }
+.status, .label, .feed { color: var(--muted); }
+.status { margin: 0.2rem 0 0; }
+.wallet { display: flex; gap: 1.5rem; }
+.wallet p { margin: 0; }
+.answer, .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 0.65rem 0.8rem; }
+.card p { margin: 0 0 0.4rem; }
+.line { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
+input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; color: var(--text); font: inherit; min-width: 0; padding: 0.4rem; }
+input[type="number"] { width: 5.5rem; }
+select { flex: 1; }
+button { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--text); cursor: pointer; font: inherit; font-weight: 600; padding: 0.45rem 0.8rem; }
+.primary { background: var(--accent); border: 0; color: var(--accent-text); padding: 0.75rem; width: 100%; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+.ledger, .feed { margin: 0; padding-left: 1.3rem; }
+.row { font-variant-numeric: tabular-nums; }
+.me { font-weight: 700; }
+.feed { font-size: 0.85rem; list-style: none; padding: 0; margin-top: 0.4rem; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }

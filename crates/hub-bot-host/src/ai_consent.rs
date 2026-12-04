@@ -378,7 +378,9 @@ pub fn card(record: &SpaceConsent) -> Value {
         }
     };
     json!({
-        "text": "",
+        // A channel message needs text or an attachment; the text is also what a reader
+        // without embeds shows.
+        "text": format!("AI access to this Space: {status}"),
         "embeds": [{
             "title": "AI access to this Space",
             "description": ASK,
@@ -428,6 +430,8 @@ pub fn host_commands() -> Vec<crate::protocol::SlashCommand> {
         name: name.to_owned(),
         description: description.to_owned(),
         options: Vec::new(),
+        admin: false,
+        destructive: false,
     })
     .collect()
 }

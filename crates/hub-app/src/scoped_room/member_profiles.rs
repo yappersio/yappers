@@ -1582,7 +1582,7 @@ pub(super) fn member_name(
     local_account_id: AccountId,
 ) -> Option<(String, PhotoMark)> {
     if account_id == local_account_id {
-        let profile = local_profile(app, local_account_id)?;
+        let profile = current_local_profile(app, local_account_id)?;
         let reference = app
             .profile_avatar_reference_for_operation(local_account_id, profile.operation_id)
             .ok()
@@ -1628,7 +1628,7 @@ pub(super) fn member_name(
 
 /// Whether the local account's own profile declares it automated (a bot).
 pub(super) fn local_automated(app: &HubApp, local_account_id: AccountId) -> bool {
-    local_profile(app, local_account_id).is_some_and(|profile| {
+    current_local_profile(app, local_account_id).is_some_and(|profile| {
         app.profile_automated(local_account_id, profile.operation_id)
             .ok()
             .flatten()
@@ -1666,7 +1666,7 @@ pub(super) fn member_bot_count(
                 .filter(|account| **account != local_account_id && state.is_member(**account))
                 .count()
         });
-    let local = local_profile(app, local_account_id).is_some_and(|profile| {
+    let local = current_local_profile(app, local_account_id).is_some_and(|profile| {
         app.profile_automated(local_account_id, profile.operation_id)
             .ok()
             .flatten()
@@ -1820,7 +1820,7 @@ pub(super) fn local_card(
 ) -> Option<RoomMemberProfileCard> {
     let now_ms = presence_now_ms()?;
     let account_id = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
-    let profile = local_profile(app, account_id)?;
+    let profile = current_local_profile(app, account_id)?;
     // Advertise the signed reference even while this sibling is fetching its bytes. A missing
     // local blob must not announce a transient photo removal at the same profile revision.
     let photo = match app
@@ -1904,6 +1904,24 @@ pub(super) fn local_profile(app: &HubApp, account_id: AccountId) -> Option<Profi
     app.scoped_room_runtime
         .member_profiles()
         .local_profile(app, account_id)
+}
+
+/// [`local_profile`] for a reader of its signed facts (automated, AI-operated, commands, photo):
+/// when the account moved past the kept revision -- the AI badge, the command list, any write
+/// whose announce pass has not run yet -- the facts of the kept revision read as unknown, and
+/// a bot would pass for a person (rank 77: `scoped_not_a_bot` right after `bot mcp enable`).
+/// The kept profile is then dropped and the current one read, and kept.
+fn current_local_profile(app: &HubApp, account_id: AccountId) -> Option<ProfileView> {
+    let profiles = app.scoped_room_runtime.member_profiles();
+    let kept = profiles.local_profile(app, account_id)?;
+    if matches!(
+        app.profile_automated(account_id, kept.operation_id),
+        Ok(None)
+    ) {
+        profiles.forget_local_profile();
+        return profiles.local_profile(app, account_id);
+    }
+    Some(kept)
 }
 
 /// Whether `card` carries its signer device's signature under the exact
