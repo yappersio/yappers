@@ -375,6 +375,35 @@ pub(crate) fn prefer_reread(
     }
 }
 
+/// m2: which of the `fetched` closures refuses an authorization signed over `chosen`'s heads
+/// because it pruned them: a closure rooted at a newer checkpoint (strictly more accepted
+/// operations) whose base those heads lie below. Every holder of it drops such an
+/// authorization's parents, so it would never merge; the restore signs over that closure's
+/// heads instead. Of several, the newest (most accepted operations, the first on a tie).
+pub(crate) fn pruned_past(
+    account_id: AccountId,
+    chosen: &[GovernanceEnvelope],
+    fetched: &[&[GovernanceEnvelope]],
+) -> Option<usize> {
+    let chosen = validate_complete_governance(account_id, chosen).ok()?;
+    let chosen = chosen.reduction();
+    let mut best: Option<(usize, usize)> = None;
+    for (index, operations) in fetched.iter().enumerate() {
+        let Ok(complete) = validate_complete_governance(account_id, operations) else {
+            continue;
+        };
+        let reduction = complete.reduction();
+        if reduction.base_checkpoint.is_some()
+            && reduction.accepted_count > chosen.accepted_count
+            && reduction.below_base(&chosen.governance_heads)
+            && best.is_none_or(|(_, count)| reduction.accepted_count > count)
+        {
+            best = Some((index, reduction.accepted_count));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
 /// After a words restore installed this device: closes the account's governance when due,
 /// then rebuilds the account's current authority over it. A failure is logged and changes
 /// nothing; the restore stands either way.
@@ -557,6 +586,102 @@ mod tests {
             .append(&authorize(&fresh), &fresh_heads)
             .unwrap();
         assert!(ids(&stale).iter().all(|id| !fresh_heads.contains(id)));
+    }
+
+    /// The closure of `history` pruned below a checkpoint over all of it that `live` saw.
+    fn pruned_closure(
+        root: &RootSigningKey,
+        live: &DeviceKeyBundle,
+        history: &[GovernanceEnvelope],
+    ) -> Vec<GovernanceEnvelope> {
+        let complete = validate_complete_governance(root.account_id(), history).unwrap();
+        let mut parts = sign_governance_checkpoint(root, &complete).unwrap();
+        let last = parts.last().unwrap();
+        let seen = checkpoint_seen(
+            live,
+            root.account_id(),
+            last.unsigned.governance_op_id,
+            vec![last.unsigned.governance_op_id],
+            last.unsigned.id_body.logical_height,
+        )
+        .unwrap();
+        parts.push(seen);
+        parts
+    }
+
+    /// m2: a friend's copy pruned below a newer checkpoint than the selected heads refuses an
+    /// authorization over them (its parents are pruned there); the restore picks the newest such
+    /// copy and signs over its heads, which a device pruned to it merges. A copy holding the
+    /// selected heads' history in full, or the selected closure itself, refuses nothing.
+    #[test]
+    fn a_restore_signs_over_a_friend_copy_pruned_past_the_selected_heads() {
+        let root = root();
+        let account = root.account_id();
+        let live = device(1);
+        let mut stale = vec![
+            root.authorize_device(
+                &live,
+                IrohEndpointId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        extend(&root, &mut stale, 2, 10);
+        let older_pruned = pruned_closure(&root, &live, &stale);
+        let mut moved = stale.clone();
+        extend(&root, &mut moved, 2, 20);
+        let newer = pruned_closure(&root, &live, &moved);
+        let mut newest_full = moved.clone();
+        extend(&root, &mut newest_full, 1, 30);
+        let newest = pruned_closure(&root, &live, &newest_full);
+
+        let fetched: [&[GovernanceEnvelope]; 4] = [&stale, &older_pruned, &newer, &newest];
+        assert_eq!(pruned_past(account, &stale, &fetched), Some(3));
+        assert_eq!(pruned_past(account, &newest, &fetched), None);
+        // A full copy holds the selected heads' past; it prunes nothing.
+        assert_eq!(pruned_past(account, &stale, &[&newest_full]), None);
+        // Even a copy pruned at the stale heads themselves dropped them: an authorization over
+        // them would be concurrent with its checkpoint.
+        assert_eq!(pruned_past(account, &stale, &[&older_pruned]), Some(0));
+
+        let directory = tempfile::tempdir().unwrap();
+        let pruned = Store::open(Some(directory.path())).unwrap();
+        let heads = validate_complete_governance(account, &newest)
+            .unwrap()
+            .reduction()
+            .governance_heads
+            .clone();
+        pruned.governance().merge_closure(&newest, &heads).unwrap();
+        let restored = device(90);
+        let authorize = |operations: &[GovernanceEnvelope]| {
+            let complete = validate_complete_governance(account, operations).unwrap();
+            let height = complete
+                .reduction()
+                .accepted
+                .iter()
+                .map(|node| node.logical_height)
+                .max()
+                .unwrap()
+                + 1;
+            root.authorize_device(
+                &restored,
+                IrohEndpointId::from_bytes([90; 32]),
+                GovernanceRefs::new(complete.reduction().governance_heads.clone()).unwrap(),
+                height,
+            )
+            .unwrap()
+        };
+        assert!(
+            pruned
+                .governance()
+                .append(&authorize(&stale), &heads)
+                .is_err()
+        );
+        pruned
+            .governance()
+            .append(&authorize(&newest), &heads)
+            .unwrap();
     }
 
     /// The words-restore wiring's writer: over a long own history it closes the governance with

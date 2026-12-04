@@ -206,6 +206,52 @@ fn install(
         }
         None => selected,
     };
+    // m2: a friend's closure pruned below a newer checkpoint refuses an authorization over the
+    // selected heads (its parents are pruned there). The root is open here: the authorization is
+    // signed over that closure's heads instead.
+    let selected = {
+        let fetched = input
+            .sources
+            .histories
+            .iter()
+            .map(|history| history.governance())
+            .collect::<Vec<_>>();
+        match crate::governance_checkpoint_writer::pruned_past(
+            input.status.account_id,
+            selected.history.governance(),
+            &fetched,
+        )
+        .and_then(|index| input.sources.histories.get(index))
+        {
+            Some(pruned) => {
+                let (histories, _) = prepare(std::slice::from_ref(pruned));
+                match select_restore_history(
+                    app.store(),
+                    input.status.account_id,
+                    RestoreHistorySources {
+                        mailbox: Vec::new(),
+                        histories,
+                    },
+                    false,
+                    binding(),
+                    pins,
+                ) {
+                    Ok(pruned) => {
+                        tracing::info!(
+                            "restore: a friend's copy pruned past the selected heads; \
+                             authorizing over its heads"
+                        );
+                        pruned
+                    }
+                    Err(error) => {
+                        tracing::info!(?error, "restore: the pruned friend copy did not select");
+                        selected
+                    }
+                }
+            }
+            None => selected,
+        }
+    };
     // Rank 35, path 1: the Spaces only the records this selection installs carry.
     let recovered_spaces = selected
         .control
