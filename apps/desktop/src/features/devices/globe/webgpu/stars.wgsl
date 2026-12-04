@@ -43,8 +43,8 @@ struct VertexOut {
   let corner = quad[vertex];
   let mote = particles[instance];
   let mode = u32(params.mode + 0.5);
-  if (mode != 2u && instance % 2u == 1u) {
-    // Half the dust everywhere except Threshold, whose approved glyph field keeps its density.
+  if (instance % 2u == 1u || (mode == 2u && instance % 4u == 2u)) {
+    // Half the dust everywhere; Threshold keeps a quarter so its globe stays readable.
     var hidden: VertexOut;
     hidden.position = vec4f(2.0, 2.0, 2.0, 1.0);
     hidden.local = vec2f(0.0);
@@ -57,6 +57,7 @@ struct VertexOut {
   var radius = 0.7 + mote.seed * 1.4 + mote.energy * 2.2;
   if (mode == 4u) { radius *= 2.6; }
   if (mode == 7u) { radius = max(1.0, radius * 0.75); }
+  if (mode == 2u) { radius = 1.1; }
   let twinkle = 0.5 + 0.5 * (0.5 + 0.5 * sin(params.time * (0.8 + mote.seed * 2.2) + f32(instance)));
 
   let px = mote.position + corner * radius;
@@ -65,7 +66,7 @@ struct VertexOut {
   out.local = corner;
   out.alpha = twinkle * mix(0.24, 0.62, mote.seed) + mote.energy * 0.5;
   if (mode == 2u) {
-    out.alpha = twinkle * 0.5;
+    out.alpha = step(0.55, twinkle);
   } else if (mode == 4u) {
     out.alpha = 0.1 + twinkle * 0.12;
   } else if (mode == 5u) {
@@ -94,9 +95,9 @@ struct VertexOut {
     return vec4f(params.base.rgb, alpha * square);
   }
   if (mode == 2u) {
-    let ink = params.ink.rgb;
-    let bit = step(0.42, fract(local.x * 3.0 + local.y * 2.0));
-    return vec4f(ink, alpha * bit);
+    // Coverage for the 1-bit post pass: one square pixel dot, on or off.
+    let square = step(abs(local.x), 0.5) * step(abs(local.y), 0.5);
+    return vec4f(vec3f(1.0), alpha * square);
   }
   if (mode == 7u) {
     let square = step(abs(local.x), 0.6) * step(abs(local.y), 0.6);

@@ -27,6 +27,8 @@ const FOCAL_PX = 360.0;
 const HALF_HEIGHT_PX = 240.0;
 const HALO_RADIUS_PX = 7.0;
 const CORE_RADIUS_PX = 54.0;
+// Threshold's dotted globe (nebula.wgsl GLOBE_RADIUS) hides what passes behind it.
+const GLOBE_RADIUS_PX = 92.0;
 const CORE_FEATHER_PX = 18.0;
 
 fn orbit(index: u32, time: f32) -> vec3f {
@@ -47,9 +49,10 @@ fn project(p: vec3f) -> vec2f {
 
 fn coreVisibility(p: vec3f) -> f32 {
   let behind = smoothstep(3.2, 3.32, p.z);
+  let radius = select(CORE_RADIUS_PX, GLOBE_RADIUS_PX, u32(lights.crt + 0.5) == 2u);
   let core = 1.0 - smoothstep(
-    CORE_RADIUS_PX - CORE_FEATHER_PX,
-    CORE_RADIUS_PX + CORE_FEATHER_PX,
+    radius - CORE_FEATHER_PX,
+    radius + CORE_FEATHER_PX,
     length(project(p)),
   );
   return 1.0 - behind * core;
@@ -148,6 +151,8 @@ struct VertexOut {
   }
 
   if (mode == 1u && (segment % 7u) < 3u) { return out; }
+  // Threshold draws its links as dot runs, like the globe.
+  if (mode == 2u && (segment % 6u) < 3u) { return out; }
   if (mode == 7u && (segment % 5u) < 2u) { return out; }
   let fade = 1.0 - f32(segment + 1u) / f32(POINTS);
   let t0 = params.time - f32(segment) * HISTORY_DT;
@@ -185,8 +190,6 @@ struct VertexOut {
   var a = mix(alpha, ring, halo);
   if (mode == 1u) {
     a *= select(step(0.5, fract(local.y * 2.0)), 1.0, halo > 0.5);
-  } else if (mode == 2u) {
-    a *= step(0.5, fract(local.x * 3.0 + local.y * 2.0));
   } else if (mode == 7u) {
     a *= select(step(0.5, fract(local.y * 2.5)), 1.0, halo > 0.5);
   }

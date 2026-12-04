@@ -1,4 +1,4 @@
-// One finish per galaxy: CRT radar, 1-bit terminal, bloomed nebula, lens refraction, soft sky,
+// One finish per galaxy: CRT radar, 1-bit Threshold, bloomed nebula, lens refraction, soft sky,
 // warm horizon and nearest-neighbour pixels. The HUD is DOM over this pass and keeps its ink.
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var bloom: texture_2d<f32>;
@@ -31,15 +31,6 @@ fn pcg(seed: u32) -> u32 {
 fn hash01(seed: u32) -> f32 {
   return f32(pcg(seed)) * (1.0 / 4294967295.0);
 }
-fn bayer4(p: vec2u) -> f32 {
-  let x = p.x % 4u;
-  let y = p.y % 4u;
-  let row = array<f32, 4>(0.0, 8.0, 2.0, 10.0);
-  let other = array<f32, 4>(12.0, 4.0, 14.0, 6.0);
-  let value = select(select(row[x], other[x], y == 1u || y == 3u),
-    select(7.0, 13.0, x == 1u || x == 3u), y == 2u);
-  return value / 16.0;
-}
 fn luma(color: vec3f) -> f32 {
   return dot(color, vec3f(0.2126, 0.7152, 0.0722));
 }
@@ -57,6 +48,11 @@ fn luma(color: vec3f) -> f32 {
     centered = (sampleUv - vec2f(0.5)) / 1.02;
   }
   var lookup = centered + vec2f(0.5) + params.pointer * vec2f(0.012, -0.012);
+  if (mode == 2u) {
+    // Threshold reads its scene texel for texel: the 1.02 zoom and the pointer parallax resample
+    // a 1-bit dot grid between texels and smear it.
+    lookup = uv;
+  }
   if (mode == 4u) {
     // A lens ring: a small radial pull around the core.
     let r = length(centered);
@@ -77,15 +73,10 @@ fn luma(color: vec3f) -> f32 {
   }
 
   if (mode == 2u) {
-    // Strictly two colours, shaded only between paper and ink, with ordered dithering.
-    let paper = params.paper.rgb;
-    let ink = params.ink.rgb;
-    let value = clamp(luma(color) * 1.45, 0.0, 1.0);
-    let threshold = bayer4(vec2u(frag.xy)) * 0.9 + 0.05;
-    let bit = step(threshold, value);
-    color = mix(paper, ink, bit);
-    let scan = step(0.5, fract(uv.y * 220.0));
-    color *= mix(1.0, 0.86, scan);
+    // Strictly two colours: the scene is coverage on black and one fixed cut picks paper or ink.
+    // An ordered dither here turned every soft edge and fading trail into scattered blocks.
+    let bit = step(0.5, luma(color) * 1.45);
+    color = mix(params.paper.rgb, params.ink.rgb, bit);
   } else if (mode == 7u) {
     // Limited palette and nearest blocks; the whole picture is deliberately coarse.
     let level = floor(clamp(luma(color) * 4.0, 0.0, 3.0));
@@ -116,7 +107,9 @@ fn luma(color: vec3f) -> f32 {
     color += params.sky.rgb * params.sky.a * mix(1.0, 0.35, uv.y) * (1.0 - clamp(luma(color), 0.0, 1.0));
   }
   let vignette = 1.0 - smoothstep(0.55, 1.05, length(centered) * 1.9);
-  color *= mix(select(0.62, 0.85, mode == 5u || mode == 6u), 1.0, vignette);
+  if (mode != 2u) {
+    color *= mix(select(0.62, 0.85, mode == 5u || mode == 6u), 1.0, vignette);
+  }
   color *= smoothstep(0.0, 2.2, params.time);
   return vec4f(color, 1.0);
 }

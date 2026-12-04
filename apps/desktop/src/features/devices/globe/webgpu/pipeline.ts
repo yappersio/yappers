@@ -51,7 +51,7 @@ export function createEffects(gpu: Gpu, targets: Targets) {
   return {
     nebula: effect(gpu, nebulaWgsl, {
       label: "particle-orbit-nebula",
-      set: { params: { time: 0, aspect, pad: [0, 0], inner: [0.157, 0.275, 0.667, 0.2],
+      set: { params: { time: 0, aspect, size: [...targets.scene.size], inner: [0.157, 0.275, 0.667, 0.2],
         outer: [0.039, 0.078, 0.275, 0.08], paper: [0, 0, 0, 1], ink: [0.75, 0.9, 0.2, 1],
         warm: [0.6, 0.3, 0.1, 1], sky: [0, 0, 0, 0], mode: 0, crt: 0, bloom: 0, pixel: 0 } },
     }),
@@ -155,7 +155,7 @@ export function setBindings(
   radiance: Radiance
 ): void {
   const aspect = targets.scene.size[0] / targets.scene.size[1];
-  effects.nebula.set({ params: { aspect } });
+  effects.nebula.set({ params: { aspect, size: [...targets.scene.size] } });
   effects.stars.set({ params: { aspect } });
   effects.atmosphere.set({ src: targets.scene, params: { aspect } });
   effects.trails.set({ params: { aspect } });
