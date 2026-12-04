@@ -4257,6 +4257,7 @@ impl ScopedRoomUseCases {
 
     /// #220: [`Self::send_text`] with the text's references, byte ranges of
     /// `text`.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_text_with_refs(
         &self,
         device: &DeviceKeyBundle,

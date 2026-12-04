@@ -1513,8 +1513,10 @@ fn attachment_message_body(
     forwarded: bool,
     link_preview: Option<&hub_core::link_preview::LinkPreview>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
-    let mut ext = ChannelMessagePayloadExt::default();
-    ext.link_preview = link_preview.cloned();
+    let mut ext = ChannelMessagePayloadExt {
+        link_preview: link_preview.cloned(),
+        ..Default::default()
+    };
     ext.set_text_refs(text_refs);
     ext.app = app;
     ext.sticker = sticker;
