@@ -168,7 +168,13 @@ impl PeerGovernanceRepository<'_> {
         local_account: AccountId,
         receipt: &Receipt,
         artifact_governance: &ValidatedArtifactGovernance,
-    ) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityIngressPrepareError> {
+    ) -> Result<
+        (
+            hub_crypto::VerifiedReceipt,
+            hub_core::manifest::ActiveDeviceEntry,
+        ),
+        ArtifactAuthorityIngressPrepareError,
+    > {
         if local_account != receipt.unsigned.sender_account {
             return Err(ArtifactAuthorityIngressPrepareError::InvalidScope);
         }

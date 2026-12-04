@@ -3,7 +3,7 @@ use hub_core::{
     sender_authority::{ArtifactAuthorityCarrier, FinalizedArtifactAuthorityEvidence},
     wire::ReceiptStatus,
 };
-use hub_crypto::{CryptoError, verify_receipt_for_manifest};
+use hub_crypto::CryptoError;
 use hub_store::{OutboxReceiptApplyOutcome, OutboxStatus, OutboxStoreError, Store};
 use hub_viewbase::ValidatedArtifactGovernance;
 
@@ -66,7 +66,7 @@ impl<'store> DeliveryUseCases<'store> {
         artifact_governance: &ValidatedArtifactGovernance,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
-        let historical = self
+        let (verified, author) = self
             .store
             .peer_governance()
             .prepare_standalone_historical_receipt_authorship(
@@ -74,15 +74,14 @@ impl<'store> DeliveryUseCases<'store> {
                 receipt,
                 artifact_governance,
             )?;
-        let verified = verify_receipt_for_manifest(receipt, historical.manifest())?;
         if receipt.unsigned.status == ReceiptStatus::RETRY_LATER {
             // R-FRIEND-6: the recipient kept nothing; the delivery stays pending.
             return Err(ApplyReceiptError::RetryLater);
         }
         let outbox = self.store.outbox();
-        let outcome = outbox.apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+        let outcome = outbox.apply_direct_receipt_attempt_by_historical_author_with_outcome(
             verified,
-            historical.manifest(),
+            &author,
             observed_at_ms,
         )?;
         self.app.consume_outbox_receipt_apply_outcome(&outcome);

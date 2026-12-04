@@ -9,14 +9,14 @@ use crate::{
 use hub_core::{
     codec::CanonicalWireError,
     friend::{FriendPacketBody, ReceiptBody},
-    manifest::{DeviceManifest, ManifestProofBytes},
+    manifest::{ActiveDeviceEntry, DeviceManifest, ManifestProofBytes},
     profile_card::ProfileCard,
     receipt::{ReceiptUnsigned, ReceiptUnsignedExt},
     sender_authority::FinalizedArtifactAuthorityEvidence,
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, OsEntropy, decrypt_verified_packet, verify_receipt_for_manifest,
+    DeviceKeyBundle, OsEntropy, decrypt_verified_packet_from_author, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, LiveNoticeKind,
@@ -423,7 +423,7 @@ impl FriendPacketIngress {
                         .current()
                         .unwrap_or_else(|| evaluation.historical())
                         .clone(),
-                    evaluation.historical().manifest().clone(),
+                    evaluation.historical_author().clone(),
                 )
             });
         let prepared_accepted = match self.app.prepare_accepted_artifact_ingress(
@@ -434,12 +434,12 @@ impl FriendPacketIngress {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = FriendPacketIngressError::from(error);
-                if let Some((sender, sender_manifest)) = &freeze_sender
+                if let Some((sender, sender_author)) = &freeze_sender
                     && error.contact_not_accepted()
                 {
                     // Refused all the same: the sender's retry finds the contact accepted again
                     // and gets a durable receipt.
-                    self.adopt_freeze_evidence_on_proof(envelope, sender, sender_manifest, now_ms);
+                    self.adopt_freeze_evidence_on_proof(envelope, sender, sender_author, now_ms);
                 }
                 return Err(error);
             }
@@ -457,14 +457,13 @@ impl FriendPacketIngress {
         {
             return Err(FriendPacketIngressError::LiveDmRateLimited);
         }
-        let verified_packet = decrypt_verified_packet(
+        let verified_packet = decrypt_verified_packet_from_author(
             &self.recipient,
             &self.recipient_manifest,
             prepared_accepted
                 .authority()
                 .evaluation()
-                .historical()
-                .manifest(),
+                .historical_author(),
             envelope,
             now_ms,
         )?;
@@ -898,7 +897,7 @@ impl FriendPacketIngress {
         &self,
         envelope: &hub_core::packet::PacketEnvelope,
         sender: &ValidatedGovernanceClosure,
-        sender_manifest: &DeviceManifest,
+        sender_author: &ActiveDeviceEntry,
         now_ms: u64,
     ) {
         // Decided before any decryption, merge or reduction: a removed, blocked or never
@@ -913,10 +912,10 @@ impl FriendPacketIngress {
             );
             return;
         }
-        let adopted = decrypt_verified_packet(
+        let adopted = decrypt_verified_packet_from_author(
             &self.recipient,
             &self.recipient_manifest,
-            sender_manifest,
+            sender_author,
             envelope,
             now_ms,
         )

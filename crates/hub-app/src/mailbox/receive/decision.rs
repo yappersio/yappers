@@ -129,12 +129,27 @@ fn authority(
         .mailbox()
         .load_control_authority(account, peer)?
         .ok_or(MailboxError::PendingAuthority)?;
-    let manifest = app
+    // Blocker 2, option C: a named manifest below the peer's base checkpoint -- or unknown
+    // while a base exists -- is carried as the current, checkpoint-rooted manifest, and the
+    // evaluation checks the author against the checkpoint, as a live sender's evidence would be.
+    let governance = hub_viewbase::validate_complete_governance(peer, current.operations())
+        .map_err(|_| MailboxError::PendingAuthority)?;
+    let reduction = governance.reduction();
+    let named = app
         .store()
         .manifests()
         .get_trusted(peer, packet.sender_manifest_id)
         .map_err(|_| MailboxError::PendingAuthority)?
-        .ok_or(MailboxError::PendingAuthority)?;
+        .filter(|manifest| !reduction.below_base(manifest.id_body.governance_heads.as_slice()));
+    let manifest = match named {
+        Some(manifest) => manifest,
+        None if reduction.base_checkpoint.is_some() => governance
+            .authority_snapshot()
+            .map_err(|_| MailboxError::PendingAuthority)?
+            .manifest()
+            .clone(),
+        None => return Err(MailboxError::PendingAuthority),
+    };
     let source = ArtifactAuthorityEvidenceSource::new(
         manifest,
         Arc::from(current.operations().to_vec()),

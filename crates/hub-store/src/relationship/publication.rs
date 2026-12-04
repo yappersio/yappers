@@ -1436,26 +1436,19 @@ fn validate_prepared_relationship_admission(
         .current()
         .ok_or(RelationshipStoreError::InvalidStagingAuthority)?
         .manifest();
-    let historical = evaluation.historical().manifest();
+    // The evaluation bound the named sender manifest, or the base checkpoint below which it
+    // lies, and resolved the author from it (Blocker 2, option C).
+    let historical_signer = evaluation.historical_author();
     if event_account != envelope.from_account
         || current.id_body.account_id != envelope.from_account
-        || historical.id_body.account_id != envelope.from_account
-        || historical.manifest_id != envelope.sender_manifest_id
+        || evaluation.historical().account_id() != envelope.from_account
+        || historical_signer.device_id != envelope.from_device
+        || historical_signer.device_generation != envelope.from_device_generation
         || current.id_body.governance_heads.as_slice() != verified_lane.governance_heads()
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
     let current_signer = current
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == envelope.from_device
-                && entry.device_generation == envelope.from_device_generation
-        })
-        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
-    let historical_signer = historical
         .id_body
         .active_devices
         .as_slice()
