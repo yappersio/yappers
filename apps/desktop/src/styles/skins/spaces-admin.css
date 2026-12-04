@@ -481,7 +481,7 @@
      so the pad moves into the line box and the chip keeps its height. */
   .hub-scope-space-members:is(.hub-part-role-chip, .hub-part-role-more) {
     padding-block: 0;
-    line-height: calc(1em + 4px);
+    line-height: calc(1em + var(--hub-space-1));
   }
 
   /* .peers__head: 56, gap 10, 0 10 0 16, a hairline below; the title 600 16 caps 0.12em */
@@ -559,7 +559,7 @@
 
   .hub-scope-space-members.hub-part-head-count {
     color: var(--hub-text-secondary);
-    letter-spacing: 0.04em;
+    letter-spacing: var(--hub-tracking-code);
   }
 
   .hub-scope-space-members.hub-part-head-count::before {

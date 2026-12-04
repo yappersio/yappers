@@ -105,8 +105,8 @@ describe("CommunityRelaysGroup", () => {
   it("says who runs a relay and what they can see, with an unticked box", () => {
     const html = relays(catalog());
     expect(html).toContain(TEXT.relaysTitle);
-    expect(html).toContain("can never read your messages");
-    expect(html).toContain("who you connect to and when, and can slow or drop your traffic");
+    expect(html).toContain("can&#x27;t read your messages");
+    expect(html).toContain("see your IP address and when you connect");
     expect(html).toContain(TEXT.check);
     expect(html).toContain(TEXT.checkAll);
     expect(html).not.toContain(TEXT.latencyChecking);
@@ -167,8 +167,8 @@ describe("CommunityMailboxesGroup", () => {
   it("says what a mailbox operator holds and sees, and offers to use it", () => {
     const html = mailboxes([]);
     expect(html).toContain(TEXT.mailboxesTitle);
-    expect(html).toContain("can never read your messages");
-    expect(html).toContain("see when your devices connect and how large messages are, and can fail to deliver");
+    expect(html).toContain("can&#x27;t read your messages");
+    expect(html).toContain("hold your encrypted offline mail and see when your devices connect");
     expect(html).toContain(TEXT.access.private);
     expect(html).toContain(TEXT.useMailbox);
   });

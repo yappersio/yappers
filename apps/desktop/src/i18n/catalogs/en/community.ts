@@ -5,9 +5,9 @@ import type { CommunityError } from "../../../bridge/communityCatalogBridge";
 
 export const communityMessages = {
   relaysTitle: "Community relays",
-  relaysDescription: "Relays other people run. They can never read your messages, but they can see your IP address, who you connect to and when, and can slow or drop your traffic. Our default relays stay your default.",
+  relaysDescription: "Run by other people. They can't read your messages, but they see your IP address and when you connect.",
   mailboxesTitle: "Community mailboxes",
-  mailboxesDescription: "Mailboxes other people run. They can never read your messages, but they hold your encrypted offline mail, see when your devices connect and how large messages are, and can fail to deliver.",
+  mailboxesDescription: "Run by other people. They can't read your messages, but they hold your encrypted offline mail and see when your devices connect.",
   useRelay: "Use this relay",
   useMailbox: "Use this mailbox",
   inUse: "In use",

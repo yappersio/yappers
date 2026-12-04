@@ -43,7 +43,7 @@ import {
   useThemeState,
 } from "../../state/appearance/themeStore";
 import { SettingsAppIconRow } from "./SettingsAppIconRow";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow, SettingsTabs } from "./SettingsPage";
 import { SettingsThemeGroup } from "./SettingsThemeGroup";
 
 
@@ -194,6 +194,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         </HubButton>
       }
     >
+      <SettingsTabs label={text.appearanceTitle} tabs={[
+      { id: "looks", label: text.tabLooks, content: <>
       <SettingsGroup>
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
@@ -209,13 +211,16 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       {LookSettings && lookSettingsPlacement === "group" && (
         <SettingsGroup><Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}><LookSettings /></Suspense></SettingsGroup>
       )}
+      </> },
+      { id: "home", label: text.homePlace, content: <>
       {/* The picker legend names this group. */}
       <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
           onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
       </SettingsGroup>
-
+      </> },
+      { id: "rendering", label: text.renderingTitle, content: <>
       <SettingsGroup title={text.renderingTitle}>
         <SettingsRow
           label={text.material}
@@ -302,6 +307,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           <Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}><LookSettings /></Suspense>
         )}
       </SettingsGroup>
+      </> },
+      ]} />
 
       {saveFailed && <SettingsResult tone="error">{text.appearanceSaveError}</SettingsResult>}
       {/* Rendering and night-schedule previews wait for Keep changes; picked look cards persist.

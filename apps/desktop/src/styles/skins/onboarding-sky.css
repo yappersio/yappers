@@ -126,7 +126,7 @@
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     font: var(--hub-type-kicker);
     font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: 0.12em;
+    letter-spacing: var(--hub-type-kicker-tracking);
     text-transform: var(--hub-type-kicker-case);
     color: var(--hub-text-primary);
   }

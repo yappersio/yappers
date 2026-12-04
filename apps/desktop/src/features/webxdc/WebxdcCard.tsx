@@ -80,7 +80,7 @@ export function WebxdcCard({
     >
       <WebxdcAppIcon />
       <div data-scope="webxdc-card" data-part="body" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-body">
-        <span data-scope="webxdc-card" data-part="name" data-type="label"
+        <span data-scope="webxdc-card" data-part="name" data-type="row-title"
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-name"
         >
           {name}

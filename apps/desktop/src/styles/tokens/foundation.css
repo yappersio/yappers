@@ -16,6 +16,40 @@
   --hub-space-6: 24px; --hub-space-7: 28px; --hub-space-8: 32px; --hub-space-10: 40px; --hub-space-12: 48px;
   --hub-space-14: 56px; --hub-space-16: 64px; --hub-space-20: 80px;
 
+  /* The type scale (design-system 3.6, typography pass 2026-12-04). Every role's size and line
+     height come from these steps, the same in every look; a look varies only the family, stretch,
+     tracking and case (and its display roles). A line height pairs with its size; title-tight is
+     for condensed display titles, control for one-line control labels, solid for chips and
+     glyphs, prose for running text that is not a role. Weights are 400, 600 and 700 for Segoe UI
+     (Windows 10 has no 500); 500 only for the variable Bahnschrift and Fira Code. */
+  --hub-font-size-2xs: 11px; --hub-font-size-xs: 12px; --hub-font-size-sm: 13px; --hub-font-size-md: 14px;
+  --hub-font-size-base: 15px; --hub-font-size-lg: 16px; --hub-font-size-xl: 18px; --hub-font-size-2xl: 20px;
+  --hub-font-size-3xl: 24px; --hub-font-size-4xl: 32px;
+  --hub-line-2xs: 16px; --hub-line-xs: 16px; --hub-line-sm: 18px; --hub-line-md: 20px; --hub-line-base: 22px;
+  --hub-line-lg: 22px; --hub-line-xl: 24px; --hub-line-2xl: 26px; --hub-line-3xl: 30px;
+  --hub-line-title-tight: 1.1; --hub-line-control: 1.2; --hub-line-solid: 1; --hub-line-prose: 1.5;
+  --hub-font-weight-regular: 400; --hub-font-weight-medium: 500; --hub-font-weight-semibold: 600;
+  --hub-font-weight-bold: 700;
+  /* Tracking for the few runs that are no role: a typed code, tracked caps, a snug initial. */
+  --hub-tracking-code: 0.04em; --hub-tracking-caps: 0.08em; --hub-tracking-snug: 0.02em;
+  /* Sizes relative to the run they sit in: inline code, a message of emoji alone. */
+  --hub-font-size-inline-code: 0.9em; --hub-font-size-emoji-only: 2em;
+  /* Emoji glyphs are sized as icons (--hub-icon-*), in the colour emoji faces. */
+  --hub-font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+
+  /* Widths (typography pass): dialogs and popovers take one of these, and running text never
+     runs wider than its measure (about 70 characters for prose, 60 for a caption under a
+     control). */
+  --hub-width-dialog-sm: 400px; --hub-width-dialog-md: 520px; --hub-width-dialog-lg: 680px;
+  --hub-width-dialog-xl: 880px;
+  --hub-width-popover-sm: 240px; --hub-width-popover-md: 320px; --hub-width-popover-lg: 400px;
+  --hub-measure-prose: 70ch; --hub-measure-caption: 60ch;
+
+  /* List density (typography pass): one rhythm for the channel, voice and member lists in every
+     look. A row is --hub-layout-row-h (person rows --hub-layout-person-h) tall, rows sit
+     --hub-list-row-gap apart, and a category header keeps --hub-list-group-gap above it. */
+  --hub-list-row-gap: 2px; --hub-list-group-gap: var(--hub-space-3);
+
   /* icons (lucide) */
   --hub-icon-xs: 12px; --hub-icon-sm: 14px; --hub-icon-md: 16px; --hub-icon-lg: 18px; --hub-icon-xl: 20px; --hub-icon-2xl: 24px;
   --hub-icon-stroke: 1.75;

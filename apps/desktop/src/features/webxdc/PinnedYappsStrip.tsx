@@ -55,7 +55,7 @@ export function PinnedYappsStripView({ chips, ready }: { chips: readonly PinnedY
           onClick={() => requestWebxdcOpen(chip.request)}
         >
           <WebxdcAppIcon size="sm" />
-          <span {...scope("name")} data-type="label" dir="auto">{chip.name}</span>
+          <span {...scope("name")} data-type="row-title" dir="auto">{chip.name}</span>
           {chip.summary !== null && chip.summary !== "" && (
             <span {...scope("summary")} data-type="caption" dir="auto">{chip.summary}</span>
           )}

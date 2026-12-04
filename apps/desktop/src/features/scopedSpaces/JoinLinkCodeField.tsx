@@ -78,7 +78,6 @@ export function JoinLinkCodeField({
         copyLabel={copyLabel}
         copiedLabel={copiedLabel}
         failedLabel={failedLabel}
-        format="middle"
       />
       {state.phase === "ready" && (
         <FullLinkDisclosure open={fullOpen} onOpenChange={setFullOpen} value={linkText}

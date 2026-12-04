@@ -7,7 +7,7 @@ import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { ChatLockResetGroup } from "../chatLock/ChatLockResetGroup";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
-import { SettingsPage } from "./SettingsPage";
+import { SettingsPage, SettingsTabs } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
 import { SettingsPokesGroup } from "./SettingsPokesGroup";
@@ -31,19 +31,40 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       titleId="settings-privacy-title"
       title={text.privacyTitle}
     >
-      {onOpenBlocked && <HubButton variant="ghost" data-settings-action="blocked" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>
-        {text.blockedPeople}
-      </HubButton>}
-      <SettingsConnectionPrivacyGroup />
-      <SettingsPresenceGroup />
-      <SettingsPokesGroup />
-      <SettingsReceiptsGroup />
-      <SettingsFriendRequestsGroup />
-      <SettingsLinkPreviewsGroup accountId={accountId} />
-      <AppPasswordGroups />
-      <ChatLockResetGroup />
-      <SettingsAccountBackupGroup accountId={accountId} />
-      <DeadhandGroups />
+      <SettingsTabs
+        label={text.privacyTitle}
+        tabs={[
+          {
+            id: "general",
+            label: text.tabGeneral,
+            content: (
+              <>
+                <SettingsConnectionPrivacyGroup />
+                <SettingsPresenceGroup />
+                <SettingsPokesGroup />
+                <SettingsReceiptsGroup />
+                <SettingsFriendRequestsGroup />
+                {onOpenBlocked && <HubButton variant="ghost" data-settings-action="blocked" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>
+                  {text.blockedPeople}
+                </HubButton>}
+              </>
+            ),
+          },
+          { id: "previews", label: text.tabPreviews, content: <SettingsLinkPreviewsGroup accountId={accountId} /> },
+          {
+            id: "security",
+            label: text.tabLockBackup,
+            content: (
+              <>
+                <AppPasswordGroups />
+                <ChatLockResetGroup />
+                <SettingsAccountBackupGroup accountId={accountId} />
+                <DeadhandGroups />
+              </>
+            ),
+          },
+        ]}
+      />
     </SettingsPage>
   );
 }

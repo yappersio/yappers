@@ -149,7 +149,7 @@ export function ScopedNewThreadDialog({
             aria-describedby={problem === "tag" ? "new-post-tag-error" : undefined}
             {...anatomyProps("fieldset", { "data-scope": "space-thread-form", "data-part": "tags" })}
           >
-            <legend data-type="field-label">
+            <legend data-type="row-title">
               {text.forumPostTagsLabel}
               <span data-type="caption">{` ${text.forumPostTagsHint(SCOPED_THREAD_TAGS_MAX)}`}</span>
             </legend>

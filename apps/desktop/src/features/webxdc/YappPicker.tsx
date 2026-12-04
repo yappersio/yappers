@@ -150,7 +150,7 @@ export function YappPickerView({
                     >
                       <WebxdcAppIcon />
                       <span {...scope("app-text")}>
-                        <span data-type="label" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                        <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
                         {yapp.description !== null && (
                           <span data-type="caption" dir="auto" {...scope("app-line")}>{yapp.description}</span>
                         )}
@@ -181,7 +181,7 @@ export function YappPickerView({
                     >
                       <WebxdcAppIcon />
                       <span {...scope("app-text")}>
-                        <span data-type="label" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                        <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
                         <span data-type="caption" dir="auto" {...scope("app-line")}>
                           {[yapp.version, model.bytes(yapp.size)].filter((part) => part !== null).join(" · ")}
                         </span>
@@ -212,7 +212,7 @@ export function YappPickerView({
             >
               <span {...scope("choice-icon")} aria-hidden="true"><LayoutGrid focusable={false} /></span>
               <span {...scope("choice-text")}>
-                <span data-type="label">{text.addCatalog}</span>
+                <span data-type="row-title">{text.addCatalog}</span>
                 <span data-type="caption">{text.addCatalogLine}</span>
               </span>
               <ChevronRight aria-hidden="true" focusable={false} />
@@ -261,7 +261,7 @@ export function YappPickerView({
                       >
                         <WebxdcAppIcon />
                         <span {...scope("app-text")}>
-                          <span data-type="label" {...scope("app-name")}>{model.catalogText(app.name)}</span>
+                          <span data-type="row-title" {...scope("app-name")}>{model.catalogText(app.name)}</span>
                           <span data-type="caption" {...scope("app-line")}>
                             {app.supported ? model.catalogText(app.description) : text.catalogNeedsNewer}
                           </span>
@@ -286,7 +286,7 @@ export function YappPickerView({
             <div {...scope("details-head")}>
               <WebxdcAppIcon />
               <div>
-                <p data-type="label" dir="auto">{model.catalogText(app.name)}</p>
+                <p data-type="row-title" dir="auto">{model.catalogText(app.name)}</p>
                 <p data-type="body">{model.catalogText(app.description)}</p>
               </div>
             </div>
@@ -332,7 +332,7 @@ export function YappPickerView({
       {selected !== null && (
         <div {...scope("picked")} data-state="selected" role="status">
           <WebxdcAppIcon />
-          <span data-type="label" dir="auto">{text.pickerSelected(selected.name)}</span>
+          <span data-type="row-title" dir="auto">{text.pickerSelected(selected.name)}</span>
         </div>
       )}
       <div {...scope("picker-grid")}>

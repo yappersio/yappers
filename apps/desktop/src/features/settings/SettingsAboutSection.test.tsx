@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import type { AppSnapshot } from "../../bridge/backend";
@@ -16,7 +17,11 @@ function parts(node: MarkupNode, scope: string, part: string): MarkupNode[] {
 
 describe("About copy", () => {
   it.each(["en", "tr"] as const)("keeps %s local facts, diagnostics and credits without a release/health disclaimer", (locale) => {
-    const html = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}><SettingsAboutSection backend={backend} /></I18nProvider>);
+    // The page splits into General and Licences tabs (`?tab=`); both are rendered and read as one.
+    const html = ["about", "licences"].map((tab) => renderToStaticMarkup(
+      <MemoryRouter initialEntries={[`/settings/about?tab=${tab}`]}>
+        <I18nProvider initialPreference={locale} systemLanguages={[locale]}><SettingsAboutSection backend={backend} /></I18nProvider>
+      </MemoryRouter>)).join("");
     const header = parts(parseMarkup(html), "settings-page", "header")[0];
     expect(parts(header, "settings-page", "description")).toHaveLength(0);
     expect(textContent(header)).not.toContain(locale === "en" ? "This device" : "Bu cihaz");

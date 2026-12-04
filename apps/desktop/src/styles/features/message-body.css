@@ -49,7 +49,7 @@
   box-shadow: var(--msg-code-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
   color: var(--msg-code-ink, var(--hub-text-primary));
   font-family: var(--hub-font-mono);
-  font-size: 0.9em;
+  font-size: var(--hub-font-size-inline-code);
   font-variant-ligatures: none;
   overflow-wrap: anywhere;
   -webkit-box-decoration-break: clone;
@@ -155,7 +155,7 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   overflow: hidden;
   color: var(--msg-link-ink, var(--hub-text-link));
   font-family: var(--hub-font-mono);
-  font-size: 0.86em;
+  font-size: var(--hub-font-size-inline-code);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -761,7 +761,9 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 .hub-scope-link-trust.hub-part-root {
   display: grid;
   gap: var(--hub-space-1);
-  padding-block-start: var(--hub-space-2);
+  margin-block-start: var(--hub-space-3);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: 1px solid var(--hub-border-quiet);
 }
 
 .hub-scope-link-trust.hub-part-title,
@@ -770,7 +772,7 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 }
 
 .hub-scope-link-trust.hub-part-description {
-  color: var(--hub-text-tertiary);
+  color: var(--hub-text-muted);
 }
 
 .hub-scope-link-trust.hub-part-list {

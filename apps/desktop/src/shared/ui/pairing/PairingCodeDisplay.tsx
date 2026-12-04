@@ -65,6 +65,7 @@ export function PairingCodeDisplay({
         {shortCode !== null && (
           <HubCopyField
             value={shortCode}
+            noCut
             label={copy.shortCodeLabel}
             copyLabel={messages.onboarding.copyPairingCode}
             copiedLabel={messages.onboarding.pairingCodeCopied}

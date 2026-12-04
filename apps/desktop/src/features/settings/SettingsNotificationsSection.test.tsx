@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -13,23 +14,30 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, isChecked } from "../../test/markup";
 import { SettingsNotificationsView } from "./SettingsNotificationsSection";
 
+/** The page splits into Alerts and Sounds tabs (`?tab=`); both are rendered and read as one. */
 function render(
   preferences: NotificationPreferences,
   locale: "en" | "tr" = "en",
   interfaceSounds: UISoundPreferences = DEFAULT_UI_SOUND_PREFERENCES,
 ) {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <SettingsNotificationsView
-        preferences={preferences}
-        onUpdate={() => undefined}
-        onPlay={() => undefined}
-        interfaceSounds={interfaceSounds}
-        onUpdateInterfaceSounds={() => undefined}
-        onPlayInterfaceSound={() => undefined}
-      />
-    </I18nProvider>,
-  );
+  return ["alerts", "sounds"]
+    .map((tab) =>
+      renderToStaticMarkup(
+        <MemoryRouter initialEntries={[`/settings/notifications?tab=${tab}`]}>
+          <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+            <SettingsNotificationsView
+              preferences={preferences}
+              onUpdate={() => undefined}
+              onPlay={() => undefined}
+              interfaceSounds={interfaceSounds}
+              onUpdateInterfaceSounds={() => undefined}
+              onPlayInterfaceSound={() => undefined}
+            />
+          </I18nProvider>
+        </MemoryRouter>,
+      ),
+    )
+    .join("");
 }
 
 const preferences = (overrides: Partial<NotificationPreferences> = {}): NotificationPreferences => ({

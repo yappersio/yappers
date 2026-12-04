@@ -216,7 +216,6 @@ export function DeviceInspector({
                     copyLabel={text.copyDeviceId}
                     copiedLabel={text.deviceIdCopied}
                     failedLabel={text.deviceIdCopyFailed}
-                    format="middle"
                   />
                 </dd>
               </div>
@@ -232,7 +231,6 @@ export function DeviceInspector({
                       copyLabel={text.copyEndpointId}
                       copiedLabel={text.endpointIdCopied}
                       failedLabel={text.endpointIdCopyFailed}
-                      format="middle"
                     />
                   )}
                 </dd>
@@ -250,7 +248,6 @@ export function DeviceInspector({
                     copyLabel={text.copyManifestId}
                     copiedLabel={text.manifestCopied}
                     failedLabel={text.manifestCopyFailed}
-                    format="middle"
                   />
                 </dd>
               </div>

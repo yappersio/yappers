@@ -137,7 +137,7 @@
   place-items: center;
   inline-size: var(--hub-space-8);
   block-size: var(--hub-space-8);
-  font: 24px/1 sans-serif;
+  font: var(--hub-icon-2xl)/var(--hub-line-solid) var(--hub-font-emoji);
 }
 
 .hub-scope-combobox.hub-part-item-emoji-name {
@@ -216,7 +216,7 @@
 
 .hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented { inline-size: 100%; }
 
-.hub-scope-emoji-picker.hub-part-tones .hub-part-item-label { font-size: 20px; }
+.hub-scope-emoji-picker.hub-part-tones .hub-part-item-label { font-size: var(--hub-icon-xl); }
 
 .hub-scope-emoji-picker.hub-part-heading {
   display: flex;
@@ -253,7 +253,7 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-.hub-scope-emoji-picker.hub-part-preview-glyph { font-size: 28px; }
+.hub-scope-emoji-picker.hub-part-preview-glyph { font-size: calc(var(--hub-icon-2xl) + var(--hub-space-1)); }
 
 .hub-scope-emoji-picker.hub-part-preview-copy {
   display: grid;
@@ -283,7 +283,7 @@
   border: 0;
   border-radius: var(--hub-row-radius, var(--hub-radius-sm));
   background: transparent;
-  font: 400 20px/1 "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", var(--hub-font-ui);
+  font: var(--hub-font-weight-regular) var(--hub-icon-xl)/var(--hub-line-solid) var(--hub-font-emoji);
   cursor: pointer;
   transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
 }

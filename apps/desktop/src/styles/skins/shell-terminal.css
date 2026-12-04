@@ -53,7 +53,7 @@
     color: var(--hub-text-on-chrome); background: none;
     box-shadow: none; overflow: visible; }
   .hub-scope-switcher.hub-part-root[data-density="names"] .hub-scope-switcher.hub-part-label {
-    display: block; font: var(--hub-type-nav-item); font-stretch: var(--hub-type-nav-item-stretch); letter-spacing: var(--hub-type-nav-item-tracking); }
+    display: block; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   /* The shared short tier is icon-only in Threshold. */
   .hub-scope-switcher.hub-part-root:not([data-density="names"])
     .hub-scope-switcher.hub-part-label { display: none; }
@@ -90,26 +90,29 @@
   .hub-scope-space-header.hub-part-name { grid-column: 1 / -1; }
   .hub-scope-space-header.hub-part-facts { grid-column: 1 / -1; margin: 0; }
   .hub-scope-space-header.hub-part-root > button { grid-column: 2; grid-row: 1; align-self: start; }
+  /* Invite and the Space menu end at the panel inset inside the nav at every width (232 px and
+     up); the name sits on its own line under them and truncates. */
   .hub-scope-space-nav.hub-part-actions {
     position: absolute; inset-block-start: var(--hub-space-4);
-    inset-inline-end: calc(var(--hub-control-md) + var(--hub-space-5)); padding: 0; }
+    inset-inline-end: var(--hub-inset-panel); padding: 0; }
   .hub-scope-channel-list.hub-part-root { padding: 0 var(--hub-space-4) var(--hub-space-4); }
-  .hub-scope-channel-list.hub-part-category { margin-block-start: var(--hub-space-4); }
+  .hub-scope-channel-list.hub-part-category { margin-block-start: var(--hub-list-group-gap); }
   .hub-scope-channel-list .hub-scope-disclosure.hub-part-trigger { block-size: var(--hub-space-6); }
   .hub-scope-channel-list .hub-scope-disclosure.hub-part-content > .hub-part-content-inner {
-    padding-block-start: var(--hub-space-2); }
+    padding-block-start: var(--hub-space-1); }
   :is(.hub-scope-channel-row.hub-part-link, .hub-scope-voice-channel.hub-part-row) {
-    margin-block: 0 var(--hub-space-1); min-block-size: var(--hub-layout-row-h);
+    margin-block: 0 var(--hub-list-row-gap); min-block-size: var(--hub-layout-row-h);
     box-shadow: none; padding-inline: var(--hub-space-2); }
   :is(.hub-scope-channel-row.hub-part-link, .hub-scope-voice-channel.hub-part-row):hover,
   .hub-scope-voice-channel.hub-part-row[data-connected] {
     background: var(--terminal-checker-fill); }
   .hub-scope-channel-row.hub-part-link[aria-current="page"],
   .hub-scope-voice-channel.hub-part-row[data-active] {
-    /* One palette swap for the selected row; local aliases keep the paper
-       background stable while the inner tokens are remapped to ink. */
-    --selected-paper: var(--hub-text-primary);
-    --selected-ink: var(--hub-bg-window);
+    /* One palette swap for the selected row: the look's primary action pair (paper and ink,
+       held to 4.5:1 by the contrast contract). The aliases read tokens this rule does not
+       remap; reading --hub-text-primary here took the remapped ink, black on black. */
+    --selected-paper: var(--hub-action-primary-bg);
+    --selected-ink: var(--hub-action-primary-fg);
     background: var(--selected-paper); color: var(--selected-ink);
     --hub-text-secondary: var(--selected-ink); --hub-text-disabled: var(--selected-ink);
     --hub-text-tertiary: var(--selected-ink); --hub-text-on-accent: var(--selected-paper);
@@ -317,7 +320,8 @@
 /* The channel list's ink insets, which the join-requests notice over it shares (#87). */
 .hub-exp-terminal {
   --hub-channel-list-ink-start: 21px;
-  --hub-space-nav-end-offset: 12px;
+  /* The header keys sit at the panel inset inside the cover; a 12 px push ran them past it. */
+  --hub-space-nav-end-offset: 0px;
   --hub-channel-list-ink-end: 23px;
 }
 

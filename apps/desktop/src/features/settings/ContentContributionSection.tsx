@@ -43,6 +43,7 @@ import {
   SettingsResult,
   SettingsRow,
   SettingsSaveBar,
+  SettingsTabs,
 } from "./SettingsPage";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
@@ -171,6 +172,8 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >
+      <SettingsTabs label={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle} tabs={[
+      { id: "sharing", label: text.tabSharing, content: <>
       {loading && settings === null && errorCode === null && (
         <SettingsLoading label={messages.common.loading} />
       )}
@@ -354,12 +357,17 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           />
         </form>
       )}
+      </> },
+      { id: "data", label: text.tabData, content: <>
       <StorageCompactionGroup />
       <OldDataGroup />
       <AutoDownloadSettings />
       <ClearCacheGroup session={session} version={cacheVersion}
         onCleared={() => { setCacheVersion((n) => n + 1); setListVersion((n) => n + 1); }} />
-      <DownloadsPanel session={session} reloadKey={listVersion} onRemoved={() => setCacheVersion((n) => n + 1)} />
+      </> },
+      { id: "downloads", label: text.downloadsTitle, content:
+      <DownloadsPanel session={session} reloadKey={listVersion} onRemoved={() => setCacheVersion((n) => n + 1)} /> },
+      ]} />
     </SettingsPage>
   );
 }

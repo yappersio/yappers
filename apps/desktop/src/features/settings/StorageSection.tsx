@@ -44,8 +44,7 @@ import {
   SettingsGroup,
   SettingsLoading,
   SettingsPage,
-  SettingsSaveBar,
-} from "./SettingsPage";
+  SettingsSaveBar, SettingsTabs } from "./SettingsPage";
 import {
   UNLIMITED_CACHE_BYTES,
   cacheSizeChoices,
@@ -303,12 +302,13 @@ function BoundStorage({ session }: { session: CurrentSession }) {
         </HubCallout>
       )}
       {snapshot !== null && (
-        <>
+        <SettingsTabs label={text.storageScreenTitle} tabs={[
+        { id: "usage", label: text.storageUsageTitle, content: <>
           <SettingsGroup title={text.storageUsageTitle}
             description={text.storageUsageDescription(size(snapshot.totalBytes))}>
             <div className="storage-summary">
               <div className="storage-total">
-                <strong data-type="metric">{size(snapshot.totalBytes)}</strong>
+                <strong data-type="space-title" data-numeric="">{size(snapshot.totalBytes)}</strong>
                 <span data-type="caption">
                   {shareableLimit ? text.storageNoLimit : text.storageOfLimit(size(limit))}
                 </span>
@@ -348,6 +348,8 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             </div>
           </SettingsGroup>
 
+        </> },
+        { id: "files", label: text.storageFilesTitle, content: <>
           <SettingsGroup title={text.storageFilesTitle}
             description={text.storageFilesDescription(files.length)}>
             <div className="storage-toolbar">
@@ -424,6 +426,8 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             </SettingsGroup>
           )}
 
+        </> },
+        { id: "limits", label: messages.settings.tabLimits, content: <>
           <form className="storage-limit" aria-busy={saving || undefined}
             onSubmit={(event) => { event.preventDefault(); void saveLimit(); }}>
             <SettingsGroup title={text.storageLimitTitle} description={text.storageLimitDescription}>
@@ -483,7 +487,8 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             </div>
             <p data-type="caption">{text.storagePruneTargetDescription(size(prunableBytes))}</p>
           </SettingsGroup>
-        </>
+        </> },
+        ]} />
       )}
     </SettingsPage>
   );

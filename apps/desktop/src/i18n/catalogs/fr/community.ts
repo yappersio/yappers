@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Relais de la communauté",
-  relaysDescription: "Des relais gérés par d'autres personnes. Ils ne peuvent jamais lire tes messages, mais ils voient ton adresse IP, avec qui tu te connectes et quand, et peuvent ralentir ou bloquer ton trafic. Nos relais par défaut restent ton choix par défaut.",
+  relaysDescription: "Gérés par d'autres personnes. Ils ne peuvent pas lire tes messages, mais ils voient ton adresse IP et quand tu te connectes.",
   mailboxesTitle: "Boîtes aux lettres de la communauté",
-  mailboxesDescription: "Des boîtes aux lettres gérées par d'autres personnes. Elles ne peuvent jamais lire tes messages, mais elles gardent ton courrier hors ligne chiffré, voient quand tes appareils se connectent et la taille des messages, et peuvent ne pas les livrer.",
+  mailboxesDescription: "Gérées par d'autres personnes. Elles ne peuvent pas lire tes messages, mais gardent ton courrier hors ligne chiffré et voient quand tes appareils se connectent.",
   useRelay: "Utiliser ce relais",
   useMailbox: "Utiliser cette boîte",
   inUse: "Utilisée",

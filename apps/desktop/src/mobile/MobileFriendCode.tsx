@@ -147,7 +147,7 @@ function MobilePermanentFriendCode({ accountId, current }: { accountId: string; 
   return <>
     <HubQrFrame value={link} label={text.friendCodeQrTitle} size={240} />
     <HubCopyField value={link} label={text.friendLinkLabel} copyLabel={text.copyLink}
-      copiedLabel={messages.ui.copyField.copied} failedLabel={messages.ui.copyField.failed} format="code" />
+      copiedLabel={messages.ui.copyField.copied} failedLabel={messages.ui.copyField.failed} />
     <p>{text.friendCodeQrDetail}</p>
     <HubButton type="button" variant="ghost" icon={<RefreshCw size={18} />} onClick={changeLink}>{text.changeLink}</HubButton>
   </>;

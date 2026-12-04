@@ -358,7 +358,7 @@ export function SettingsProfileSection({
           <SettingsRow wide label={messages.settings.profileAccountId} info={<HubTermTip term="accountId" />}>
             <HubCopyField value={accountId} label={messages.settings.profileAccountId}
               copyLabel={messages.settings.profileAccountIdCopy} copiedLabel={messages.settings.profileAccountIdCopied}
-              failedLabel={messages.settings.profileAccountIdCopyFailed} format="middle" />
+              failedLabel={messages.settings.profileAccountIdCopyFailed} />
           </SettingsRow>
           <RecoveryWordsRow key={accountId} accountId={accountId} />
         </SettingsGroup>

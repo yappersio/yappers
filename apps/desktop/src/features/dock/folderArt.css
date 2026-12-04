@@ -55,7 +55,7 @@
   }
   .hub-scope-folder-art.hub-part-root[data-grid="3"] .hub-part-cell { grid-column: span 2; }
   .hub-scope-folder-art.hub-part-root[data-grid="3"] .hub-part-cell:nth-child(3) { grid-column: 2 / span 2; }
-  .hub-scope-folder-art.hub-part-root[data-grid="1"] .hub-part-initial { font-size: 11px; }
+  .hub-scope-folder-art.hub-part-root[data-grid="1"] .hub-part-initial { font-size: var(--hub-font-size-2xs); }
   .hub-scope-folder-art.hub-part-cell {
     display: grid;
     place-items: center;
@@ -72,7 +72,7 @@
     object-fit: cover;
   }
   .hub-scope-folder-art.hub-part-initial {
-    font: 700 7px/1 var(--hub-font-ui);
+    font: var(--hub-font-weight-bold) calc(var(--hub-font-size-2xs) - var(--hub-space-1))/var(--hub-line-solid) var(--hub-font-ui);
     letter-spacing: 0;
     text-transform: uppercase;
     white-space: nowrap;

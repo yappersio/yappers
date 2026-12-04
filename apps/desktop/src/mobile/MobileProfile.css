@@ -36,5 +36,5 @@
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-relay .mobile-profile-name { letter-spacing: .04em; }
+  .hub-exp-relay .mobile-profile-name { letter-spacing: var(--hub-tracking-code); }
 }

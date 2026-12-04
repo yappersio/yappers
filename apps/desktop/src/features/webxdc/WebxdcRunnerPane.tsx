@@ -391,7 +391,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           <div data-scope="webxdc-pane" data-part="name-row"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name-row"
           >
-            <h2 data-scope="webxdc-pane" data-part="name" data-type="label"
+            <h2 data-scope="webxdc-pane" data-part="name" data-type="row-title"
               className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name"
             >
               {name}
@@ -505,7 +505,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           <div data-scope="webxdc-pane" data-part="stopped" role="alert"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-stopped"
           >
-            <p data-type="label">{text.paneStopped}</p>
+            <p data-type="row-title">{text.paneStopped}</p>
             <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>
               {text.paneClose}
             </HubButton>
@@ -517,7 +517,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-failed"
           >
             <WebxdcAppIcon />
-            <p data-type="label">{text.paneFailed}</p>
+            <p data-type="row-title">{text.paneFailed}</p>
             <p data-type="caption">{commandErrorMessage(locale, runner.errorCode)}</p>
             {runner.errorCode === WEBVIEW_OUTDATED_ERROR ? (
               <WebviewUpdateButton />

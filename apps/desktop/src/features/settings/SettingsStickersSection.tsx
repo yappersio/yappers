@@ -58,9 +58,6 @@ export function SettingsStickersSection() {
           <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
             {text.catalog.open}
           </HubButton>
-          <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
-            {text.catalog.check}
-          </HubButton>
           <HubButton type="button" variant="ghost" size="sm" onClick={() => setImporting("file")}>
             {text.importFile.open}
           </HubButton>

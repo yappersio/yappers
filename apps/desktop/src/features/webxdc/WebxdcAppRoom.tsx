@@ -142,7 +142,7 @@ export function WebxdcAppRoom({
       <div {...scope("app")}>
         <WebxdcAppIcon />
         <div {...scope("titles")}>
-          <h2 {...scope("name")} data-type="title">{pin.name}</h2>
+          <h2 {...scope("name")} data-type="channel-title">{pin.name}</h2>
           <span {...scope("version")} data-type="caption" data-numeric="">{text.roomVersion(appRoomVersion(pin.bundleHash))}</span>
           <span {...scope("set-by")} data-type="caption">
             {text.roomSetBy(pinnedBy, formatDateTime(pin.pinnedAtMs, localeTag))}

@@ -150,5 +150,5 @@
 /* The code fields (Add person, Join a Space): the typed code in the mono face. */
 [data-short-code-input] {
   font-family: var(--hub-font-mono);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--hub-tracking-code);
 }

@@ -492,7 +492,7 @@
 
   .hub-scope-channel-row.hub-part-name {
     flex: 0 1 auto;
-    line-height: 20px;
+    line-height: var(--hub-line-md);
   }
 
   .hub-scope-channel-row.hub-part-icon {
@@ -906,7 +906,7 @@
     > .hub-part-indicator {
     order: 1;
     margin-inline-start: auto;
-    color: var(--hub-text-disabled);
+    color: var(--hub-text-tertiary);
   }
 
   /* .ch: 32 px, margin 1 10 (collapsing into a 33 px pitch), padding 0 12, radius 9 */

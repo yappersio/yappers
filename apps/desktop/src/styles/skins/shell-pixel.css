@@ -802,7 +802,7 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-text {
-  line-height: 17px;
+  line-height: var(--hub-line-sm);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-name {
@@ -1735,7 +1735,7 @@
 /* A pod keeps two-line status room, including a listening card on its own final row. */
 .hub-exp-pixel .workspace-route .workspace-window-body .workspace-voice
   .hub-scope-voice-tile:is(.hub-part-state, .hub-part-relay-chip) {
-  line-height: 1.2;
+  line-height: var(--hub-line-control);
   min-block-size: calc(2lh + var(--hub-space-1) + 2 * var(--hub-line-width));
 }
 .hub-exp-pixel .workspace-route .workspace-window-body .workspace-voice

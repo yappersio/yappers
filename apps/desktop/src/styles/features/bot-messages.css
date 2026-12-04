@@ -34,7 +34,7 @@
 .hub-scope-bot-message.hub-part-embed-title {
   margin: 0;
   font: var(--hub-type-body);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   overflow-wrap: anywhere;
 }
 
@@ -91,7 +91,7 @@
 .hub-scope-bot-message.hub-part-embed-field-name {
   font: var(--hub-type-meta);
   color: var(--hub-text-primary);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   overflow-wrap: anywhere;
 }
 

@@ -205,7 +205,7 @@ export function StickerCatalogList({
           <li key={pack.id} className="hub-sticker-catalog-row">
             <CatalogCover pack={pack} />
             <div className="hub-sticker-catalog-text">
-              <span data-type="label" dir="auto">{catalogTitle(pack)}</span>
+              <span data-type="row-title" dir="auto">{catalogTitle(pack)}</span>
               <span data-type="caption" dir="auto">{text.byline(pack.author, pack.license)}</span>
               <span data-type="caption" data-numeric="">
                 {text.count(pack.stickerCount)} · {formatBytes(pack.totalSize, localeTag, messages.common.units)}

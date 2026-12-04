@@ -4,16 +4,19 @@
 // (the label column is 40% wide, stacking under 720px of the `hub-stage`
 // container), an action bar, and the save bar for sections that save explicitly.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useInRouterContext, useLocation, useNavigate } from "react-router";
 
 import { uiSound } from "../../app/sounds/uiSounds";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubCallout, type HubCalloutTone } from "../../shared/ui/primitive/HubCallout";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
+import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileSettingsPage, MobileSettingsRow } from "../../mobile/MobileSettingsPage";
 import { MobileSettingsGroup } from "../../mobile/MobileSettingsGroup";
@@ -306,4 +309,70 @@ export function SettingsResult({
       {children}
     </HubCallout>
   );
+}
+
+export interface SettingsTabItem {
+  id: string;
+  label: string;
+  /** The panels of this tab: groups, rendered in the page's own column rhythm. */
+  content: ReactNode;
+}
+
+/**
+ * A long page's inner tab bar (Privacy: General / Previews / Lock and backup). The chosen tab lives
+ * in the `?tab=` search parameter, so a link to one tab works and Back leaves the page; an unknown
+ * value shows the first tab. On a phone the page is one flat list, so every tab's groups follow
+ * each other there (the mobile settings index already splits the sections).
+ */
+export function SettingsTabs({ label, tabs }: { label: string; tabs: readonly SettingsTabItem[] }) {
+  const routed = useInRouterContext();
+  if (tabs.length === 1) return <div className="settings-tab-panel">{tabs[0].content}</div>;
+  if (isMobileRuntime()) return <>{tabs.map((tab) => <div key={tab.id} className="settings-tab-panel">{tab.content}</div>)}</>;
+  return routed ? <RoutedSettingsTabs label={label} tabs={tabs} /> : <LocalSettingsTabs label={label} tabs={tabs} />;
+}
+
+function tabItems(tabs: readonly SettingsTabItem[]) {
+  return tabs.map((tab) => ({
+    id: tab.id,
+    label: tab.label,
+    content: <div className="settings-tab-panel">{tab.content}</div>,
+  }));
+}
+
+function LocalSettingsTabs({ label, tabs }: { label: string; tabs: readonly SettingsTabItem[] }) {
+  const [value, setValue] = useState(tabs[0]?.id ?? "");
+  return <HubTabs className="settings-tabs" label={label} closeLabel={() => ""} items={tabItems(tabs)} value={value} onValueChange={setValue} />;
+}
+
+function RoutedSettingsTabs({ label, tabs }: { label: string; tabs: readonly SettingsTabItem[] }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const asked = new URLSearchParams(location.search).get("tab");
+  const value = tabs.some((tab) => tab.id === asked) ? (asked as string) : (tabs[0]?.id ?? "");
+  return (
+    <HubTabs
+      className="settings-tabs"
+      label={label}
+      closeLabel={() => ""}
+      items={tabItems(tabs)}
+      value={value}
+      onValueChange={(next) => {
+        const query = new URLSearchParams(location.search);
+        if (next === tabs[0]?.id) query.delete("tab");
+        else query.set("tab", next);
+        const search = query.size > 0 ? `?${query}` : "";
+        void navigate({ pathname: location.pathname, search, hash: location.hash }, { replace: true, state: location.state });
+      }}
+    />
+  );
+}
+
+/**
+ * The (?) beside a title or a label that holds the long explanation of a setting, so the page
+ * itself keeps one short hint line (settings polish: no paragraphs between the rows). Safety
+ * text (recovery, lock, privacy mode) stays visible; only its elaboration lives here.
+ */
+export function SettingsMoreInfo({ children, size = "sm" }: { children: ReactNode; size?: "sm" | "md" }) {
+  const { messages } = useI18n();
+  return <HubInfoTip label={messages.common.details} size={size}>{children}</HubInfoTip>;
 }

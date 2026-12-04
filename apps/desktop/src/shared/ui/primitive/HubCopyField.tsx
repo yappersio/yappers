@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 
 import { HubIconButton } from "./HubButton";
+import { HubTooltip } from "./HubTooltip";
 import { HubVisuallyHidden } from "./HubVisuallyHidden";
 import { announceMessage } from "./liveAnnouncer";
 
@@ -14,25 +15,24 @@ export interface HubCopyFieldProps {
   copiedLabel: string;
   /** Shown in the reserved message line (and announced) when the clipboard write fails (design-system 6.41). */
   failedLabel?: string;
-  /**
-   * "middle" truncates ids visually ("7f3a...9c21"); "code" shows a whole `PREFIX:BODY` code and,
-   * where it does not fit on one line, breaks it after the colon. The full value stays selectable
-   * and is what assistive technology reads.
-   */
-  format?: "full" | "middle" | "code";
   className?: string;
+  /** A short code typed or read aloud: shown whole on one wrapping run, never cut with an ellipsis. */
+  noCut?: boolean;
 }
 
 const COPIED_HOLD_MS = 1200;
+/** The characters a cut value always keeps at its end: the last group of a code, id or link. */
+const TAIL_LENGTH = 6;
 
 /**
- * design-system 6.41: the copy button morphs Copy to Check for 1.2s after a
- * successful `navigator.clipboard.writeText` (an action, not a toggle: no
- * `aria-pressed`); its accessible name joins the current action ("Copy" or
- * "Copied") with the value's label, and "Copied" is announced. The value
- * stays selectable text (Fira Code), middle-truncated for ids only when
- * `format="middle"`; assistive technology reads the full value. A failed
- * write shows `failedLabel` in the message line.
+ * design-system 6.41: a read-only value (an invite link, a code, an id) in a text field's frame,
+ * on one line, with its copy button inline at the field's end. A value too long for its field is
+ * cut in the middle: its start and its last characters stay ("https://yapp.contact/#6ODP…MXAM4"),
+ * never a break after "https:" or inside a code. The value stays selectable, the truncation
+ * tooltip shows it whole, and assistive technology reads it whole. The copy button morphs Copy to
+ * Check for 1.2 s after a successful `navigator.clipboard.writeText` (an action, not a toggle: no
+ * `aria-pressed`); its accessible name joins the current action ("Copy" or "Copied") with the
+ * value's label, and "Copied" is announced. A failed write shows `failedLabel` in the message line.
  */
 export function HubCopyField({
   value,
@@ -40,8 +40,8 @@ export function HubCopyField({
   copyLabel,
   copiedLabel,
   failedLabel,
-  format = "full",
   className,
+  noCut = false,
 }: HubCopyFieldProps) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -71,33 +71,46 @@ export function HubCopyField({
   };
 
   const copied = status === "copied";
+  const [head, tail] = splitTail(value);
   return (
     <span
-      className={anatomyClass("copy-field", "root", ["hub-copy-field", className].filter(Boolean).join(" "))}
+      className={anatomyClass("copy-field", "root", className)}
       data-scope="copy-field"
       data-part="root"
       data-state={status}
+      data-nocut={noCut ? "" : undefined}
     >
-      <span data-scope="copy-field" data-part="value" data-type="body" aria-hidden="true"
-        data-format={format === "code" ? "code" : undefined}
-        className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
-        {format === "middle" ? middleTruncate(value) : format === "code" ? codeParts(value) : value}
+      {/* The read-only text field's own frame (6.11), so every look draws it as it draws a field. */}
+      <HubTooltip kind="truncation" content={value} disabled={noCut}>
+      <span data-scope="text-field" data-part="control" data-size="md" data-readonly=""
+        className="hub-has-scope hub-scope-text-field hub-has-part hub-part-control">
+          <span data-scope="copy-field" data-part="value" data-type="code" translate="no" aria-hidden="true"
+            className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
+            <span data-scope="copy-field" data-part="head" data-truncate={noCut ? undefined : ""}
+              className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-head">{head}</span>
+            {tail !== "" && (
+              <span data-scope="copy-field" data-part="tail"
+                className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-tail">{tail}</span>
+            )}
+          </span>
+        <HubVisuallyHidden>{value}</HubVisuallyHidden>
+        <span id={actionId} hidden>
+          {copied ? copiedLabel : copyLabel}
+        </span>
+        <span id={labelId} hidden>
+          {label}
+        </span>
+        <HubIconButton
+          size="sm"
+          label={copied ? copiedLabel : copyLabel}
+          aria-labelledby={`${actionId} ${labelId}`}
+          onClick={handleCopy}
+          icon={<Copy aria-hidden="true" size={16} />}
+          iconAlt={<Check aria-hidden="true" size={16} />}
+          data-state={copied ? "done" : "idle"}
+        />
       </span>
-      <HubVisuallyHidden>{value}</HubVisuallyHidden>
-      <span id={actionId} hidden>
-        {copied ? copiedLabel : copyLabel}
-      </span>
-      <span id={labelId} hidden>
-        {label}
-      </span>
-      <HubIconButton
-        label={copied ? copiedLabel : copyLabel}
-        aria-labelledby={`${actionId} ${labelId}`}
-        onClick={handleCopy}
-        icon={<Copy aria-hidden="true" size={16} />}
-        iconAlt={<Check aria-hidden="true" size={16} />}
-        data-state={copied ? "done" : "idle"}
-      />
+      </HubTooltip>
       {failedLabel !== undefined && (
         <span data-scope="copy-field" data-part="message" data-type="caption" className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-message">
           {status === "failed" ? failedLabel : null}
@@ -107,20 +120,8 @@ export function HubCopyField({
   );
 }
 
-/** A code's prefix and body, with a line break opportunity after the colon (no character copied). */
-function codeParts(value: string) {
-  const colon = value.indexOf(":");
-  if (colon < 0) return value;
-  return (
-    <>
-      {value.slice(0, colon + 1)}
-      <wbr />
-      {value.slice(colon + 1)}
-    </>
-  );
-}
-
-function middleTruncate(value: string): string {
-  if (value.length <= 13) return value;
-  return `${value.slice(0, 7)}\u2026${value.slice(-4)}`;
+/** The value as its cuttable start and the end it always keeps; a short value is all start. */
+export function splitTail(value: string): [string, string] {
+  if (value.length <= TAIL_LENGTH * 2) return [value, ""];
+  return [value.slice(0, -TAIL_LENGTH), value.slice(-TAIL_LENGTH)];
 }

@@ -101,7 +101,6 @@ export const expressionsMessages = {
   catalog: {
     open: "Obter mais pacotes",
     browse: "Explorar pacotes",
-    check: "Verificar atualizações",
     title: "Pacotes de figurinhas",
     autoUpdate: "Atualizar pacotes automaticamente",
     autoUpdateHint: "Verifica no máximo uma vez por dia enquanto o Yappers está aberto. Desativado por padrão.",

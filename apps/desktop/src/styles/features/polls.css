@@ -197,7 +197,7 @@
 
 .hub-scope-poll.hub-part-voter[data-mine] {
   color: var(--hub-accent-ink);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 /* The create dialog's form. */

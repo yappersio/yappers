@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import type { AppLockStatus } from "../../bridge/appLockBridge";
@@ -120,11 +121,14 @@ describe("in Turkish", () => {
 
 describe("the Privacy section", () => {
   it("places the app password after the presence choices", () => {
-    const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <SettingsPrivacySection accountId={"a".repeat(64)} />
-      </I18nProvider>,
-    );
+    // The page is split into inner tabs (`?tab=`, General then Lock and backup): read them in order.
+    const html = ["general", "security"].map((tab) => renderToStaticMarkup(
+      <MemoryRouter initialEntries={[`/settings/privacy?tab=${tab}`]}>
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <SettingsPrivacySection accountId={"a".repeat(64)} />
+        </I18nProvider>
+      </MemoryRouter>,
+    )).join("");
     const presence = html.indexOf("Presence &amp; typing");
     const password = html.indexOf("App password");
     expect(presence).toBeGreaterThan(-1);

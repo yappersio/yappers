@@ -91,6 +91,7 @@ it("overdue backups have quiet startup recovery and audible new overdue episodes
   expect(diff.diffBackupStale(false, true, 1, 9)[0].quiet).toBe(false);
   expect(diff.diffBackupStale(true, true, 1, 10)).toEqual([]);
   expect(diff.diffBackupStale(true, false, 1, 10)).toEqual([]);
+  expect(diff.diffBackupStale(false, true, 1, 9)[0].event.source).toMatchObject({ route: "/settings/privacy?tab=security" });
 });
 it("app status diffs are version/episode keyed and unchanged entries skip work", () => {
   expect(diff.diffRelease(null, "v1", 1)).toHaveLength(1);

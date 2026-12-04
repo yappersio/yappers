@@ -11,7 +11,7 @@ import gameIconsLicense from "../../shared/ui/icons/game/LICENSE.txt?raw";
 import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { BUILTIN_STICKER_PACKS } from "../expressions/builtinStickerPacks";
-import { SettingsGroup, SettingsPage } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsTabs } from "./SettingsPage";
 import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 import { SettingsUpdates } from "../updates/SettingsUpdates";
 import { SettingsExportLogs } from "./SettingsExportLogs";
@@ -35,6 +35,8 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       titleId="settings-about-title"
       title={text.aboutTitle}
     >
+      <SettingsTabs label={text.aboutTitle} tabs={[
+      { id: "about", label: text.tabGeneral, content: <>
       <SettingsUpdates />
       <SettingsExportLogs />
       <SettingsGroup>
@@ -52,6 +54,8 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
         </dl>
       </SettingsGroup>
       <SettingsWindowsStartup />
+      </> },
+      { id: "licences", label: text.tabLicences, content: <>
       <SettingsGroup title={text.fontsTitle}>
         <HubDisclosure
           open={licensesOpen}
@@ -82,6 +86,8 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       <SettingsStickersCredit />
       <SettingsSoundsCredit />
       <SettingsNoiseSuppressionCredit />
+      </> },
+      ]} />
     </SettingsPage>
   );
 }
@@ -92,10 +98,10 @@ export function SettingsEmojiCredit() {
   const text = messages.settings;
   const [open, setOpen] = useState(false);
   return <SettingsGroup title={text.emojiCreditTitle}>
-    <p data-scope="settings-page" data-part="credit" data-type="body"
+    <p data-scope="settings-page" data-part="credit" data-type="caption"
       className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
     >{text.emojiGraphicsCredit}</p>
-    <p data-scope="settings-page" data-part="credit" data-type="body"
+    <p data-scope="settings-page" data-part="credit" data-type="caption"
       className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
     >{text.emojiDataCredit}</p>
     <HubDisclosure open={open} onOpenChange={setOpen} trigger={text.emojiLicenseTrigger} heavy>
@@ -117,7 +123,7 @@ export function SettingsStickersCredit() {
   if (BUILTIN_STICKER_PACKS.length === 0) return null;
   return <SettingsGroup title={text.stickersCreditTitle}>
     {BUILTIN_STICKER_PACKS.map((pack) => (
-      <p key={pack.id} data-scope="settings-page" data-part="credit" data-type="body"
+      <p key={pack.id} data-scope="settings-page" data-part="credit" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
       >{text.stickersCredit(pack.title[locale], pack.author, pack.license)}</p>
     ))}
@@ -138,7 +144,7 @@ export function SettingsIconsCredit() {
   );
   return (
     <SettingsGroup title={text.iconsTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body"
+      <p data-scope="settings-page" data-part="credit" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
       >
         {text.iconsCredit(artists, GAME_ICONS_CREDIT.site, GAME_ICONS_CREDIT.license)}
@@ -173,7 +179,7 @@ export function SettingsSoundsCredit() {
   const [licenseOpen, setLicenseOpen] = useState(false);
   return (
     <SettingsGroup title={text.soundsCreditTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body"
+      <p data-scope="settings-page" data-part="credit" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
       >
         {text.soundsCredit}
@@ -209,7 +215,7 @@ export function SettingsNoiseSuppressionCredit() {
   const [licenseOpen, setLicenseOpen] = useState(false);
   return (
     <SettingsGroup title={text.noiseCreditTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body"
+      <p data-scope="settings-page" data-part="credit" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
       >
         {text.noiseCredit}

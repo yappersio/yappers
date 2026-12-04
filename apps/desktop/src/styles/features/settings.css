@@ -61,7 +61,7 @@
 
 .hub-scope-settings-page.hub-part-groups {
   display: grid;
-  gap: var(--hub-space-5);
+  gap: var(--hub-gap-section);
 }
 
 .hub-scope-settings-page.hub-part-loading-skeleton {
@@ -294,6 +294,13 @@
   border-bottom: none;
 }
 
+/* A short hint under the rows (a list's save hint): a row's padding below the last divider. */
+.hub-scope-settings-page.hub-part-rows > p[data-type="caption"] {
+  margin: 0;
+  padding-block-start: var(--hub-space-3);
+  color: var(--hub-text-muted);
+}
+
 /* Notices in a row of their own: one small gap between them. */
 .hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root {
   margin-block-start: var(--hub-space-2);
@@ -447,11 +454,27 @@
   inline-size: 100%;
 }
 
+/* ...and the column itself is one width on every such row, so the controls' edges line up down
+   the card whatever their unit or value. */
+.hub-scope-settings-contribution .hub-scope-settings-page.hub-part-row:has(
+    > .hub-part-row-control > :is(.hub-scope-number-field.hub-part-control, .hub-scope-select.hub-part-root)
+  ) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, min(var(--hub-width-popover-sm), 45%));
+}
+
+/* A narrow stage (about 480px and below) stacks the control under its label at full width. */
+@container hub-stage (width < 560px) {
+  .hub-scope-settings-contribution .hub-scope-settings-page.hub-part-row:has(
+      > .hub-part-row-control > :is(.hub-scope-number-field.hub-part-control, .hub-scope-select.hub-part-root)
+    ) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Storage: the usage card's bars, the per-chat rows, the file browser and
    the two space-freeing groups. Only tokens; the phone stacks the toolbar. */
 .storage-summary { display: grid; gap: var(--hub-space-3); }
 .storage-total { display: grid; gap: var(--hub-space-2); }
-.storage-total > strong[data-type="metric"] { font: var(--hub-type-metric); }
 .storage-kind { display: grid; gap: var(--hub-space-1); }
 .storage-chats { display: grid; gap: var(--hub-space-1); margin-block-start: var(--hub-space-3); }
 .storage-chat, .storage-yapp {
@@ -700,25 +723,23 @@
 .hub-scope-settings-profile.hub-part-form {
   min-width: 0;
   display: grid;
-  gap: var(--hub-space-6);
+  gap: var(--hub-gap-section);
 }
 
+/* One column: the page is 720 px wide at most, and beside the preview the fields' label column was
+   too narrow for their hints (the display name's help wrapped five lines). */
 .hub-scope-settings-profile.hub-part-layout {
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(180px, 0.7fr) minmax(260px, 1.3fr);
-  gap: var(--hub-space-8);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hub-gap-section);
   align-items: start;
-}
-
-@container hub-stage (width < 720px) {
-  .hub-scope-settings-profile.hub-part-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .hub-scope-settings-profile.hub-part-preview {
   min-width: 0;
+  inline-size: min(100%, 26rem);
+  margin-inline: auto;
   padding: var(--hub-space-4);
   border: 1px solid var(--hub-border-quiet);
   border-radius: var(--hub-radius-panel);
@@ -910,9 +931,15 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--hub-space-2);
+  padding-block-end: var(--hub-space-2);
   color: var(--hub-text-secondary);
+}
+
+/* The list's date takes the start, Check all and Refresh the end together. */
+.hub-scope-settings-community.hub-part-status > p {
+  margin: 0 auto 0 0;
 }
 
 .hub-scope-settings-community.hub-part-details {
@@ -920,7 +947,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--hub-space-1);
+  gap: var(--hub-space-0-5);
   overflow-wrap: anywhere;
 }
 
@@ -933,4 +960,46 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-3);
+}
+
+/* -- Inner tabs of a long page (SettingsTabs): the bar sits on the page column, each panel is the
+   page's own group stack, so a tab reads like the page did before it was split. -- */
+.settings-tabs {
+  gap: var(--hub-space-4);
+}
+
+.settings-tab-panel {
+  display: grid;
+  gap: var(--hub-gap-section);
+  min-width: 0;
+}
+
+/* -- About: a credit is one caption line in its card, like every other hint -- */
+.hub-scope-settings-page.hub-part-credit {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-settings-page.hub-part-credit + .hub-scope-settings-page.hub-part-credit {
+  margin-block-start: var(--hub-space-2);
+}
+
+/* Voice: the switches that wrap themselves (relay help, built-in capture, control glow) keep the
+   one row rhythm of the card: same padding, same divider as a switch placed directly. */
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-scope-help-relay, .hub-scope-native-capture, .hub-scope-control-glow).hub-part-root {
+  margin: 0;
+  padding-block: var(--hub-space-3);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-scope-help-relay, .hub-scope-native-capture, .hub-scope-control-glow).hub-part-root:first-child {
+  padding-block-start: 0;
+}
+
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-scope-help-relay, .hub-scope-native-capture, .hub-scope-control-glow).hub-part-root:last-child {
+  padding-block-end: 0;
+  border-bottom: none;
 }

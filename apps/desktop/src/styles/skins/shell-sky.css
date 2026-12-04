@@ -460,7 +460,7 @@
   }
 
   .hub-scope-window-controls.hub-part-glyph {
-    font-size: 11px;
+    font-size: var(--hub-font-size-2xs);
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):is(:hover, :active) {

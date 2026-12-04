@@ -7,6 +7,5 @@
 }
 
 .hub-scope-pairing.hub-part-offer > .hub-scope-copy-field.hub-part-root {
-  justify-self: center;
-  max-inline-size: 100%;
+  justify-self: stretch;
 }

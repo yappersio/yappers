@@ -18,7 +18,8 @@ describe("Settings > Privacy > Receive pokes", () => {
     const html = render();
     expect(html).toContain("Receive pokes");
     expect(html).toContain("Friends can then nudge you while you are both online");
-    expect(html).toContain("Turn on to poke friends who have it on too.");
+    // The long explanation lives in the title's (?), not on the page.
+    expect(html).toContain('aria-label="Details"');
     expect(html).toContain('role="switch"');
   });
 

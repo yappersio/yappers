@@ -760,7 +760,7 @@
 
   .hub-scope-horizon-beacon.hub-part-code {
     font: 700 round(nearest, calc(var(--hs) * 13px), 1px)/1 var(--hub-font-ui);
-    letter-spacing: 0.02em;
+    letter-spacing: var(--hub-tracking-snug);
   }
 
   .hub-scope-horizon-beacon.hub-part-lens svg {
@@ -833,7 +833,7 @@
     color: rgb(var(--horizon-label-ink) / calc(0.9 + var(--act) * 0.1));
     font: 500 calc(10px + var(--act) * 2.5px) / 1.35 "Hub Bahnschrift", "Bahnschrift",
       var(--hub-font-ui);
-    letter-spacing: 0.22em;
+    letter-spacing: var(--hub-type-kicker-tracking);
     text-transform: uppercase;
     white-space: nowrap;
     text-shadow: var(--horizon-label-shadow);
@@ -1120,7 +1120,7 @@
   .hub-scope-avatar.hub-part-root {
     background: none;
     color: var(--horizon-initials);
-    letter-spacing: 0.02em;
+    letter-spacing: var(--hub-tracking-snug);
     box-shadow: var(--horizon-avatar-edge);
   }
 
@@ -1129,13 +1129,13 @@
   }
 
   .hub-scope-avatar.hub-part-root[data-size="xl"] {
-    font-size: 14.4px;
-    line-height: 1.35;
+    font-size: var(--hub-font-size-md);
+    line-height: var(--hub-line-control);
   }
 
   .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-    font-size: 12.96px;
-    line-height: 1.35;
+    font-size: var(--hub-font-size-sm);
+    line-height: var(--hub-line-control);
   }
 
   /* ---------------------------------------------------------------------------------------- */

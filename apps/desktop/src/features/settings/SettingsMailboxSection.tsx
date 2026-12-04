@@ -190,7 +190,7 @@ function MailboxAdvanced({ settings, onChanged, preset = null }: {
     {settings.accountId !== null && <SettingsGroup>
       <SettingsRow label={text.account}>
         <HubCopyField value={settings.accountId} label={text.account} copyLabel={text.copy}
-          copiedLabel={text.copied} failedLabel={text.error} format="middle" />
+          copiedLabel={text.copied} failedLabel={text.error} />
       </SettingsRow>
     </SettingsGroup>}
     {!settings.canChange ? <p data-type="body">{text.main}</p> : <SettingsGroup title={text.change} description={text.probe}>

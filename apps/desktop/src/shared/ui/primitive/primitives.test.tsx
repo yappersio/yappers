@@ -751,14 +751,29 @@ describe("slider, tabs, disclosure, file trigger, copy field, search field (Y16,
 
   it("HubCopyField's button is an action named with the value's label, and the full value is readable", () => {
     const html = renderToStaticMarkup(
-      <HubCopyField value="7f3a91c208e4b5d6" label="Cihaz kimliği" copyLabel="Kopyala" copiedLabel="Kopyalandı" format="middle" />,
+      <HubCopyField value="7f3a91c208e4b5d6" label="Cihaz kimliği" copyLabel="Kopyala" copiedLabel="Kopyalandı" />,
     );
     const button = byRole(html, "button", "Kopyala Cihaz kimliği");
     expect(button).not.toBeNull();
     expect(button?.attrs["aria-pressed"]).toBeUndefined();
     expect(partAttrs(html, "copy-field", "value")[0]).toMatchObject({ "aria-hidden": "true" });
     expect(partAttrs(html, "copy-field", "value")[0]["aria-label"]).toBeUndefined();
+    // One line cut in the middle: the start can ellipsize, the last six characters always show,
+    // and the whole value is what assistive technology reads.
+    expect(partAttrs(html, "copy-field", "head")[0]).toMatchObject({ "data-truncate": "" });
+    expect(html).toContain(">7f3a91c208<");
+    expect(html).toContain(">e4b5d6<");
     expect(html).toContain(">7f3a91c208e4b5d6<");
+    expect(partAttrs(html, "text-field", "control")[0]).toMatchObject({ "data-readonly": "" });
+  });
+
+  it("HubCopyField noCut shows a typed code whole: no truncation marker on any part", () => {
+    const html = renderToStaticMarkup(
+      <HubCopyField noCut value="ABCD-EFGH-JKLM" label="Code" copyLabel="Copy" copiedLabel="Copied" />,
+    );
+    expect(partAttrs(html, "copy-field", "head")[0]["data-truncate"]).toBeUndefined();
+    expect(partAttrs(html, "copy-field", "root")[0]).toHaveProperty("data-nocut", "");
+    expect(html).toContain(">ABCD-EFGH-JKLM<");
   });
 
   it("HubSearchField hides its visual Kbd and puts aria-keyshortcuts on the input", () => {

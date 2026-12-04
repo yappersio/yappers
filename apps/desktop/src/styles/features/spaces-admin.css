@@ -831,10 +831,6 @@
   gap: 6px;
 }
 
-.hub-scope-space-join-policy.hub-part-link > .hub-scope-copy-field {
-  align-self: stretch;
-}
-
 .hub-scope-space-roles.hub-part-list,
 .hub-scope-space-join-requests.hub-part-list,
 .hub-scope-space-categories.hub-part-list,

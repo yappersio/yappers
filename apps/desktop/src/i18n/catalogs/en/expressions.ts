@@ -98,7 +98,6 @@ export const expressionsMessages = {
   catalog: {
     open: "Get more packs",
     browse: "Browse packs",
-    check: "Check for updates",
     title: "Sticker packs",
     autoUpdate: "Update packs automatically",
     autoUpdateHint: "Checks at most once a day while Yappers is open. Off by default.",

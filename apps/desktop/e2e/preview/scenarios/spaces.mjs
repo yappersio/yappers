@@ -402,4 +402,37 @@ export const SPACES_SCENARIOS = [
     world: "new-space",
     route: `/spaces/${spaceId("sunday-hikes")}`,
   },
+  // The invite dialog's two tabs (typography pass, 2026-12-04): friends, and the Space's code and link.
+  {
+    id: "space-invite-friends",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.invitePeople" },
+      { kind: "wait-for", selector: '[data-scope="dialog"][data-part="title"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "space-invite-link",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.invitePeople" },
+      { kind: "click", role: "tab", nameKey: "inviteFlow.tabs.link" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  // The channel list scrolled to the Lounge with its four participants (typography pass,
+  // 2026-12-04): the list's row rhythm, category gaps and the voice participant rows.
+  {
+    id: "channel-list-voice",
+    world: "voice-connected",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-scope="voice-participant"][data-part="root"]' },
+      { kind: "scroll-target", selector: '[data-scope="voice-participant"][data-part="root"]' },
+      { kind: "wait", ms: 600 },
+    ],
+  },
 ];
