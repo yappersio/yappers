@@ -8,13 +8,13 @@ use hub_core::{
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use redb::{ReadableDatabase, ReadableTable};
 
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane
-/// deletes ex-friends' rows once every own device acknowledged them.
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer keeps its
+/// pair row for life, and strangers can drive it. Pending (L11): deleting a retired pair's rows
+/// once its RETIRE is folded into the account's retired-incarnation set.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane
-/// deletes ex-friends' rows once every own device acknowledged them.
+/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer keeps its
+/// pair row for life, and strangers can drive it. Pending (L11): deleting a retired pair's rows
+/// once its RETIRE is folded into the account's retired-incarnation set.
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
     hub_core::limits::MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.

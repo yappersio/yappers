@@ -87,22 +87,22 @@ const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
 /// arithmetic total.
 ///
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane makes it evictable.
+/// its retirement. Pending (L11): evicting it once the retired pair is deleted.
 const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_PEER_GOVERNANCE_RECORDS as u64
     + MAX_ROOM_RECORDS_PER_ACCOUNT
     + MAX_ROOM_RECORDS_PER_PEER;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane makes it evictable.
+/// its retirement. Pending (L11): evicting it once the retired pair is deleted.
 const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 + 2)
     * MAX_BYTES_PER_PEER
     + MAX_ROOM_BYTES_PER_ACCOUNT
     + MAX_ROOM_BYTES_PER_PEER;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane makes it evictable.
+/// its retirement. Pending (L11): evicting it once the retired pair is deleted.
 const MAX_RECORDS_PER_DIRECTORY: u64 = 4 * MAX_RECORDS_PER_ACCOUNT;
 /// bound: history-pending:retired-peers -- A1: a former friend's governance closure stays after
-/// its retirement; the retired-peers lane makes it evictable.
+/// its retirement. Pending (L11): evicting it once the retired pair is deleted.
 const MAX_BYTES_PER_DIRECTORY: u64 = 4 * MAX_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

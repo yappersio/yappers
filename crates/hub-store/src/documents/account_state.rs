@@ -9,8 +9,9 @@ use super::{
 
 const STATE_VERSION: u16 = 1;
 const STATE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + 8 + 8;
-/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane deletes them.
+/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, which
+/// stay for life. Pending (L11): deleting a retired pair's document once its RETIRE is folded
+/// into the account's retired-incarnation set.
 const MAX_STATE_ROWS: usize = MAX_DOCUMENTS_TOTAL;
 /// bound: object -- the size of one item; nothing accumulates.
 pub(super) const MAX_DOCUMENT_VALUE_BYTES: usize =

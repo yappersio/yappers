@@ -44,23 +44,23 @@ pub const MAX_RELATIONSHIP_PEERS_PER_DIRECTORY: u64 = 4 * MAX_RELATIONSHIP_PEERS
 pub const MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS: usize =
     hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
 /// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but retired pairs keep their events in the account's usage
-/// until the retired-peers work deletes them (L11).
+/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
+/// Pending (L11): deleting a retired pair's events with its document.
 pub const MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
 /// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but retired pairs keep their events in the account's usage
-/// until the retired-peers work deletes them (L11).
+/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
+/// Pending (L11): deleting a retired pair's events with its document.
 pub const MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT;
 /// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but retired pairs keep their events in the account's usage
-/// until the retired-peers work deletes them (L11).
+/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
+/// Pending (L11): deleting a retired pair's events with its document.
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT: u64 =
     MAX_RELATIONSHIP_PEERS_PER_ACCOUNT * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
 /// bound: history-pending:retired-peers -- L15: each pair is bounded by live state (ADR 0065
-/// pruning, frozen lanes included), but retired pairs keep their events in the account's usage
-/// until the retired-peers work deletes them (L11).
+/// pruning, frozen lanes included), but a retired pair keeps its events in the account's usage.
+/// Pending (L11): deleting a retired pair's events with its document.
 pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY: u64 =
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY * MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT;
 

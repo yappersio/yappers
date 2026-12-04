@@ -77,7 +77,8 @@ pub const MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT: u64 = 2 * 1024 * 1024;
 /// from those bounds, the total never refuses a document they admit.
 ///
 /// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
-/// it follows the retained relationship peers, which still count retired peers for life (L11).
+/// it follows the retained relationship peers, which count retired peers for life. Pending (L11):
+/// deleting a retired pair's document frees its share.
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 =
     super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS as u64
         * crate::documents::MAX_DOCUMENT_BYTES as u64;
@@ -85,7 +86,8 @@ pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 =
 /// evidence, each at the largest saved document.
 ///
 /// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
-/// it follows the retained relationship peers, which still count retired peers for life (L11).
+/// it follows the retained relationship peers, which count retired peers for life. Pending (L11):
+/// deleting a retired pair's document frees its share.
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 =
     (super::repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
         + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)
