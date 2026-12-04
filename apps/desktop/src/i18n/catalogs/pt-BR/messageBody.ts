@@ -75,27 +75,12 @@ export const messageBodyMessages = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name: string) => `Abrir imagem ${name}`,
-    loadImage: "Carregar imagem",
-    loadPreview: "Carregar prévia",
-    loadingImage: "Carregando imagem…",
-    failures: {
-      unavailable: "Não foi possível carregar a imagem.",
-      tooLarge: "A imagem é grande demais para pré-visualizar.",
-      failed: "Não foi possível mostrar a imagem.",
-    },
-    retry: "Tentar de novo",
     playVideo: "Reproduzir vídeo",
-    playAudio: "Reproduzir áudio",
     loadPlayer: "Carregar player do Spotify",
     providerTitle: (provider: string) => `Player do ${provider}`,
     providerPlayer: (provider: string) => `Player do ${provider}`,
-    loadingMedia: "Carregando mídia…",
-    mediaTooLarge: "Grande demais para reproduzir aqui. Abra no navegador.",
-    mediaUnsupported: "Esta mídia não pode ser reproduzida aqui. Abra no navegador.",
-    mediaUnavailable: "Não foi possível carregar a mídia. Tente de novo ou abra no navegador.",
     twitchUnsupported: "A Twitch não pode ser reproduzida aqui. Abra no navegador.",
     spotifyManualPlay: "O Spotify exige Reproduzir dentro do player dele depois de carregar.",
     stopVideo: "Parar",
@@ -121,12 +106,10 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Prévias de links",
-    groupDescription: "O que links podem carregar antes de você pressioná-los.",
-    previews: "Carregar prévias de links",
-    previewsDescription:
-      "Mostra imagens, títulos e detalhes de convites. Sites podem ver seu IP.",
-    previewsPrivate:
-      "As prévias de links ficam desativadas no modo privado. Mude para Padrão para carregá-las.",
+    groupDescription: "Prévias dos links que você envia e recebe.",
+    previews: "Usar prévias de links",
+    previewsDescription: "Os links que você envia ganham uma prévia criada pelos servidores do Yappers: o site vê o servidor, nunca o seu endereço. Quem lê não contata o site. Você também vê as prévias que outros enviam.",
+    previewsPrivate: "No modo privado, nenhuma prévia é criada para os seus links. Você continua vendo as que outros enviam.",
     previewsUnavailable: "Não foi possível ler as configurações de prévia de links.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("pt-BR", code),
     trustedTitle: "Sites confiáveis",

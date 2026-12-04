@@ -4,6 +4,8 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+
+type ScopedAvailableAttachment = Extract<ScopedMessage["content"], { kind: "available" }>["attachments"][number];
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
@@ -26,6 +28,7 @@ import { pendingScopedMessage } from "./scopedSendQueue";
 vi.mock("../messageBody/linkPreviewsSettingsStore", async (original) => ({
   ...(await original<typeof import("../messageBody/linkPreviewsSettingsStore")>()),
   usePreviewsEnabled: () => true,
+  usePreviewsAllowed: () => true,
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -443,8 +446,9 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
   const PEOPLE: People = { names: [SELF, "Mira"], selfNames: [SELF] };
   const INVITE = `yapinvite1:${"A".repeat(40)}`;
 
-  const withText = (text: string | null, overrides: Partial<ScopedMessage> = {}) =>
-    message({ content: { kind: "available", text, attachments: [] }, ...overrides });
+  const withText = (text: string | null, overrides: Partial<ScopedMessage> = {},
+    attachments: ScopedAvailableAttachment[] = []) =>
+    message({ content: { kind: "available", text, attachments }, ...overrides });
 
   function all(html: string, match: (node: MarkupNode) => boolean): MarkupNode[] {
     const found: MarkupNode[] = [];
@@ -508,11 +512,65 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
     });
 
     it("draws embeds under the text, before the files", () => {
-      const html = render({ message: withText("look https://cdn.example.com/a.png") });
+      const html = render({ message: withText("look https://youtu.be/dQw4w9WgXcQ") });
       const [embeds] = part(html, "message-row", "embeds");
-      expect(part(html, "link-embed", "root")[0]?.attrs["data-kind"]).toBe("image");
+      expect(part(html, "link-embed", "root")[0]?.attrs["data-kind"]).toBe("youtube");
       expect(embeds?.children.length).toBe(1);
       expect(html.indexOf('data-part="body"')).toBeLessThan(html.indexOf('data-part="embeds"'));
+    });
+  });
+
+  describe("the sender's embedded link preview", () => {
+    const THUMBNAIL = {
+      originOperationId: "t".repeat(64),
+      fileName: "link-preview.webp",
+      mediaType: "image/webp",
+      ciphertextBytes: 100,
+      plaintextBytes: 90,
+      state: "available" as const,
+    };
+    const PHOTO = { ...THUMBNAIL, originOperationId: "p".repeat(64), fileName: "photo.png",
+      mediaType: "image/png" };
+    const previewed = (text: string, linkPreview: ScopedMessage["linkPreview"],
+      attachments = [THUMBNAIL]) =>
+      withText(text, { linkPreview }, attachments);
+    const card = (html: string) =>
+      part(html, "link-embed", "root").filter((node) => node.attrs["data-kind"] === "link");
+
+    it("draws a card for a link of the text, with its picture inside and not again below", () => {
+      const html = render({
+        message: previewed("read https://example.com/story", {
+          url: "https://example.com/story", title: "A story", thumbnail: 0,
+        }),
+      });
+      expect(card(html)).toHaveLength(1);
+      expect(textContent(part(html, "link-embed", "title")[0]!)).toBe("A story");
+      expect(part(html, "link-embed", "thumbnail")[0]?.children.length).toBe(1);
+      expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
+      expect(html.match(/aria-label="Preview link-preview\.webp"/gu)).toHaveLength(1);
+    });
+
+    it("keeps the message's other files below, without the picture", () => {
+      const html = render({
+        message: previewed("https://example.com/story", { url: "https://example.com/story", thumbnail: 1 },
+          [PHOTO, THUMBNAIL]),
+      });
+      expect(card(html)).toHaveLength(1);
+      const [files] = part(html, "message-row", "attachments");
+      expect(textContent(files!)).toContain("photo");
+      expect(textContent(files!)).not.toContain("link-preview");
+      expect(html.match(/aria-label="Preview link-preview\.webp"/gu)).toHaveLength(1);
+    });
+
+    it("draws no card for an address the text does not link, and still hides the picture file", () => {
+      const html = render({
+        message: previewed("no such link https://example.com/other", {
+          url: "https://example.com/story", title: "A story", thumbnail: 0,
+        }),
+      });
+      expect(card(html)).toHaveLength(0);
+      expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
+      expect(html).not.toContain("link-preview.webp");
     });
   });
 

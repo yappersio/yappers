@@ -178,11 +178,6 @@
       var(--hub-shadow-skins-message-body-3);
   }
 
-  .hub-scope-link-embed.hub-part-image-button {
-    box-shadow: var(--msg-pixel-frame);
-    margin: var(--hub-px);
-  }
-
   .hub-scope-message-markup.hub-part-spoiler[data-state="hidden"] {
     background-clip: padding-box;
   }
@@ -270,15 +265,6 @@
   /* Names are coloured by person here (as a group's header is): so is the name in a quote. */
   .hub-scope-reply-quote.hub-part-root {
     --hub-message-author: var(--person-color, var(--hub-author-color));
-  }
-
-  .hub-scope-link-embed.hub-part-image-button,
-  .hub-scope-link-embed.hub-part-placeholder {
-    --hub-cut-tl: 0px;
-    --hub-cut-tr: var(--hub-cut-s);
-    --hub-cut-br: 0px;
-    --hub-cut-bl: 0px;
-    clip-path: var(--hub-cut-clip);
   }
 }
 

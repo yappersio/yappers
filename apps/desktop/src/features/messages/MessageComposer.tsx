@@ -38,6 +38,7 @@ import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
+import { useLinkPreviewPrepare } from "../messageBody/useLinkPreviewPrepare";
 import { useWebxdcStore } from "../webxdc/webxdcStore";
 import { YappsButton } from "../webxdc/YappsButton";
 import {
@@ -192,6 +193,7 @@ export function MessageComposer({
   const root = useRef<HTMLDivElement | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  useLinkPreviewPrepare(draft);
 
   // A reply (test round 1, T20): the rows of this conversation offer Reply while the composer takes them.
   const strip = useReplyStrip({ conversationKey: key, takesReplies: true, showing: true, inputRef: input });

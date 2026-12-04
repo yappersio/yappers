@@ -94,6 +94,7 @@ import { useSlashCommands } from "./botCommands/useSlashCommands";
 import { scopedSendBotCommand } from "../../bridge/scopedBotCommandsBridge";
 import { scopedRolesKey } from "./scopedSpaceQueryRuntime";
 import { useStore } from "zustand";
+import { useLinkPreviewPrepare } from "../messageBody/useLinkPreviewPrepare";
 import { composerPaceLine, newcomerBlock, newcomerLeftParts, paceLocksComposer } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
@@ -410,6 +411,7 @@ export function ScopedComposer({
   // new edit.
   const latestValue = useRef(value);
   latestValue.current = value;
+  useLinkPreviewPrepare(value);
   // The Space's word filter (test round 1, T34b): looks at a text before it is sent or saved.
   const wordFilter = useWordFilterGate(spaceId, latestValue, setFeedback);
   const editingRef = useRef<string | null>(null);

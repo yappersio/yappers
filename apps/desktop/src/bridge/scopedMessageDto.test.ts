@@ -431,3 +431,41 @@ describe("parseScopedMessage: the forwarded label", () => {
     expect(() => parseScopedMessage({ ...baseMessage(availableContent("hi")), forwarded: 1 })).toThrow();
   });
 });
+
+describe("parseScopedMessage: the embedded link preview", () => {
+  const preview = {
+    url: "https://example.com/a",
+    title: "A page",
+    description: "About it",
+    siteName: "Example",
+    thumbnail: 0,
+  };
+  const read = (value: unknown) =>
+    parseScopedMessage({ ...baseMessage(availableContent("see https://example.com/a")), linkPreview: value });
+
+  it("reads a full preview and a url-only one, and its absence as none", () => {
+    expect(parseScopedMessage(baseMessage(availableContent("hi"))).linkPreview).toBeUndefined();
+    expect(read(preview).linkPreview).toEqual(preview);
+    expect(read({ url: "http://example.com/" }).linkPreview).toEqual({ url: "http://example.com/" });
+  });
+
+  it("refuses a bad url, an over-long text, a bad thumbnail index and an extra key", () => {
+    for (const bad of [
+      { ...preview, url: "not a url" },
+      { ...preview, url: "javascript:alert(1)" },
+      { ...preview, url: `https://example.com/${"a".repeat(480)}` },
+      { ...preview, title: "t".repeat(161) },
+      { ...preview, description: "d".repeat(241) },
+      { ...preview, siteName: "s".repeat(49) },
+      { ...preview, title: 7 },
+      { ...preview, thumbnail: 256 },
+      { ...preview, thumbnail: -1 },
+      { ...preview, thumbnail: 1.5 },
+      { ...preview, extra: 1 },
+      { title: "no url" },
+      null,
+    ]) {
+      expect(() => read(bad), JSON.stringify(bad)).toThrow();
+    }
+  });
+});

@@ -72,27 +72,12 @@ export const messageBodyMessages = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name: string) => `Open image ${name}`,
-    loadImage: "Load image",
-    loadPreview: "Load preview",
-    loadingImage: "Loading image…",
-    failures: {
-      unavailable: "The image couldn't be loaded.",
-      tooLarge: "The image is too large to preview.",
-      failed: "The image couldn't be shown.",
-    },
-    retry: "Try again",
     playVideo: "Play video",
-    playAudio: "Play audio",
     loadPlayer: "Load Spotify player",
     providerTitle: (provider: string) => `${provider} player`,
     providerPlayer: (provider: string) => `${provider} player`,
-    loadingMedia: "Loading media…",
-    mediaTooLarge: "Too large to play here. Open it in your browser.",
-    mediaUnsupported: "This media can't play here. Open it in your browser.",
-    mediaUnavailable: "The media couldn't be loaded. Try again or open it in your browser.",
     twitchUnsupported: "Twitch can't play here. Open it in your browser.",
     spotifyManualPlay: "Spotify requires Play inside its player after loading.",
     stopVideo: "Stop",
@@ -118,12 +103,10 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Link previews",
-    groupDescription: "What links can load before you press them.",
-    previews: "Load link previews",
-    previewsDescription:
-      "Shows images, titles and invite details. Sites can see your IP.",
-    previewsPrivate:
-      "Link previews are off in Private mode. Switch to Standard to load them.",
+    groupDescription: "Previews for links you send and receive.",
+    previews: "Use link previews",
+    previewsDescription: "Links you send get a preview built through Yappers servers: the site sees the server, never your address. Readers never contact the site. You also see the previews others send.",
+    previewsPrivate: "In Private mode no previews are built for your links. You still see the ones others send.",
     previewsUnavailable: "Link preview settings couldn't be read.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("en", code),
     trustedTitle: "Trusted sites",

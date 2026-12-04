@@ -9,7 +9,7 @@ const sources = import.meta.glob<string>([
   "../../src-tauri/src/state/app_lock.rs", "../../src-tauri/src/state/deadhand.rs",
   "../../src-tauri/src/state/dm_calls.rs", "../../src-tauri/src/state/dm_attachments.rs",
   "../../src-tauri/src/state/scoped_spaces.rs", "../../src-tauri/src/state/screen_share.rs",
-  "../../src-tauri/src/state/server_link.rs", "../../src-tauri/src/link_image.rs",
+  "../../src-tauri/src/state/server_link.rs",
   "../../src-tauri/src/state/account_state_export.rs", "../../src-tauri/src/state/account_state_import.rs",
   "../../src-tauri/src/state/account_backup_buddies.rs", "../../src-tauri/src/startup_recovery.rs",
   "../../src-tauri/src/windows_update.rs", "../../src-tauri/src/voice_audio.rs",
@@ -37,7 +37,7 @@ it("covers every current command error serializer in every locale, without chang
   const codes = new Set<string>(["store_unavailable", "audio_failed"]);
   const serializers = ["DesktopStartupFailure", "AppLockErrorKind", "DeadhandErrorKind", "DmCallErrorKind",
     "DmAttachmentErrorKind", "ScopedErrorKind", "ScreenShareErrorKind", "ServerLinkError", "SaveFileError",
-    "LinkImageError", "VoiceAudioError"];
+    "VoiceAudioError"];
   for (const [file, text] of Object.entries(sources)) {
     const source = text.split("#[cfg(test)]")[0]!;
     const chunks = serializers.map(name => block(source, `impl ${name} {`));

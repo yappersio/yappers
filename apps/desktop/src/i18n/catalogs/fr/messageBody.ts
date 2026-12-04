@@ -75,27 +75,12 @@ export const messageBodyMessages = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name: string) => `Ouvrir l'image ${name}`,
-    loadImage: "Charger l'image",
-    loadPreview: "Charger l'aperçu",
-    loadingImage: "Chargement de l'image…",
-    failures: {
-      unavailable: "L'image n'a pas pu être chargée.",
-      tooLarge: "L'image est trop grande pour être prévisualisée.",
-      failed: "L'image n'a pas pu être affichée.",
-    },
-    retry: "Réessayer",
     playVideo: "Lire la vidéo",
-    playAudio: "Lire l'audio",
     loadPlayer: "Charger le lecteur Spotify",
     providerTitle: (provider: string) => `Lecteur ${provider}`,
     providerPlayer: (provider: string) => `Lecteur ${provider}`,
-    loadingMedia: "Chargement du média…",
-    mediaTooLarge: "Trop grand pour être lu ici. Ouvre-le dans ton navigateur.",
-    mediaUnsupported: "Ce média ne peut pas être lu ici. Ouvre-le dans ton navigateur.",
-    mediaUnavailable: "Le média n'a pas pu être chargé. Réessaie ou ouvre-le dans ton navigateur.",
     twitchUnsupported: "Twitch ne peut pas être lu ici. Ouvre-le dans ton navigateur.",
     spotifyManualPlay: "Spotify demande d'appuyer sur Lecture dans son lecteur après le chargement.",
     stopVideo: "Arrêter",
@@ -121,12 +106,10 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Aperçus des liens",
-    groupDescription: "Ce que les liens peuvent charger avant que tu appuies.",
-    previews: "Charger les aperçus des liens",
-    previewsDescription:
-      "Affiche les images, les titres et les détails des invitations. Les sites peuvent voir ton IP.",
-    previewsPrivate:
-      "Les aperçus des liens sont désactivés en mode privé. Passe en mode Standard pour les charger.",
+    groupDescription: "Les aperçus des liens que tu envoies et reçois.",
+    previews: "Utiliser les aperçus des liens",
+    previewsDescription: "Les liens que tu envoies reçoivent un aperçu créé via les serveurs de Yappers : le site voit le serveur, jamais ton adresse. Les lecteurs ne contactent jamais le site. Tu vois aussi les aperçus envoyés par les autres.",
+    previewsPrivate: "En mode privé, aucun aperçu n'est créé pour tes liens. Tu vois toujours ceux des autres.",
     previewsUnavailable: "Impossible de lire les réglages des aperçus de liens.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("fr", code),
     trustedTitle: "Sites de confiance",

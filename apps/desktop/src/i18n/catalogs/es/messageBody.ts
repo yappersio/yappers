@@ -75,27 +75,12 @@ export const messageBodyMessages = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name: string) => `Abrir imagen ${name}`,
-    loadImage: "Cargar imagen",
-    loadPreview: "Cargar vista previa",
-    loadingImage: "Cargando imagen…",
-    failures: {
-      unavailable: "No se pudo cargar la imagen.",
-      tooLarge: "La imagen es demasiado grande para previsualizarla.",
-      failed: "No se pudo mostrar la imagen.",
-    },
-    retry: "Reintentar",
     playVideo: "Reproducir vídeo",
-    playAudio: "Reproducir audio",
     loadPlayer: "Cargar reproductor de Spotify",
     providerTitle: (provider: string) => `Reproductor de ${provider}`,
     providerPlayer: (provider: string) => `Reproductor de ${provider}`,
-    loadingMedia: "Cargando contenido…",
-    mediaTooLarge: "Demasiado grande para reproducirlo aquí. Ábrelo en tu navegador.",
-    mediaUnsupported: "Este contenido no se puede reproducir aquí. Ábrelo en tu navegador.",
-    mediaUnavailable: "No se pudo cargar el contenido. Inténtalo de nuevo o ábrelo en tu navegador.",
     twitchUnsupported: "Twitch no se puede reproducir aquí. Ábrelo en tu navegador.",
     spotifyManualPlay: "Spotify requiere pulsar Reproducir dentro de su reproductor tras cargarlo.",
     stopVideo: "Detener",
@@ -121,12 +106,10 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Vistas previas de enlaces",
-    groupDescription: "Qué pueden cargar los enlaces antes de que los pulses.",
-    previews: "Cargar vistas previas de enlaces",
-    previewsDescription:
-      "Muestra imágenes, títulos y detalles de invitaciones. Los sitios pueden ver tu IP.",
-    previewsPrivate:
-      "Las vistas previas están desactivadas en modo privado. Cambia a Estándar para cargarlas.",
+    groupDescription: "Vistas previas de los enlaces que envías y recibes.",
+    previews: "Usar vistas previas de enlaces",
+    previewsDescription: "Los enlaces que envías llevan una vista previa creada a través de los servidores de Yappers: el sitio ve el servidor, nunca tu dirección. Quien lo lee no contacta con el sitio. También ves las vistas previas que envían otros.",
+    previewsPrivate: "En modo privado no se crean vistas previas para tus enlaces. Las que envían otros las sigues viendo.",
     previewsUnavailable: "No se pudieron leer los ajustes de vistas previas.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("en", code),
     trustedTitle: "Sitios de confianza",

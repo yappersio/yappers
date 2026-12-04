@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fetchLinkImage, fetchLinkMedia, fetchLinkMetadata, LINK_MEDIA_MAX_BYTES,
-  LINK_MEDIA_TYPES, scopedPreviewJoin } from "./linkPreviewBridge";
+import * as bridge from "./linkPreviewBridge";
+import { linkPreviewPrepare, scopedPreviewJoin } from "./linkPreviewBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -37,44 +37,6 @@ const NO_LINK = {
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
-});
-
-describe("bounded link player IPC", () => {
-  it("accepts plain provider metadata and passes only the requested URL", async () => {
-    const details = { title: "A video", thumbnailUrl: "https://cdn.example.com/poster.jpg" };
-    vi.mocked(invoke).mockResolvedValue(details);
-    await expect(fetchLinkMetadata("https://vimeo.com/12345")).resolves.toEqual(details);
-    expect(invoke).toHaveBeenCalledWith("fetch_link_metadata", { url: "https://vimeo.com/12345" });
-  });
-
-  it("rejects remote HTML, unbounded titles and unsafe thumbnail addresses", async () => {
-    for (const response of [{ title: "A video", thumbnailUrl: null, html: "<iframe/>" },
-      { title: "x".repeat(513), thumbnailUrl: null },
-      { title: null, thumbnailUrl: "javascript:alert(1)" },
-      { title: null, thumbnailUrl: "https://user@cdn.example.com/poster.png" }]) {
-      vi.mocked(invoke).mockResolvedValue(response);
-      await expect(fetchLinkMetadata("https://vimeo.com/12345")).rejects.toThrow("invalid");
-    }
-  });
-
-  it("splits every supported media envelope without a JSON byte array", async () => {
-    for (const contentType of LINK_MEDIA_TYPES) {
-      vi.mocked(invoke).mockResolvedValue(imageResponse(contentType, [1, 2, 3]));
-      const media = await fetchLinkMedia("https://media.example.com/song.mp3");
-      expect(media.contentType).toBe(contentType);
-      expect(Array.from(new Uint8Array(media.bytes))).toEqual([1, 2, 3]);
-    }
-    expect(invoke).toHaveBeenCalledWith("fetch_link_media", { url: "https://media.example.com/song.mp3" });
-  });
-
-  it("rejects oversized, empty, mistyped and non-binary media answers", async () => {
-    for (const response of [new ArrayBuffer(LINK_MEDIA_MAX_BYTES + 32),
-      imageResponse("video/mp4", []), imageResponse("text/html", [1, 2]),
-      new Uint8Array([100, 1]).buffer, [1, 2, 3]]) {
-      vi.mocked(invoke).mockResolvedValue(response);
-      await expect(fetchLinkMedia("https://media.example.com/clip.mp4")).rejects.toThrow("invalid");
-    }
-  });
 });
 
 describe("the Space join preview", () => {
@@ -152,41 +114,16 @@ describe("the Space join preview", () => {
   });
 });
 
-function imageResponse(contentType: string, image: number[]): ArrayBuffer {
-  const bytes = [contentType.length, ...Array.from(contentType, (char) => char.charCodeAt(0))];
-  return new Uint8Array([...bytes, ...image]).buffer;
-}
-
-describe("the link image fetch", () => {
-  it("splits the content type from the image bytes", async () => {
-    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    vi.mocked(invoke).mockResolvedValue(imageResponse("image/png", png));
-    const image = await fetchLinkImage("https://example.com/cat.png");
-    expect(invoke).toHaveBeenCalledWith("fetch_link_image", {
-      url: "https://example.com/cat.png",
-    });
-    expect(image.contentType).toBe("image/png");
-    expect(Array.from(new Uint8Array(image.bytes))).toEqual(png);
+describe("the sender-built link preview", () => {
+  it("asks the host to prepare the link being typed, with nothing else", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await expect(linkPreviewPrepare("https://example.com/a")).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenCalledWith("link_preview_prepare", { url: "https://example.com/a" });
   });
 
-  it("rejects an answer that is not an image of the four types", async () => {
-    for (const response of [
-      imageResponse("image/svg+xml", [1, 2, 3]),
-      new Uint8Array([20, 0x69]).buffer,
-      new ArrayBuffer(0),
-      [1, 2, 3],
-      "image/png",
-    ]) {
-      vi.mocked(invoke).mockResolvedValue(response);
-      await expect(fetchLinkImage("https://example.com/cat.png")).rejects.toThrow("invalid");
+  it("no longer exports the receiver-side fetches", () => {
+    for (const name of ["fetchLinkImage", "fetchLinkMetadata", "fetchLinkMedia"]) {
+      expect(name in bridge).toBe(false);
     }
-  });
-
-  it("refuses a URL it cannot send before any call", async () => {
-    await expect(fetchLinkImage("")).rejects.toThrow("url is invalid");
-    await expect(fetchLinkImage(`https://example.com/${"a".repeat(4_096)}`)).rejects.toThrow(
-      "url is invalid",
-    );
-    expect(invoke).not.toHaveBeenCalled();
   });
 });

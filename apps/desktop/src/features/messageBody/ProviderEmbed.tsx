@@ -1,18 +1,23 @@
 import { Square } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
-import { frameProvider, providerEmbedUrl, type FramePlan } from "./embedModel";
-import type { LinkPosterState } from "./linkMetadataController";
+import { frameProvider, providerEmbedUrl, type EmbedPlan } from "./embedModel";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
 import { useLinkVideoBrowser } from "./linkVideoWindow";
 
+/** The sender-embedded preview of the card's own link: its title and its picture. */
+export interface ProviderEmbedPoster {
+  title: string | null;
+  thumbnailNode: ReactNode | null;
+}
+
 export interface ProviderEmbedViewProps {
-  plan: FramePlan;
+  plan: EmbedPlan;
   playing: boolean;
-  poster?: LinkPosterState;
+  poster?: ProviderEmbedPoster;
   origin?: string;
   /** macOS opens YouTube in the system browser, with no application IPC. */
   browser?: boolean;
@@ -21,7 +26,7 @@ export interface ProviderEmbedViewProps {
   onOpenLink(href: string): void;
 }
 
-export function ProviderEmbedView({ plan, playing, poster = { title: null, thumbnail: null },
+export function ProviderEmbedView({ plan, playing, poster = { title: null, thumbnailNode: null },
   origin = typeof window === "undefined" ? "" : window.location.origin, browser = false,
   onPlay, onStop, onOpenLink,
 }: ProviderEmbedViewProps) {
@@ -50,7 +55,7 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
           />
         ) : (
           <LinkPlayerPoster title={poster.title ?? text.providerTitle(provider.label)}
-            provider={provider.label} glyph={provider.glyph} thumbnail={poster.thumbnail}
+            provider={provider.label} glyph={provider.glyph} thumbnailNode={poster.thumbnailNode}
             label={browser ? text.openInBrowser : spotify ? text.loadPlayer : text.playVideo}
             disabled={url === null} onPlay={browser ? () => onOpenLink(plan.href) : onPlay} />
         )}
@@ -74,8 +79,8 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
   );
 }
 
-export function ProviderEmbed({ plan, onOpenLink }: {
-  plan: FramePlan; onOpenLink(href: string): void;
+export function ProviderEmbed({ plan, poster, onOpenLink }: {
+  plan: EmbedPlan; poster?: ProviderEmbedPoster; onOpenLink(href: string): void;
 }) {
   const [playing, setPlaying] = useState(false);
   useEffect(() => setPlaying(false), [plan.href]);
@@ -83,7 +88,7 @@ export function ProviderEmbed({ plan, onOpenLink }: {
   return <div data-scope="link-embed-observer"
     className="hub-has-scope hub-scope-link-embed-observer"
   >
-    <ProviderEmbedView plan={plan} playing={playing} browser={browser}
+    <ProviderEmbedView plan={plan} playing={playing} browser={browser} poster={poster}
       onPlay={() => setPlaying(true)} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
   </div>;
 }

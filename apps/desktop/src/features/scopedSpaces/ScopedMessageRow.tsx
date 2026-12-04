@@ -180,6 +180,12 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     label: timeFormat.format(message.createdAtMs),
     dateTime: new Date(message.createdAtMs).toISOString(),
   }), [message.createdAtMs, timeFormat]);
+  const attachments = message.content.kind === "available" ? message.content.attachments : [];
+  // A picture a card shows (a bot embed's or the link preview's) is one of the message's own files.
+  const renderAttachmentThumbnail = (index: number): ReactNode => {
+    const file = attachments[index];
+    return file === undefined || file.state !== "available" ? null : attachmentView(file);
+  };
   // The text as the row draws it (markup, links, mentions) and the cards under it, and the line a
   // reply quotes above it (the reader's own pending message included).
   const body = useMessageBody(
@@ -187,6 +193,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     localAccountId,
     message.newcomer === true,
     message.references,
+    { linkPreview: message.linkPreview ?? null, renderThumbnail: renderAttachmentThumbnail },
   );
   // A bot's embeds and components show only for an author whose card marks it a bot.
   const authorFacts = useAuthorFacts(spaceId, message.authorAccountId);
@@ -617,14 +624,12 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
     );
-  const attachments = message.content.kind === "available" ? message.content.attachments : [];
   const botRich = live && authorFacts?.bot === true && message.botRich !== undefined ? message.botRich : null;
   // An embed's thumbnail is one of the message's own files: it shows in its card, not again below.
   const thumbnails = new Set(
-    (botRich?.embeds ?? []).flatMap((embed) =>
-      embed.thumbnail === undefined || attachments[embed.thumbnail] === undefined
-        ? []
-        : [attachments[embed.thumbnail].originOperationId],
+    [...(botRich?.embeds ?? []).map((embed) => embed.thumbnail), message.linkPreview?.thumbnail].flatMap(
+      (index) => (index === undefined || attachments[index] === undefined
+        ? [] : [attachments[index].originOperationId]),
     ),
   );
   const bodyWithBot: MessageBodyParts = botRich === null
@@ -642,10 +647,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
               channelId={channelId}
               createOperationId={message.createOperationId}
               live={live}
-              renderThumbnail={(index) => {
-                const file = attachments[index];
-                return file === undefined || file.state !== "available" ? null : attachmentView(file);
-              }}
+              renderThumbnail={renderAttachmentThumbnail}
             />
           </>
         ),

@@ -40,6 +40,7 @@ vi.mock("./useScopedThreadData", async (importOriginal) => ({
 vi.mock("../../messageBody/linkPreviewsSettingsStore", async (original) => ({
   ...(await original<typeof import("../../messageBody/linkPreviewsSettingsStore")>()),
   usePreviewsEnabled: () => true,
+  usePreviewsAllowed: () => true,
 }));
 
 vi.mock("../../../bridge/scopedMessagesBridge", async (importOriginal) => ({
