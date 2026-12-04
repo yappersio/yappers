@@ -315,46 +315,90 @@ fn validate_probe(
     Ok(())
 }
 
+/// The device a recovery fragment claims for: the header's generation and authenticated
+/// endpoint, and the keys its AUTHORIZE states when the fragment carries one.
+struct ClaimedDevice {
+    device_id: DeviceId,
+    device_generation: u32,
+    endpoint: IrohEndpointId,
+    /// Signing and encryption keys from the fragment's AUTHORIZE; `None` when the claimant's
+    /// authorization was pruned below its base checkpoint and the checkpoint states it.
+    keys: Option<(
+        hub_core::wire::Ed25519PublicKey,
+        hub_core::wire::X25519PublicKey,
+    )>,
+}
+
+impl ClaimedDevice {
+    fn is(&self, entry: &hub_core::manifest::ActiveDeviceEntry) -> bool {
+        entry.device_id == self.device_id
+            && entry.device_generation == self.device_generation
+            && entry.iroh_endpoint_id == self.endpoint
+            && self.keys.as_ref().is_none_or(|(signing, encryption)| {
+                entry.signing_public_key == *signing && entry.encryption_public_key == *encryption
+            })
+    }
+}
+
 fn merge_fragment(
     app: &HubApp,
     context: &AccountRecoveryContext,
     fragment: &paging::Fragment,
 ) -> Result<(), AccountRecoveryError> {
     let header = &fragment.header;
-    let operation = fragment
+    let authorization = fragment
         .operations
         .iter()
         .filter(|op| op.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE)
-        .find(|op| {
+        .find_map(|op| {
             decode_canonical_body::<DeviceAuthorizedPayload>(
                 op.unsigned.id_body.action_payload.as_slice(),
             )
-            .is_ok_and(|p| {
+            .ok()
+            .filter(|p| {
                 p.device_id == header.device_id
                     && p.device_generation == header.device_generation
                     && p.iroh_endpoint_id == header.endpoint_id
             })
-        })
-        .ok_or(AccountRecoveryError::InvalidAuthorization)?;
-    let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
-        operation.unsigned.id_body.action_payload.as_slice(),
-    )
-    .map_err(|_| AccountRecoveryError::InvalidAuthorization)?;
-    merge_operations(
-        app,
-        context,
-        &payload,
-        &fragment.operations,
-        header.endpoint_id,
-    )
+        });
+    let claimed = ClaimedDevice {
+        device_id: header.device_id,
+        device_generation: header.device_generation,
+        endpoint: header.endpoint_id,
+        keys: authorization.as_ref().map(|payload| {
+            (
+                payload.signing_public_key.clone(),
+                payload.encryption_public_key.clone(),
+            )
+        }),
+    };
+    if authorization.is_none() {
+        // A claim without its AUTHORIZE: the claimant pruned it below its base checkpoint, and
+        // the checkpoint part in the claim states it. Only an existing member may claim so: this
+        // device's own governance must already list the generation at that endpoint; a newcomer
+        // always carries its AUTHORIZE.
+        let current = load_current_governance(app.store(), context.account_id)?;
+        let member = current
+            .complete()
+            .authority_snapshot()?
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| claimed.is(entry));
+        if !member {
+            return Err(AccountRecoveryError::InvalidAuthorization);
+        }
+    }
+    merge_operations(app, context, &claimed, &fragment.operations)
 }
 
 fn merge_operations(
     app: &HubApp,
     context: &AccountRecoveryContext,
-    payload: &DeviceAuthorizedPayload,
+    claimed: &ClaimedDevice,
     incoming: &[GovernanceEnvelope],
-    endpoint: IrohEndpointId,
 ) -> Result<(), AccountRecoveryError> {
     let current = load_current_governance(app.store(), context.account_id)?;
     let current_ids = current
@@ -370,13 +414,7 @@ fn merge_operations(
         .active_devices
         .as_slice()
         .iter()
-        .any(|entry| {
-            entry.device_id == payload.device_id
-                && entry.device_generation == payload.device_generation
-                && entry.signing_public_key == payload.signing_public_key
-                && entry.encryption_public_key == payload.encryption_public_key
-                && entry.iroh_endpoint_id == payload.iroh_endpoint_id
-        })
+        .any(|entry| claimed.is(entry))
         && incoming
             .iter()
             .all(|operation| current_ids.contains(&operation.unsigned.governance_op_id));
@@ -413,11 +451,7 @@ fn merge_operations(
         .active_devices
         .as_slice()
         .iter()
-        .any(|entry| {
-            entry.device_id == payload.device_id
-                && entry.device_generation == payload.device_generation
-                && entry.iroh_endpoint_id == endpoint
-        })
+        .any(|entry| claimed.is(entry))
     {
         return Err(AccountRecoveryError::AuthorizationRejected);
     }
