@@ -51,9 +51,13 @@ impl ShareFrame {
             sequence,
             depends_on,
             capture_timestamp_us: frame.capture_timestamp_us,
-            capture_unix_us: crate::audio_runtime::runtime_time_ms()
-                .unwrap_or(0)
-                .saturating_mul(1_000),
+            capture_unix_us: if frame.capture_unix_us == 0 {
+                crate::audio_runtime::runtime_time_ms()
+                    .unwrap_or(0)
+                    .saturating_mul(1_000)
+            } else {
+                frame.capture_unix_us
+            },
             flags: if frame.keyframe {
                 VideoFrameFlags::KEYFRAME
             } else {

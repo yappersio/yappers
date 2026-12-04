@@ -33,6 +33,7 @@ use super::{
         CAMERA_LOW_BITRATE_BPS, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
         ShareResolution, camera_low_encoding,
     },
+    report::{ChildLink, KeyframeCause, SharerCounters, SharerShape},
     sender::{LaneKey, Pushed},
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::UploadBudget,
@@ -128,6 +129,8 @@ pub(super) struct Sharer {
     /// steps down for room once when a path turns relayed, not every second
     /// it stays so.
     relayed: bool,
+    /// What the publication counted since its last `video: sharer report`.
+    counters: SharerCounters,
 }
 
 impl Sharer {
@@ -463,6 +466,7 @@ impl ShareHub {
             draw: DrawBoard::default(),
             control: super::control::ControlBoard::default(),
             relayed: false,
+            counters: SharerCounters::new(Instant::now()),
         };
         sharer.emit(SharerEvent::Targets(sharer.targets()));
         let info = sharer.info();
@@ -581,6 +585,9 @@ impl ShareHub {
             .ok_or(ScreenShareError::NotLive)?;
         let label = super::log::track_label(track.is_camera());
         let reason = super::log::share_reason(end);
+        let children = self.child_links(&sharer);
+        let mut sharer = sharer;
+        sharer.report(true, children);
         super::log::publish_stop(label, sharer.generation, reason);
         super::log::local_stop(label, label, reason);
         for viewer in sharer.tree.viewers() {
@@ -668,6 +675,7 @@ impl ShareHub {
             .last_sequence
             .insert(signed.origin.encoding, sequence);
         let frame = Arc::new(signed);
+        sharer.counters.sent(frame.len(), frame.is_keyframe());
         if frame.is_keyframe() {
             sharer
                 .keyframes
@@ -701,11 +709,12 @@ impl ShareHub {
                     generation,
                     encoding,
                 });
+                sharer.counters.lane_skipped();
                 lagging = true;
             }
         }
         if lagging {
-            self.request_keyframe(track, encoding);
+            self.request_keyframe(track, encoding, KeyframeCause::Lane);
         }
     }
 
@@ -747,9 +756,15 @@ impl ShareHub {
     }
 
     /// Asks the encoder for a keyframe of `track`'s `encoding`, at once or
-    /// once that encoding's limit allows.
-    pub(super) fn request_keyframe(&mut self, track: TrackKind, encoding: u8) {
+    /// once that encoding's limit allows; `cause` is counted for the report.
+    pub(super) fn request_keyframe(
+        &mut self,
+        track: TrackKind,
+        encoding: u8,
+        cause: KeyframeCause,
+    ) {
         let _ = self.with_publication(track, |_, sharer| {
+            sharer.counters.keyframe_asked(cause);
             let now = Instant::now();
             let audience = sharer.tree.viewers().len();
             let limiter = sharer.keyframes.entry(encoding).or_default();
@@ -1213,7 +1228,7 @@ impl ShareHub {
             .map(|sharer| sharer.tree.viewers().len())
             .unwrap_or(0);
         if audience <= 4 {
-            self.request_keyframe(track, encoding);
+            self.request_keyframe(track, encoding, KeyframeCause::Join);
         }
     }
 
@@ -1283,7 +1298,7 @@ impl ShareHub {
                     },
                 },
             );
-            self.request_keyframe(track, encoding);
+            self.request_keyframe(track, encoding, KeyframeCause::Switch);
         }
         if paused && feeds {
             return;
@@ -1310,7 +1325,7 @@ impl ShareHub {
             }
         }
         if !paused {
-            self.request_keyframe(track, encoding);
+            self.request_keyframe(track, encoding, KeyframeCause::Switch);
         }
     }
 
@@ -1523,7 +1538,7 @@ impl ShareHub {
                     && sharer.encoding_exists(encoding)
             });
         if matches {
-            self.request_keyframe(track, encoding);
+            self.request_keyframe(track, encoding, KeyframeCause::Viewer);
         }
     }
 
@@ -1891,6 +1906,17 @@ impl ShareHub {
             Some(RateChange::Up) => self.apply_bitrate(track),
             None => {}
         }
+        if self
+            .published
+            .get(&track)
+            .is_some_and(|sharer| sharer.counters.due(now))
+        {
+            let children = readings
+                .iter()
+                .filter_map(|(_, _, reading)| reading.map(child_link))
+                .collect();
+            let _ = self.with_publication(track, |_, sharer| sharer.report(false, children));
+        }
 
         let progresses: Vec<(u8, u64)> = self
             .published
@@ -1931,6 +1957,48 @@ impl ShareHub {
             }
         }
         self.publish_viewers(track);
+    }
+}
+
+/// One own child's link as the `video: sharer report` shows it.
+fn child_link(reading: LinkReading) -> ChildLink {
+    ChildLink {
+        relayed: reading.relayed,
+        rtt_ms: reading
+            .rtt
+            .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+        cwnd_bytes: reading.congestion_window_bytes,
+    }
+}
+
+impl Sharer {
+    /// Logs the `video: sharer report` of the window that ends now, with
+    /// `children` its own children's links; the counters start again.
+    fn report(&mut self, final_report: bool, children: Vec<ChildLink>) {
+        let targets = self.targets();
+        let shape = SharerShape {
+            final_report,
+            track: super::log::track_label(self.is_camera()),
+            generation: self.generation,
+            target_bps: targets.bitrate_bps,
+            target_fps: targets.fps,
+            viewers: self.tree.viewers().len(),
+            children,
+        };
+        self.counters.take(Instant::now(), shape).log();
+    }
+}
+
+impl ShareHub {
+    /// `sharer`'s own children's links now.
+    fn child_links(&self, sharer: &Sharer) -> Vec<ChildLink> {
+        sharer
+            .tree
+            .root_children()
+            .into_iter()
+            .filter_map(|child| self.link_of(child))
+            .map(|link| child_link(link_reading(link.carrier.stats())))
+            .collect()
     }
 }
 

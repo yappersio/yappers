@@ -38,13 +38,14 @@ struct Counter;
 impl Encode for Counter {
     fn encode(
         &mut self,
-        _picture: &Nv12,
+        _input: super::encoder::Input<'_>,
         timestamp_us: u64,
         keyframe: bool,
     ) -> windows::core::Result<Vec<NativeFrame>> {
         Ok(vec![NativeFrame {
             keyframe,
             timestamp_us,
+            capture_unix_us: 0,
             payload: Vec::new(),
         }])
     }
@@ -175,7 +176,7 @@ fn native_measure_region() {
             .map(|polled| polled.fresh)
             .unwrap_or(false);
         fresh_count += u32::from(fresh);
-        let step = pump.step(now_us, fresh, true);
+        let step = pump.step(now_us, fresh, true, false);
         if !matches!(step, Step::Idle)
             && let Ok(Some(texture)) = duplicator.picture(&gpu)
         {
@@ -183,7 +184,9 @@ fn native_measure_region() {
             converter
                 .convert(&gpu, &texture, region, monitor.rotation)
                 .unwrap();
-            converter.read(&gpu, &mut picture).unwrap();
+            // The measurement reads at once: the cost of one whole read.
+            converter.submit(&gpu, 0);
+            converter.read(&gpu, 0, true, &mut picture).unwrap();
             busy += began.elapsed();
             encoded += 1;
             repeated += u32::from(matches!(step, Step::Repeat { .. }));
@@ -253,8 +256,8 @@ fn native_measure_encoded() {
             desktop.height().unsigned_abs(),
         )),
         Arc::clone(&sink) as Arc<dyn CaptureSink>,
-        Box::new(|_, config| {
-            Ok(Box::new(super::encoder::MfEncoder::new(config)?) as Box<dyn Encode>)
+        Box::new(|gpu, config| {
+            Ok(Box::new(super::encoder::MfEncoder::new(config, gpu)?) as Box<dyn Encode>)
         }),
     )
     .unwrap();

@@ -40,6 +40,7 @@ mod encoder;
 mod gpu;
 #[cfg(test)]
 mod measure;
+mod pointer;
 mod pump;
 pub(super) mod select;
 mod sources;
@@ -70,10 +71,15 @@ impl CapturePlatform for WinPlatform {
         sink: Arc<dyn CaptureSink>,
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let target = target_of(source);
+        if matches!(target, Some(Target::Window(_))) {
+            // Asked off the capture's thread; a later window capture of this
+            // share goes without the border once Windows said it may.
+            gpu::ask_borderless();
+        }
         Box::pin(async move {
             let target = target.ok_or(CaptureFailure::Failed)?;
-            let factory: capture::EncoderFactory = Box::new(|_, config| {
-                Ok(Box::new(encoder::MfEncoder::new(config)?) as Box<dyn capture::Encode>)
+            let factory: capture::EncoderFactory = Box::new(|gpu, config| {
+                Ok(Box::new(encoder::MfEncoder::new(config, gpu)?) as Box<dyn capture::Encode>)
             });
             tokio::task::spawn_blocking(move || capture::start(target, config, sink, factory))
                 .await

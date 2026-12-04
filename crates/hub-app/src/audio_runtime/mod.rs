@@ -49,9 +49,9 @@ pub use screen_share::{
     LockStopped, MonitorRect, PushOutcome, RelaySettings, RemoteControl, ScreenShareError,
     ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
     ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
-    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
-    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
-    WatchTotals, WindowJudge, camera_encodings,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, VideoSummary,
+    ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession,
+    WatchStatus, WatchTotals, WindowJudge, camera_encodings,
 };
 #[cfg(any(test, feature = "swarm-hooks"))]
 pub use screen_share::{FakeIdle, FakeInjector, FakeWindows};

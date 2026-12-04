@@ -223,6 +223,7 @@ fn frame(keyframe: bool) -> NativeFrame {
     NativeFrame {
         keyframe,
         timestamp_us: 1_000,
+        capture_unix_us: 0,
         payload: vec![0, 0, 0, 1, 0x65],
     }
 }
@@ -1111,4 +1112,13 @@ async fn a_lock_while_the_picker_is_open_refuses_the_start() {
         Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
     ));
     assert_eq!(entries(&platform.log).len(), 2);
+}
+
+#[test]
+fn a_share_queue_near_full_is_under_pressure() {
+    assert!(!super::pressured(None));
+    assert!(!super::pressured(Some(8)));
+    assert!(!super::pressured(Some(super::PUSH_ROOM_LOW + 1)));
+    assert!(super::pressured(Some(super::PUSH_ROOM_LOW)));
+    assert!(super::pressured(Some(0)));
 }

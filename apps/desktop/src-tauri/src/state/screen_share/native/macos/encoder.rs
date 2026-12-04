@@ -315,6 +315,7 @@ pub(super) fn annex_b_frame(sample: &CMSampleBuffer) -> Option<NativeFrame> {
     Some(NativeFrame {
         keyframe,
         timestamp_us: micros(time).max(1),
+        capture_unix_us: 0,
         payload,
     })
 }
