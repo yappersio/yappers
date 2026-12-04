@@ -4360,6 +4360,28 @@ mod tests {
         assert_eq!(host.entries().unwrap().len(), 3);
     }
 
+    /// A never-onboarded slot whose first launch failed with `store_corrupt` is the one slot
+    /// the start opens (never the picker), the failure binds that slot at session zero with its
+    /// code, and the code is one the startup error screen answers with Retry and Start fresh.
+    #[test]
+    fn a_never_onboarded_corrupt_slot_opens_onto_the_retry_and_start_fresh_screen() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let setup = slot(&host, 0);
+        host.record_for_test(&setup, None, None, Some("store_corrupt"));
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(setup.clone()), "alone, it opens at start");
+        assert!(!matches!(&*host.read(), Phase::Picker));
+        // The open then fails the way the corrupt store does.
+        host.fail(Some(setup.clone()), DesktopStartupFailure::StoreCorrupt);
+        let (bound, session) = host.bind_ui();
+        assert_eq!(bound, setup.as_str());
+        assert_eq!(session, 0);
+        assert!(matches!(host.active(), Err("store_corrupt")));
+        // The screen's two answers: Retry is always offered; Start fresh needs this code to allow it.
+        assert!(DesktopStartupFailure::StoreCorrupt.allows_fresh_start());
+    }
+
     /// A real account whose name is not loaded yet keeps its behaviour: alone it opens at start.
     #[test]
     fn a_real_account_without_its_name_yet_still_opens_at_start() {
