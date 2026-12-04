@@ -98,7 +98,6 @@ export const expressionsMessages = {
   catalog: {
     open: "Obtener más paquetes",
     browse: "Explorar paquetes",
-    check: "Buscar actualizaciones",
     title: "Paquetes de stickers",
     autoUpdate: "Actualizar paquetes automáticamente",
     autoUpdateHint: "Comprueba como máximo una vez al día mientras Yappers está abierto. Desactivado por defecto.",

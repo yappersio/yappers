@@ -6,7 +6,7 @@ import { parseAppSnapshot } from "../../bridge/snapshotDto";
 import { useI18n } from "../../i18n/I18nProvider";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
-import { SettingsGroup, SettingsResult } from "./SettingsPage";
+import { SettingsGroup, SettingsMoreInfo, SettingsResult } from "./SettingsPage";
 
 /**
  * "Receive pokes": an easter-egg nudge friends may send while both are online.
@@ -36,7 +36,7 @@ export function SettingsPokesGroup() {
   }, []);
   return (
     <>
-      <SettingsGroup title={text.title} description={text.description}>
+      <SettingsGroup title={text.title} info={<SettingsMoreInfo>{text.description} {text.selfOffHint}</SettingsMoreInfo>}>
         <HubSwitch
           checked={checked}
           busy={busy}
@@ -61,11 +61,6 @@ export function SettingsPokesGroup() {
               .finally(() => setBusy(false));
           }}
         />
-        {!checked && (
-          <p data-type="caption" data-settings-note="poke-self-off">
-            {text.selfOffHint}
-          </p>
-        )}
       </SettingsGroup>
       {error !== null && (
         <SettingsResult tone="error">

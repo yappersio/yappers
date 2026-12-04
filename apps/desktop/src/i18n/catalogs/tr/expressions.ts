@@ -100,7 +100,6 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
   catalog: {
     open: "Daha fazla paket al",
     browse: "Paketlere göz at",
-    check: "Güncellemeleri denetle",
     title: "Çıkartma paketleri",
     autoUpdate: "Paketleri otomatik güncelle",
     autoUpdateHint: "Yappers açıkken günde en fazla bir kez denetler. Varsayılan olarak kapalı.",

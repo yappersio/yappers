@@ -8,8 +8,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { ConnectionPrivacyCards } from "../connectionPrivacy/ConnectionPrivacyCards";
 import { connectionPrivacyStore, loadConnectionPrivacy, saveConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
-import { SettingsGroup } from "./SettingsPage";
-import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
+import { SettingsGroup, SettingsMoreInfo } from "./SettingsPage";
 
 export function SettingsConnectionPrivacyGroup() {
   const { messages, locale } = useI18n();
@@ -40,9 +39,28 @@ export function SettingsConnectionPrivacyGroup() {
       } finally { if (mounted.current) setBusy(false); }
     });
   }
-  return <SettingsGroup title={copy.device} info={<HubTermTip term="privateMode" />}>
+  return <SettingsGroup title={copy.device} info={<SettingsMoreInfo size="md"><ConnectionPrivacyDetails /></SettingsMoreInfo>}>
     <span id={labelId} className="hub-visually-hidden">{copy.device}</span>
-    <ConnectionPrivacyCards labelledBy={labelId} value={settings?.connectionPrivacy ?? "standard"} onChange={choice => void change(choice)} disabled={busy || settings === null} />
+    <ConnectionPrivacyCards compact labelledBy={labelId} value={settings?.connectionPrivacy ?? "standard"} onChange={choice => void change(choice)} disabled={busy || settings === null} />
     {error !== null && <HubButton onClick={() => void loadConnectionPrivacy()}>{messages.common.retry}</HubButton>}
   </SettingsGroup>;
+}
+
+/** What each choice means: the points the cards keep to one line in Settings. */
+function ConnectionPrivacyDetails() {
+  const { messages } = useI18n();
+  const copy = messages.connectionPrivacy;
+  return (
+    <>
+      <p>{messages.common.infoTips.privateMode.text}</p>
+      <strong>{copy.standard}</strong>
+      <ul>
+        {[copy.standardSpeed, copy.standardDirect, copy.standardIp].map((item) => <li key={item}>{item}</li>)}
+      </ul>
+      <strong>{copy.private}</strong>
+      <ul>
+        {[copy.privateIp, copy.privateRelay, copy.privateLan, copy.privateSpeed, copy.privateFiles, copy.privateDefaults].map((item) => <li key={item}>{item}</li>)}
+      </ul>
+    </>
+  );
 }

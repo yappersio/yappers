@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Topluluk aktarma sunucuları",
-  relaysDescription: "Başkalarının işlettiği aktarma sunucuları. Mesajlarını asla okuyamazlar ama IP adresini, kimlerle ne zaman bağlandığını görebilir, trafiğini yavaşlatabilir ya da düşürebilirler. Varsayılan sunucularımız varsayılan olarak kalır.",
+  relaysDescription: "Başkalarının işlettiği aktarma sunucuları. Mesajlarını okuyamazlar ama IP adresini ve ne zaman bağlandığını görürler.",
   mailboxesTitle: "Topluluk posta kutuları",
-  mailboxesDescription: "Başkalarının işlettiği posta kutuları. Mesajlarını asla okuyamazlar ama şifreli çevrimdışı postanı tutar, cihazlarının ne zaman bağlandığını ve mesajların boyutunu görür, teslim etmeyi başaramayabilirler.",
+  mailboxesDescription: "Başkalarının işlettiği posta kutuları. Mesajlarını okuyamazlar ama şifreli çevrimdışı postanı tutar ve cihazlarının ne zaman bağlandığını görürler.",
   useRelay: "Bu sunucuyu kullan",
   useMailbox: "Bu posta kutusunu kullan",
   inUse: "Kullanımda",

@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Retransmisiones de la comunidad",
-  relaysDescription: "Retransmisiones que gestionan otras personas. Nunca pueden leer tus mensajes, pero pueden ver tu dirección IP, con quién te conectas y cuándo, y pueden ralentizar o descartar tu tráfico. Nuestras retransmisiones predeterminadas siguen siendo las predeterminadas.",
+  relaysDescription: "Las gestionan otras personas. No pueden leer tus mensajes, pero ven tu dirección IP y cuándo te conectas.",
   mailboxesTitle: "Buzones de la comunidad",
-  mailboxesDescription: "Buzones que gestionan otras personas. Nunca pueden leer tus mensajes, pero guardan tu correo sin conexión cifrado, ven cuándo se conectan tus dispositivos y el tamaño de los mensajes, y pueden no entregarlos.",
+  mailboxesDescription: "Las gestionan otras personas. No pueden leer tus mensajes, pero guardan tu correo sin conexión cifrado y ven cuándo se conectan tus dispositivos.",
   useRelay: "Usar esta retransmisión",
   useMailbox: "Usar este buzón",
   inUse: "En uso",

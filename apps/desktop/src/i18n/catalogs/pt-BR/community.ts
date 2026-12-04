@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Relays da comunidade",
-  relaysDescription: "Relays mantidos por outras pessoas. Eles nunca leem suas mensagens, mas podem ver seu endereço IP, com quem você se conecta e quando, e podem atrasar ou descartar seu tráfego. Nossos relays padrão continuam sendo o padrão.",
+  relaysDescription: "Mantidos por outras pessoas. Eles não leem suas mensagens, mas veem seu endereço IP e quando você se conecta.",
   mailboxesTitle: "Caixas de correio da comunidade",
-  mailboxesDescription: "Caixas de correio mantidas por outras pessoas. Elas nunca leem suas mensagens, mas guardam seu correio offline criptografado, veem quando seus dispositivos se conectam e o tamanho das mensagens, e podem falhar na entrega.",
+  mailboxesDescription: "Mantidas por outras pessoas. Elas não leem suas mensagens, mas guardam seu correio offline criptografado e veem quando seus dispositivos se conectam.",
   useRelay: "Usar este relay",
   useMailbox: "Usar esta caixa",
   inUse: "Em uso",

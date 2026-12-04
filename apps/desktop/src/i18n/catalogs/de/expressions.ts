@@ -101,7 +101,6 @@ export const expressionsMessages = {
   catalog: {
     open: "Mehr Pakete holen",
     browse: "Pakete durchsuchen",
-    check: "Nach Updates suchen",
     title: "Sticker-Pakete",
     autoUpdate: "Pakete automatisch aktualisieren",
     autoUpdateHint: "Prüft höchstens einmal täglich, während Yappers geöffnet ist. Standardmäßig aus.",
