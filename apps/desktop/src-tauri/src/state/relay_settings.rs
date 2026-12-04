@@ -318,12 +318,14 @@ impl DesktopState {
 /// Whether every address `url`'s host names is public, the same rule link
 /// images follow (M10): the renderer cannot make this device probe its own
 /// network. A loopback relay (`iroh-relay --dev`) is allowed in debug builds
-/// only. The probe resolves the name again; this check is the guard against a
+/// only, and in the bot swarm's (`swarm-hooks`, never a shipped build: the
+/// intensive run's relay outage switches bots to a relay of its own). The probe resolves the name again; this check is the guard against a
 /// typed or pasted private address, not against a name that changes answer.
 async fn relay_host_is_public(url: &reqwest::Url) -> bool {
     let allowed = |address: std::net::IpAddr| {
         hub_net::is_public_address(address)
-            || (cfg!(debug_assertions) && address.to_canonical().is_loopback())
+            || ((cfg!(debug_assertions) || cfg!(feature = "swarm-hooks"))
+                && address.to_canonical().is_loopback())
     };
     let Some(host) = url.host_str() else {
         return false;

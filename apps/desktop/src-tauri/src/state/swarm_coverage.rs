@@ -566,6 +566,24 @@ pub async fn backdated_record(
     }))
 }
 
+/// Intensive run only: the Space's newest effective governance checkpoint on
+/// this device and the state root it recomputed, or nulls before the first.
+pub fn space_checkpoint(state: &DesktopState, space: &str) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(space).map_err(|error| format!("{error:?}"))?;
+    let newest = state
+        .app
+        .scoped_rooms()
+        .swarm_newest_checkpoint(room)
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(match newest {
+        Some((operation, root)) => {
+            serde_json::json!({ "checkpointId": operation, "stateRoot": root })
+        }
+        None => serde_json::json!({ "checkpointId": null, "stateRoot": null }),
+    })
+}
+
 /// Coverage only: the evaluator's view of one join link, including the
 /// critical mirror-role field the intake refuses.
 pub fn join_link_state(

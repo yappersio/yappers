@@ -38,6 +38,15 @@
 //!   the path its handshake selected and, sampled by [`sample_paths`], the bytes each of its
 //!   paths carried, by class (direct on the local network, direct over the internet, or a
 //!   relay host), so a run proves which way its bytes went.
+//! - An impairment profile for the intensive run ([`impair`]): latency,
+//!   jitter, loss bursts and a datagram bandwidth cap at the hub's send
+//!   points.
+
+mod impair;
+pub use impair::{
+    DatagramFate, ImpairCounters, Impairment, datagram_fate, impair_counters, impair_reliable,
+    impairment, reliable_wait, set_impairment,
+};
 
 use std::{
     collections::BTreeSet,
@@ -284,6 +293,7 @@ pub async fn delay_send() {
         DELAYED.fetch_add(1, Ordering::AcqRel);
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
+    impair_reliable().await;
 }
 
 /// Refuses dials to, and connections with, a denied endpoint.

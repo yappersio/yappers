@@ -15,6 +15,17 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 impl ScopedRoomUseCases {
+    /// The intensive run's governance checkpoint check: `room`'s newest effective Space
+    /// checkpoint on this device and the state root this device recomputed for it, both hex;
+    /// `None` before the first one.
+    pub fn swarm_newest_checkpoint(
+        &self,
+        room: RoomId,
+    ) -> Result<Option<(String, String)>, ScopedRoomError> {
+        Ok(governance::newest_checkpoint(&self.app, room)?
+            .map(|(operation, root)| (hex(operation.as_bytes()), hex(&root))))
+    }
+
     /// ADR 0062 round 3: the canonical bytes, hex, of `room`'s Space-scope operation
     /// `operation_id`, for a real-network run to hand it to other devices as a relaying member
     /// would.

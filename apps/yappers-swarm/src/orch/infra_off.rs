@@ -58,7 +58,7 @@ pub fn start_local_dht(count: usize) -> Result<mainline::Testnet, String> {
 }
 
 /// A relay of the run's own: plain HTTP on loopback, and its URL.
-async fn start_relay() -> Result<(iroh_relay::server::Server, String), String> {
+pub(super) async fn start_relay() -> Result<(iroh_relay::server::Server, String), String> {
     let mut config = iroh_relay::server::ServerConfig::default();
     config.relay = Some(iroh_relay::server::RelayConfig::new((
         Ipv4Addr::LOCALHOST,
@@ -73,13 +73,13 @@ async fn start_relay() -> Result<(iroh_relay::server::Server, String), String> {
 
 /// A TCP proxy on loopback in front of our relay, so the cut takes the relay away from
 /// every bot at once, open connections included, as a VPS that goes down would.
-struct Cuttable {
-    address: std::net::SocketAddr,
+pub(super) struct Cuttable {
+    pub(super) address: std::net::SocketAddr,
     tasks: tokio::task::JoinSet<()>,
 }
 
 impl Cuttable {
-    async fn start(target: std::net::SocketAddr) -> Result<Self, String> {
+    pub(super) async fn start(target: std::net::SocketAddr) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|error| format!("proxy: {error}"))?;
@@ -101,7 +101,7 @@ impl Cuttable {
     }
 
     /// Closes the listener and every connection through it.
-    fn cut(mut self) {
+    pub(super) fn cut(mut self) {
         self.tasks.abort_all();
     }
 }

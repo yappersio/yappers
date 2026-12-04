@@ -11,6 +11,7 @@ mod faults;
 mod history;
 mod hosts;
 mod infra_off;
+mod intensive;
 mod ledger;
 mod life;
 mod mirror;
@@ -121,6 +122,33 @@ pub struct SwarmArgs {
         ]
     )]
     pub life: bool,
+    /// The intensive run: the life loop, seeded DMs with files, the coverage
+    /// ranks in rotation and the governance checkpoint Space for about two
+    /// hours on the real network, while network waves (latency, jitter, loss,
+    /// bandwidth caps, link flaps, relay and mailbox outages, network
+    /// changes, clock skew) come and go; detectors for memory, disk,
+    /// slowdown, hangs, loss, corruption and recovery. `--duration 10m` is
+    /// the quick check.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "smoke",
+            "life",
+            "spam_smoke",
+            "faults",
+            "chaos",
+            "bloat",
+            "bloat_quick",
+            "mirror_smoke",
+            "cross_version",
+            "infra_off"
+        ]
+    )]
+    pub intensive: bool,
+    /// The intensive run's activity window: `2h`, `90m`, `600s` or seconds
+    /// (default 2h). Under 30 minutes it takes the smoke profile.
+    #[arg(long, requires = "intensive", value_parser = parse_duration)]
+    pub duration: Option<u64>,
     /// The bloat preset: one Space with 10 channels grows for an hour under
     /// heavy realistic use (about 5 msg/s, 30% with files up to 50 MB, each
     /// fetched by one or two members, DMs, churn, flaky links) while the
@@ -424,6 +452,8 @@ struct Run {
     mirror: Option<Arc<mirror::Mirror>>,
     /// The life loop, when `life.enabled`.
     life: Option<Arc<life::Life>>,
+    /// The intensive step, when `intensive.enabled`.
+    intensive: Option<Arc<intensive::Intensive>>,
 }
 
 /// A cross-version run's per-device bot binaries (`--bot-exe-map`).
@@ -536,6 +566,28 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 54] = [
     ("yapp-crowd", 92),
     ("cross-restore", 93),
 ];
+
+/// `2h`, `90m`, `600s` or plain seconds.
+fn parse_duration(value: &str) -> Result<u64, String> {
+    let value = value.trim();
+    let (number, unit) = match value.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((index, _)) => value.split_at(index),
+        None => (value, "s"),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("invalid duration `{value}` (e.g. 2h, 90m, 600s)"))?;
+    let seconds = match unit {
+        "s" => number,
+        "m" => number * 60,
+        "h" => number * 3_600,
+        _ => return Err(format!("invalid duration unit in `{value}` (h, m or s)")),
+    };
+    if seconds < 300 {
+        return Err("the intensive window needs at least 5 minutes".to_owned());
+    }
+    Ok(seconds)
+}
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
     if let Some((_, rank)) = NAMED_COVERAGE_RANKS.iter().find(|(name, _)| *name == value) {
@@ -663,6 +715,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         Config::merged(Config::faults(), overrides)
     } else if args.chaos {
         Config::merged(Config::chaos(), overrides)
+    } else if args.intensive {
+        Config::merged(Config::intensive(args.duration.unwrap_or(7_200)), overrides)
     } else if args.life {
         let base = if args.smoke {
             Config::life_smoke()
@@ -820,6 +874,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
             }
         }
     }
+    // The intensive run's governance Space has accounts of its own, added
+    // after the life schedule so the life loop never acts on them.
+    let intensive_plan = config.intensive.enabled.then(|| {
+        intensive::governance::extend_plan(&mut plan);
+        intensive::plan::generate(&config.intensive, config.seed, plan.activity_ms)
+    });
     // The chaos schedule writes its actions into the main plan.
     let chaos_plan = config
         .chaos
@@ -895,6 +955,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "faults"
         } else if args.chaos {
             "chaos"
+        } else if args.intensive {
+            if config.intensive.profile == "intensive-smoke" {
+                "intensive-smoke"
+            } else {
+                "intensive"
+            }
         } else if args.life {
             if args.smoke { "life-smoke" } else { "life" }
         } else if args.mirror_smoke {
@@ -1002,6 +1068,17 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .join(", "),
             life_plan.checkpoints.len(),
             life_plan.spares.len()
+        );
+    }
+    if let Some(intensive_plan) = &intensive_plan {
+        write_json(&run_dir.join("intensive-plan.json"), intensive_plan);
+        println!(
+            "intensive: profile `{}`, {} waves over {} s after a {} s warm-up, coverage ranks {:?} in rotation",
+            config.intensive.profile,
+            intensive_plan.waves.len(),
+            intensive_plan.activity_ms / 1_000,
+            intensive_plan.warmup_ms / 1_000,
+            config.intensive.coverage_ranks
         );
     }
     if let Some(bloat_plan) = &bloat_plan {
@@ -1402,6 +1479,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
         mirror::Mirror::new(config.clone(), mirror_plan, Arc::clone(&fleet), log.clone())
     });
     let life_step = life_plan.map(|life_plan| life::Life::new(config.clone(), life_plan, &plan));
+    let intensive_step = intensive_plan.map(|intensive_plan| {
+        let mut mailbox_endpoints = mailbox_endpoint_ids(&catalog_file);
+        if let Some(service) = &local_mailbox {
+            mailbox_endpoints.push(crate::hex(service.endpoint_addr().id.as_bytes()));
+        }
+        mailbox_endpoints.sort();
+        mailbox_endpoints.dedup();
+        intensive::Intensive::new(
+            config.clone(),
+            intensive_plan,
+            Arc::clone(&fleet),
+            Arc::clone(&ledger),
+            log.clone(),
+            run_dir.clone(),
+            life_step.clone(),
+            mailbox_endpoints,
+        )
+    });
     let bloat = bloat_plan.map(|bloat_plan| {
         bloat::Bloat::new(
             config.clone(),
@@ -1441,6 +1536,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         bloat,
         mirror,
         life: life_step,
+        intensive: intensive_step,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     if let Some(links) = share_links {
@@ -1575,6 +1671,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .life
         .as_ref()
         .map(|life| tokio::spawn(Arc::clone(life).run(Arc::clone(exec))));
+    // And the intensive step: waves, samplers, restarts, coverage rotation.
+    let intensive_run = run
+        .intensive
+        .as_ref()
+        .map(|step| tokio::spawn(Arc::clone(step).run(Arc::clone(exec))));
     // So does the moderation step.
     let moderation_run = run
         .moderation
@@ -1603,6 +1704,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     if let Some(life_run) = life_run {
         phase("life");
         let _ = life_run.await;
+    }
+    if let Some(intensive_run) = intensive_run {
+        phase("intensive");
+        let _ = intensive_run.await;
     }
     if let Some(moderation_run) = moderation_run {
         phase("moderation");
@@ -1648,8 +1753,17 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
             ),
         });
     }
+    if let Some(step) = &run.intensive {
+        phase("intensive-end");
+        step.end_check(exec).await;
+    }
     phase("files");
     verify_files(run).await;
+    if let Some(step) = &run.intensive {
+        // After the files, so a restart never stands in a fetch's way.
+        phase("intensive-restarts");
+        step.final_restarts(exec).await;
+    }
     phase("paths");
     let devices: Vec<String> = run.fleet.slots().map(|slot| slot.id.clone()).collect();
     let paths = coverage::paths::collect(exec, &devices, &run.config.network.path_mode).await;
@@ -1674,6 +1788,28 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     phase("shutdown");
     run.fleet.stop_all(true).await;
     ledger::lock(&run.ledger).end_phases();
+}
+
+/// The endpoint ids (hex) of a mailbox catalog's stores: each entry's
+/// `serviceKey`, the store's iroh endpoint key.
+fn mailbox_endpoint_ids(catalog: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(catalog) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let bytes: Vec<u8> = entry["serviceKey"]
+                .as_array()?
+                .iter()
+                .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                .collect::<Option<_>>()?;
+            (bytes.len() == 32).then(|| crate::hex(&bytes))
+        })
+        .collect()
 }
 
 fn all_account_ids(run: &Run) -> Vec<String> {
@@ -2328,6 +2464,33 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(life_report) = &life_report {
         extra.extend(life_report.findings.iter().cloned());
     }
+    // The intensive step's detectors read everything else's findings first.
+    let intensive_report = run.intensive.as_ref().map(|step| {
+        let offsets = run.fleet.device_clock_offsets();
+        let logs: BTreeMap<String, (String, i64)> = run
+            .fleet
+            .slots()
+            .filter_map(|slot| {
+                let text = if slot.is_remote() {
+                    collected_bot_log(run, &slot.id)?
+                } else {
+                    std::fs::read_to_string(&slot.log).ok()?
+                };
+                Some((
+                    slot.id.clone(),
+                    (text, offsets.get(&slot.id).copied().unwrap_or(0)),
+                ))
+            })
+            .collect();
+        let mut others = outcome.verification.findings.clone();
+        others.extend(extra.iter().cloned());
+        let report = intensive::analyze(step, &ledger, &others, &logs);
+        let own = report.findings.clone();
+        (report, own)
+    });
+    if let Some((_, own)) = &intensive_report {
+        extra.extend(own.iter().cloned());
+    }
     // Bloat findings use the same totals, category map/table and finding list as every
     // other stage. Its attachment below only adds the detailed section.
     let bloat_report = run.bloat.as_ref().map(|bloat| {
@@ -2462,6 +2625,24 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
             bloat_report.findings.len()
         );
     }
+    if let (Some(step), Some((intensive_report, _))) = (&run.intensive, &intensive_report) {
+        intensive::attach(
+            intensive_report,
+            step,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        for verdict in &intensive_report.verdicts {
+            println!(
+                "[{}] intensive {}: {} ({})",
+                clock(),
+                verdict.detector,
+                verdict.verdict,
+                verdict.summary
+            );
+        }
+    }
     if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
         chaos::analysis::attach(chaos_report, &mut pass, &mut json_report, &mut markdown);
         write_json(&run.run_dir.join("chaos-ledger.json"), &chaos.records());
@@ -2523,6 +2704,24 @@ mod tests {
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
+    }
+
+    #[test]
+    fn the_intensive_flags_parse_a_duration_and_refuse_other_presets() {
+        let args = parse(&["--intensive", "--duration", "10m"]).unwrap();
+        assert!(args.intensive);
+        assert_eq!(args.duration, Some(600));
+        assert_eq!(super::parse_duration("2h"), Ok(7_200));
+        assert_eq!(super::parse_duration("5400"), Ok(5_400));
+        assert!(super::parse_duration("1m").is_err());
+        assert!(super::parse_duration("10x").is_err());
+        assert!(parse(&["--duration", "10m"]).is_err());
+        for other in ["--life", "--smoke", "--chaos", "--faults", "--bloat"] {
+            assert!(parse(&["--intensive", other]).is_err(), "{other}");
+        }
+        let config = crate::config::Config::intensive(600);
+        assert!(config.intensive.enabled && config.life.enabled);
+        assert_eq!(config.activity.duration_s, 600);
     }
 
     #[test]

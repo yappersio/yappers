@@ -1270,6 +1270,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
     if let Some(result) = super::faults::dispatch(bot, cmd, args).await {
         return result;
     }
+    if let Some(result) = super::intensive::dispatch(bot, cmd, args).await {
+        return result;
+    }
     if let Some(result) = super::moderation::dispatch(bot, cmd, args).await {
         return result;
     }
@@ -1453,7 +1456,10 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    let approved = to_json(&bot.state.approve_pairing(a.str("code")?, None).await?)?;
+    // A password-sealed account (`HUB_SWARM_DATA_KEY_PASSWORD`) asks for it to approve, as
+    // the app's approval dialog does; a keystore account needs none.
+    let password = std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok();
+    let approved = to_json(&bot.state.approve_pairing(a.str("code")?, password).await?)?;
     Ok(json!({
         "pairedDeviceId": approved["pairedDeviceId"],
         "pairedDeviceGeneration": approved["pairedDeviceGeneration"],
