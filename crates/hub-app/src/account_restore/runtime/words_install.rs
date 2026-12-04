@@ -260,6 +260,14 @@ fn install(
         crate::account_restore::root_reconcile::slot::admit(app, &keys.root, keys.device.device())
             .map_err(|_| Reason::ActivationFailed)?;
     }
+    // Written after the restore's authorization, so its parents stay the fetched heads; the
+    // checkpoint then covers the restored device too. A failure leaves the restore standing.
+    crate::governance_checkpoint_writer::checkpoint_after_restore(
+        app,
+        keys.root.root(),
+        keys.device.device(),
+        input.status.account_id,
+    );
     app.rebuild_account_view(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
     Ok(finalized)

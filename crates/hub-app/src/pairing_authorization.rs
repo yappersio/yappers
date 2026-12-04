@@ -63,6 +63,47 @@ pub(crate) struct PreparedPairingAuthorizationCeremony {
     snapshot: GovernanceSnapshot,
 }
 
+impl PreparedPairingAuthorizationCeremony {
+    /// Closes the account's governance with a checkpoint when one is due, before the new
+    /// device's authorization is signed: written over exactly the captured frontier (the store's
+    /// CAS keeps "the person compared this frontier" true), so the authorization's parents become
+    /// the checkpoint's heads. `true` when one was written; a failure is logged and the pairing
+    /// continues without one.
+    pub(crate) fn checkpoint_if_due(
+        &mut self,
+        root: &hub_crypto::RootSigningKey,
+        approver: &hub_crypto::DeviceKeyBundle,
+        store: &Store,
+    ) -> bool {
+        let written = crate::governance_checkpoint_writer::write_checkpoint_if_due(
+            root,
+            approver,
+            store,
+            &self.snapshot,
+        );
+        match written {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::info!(%error, "pairing: no governance checkpoint was written");
+                return false;
+            }
+        }
+        match load_current_governance(store, self.proposal.proposal().requested_account_id) {
+            Ok(snapshot) => {
+                self.snapshot = snapshot;
+                true
+            }
+            Err(error) => {
+                // The checkpoint is durable; the authorization's frontier CAS then fails and the
+                // approval is retried over the new heads.
+                tracing::warn!(%error, "pairing: governance reload after the checkpoint failed");
+                true
+            }
+        }
+    }
+}
+
 /// Loads durable governance before root unlock, requires the authority the comparison captured,
 /// and checks the wire manifest capacity. Its commit is conditional on that same frontier.
 pub(crate) fn prepare_pairing_authorization(

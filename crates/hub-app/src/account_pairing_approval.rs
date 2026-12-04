@@ -441,7 +441,13 @@ impl AccountNetworkSupervisor {
             }
         };
         let authorizing_app = Arc::clone(&app);
+        // The checkpoint written before the authorization carries this device's checkpoint seen.
+        let approver = self.active_runtime()?.signing_device();
         let authorized = match tokio::task::spawn_blocking(move || {
+            let mut prepared_authorization = prepared_authorization;
+            authorizing_app
+                .pairing_approval()
+                .checkpoint_before_authorization(&root, &approver, &mut prepared_authorization);
             let (authorized, root) = authorizing_app
                 .pairing_approval()
                 .authorize_with_root(root, prepared_authorization)
