@@ -767,6 +767,15 @@ impl<'app> AccountCheckpointUseCases<'app> {
             tracing::debug!(?waiting, "account core rotation waits for its gate");
             return Ok(Step::Idle);
         }
+        // L11: a RETIRE is folded into the retired set before any checkpoint may cover it, so
+        // the set keeps the retired incarnations whatever the checkpoint later prunes.
+        if let Some(peer) = unfolded_retirement(self.app, account_id, &prepared.sources) {
+            tracing::debug!(
+                ?peer,
+                "account core rotation waits for a retirement to fold"
+            );
+            return Ok(Step::Idle);
+        }
         let expected_head = self.app.store().local_sources().head(selector)?;
         if own_head(&prepared.sources, selector) != expected_head {
             return Ok(Step::Conflict);
@@ -1159,6 +1168,30 @@ impl<'app> AccountCheckpointUseCases<'app> {
             }
         }
     }
+}
+
+/// L11 checkpoint rule: a peer whose RETIREs among `sources` name an incarnation this device's
+/// retired set has not folded yet, when one does. A checkpoint base never covers an unfolded
+/// RETIRE; a store that cannot answer counts as unfolded, so the rotation waits.
+pub(crate) fn unfolded_retirement(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+    sources: &[SourceReduction],
+) -> Option<hub_core::ids::AccountId> {
+    let accepted: Vec<_> = sources.iter().flat_map(SourceReduction::accepted).collect();
+    hub_viewbase::group_private_policies_by_peer(account_id, &accepted)
+        .into_iter()
+        .find_map(|(peer, policies)| {
+            let named = hub_viewbase::retired_incarnations(account_id, peer, &policies);
+            if named.is_empty() {
+                return None;
+            }
+            let folded = app
+                .store()
+                .relationships()
+                .retired_incarnations(account_id, peer);
+            (!folded.is_ok_and(|folded| named.is_subset(&folded))).then_some(peer)
+        })
 }
 
 fn local_selector(identity: LocalIdentity) -> SourceSelector {

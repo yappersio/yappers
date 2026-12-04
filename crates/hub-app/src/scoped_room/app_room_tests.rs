@@ -1082,6 +1082,187 @@ async fn a_member_purge_removes_its_app_updates_until_the_owner_voids_it() {
     crate::scoped_room::purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
 }
 
+/// YI-2 (review): a void restores the purged member's app updates even after the purge's
+/// deletion ran (no grace): the deletion reclaims the member's covered messages
+/// (`Reclaim::Moderated`), never the app-update objects the instance's log replays.
+#[tokio::test]
+async fn a_void_after_the_purge_deletion_ran_restores_the_app_updates() {
+    let owner = TestAccount::create("yi2-void-owner").await;
+    let bob = TestAccount::create("yi2-void-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    write(&bob, &bob_app, r#"{"one":1}"#, 2_200);
+    write(&bob, &bob_app, r#"{"two":2}"#, 2_210);
+    share_room(&bob, &owner, room_id, channel_id);
+    let rooms = owner.app.scoped_rooms();
+    assert_eq!(
+        rooms
+            .sync_channel_app(&owner.device, &owner_app)
+            .unwrap()
+            .applied,
+        2
+    );
+    let bobs = |held: Vec<(AccountId, u64, bool, Vec<u8>)>| {
+        held.into_iter()
+            .filter(|update| update.0 == bob.account_id())
+            .count()
+    };
+    // The test build's deletion grace is 0: the deletion runs at once.
+    let purge = rooms
+        .purge_member_messages(
+            &owner.device,
+            room_id,
+            bob.account_id(),
+            crate::scoped_room::ScopedPurgeWindow::LastWeek,
+            2_300,
+        )
+        .expect("purge bob");
+    crate::scoped_room::purge::continue_moderation_deletion(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        0,
+        "the purge removes them"
+    );
+    rooms
+        .void_loss(&owner.device, room_id, purge, 2_500)
+        .expect("the owner voids the purge");
+    crate::scoped_room::test_support::finish_deferred_index(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        2,
+        "the void brings the purged updates back after the deletion"
+    );
+}
+
+/// Imports `from`'s lane in the room's channel into `to`, with its channel objects, and
+/// returns what `to` admitted and refused (nothing is required of it).
+fn import_lane_report(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> ScopedAdmissionReport {
+    let operations =
+        authoring::fetch_scope_operations(from.app.store(), lane(from, room_id, channel_id))
+            .expect("read the lane");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(operation)
+                .expect("decode publication");
+        let object_id = hub_core::channel_object::derive_channel_object_commitment_digest(
+            &publication.commitment,
+        )
+        .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    to.app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the lane")
+}
+
+/// YI-2 (review): an app update dated past this device's clock plus the allowed skew is
+/// refused at admission (`IndexBatch::judge`, "refuse custody of far-future publications"),
+/// so it never takes effect early nor stands through a purge made before its time. Delivered
+/// again once due, it takes effect as an update made after the purge.
+#[tokio::test]
+async fn an_app_update_dated_ahead_never_takes_effect_before_its_time() {
+    const CLOCK_MS: u64 = 10_000;
+    let owner = TestAccount::create("yi2-ahead-owner").await;
+    let bob = TestAccount::create("yi2-ahead-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    let ahead = CLOCK_MS + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1_000;
+    write(&bob, &bob_app, r#"{"now":1}"#, 2_200);
+    write(&bob, &bob_app, r#"{"ahead":1}"#, ahead);
+    crate::scoped_room::governance::set_admission_clock(&owner.app, CLOCK_MS);
+    crate::scoped_room::governance::reload(&owner.app, room_id);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let report = import_lane_report(&bob, &owner, room_id, channel_id);
+    assert_eq!(report.rejected.len(), 1, "{report:?}");
+    let rooms = owner.app.scoped_rooms();
+    let bobs = |held: Vec<(AccountId, u64, bool, Vec<u8>)>| {
+        held.into_iter()
+            .filter(|update| update.0 == bob.account_id())
+            .count()
+    };
+    assert_eq!(
+        rooms
+            .sync_channel_app(&owner.device, &owner_app)
+            .unwrap()
+            .applied,
+        1
+    );
+    rooms
+        .purge_member_messages(
+            &owner.device,
+            room_id,
+            bob.account_id(),
+            crate::scoped_room::ScopedPurgeWindow::LastWeek,
+            2_300,
+        )
+        .expect("purge bob");
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        0,
+        "nothing of bob's stands through the purge, the update dated ahead included"
+    );
+    crate::scoped_room::governance::set_admission_clock(&owner.app, ahead);
+    crate::scoped_room::governance::reload(&owner.app, room_id);
+    let report = import_lane_report(&bob, &owner, room_id, channel_id);
+    assert!(report.rejected.is_empty(), "{report:?}");
+    crate::scoped_room::test_support::finish_deferred_index(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    assert_eq!(
+        bobs(held_updates(&owner, &owner_app)),
+        1,
+        "once due it takes effect, as an update made after the purge"
+    );
+}
+
 /// Hostile review of YI-2: two short purges of one member far apart remove the app updates
 /// each covers and nothing between them. One window from the earliest purge's start to the
 /// latest purge's signed time removed the update written between the two.

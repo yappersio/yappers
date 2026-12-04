@@ -85,6 +85,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
                 peer_account: account(2),
                 device_id: DeviceId::from_bytes([3; 32]),
                 device_generation: 4,
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
                 lane_seq: 5,
                 event_id: relationship_event(6),
             })

@@ -67,7 +67,6 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         target: DeliveryId,
         reactor: AccountId,
-        index: [u8; 32],
     },
     /// An admitted DM, by the delivery it is archived under.
     Message {
@@ -235,9 +234,8 @@ impl LogSubject {
         if let Some(delivery_id) = delivery_id {
             encoded.extend_from_slice(delivery_id.as_bytes());
         }
-        if let Self::Reaction { reactor, index, .. } = self {
+        if let Self::Reaction { reactor, .. } = self {
             encoded.extend_from_slice(reactor.as_bytes());
-            encoded.extend_from_slice(index);
         }
         if let Self::PollVote { voter, .. } = self {
             encoded.extend_from_slice(voter.as_bytes());
@@ -355,7 +353,7 @@ impl LogSubject {
             });
         }
         if encoded[0] == REACTION_KIND {
-            if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES + 32 {
+            if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES {
                 return Err(MessageArchiveStoreError::InvalidRecord);
             }
             let target = DeliveryId::from_bytes(
@@ -364,14 +362,10 @@ impl LogSubject {
                     .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
             );
             let reactor = AccountId::from_bytes(
-                encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES
-                    ..SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES]
+                encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES..]
                     .try_into()
                     .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
             );
-            let index = encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES..]
-                .try_into()
-                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
             if (reactor != account_id && reactor != peer_account_id)
                 || target.as_bytes() == &[0; 16]
             {
@@ -382,7 +376,6 @@ impl LogSubject {
                 peer_account_id,
                 target,
                 reactor,
-                index,
             });
         }
         if encoded[0] == APP_UPDATE_KIND {
@@ -741,15 +734,9 @@ impl HistoryEntryTables {
                 peer_account_id,
                 target,
                 reactor,
-                index,
             } => {
-                let key = super::reactions::log_subject_key(
-                    account_id,
-                    peer_account_id,
-                    target,
-                    reactor,
-                    index,
-                );
+                let key =
+                    super::reactions::log_subject_key(account_id, peer_account_id, target, reactor);
                 let value = self.reactions.get(key.as_slice())?.ok_or(
                     MessageArchiveStoreError::Corrupt("history log names a missing reaction"),
                 )?;

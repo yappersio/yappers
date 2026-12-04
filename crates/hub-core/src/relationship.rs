@@ -75,20 +75,32 @@ crate::codec::extensions! {
     /// field 1, critical (odd): a reader that does not know epochs refuses the event as "needs a
     /// newer app" instead of skipping it. Absent means epoch zero.
     pub struct RelationshipEventIdExtensions {
-        1 => lane_epoch: RelationshipLaneEpoch
+        1 => lane_epoch: RelationshipLaneEpoch,
+        /// L11: the relationship incarnation the event belongs to -- the id of the fresh request
+        /// node at the root of its request chain. Required on every event kind and critical
+        /// (odd): the lane selector holds it, so an incarnation's lanes start afresh and a
+        /// retired incarnation's records are found and deleted by it. The claim is taken as
+        /// signed and never checked against the node it names, held or pruned; a wrong claim
+        /// harms only its author.
+        3 => incarnation: RelationshipEventId,
     }
 }
 
 impl RelationshipEventIdExtensions {
-    /// The region of an event in `epoch`; `opened_after` names the previous epoch's closing
-    /// event on the epoch's first event. Epoch zero is the empty region.
+    /// The region of an event of `incarnation` in `epoch`; `opened_after` names the previous
+    /// epoch's closing event on the epoch's first event. Epoch zero is the absent epoch field.
     #[must_use]
-    pub fn at(epoch: u32, opened_after: Option<RelationshipEventId>) -> Self {
+    pub fn at(
+        incarnation: RelationshipEventId,
+        epoch: u32,
+        opened_after: Option<RelationshipEventId>,
+    ) -> Self {
         Self {
             lane_epoch: (epoch != 0).then_some(RelationshipLaneEpoch {
                 epoch,
                 opened_after,
             }),
+            incarnation: Some(incarnation),
             unknown: crate::codec::UnknownFields::default(),
         }
     }
@@ -133,6 +145,16 @@ pub struct RelationshipLaneProof {
 }
 
 impl RelationshipEventIdBody {
+    /// L11: the relationship incarnation this event claims. Shape validation requires the
+    /// field, so a validated event always has one; an unvalidated body without it reads as the
+    /// all-zero id, which names no request node.
+    #[must_use]
+    pub fn incarnation(&self) -> RelationshipEventId {
+        self.ext
+            .incarnation
+            .unwrap_or(RelationshipEventId::from_bytes([0; 32]))
+    }
+
     /// ADR 0065: the lane epoch this event belongs to; the absent extension field is epoch zero.
     #[must_use]
     pub fn lane_epoch(&self) -> u32 {
@@ -176,6 +198,13 @@ impl RelationshipEventIdBody {
         }
         if !is_strictly_sorted(self.causal_parents.as_slice()) {
             return Err(RelationshipShapeError::CausalParentsNotSortedUnique);
+        }
+        if self
+            .ext
+            .incarnation
+            .is_none_or(|incarnation| incarnation.as_bytes() == &[0; 32])
+        {
+            return Err(RelationshipShapeError::MissingIncarnation);
         }
         self.validate_lane_epoch()?;
         self.validate_selected_body()
@@ -415,13 +444,16 @@ pub fn event_sort_key(event: &SignedRelationshipEvent) -> (u32, u32, Relationshi
     (epoch, seq, event.unsigned.event_id)
 }
 
-fn lane_selector(event: &SignedRelationshipEvent) -> (AccountId, DeviceId, u32, AccountId) {
+fn lane_selector(
+    event: &SignedRelationshipEvent,
+) -> (AccountId, DeviceId, u32, AccountId, RelationshipEventId) {
     let body = &event.unsigned.id_body;
     (
         body.account_id,
         body.author_device_id,
         body.author_device_generation,
         body.peer_account,
+        body.incarnation(),
     )
 }
 
@@ -438,6 +470,8 @@ pub enum RelationshipShapeError {
     InvalidLaneSequence,
     #[error("sequence one has no predecessor; later sequences require one")]
     InvalidPreviousEvent,
+    #[error("relationship event names no incarnation")]
+    MissingIncarnation,
     #[error("relationship lane epoch zero must be the absent field")]
     InvalidLaneEpoch,
     #[error("a later lane epoch's first event, and only it, names the closing event before it")]
@@ -554,6 +588,9 @@ mod unknown_ext_tests {
         RelationshipLaneProof, SignedRelationshipEvent, derive_relationship_event_id,
     };
 
+    const INCARNATION: crate::ids::RelationshipEventId =
+        crate::ids::RelationshipEventId::from_bytes([0x1c; 32]);
+
     fn event(ext: RelationshipEventIdExtensions) -> SignedRelationshipEvent {
         let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
@@ -568,7 +605,10 @@ mod unknown_ext_tests {
             created_at_ms: 5,
             event_kind: RelationshipEventKind::from_code(6).unwrap(),
             event_body: crate::bounded::BoundedBytes::new(Vec::new()).unwrap(),
-            ext,
+            ext: RelationshipEventIdExtensions {
+                incarnation: Some(INCARNATION),
+                ..ext
+            },
         };
         SignedRelationshipEvent {
             version: WireVersion::new(),
@@ -582,13 +622,13 @@ mod unknown_ext_tests {
     }
 
     fn even_ext() -> RelationshipEventIdExtensions {
-        let mut ext = RelationshipEventIdExtensions::default();
+        let mut ext = RelationshipEventIdExtensions::at(INCARNATION, 0, None);
         ext.unknown.push(4, vec![7; 5]);
         ext
     }
 
     /// The encoder refuses to produce an unknown critical field, as it should; a later build's
-    /// bytes are simulated by relabelling the ignoble field 4 as critical field 3.
+    /// bytes are simulated by relabelling the ignorable field 4 as critical field 5.
     fn critical_event_bytes() -> Vec<u8> {
         let mut bytes = encode_canonical_body(&event(even_ext())).unwrap();
         let entry = [4, 5, 7, 7, 7, 7, 7];
@@ -596,7 +636,7 @@ mod unknown_ext_tests {
             .windows(entry.len())
             .position(|window| window == entry)
             .expect("the even extension entry is in the event bytes");
-        bytes[offset] = 3;
+        bytes[offset] = 5;
         bytes
     }
 
@@ -605,13 +645,13 @@ mod unknown_ext_tests {
         let bytes = critical_event_bytes();
         assert!(matches!(
             decode_canonical_body::<SignedRelationshipEvent>(&bytes),
-            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
         ));
     }
 
     #[test]
     fn an_event_with_an_unknown_ignorable_field_keeps_it() {
-        let base = event(RelationshipEventIdExtensions::default());
+        let base = event(RelationshipEventIdExtensions::at(INCARNATION, 0, None));
         let kept = event(even_ext());
         assert_ne!(kept.unsigned.event_id, base.unsigned.event_id);
         let bytes = encode_canonical_body(&kept).unwrap();
@@ -643,10 +683,10 @@ mod unknown_ext_tests {
             .windows(entry.len())
             .position(|window| window == entry)
             .expect("the even extension entry is in the proof bytes");
-        bytes[offset] = 3;
+        bytes[offset] = 5;
         assert!(matches!(
             decode_canonical_body::<RelationshipLaneProof>(&bytes),
-            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
         ));
     }
 
@@ -703,7 +743,7 @@ mod unknown_ext_tests {
     }
 
     fn epoch_body(epoch: u32, lane_seq: u32) -> RelationshipEventIdBody {
-        let mut body = event(RelationshipEventIdExtensions::default())
+        let mut body = event(RelationshipEventIdExtensions::at(INCARNATION, 0, None))
             .unsigned
             .id_body;
         let closing = crate::ids::RelationshipEventId::from_bytes([8; 32]);
@@ -711,7 +751,11 @@ mod unknown_ext_tests {
         body.previous_event_id =
             (lane_seq > 1).then(|| crate::ids::RelationshipEventId::from_bytes([9; 32]));
         body.causal_parents = crate::bounded::BoundedVec::new(vec![closing]).unwrap();
-        body.ext = RelationshipEventIdExtensions::at(epoch, (lane_seq == 1).then_some(closing));
+        body.ext = RelationshipEventIdExtensions::at(
+            INCARNATION,
+            epoch,
+            (lane_seq == 1).then_some(closing),
+        );
         body
     }
 
@@ -730,15 +774,18 @@ mod unknown_ext_tests {
         assert!(decoded.ext.unknown.is_empty());
         assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
         // Epoch zero has one encoding: the absent region, the bytes of a body without epochs.
-        let zero = event(RelationshipEventIdExtensions::at(0, None))
+        let zero = event(RelationshipEventIdExtensions::at(INCARNATION, 0, None))
             .unsigned
             .id_body;
         assert_eq!(
             encode_canonical_body(&zero).unwrap(),
             encode_canonical_body(
-                &event(RelationshipEventIdExtensions::default())
-                    .unsigned
-                    .id_body
+                &event(RelationshipEventIdExtensions {
+                    incarnation: Some(INCARNATION),
+                    ..RelationshipEventIdExtensions::default()
+                })
+                .unsigned
+                .id_body
             )
             .unwrap()
         );
@@ -770,7 +817,7 @@ mod unknown_ext_tests {
             Err(RelationshipShapeError::InvalidLaneEpoch)
         );
         let mut unnamed = epoch_body(1, 1);
-        unnamed.ext = RelationshipEventIdExtensions::at(1, None);
+        unnamed.ext = RelationshipEventIdExtensions::at(INCARNATION, 1, None);
         assert_eq!(
             unnamed.validate_shape(),
             Err(RelationshipShapeError::MissingEpochOpening)
@@ -783,6 +830,7 @@ mod unknown_ext_tests {
         );
         let mut later = epoch_body(1, 2);
         later.ext = RelationshipEventIdExtensions::at(
+            INCARNATION,
             1,
             Some(crate::ids::RelationshipEventId::from_bytes([8; 32])),
         );
@@ -792,7 +840,7 @@ mod unknown_ext_tests {
         );
         // The last slot of an epoch is kept for its closing event.
         let mut last = epoch_body(0, 64);
-        last.ext = RelationshipEventIdExtensions::default();
+        last.ext = RelationshipEventIdExtensions::at(INCARNATION, 0, None);
         assert_eq!(
             last.validate_shape(),
             Err(RelationshipShapeError::InvalidClosingPosition)

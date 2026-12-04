@@ -438,7 +438,7 @@ pub enum WebxdcUpdateOutcome {
     /// even after the unblock, but judged in its place so the author's later updates go on.
     WrittenWhileBlocked,
     /// YI-2 moderation: signed within the window of one of its author's purges in this instance
-    /// ([`WebxdcState::purge_author_updates`]): refused, however often it is delivered again.
+    /// ([`WebxdcStateRepository::follow_author_purges`]): refused, however often it is delivered again.
     Purged,
 }
 
@@ -1925,158 +1925,177 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(existed)
     }
 
-    /// YI-2 moderation (a Space member purge): deletes every held update of `author_account`
-    /// (all its devices) in `instance` signed within `since_ms..=cutoff_ms`, with their author
-    /// index entries and DM history rows, and keeps the window as the marker of `purge` in the
-    /// same write: an update of that author signed within it is refused from then on
-    /// ([`WebxdcUpdateOutcome::Purged`]), however often it is delivered again. One marker per
-    /// purge, keyed by its operation id, so two purges far apart never cover what lies between
-    /// them; a purge's marker never changes and [`Self::lift_author_purge`] removes it.
-    ///
-    /// Each touched author device's share is counted again from the rows it keeps, and its
-    /// edge is forgotten: a row it refused as past the share may fit the share the purge freed,
-    /// as it does on a device that held the purge before the rows. The caller delivers the
-    /// author's updates again so they are judged anew. Returns how many update rows went. The
-    /// app replays the log on open, so a removed update is gone from this device's app state
-    /// from the next open.
-    #[allow(clippy::too_many_arguments)]
-    pub fn purge_author_updates(
+    /// YI-2 (review): brings `instance`'s purge markers to the Space's purges in one write --
+    /// `lifted` markers removed, `added` purges applied ([`purge_author_updates_in_write`]) -- and
+    /// records `fingerprint` as followed in that same write, so an instance quarantined and
+    /// rebuilt meanwhile is never taken as following purges it holds no marker of. Nothing is
+    /// written for an instance this device does not hold. Returns whether the instance's log
+    /// must be judged again: a marker was lifted, or a purge removed an update (freeing its
+    /// author's share); a purge that touched nothing requeues nothing.
+    #[allow(clippy::type_complexity)]
+    pub fn follow_author_purges(
         &self,
         seal_key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
-        author_account: AccountId,
-        purge: RoomOperationId,
-        since_ms: u64,
-        cutoff_ms: u64,
-    ) -> Result<u64, WebxdcStateError> {
-        let write = crate::durable_write(&self.store.database())?;
-        let Some(record) = instance_in_write(&write, account, instance)? else {
-            return Ok(0);
-        };
-        let mut window = [0_u8; 16];
-        window[..8].copy_from_slice(&since_ms.to_be_bytes());
-        window[8..].copy_from_slice(&cutoff_ms.to_be_bytes());
-        {
-            let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
-            purges.insert(
-                author_purge_key(account, instance, author_account, purge).as_slice(),
-                window.as_slice(),
-            )?;
-            // The markers changed: they follow no fingerprint until the caller marks one.
-            purges.remove(update_prefix(account, instance).as_slice())?;
-        }
-        let prefix = author_purge_prefix(account, instance, author_account);
-        // (author index key, local serial, charge, whether it goes)
-        let mut entries = Vec::new();
-        {
-            let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
-            let updates = write.open_table(schema::WEBXDC_UPDATES)?;
-            for entry in authors.range::<&[u8]>(prefix.as_slice()..)? {
-                let (row_key, entry_value) = entry?;
-                if !row_key.value().starts_with(&prefix) {
-                    break;
-                }
-                let (local_serial, charge) = decode_author_entry(entry_value.value())?;
-                // A row that no longer opens is left as it is.
-                let goes = updates
-                    .get(update_key(account, instance, local_serial).as_slice())?
-                    .and_then(|row| decode_update(row.value(), seal_key, account, instance).ok())
-                    .is_some_and(|update| (since_ms..=cutoff_ms).contains(&update.signed_at_ms));
-                entries.push((row_key.value().to_vec(), local_serial, charge, goes));
-            }
-        }
-        let mut removed = 0_u64;
-        {
-            let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
-            let mut authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
-            for (row_key, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
-                updates.remove(update_key(account, instance, *local_serial).as_slice())?;
-                authors.remove(row_key.as_slice())?;
-                removed = removed.saturating_add(1);
-            }
-        }
-        if let Some(peer) = record.dm_peer() {
-            for (_, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
-                crate::message_archive::remove_app_update_in_write(
-                    &write,
-                    account,
-                    peer,
-                    *instance,
-                    *local_serial,
-                )
-                .map_err(|_| {
-                    WebxdcStateError::Corrupt("mini app update history row could not be removed")
-                })?;
-            }
-        }
-        // Each touched author device's share again from what it keeps; the index key ends with
-        // the device's share key and the 8-byte author sequence.
-        let mut kept: std::collections::BTreeMap<Vec<u8>, (u64, u64)> =
-            std::collections::BTreeMap::new();
-        let mut touched = std::collections::BTreeSet::new();
-        for (row_key, _, charge, goes) in &entries {
-            let split = row_key
-                .len()
-                .checked_sub(8)
-                .ok_or(WebxdcStateError::Corrupt(
-                    "update author index key is invalid",
-                ))?;
-            let share_key = row_key[..split].to_vec();
-            let sequence =
-                u64::from_be_bytes(row_key[split..].try_into().map_err(|_| {
-                    WebxdcStateError::Corrupt("update author index key is invalid")
-                })?);
-            if *goes {
-                touched.insert(share_key);
-            } else {
-                let held = kept.entry(share_key).or_default();
-                held.0 = held.0.saturating_add(*charge);
-                held.1 = held.1.max(sequence);
-            }
-        }
-        for share_key in touched {
-            let (charged, highest) = kept.get(&share_key).copied().unwrap_or_default();
-            write_author_share_in_write(
-                &write,
-                &share_key,
-                AuthorShare {
-                    charged,
-                    highest,
-                    edge: 0,
-                },
-            )?;
-        }
-        write.commit()?;
-        Ok(removed)
-    }
-
-    /// YI-2 moderation: removes the marker of `purge` of `author_account` in `instance` (the
-    /// purge was voided), so the updates only it covered are judged again when delivered.
-    /// Returns whether one was there.
-    pub fn lift_author_purge(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        author_account: AccountId,
-        purge: RoomOperationId,
+        lifted: &[(AccountId, RoomOperationId)],
+        added: &[(AccountId, RoomOperationId, u64, u64)],
+        fingerprint: [u8; 32],
     ) -> Result<bool, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        let lifted = {
-            let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
-            let lifted = purges
-                .remove(author_purge_key(account, instance, author_account, purge).as_slice())?
-                .is_some();
-            if lifted {
-                // The markers changed: they follow no fingerprint until the caller marks one.
-                purges.remove(update_prefix(account, instance).as_slice())?;
-            }
-            lifted
-        };
+        if instance_in_write(&write, account, instance)?.is_none() {
+            return Ok(false);
+        }
+        let mut requeue = false;
+        for (author, purge) in lifted {
+            requeue |= lift_author_purge_in_write(&write, account, instance, *author, *purge)?;
+        }
+        for (author, purge, since, cutoff) in added {
+            let removed = purge_author_updates_in_write(
+                &write, seal_key, account, instance, *author, *purge, *since, *cutoff,
+            )?;
+            requeue |= removed.is_some_and(|removed| removed > 0);
+        }
+        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
+            update_prefix(account, instance).as_slice(),
+            fingerprint.as_slice(),
+        )?;
         write.commit()?;
-        Ok(lifted)
+        Ok(requeue)
     }
+}
 
+#[allow(clippy::too_many_arguments)]
+fn purge_author_updates_in_write(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    purge: RoomOperationId,
+    since_ms: u64,
+    cutoff_ms: u64,
+) -> Result<Option<u64>, WebxdcStateError> {
+    let Some(record) = instance_in_write(write, account, instance)? else {
+        return Ok(None);
+    };
+    let mut window = [0_u8; 16];
+    window[..8].copy_from_slice(&since_ms.to_be_bytes());
+    window[8..].copy_from_slice(&cutoff_ms.to_be_bytes());
+    {
+        let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+        purges.insert(
+            author_purge_key(account, instance, author_account, purge).as_slice(),
+            window.as_slice(),
+        )?;
+        // The markers changed: they follow no fingerprint until the caller marks one.
+        purges.remove(update_prefix(account, instance).as_slice())?;
+    }
+    let prefix = author_purge_prefix(account, instance, author_account);
+    // (author index key, local serial, charge, whether it goes)
+    let mut entries = Vec::new();
+    {
+        let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        let updates = write.open_table(schema::WEBXDC_UPDATES)?;
+        for entry in authors.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, entry_value) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            let (local_serial, charge) = decode_author_entry(entry_value.value())?;
+            // A row that no longer opens is left as it is.
+            let goes = updates
+                .get(update_key(account, instance, local_serial).as_slice())?
+                .and_then(|row| decode_update(row.value(), seal_key, account, instance).ok())
+                .is_some_and(|update| (since_ms..=cutoff_ms).contains(&update.signed_at_ms));
+            entries.push((row_key.value().to_vec(), local_serial, charge, goes));
+        }
+    }
+    let mut removed = 0_u64;
+    {
+        let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
+        let mut authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        for (row_key, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
+            updates.remove(update_key(account, instance, *local_serial).as_slice())?;
+            authors.remove(row_key.as_slice())?;
+            removed = removed.saturating_add(1);
+        }
+    }
+    if let Some(peer) = record.dm_peer() {
+        for (_, local_serial, _, _) in entries.iter().filter(|entry| entry.3) {
+            crate::message_archive::remove_app_update_in_write(
+                write,
+                account,
+                peer,
+                *instance,
+                *local_serial,
+            )
+            .map_err(|_| {
+                WebxdcStateError::Corrupt("mini app update history row could not be removed")
+            })?;
+        }
+    }
+    // Each touched author device's share again from what it keeps; the index key ends with
+    // the device's share key and the 8-byte author sequence.
+    let mut kept: std::collections::BTreeMap<Vec<u8>, (u64, u64)> =
+        std::collections::BTreeMap::new();
+    let mut touched = std::collections::BTreeSet::new();
+    for (row_key, _, charge, goes) in &entries {
+        let split = row_key
+            .len()
+            .checked_sub(8)
+            .ok_or(WebxdcStateError::Corrupt(
+                "update author index key is invalid",
+            ))?;
+        let share_key = row_key[..split].to_vec();
+        let sequence = u64::from_be_bytes(
+            row_key[split..]
+                .try_into()
+                .map_err(|_| WebxdcStateError::Corrupt("update author index key is invalid"))?,
+        );
+        if *goes {
+            touched.insert(share_key);
+        } else {
+            let held = kept.entry(share_key).or_default();
+            held.0 = held.0.saturating_add(*charge);
+            held.1 = held.1.max(sequence);
+        }
+    }
+    for share_key in touched {
+        let (charged, highest) = kept.get(&share_key).copied().unwrap_or_default();
+        write_author_share_in_write(
+            write,
+            &share_key,
+            AuthorShare {
+                charged,
+                highest,
+                edge: 0,
+            },
+        )?;
+    }
+    Ok(Some(removed))
+}
+
+/// The removal of a purge marker (the purge was voided), for [`WebxdcStateRepository::follow_author_purges`].
+fn lift_author_purge_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    purge: RoomOperationId,
+) -> Result<bool, WebxdcStateError> {
+    let mut purges = write.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
+    let lifted = purges
+        .remove(author_purge_key(account, instance, author_account, purge).as_slice())?
+        .is_some();
+    if lifted {
+        // The markers changed: they follow no fingerprint until the caller marks one.
+        purges.remove(update_prefix(account, instance).as_slice())?;
+    }
+    Ok(lifted)
+}
+
+impl WebxdcStateRepository<'_> {
     /// YI-2 moderation: every purge marker of `instance`, as (author, purge, since, cutoff).
     pub fn author_purges(
         &self,
@@ -2128,23 +2147,6 @@ impl<'store> WebxdcStateRepository<'store> {
         let table = read.open_table(schema::WEBXDC_AUTHOR_PURGES)?;
         let held = table.get(update_prefix(account, instance).as_slice())?;
         Ok(held.is_some_and(|value| value.value() == fingerprint.as_slice()))
-    }
-
-    /// YI-2 moderation: records that `instance`'s purge markers now follow the purges whose
-    /// fingerprint is `fingerprint` ([`Self::author_purges_follow`]).
-    pub fn mark_author_purges_followed(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        fingerprint: [u8; 32],
-    ) -> Result<(), WebxdcStateError> {
-        let write = crate::durable_write(&self.store.database())?;
-        write.open_table(schema::WEBXDC_AUTHOR_PURGES)?.insert(
-            update_prefix(account, instance).as_slice(),
-            fingerprint.as_slice(),
-        )?;
-        write.commit()?;
-        Ok(())
     }
 
     /// Y7 (review 5.10): marks the instance as needing a newer Yappers: an update, or its

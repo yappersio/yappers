@@ -332,7 +332,11 @@ fn relationship_vector() -> Vec<u8> {
         event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
         event_body: crate::bounded::BoundedBytes::new(encode_canonical_body(&accepted).unwrap())
             .unwrap(),
-        ext: Default::default(),
+        ext: crate::relationship::RelationshipEventIdExtensions::at(
+            crate::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
     };
     let event = SignedRelationshipEvent {
         version: WireVersion::new(),

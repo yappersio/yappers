@@ -459,6 +459,13 @@ pub(super) fn reduce_pair_view(
         None if !reservation.materialized => GroupedRelationshipRecords::default(),
         None => return Err(AccountViewPublicationError::EvidenceMismatch),
     };
+    // L11: the incarnations the account's RETIREs retired count as gone here too, before this
+    // device's retired set has folded them in and deleted their records.
+    grouped.drop_incarnations(&hub_viewbase::retired_incarnations(
+        local_account,
+        peer_account,
+        policies,
+    ))?;
     let previous_verdicts = if bypass {
         Arc::default()
     } else {
@@ -487,6 +494,7 @@ pub(super) fn reduce_pair_view(
         authority.local_manifests,
         authority.peers,
         descriptor,
+        evicted,
     )?;
     let reductions = reduce_relationship_lanes(
         local_account,
@@ -550,7 +558,7 @@ pub(super) fn reduce_pair_view(
         }
     };
     let view = Arc::new(view);
-    if !bypass {
+    if !bypass && !request_nodes.transient {
         store.account_views().remember_request_verdicts(
             local_account,
             peer_account,
@@ -601,7 +609,6 @@ pub(super) fn reduce_peer(
         Some(&evidence.peer_governance),
         policies,
     )?;
-    let retired = view.retired();
     let block_intervals = view.block_intervals().to_vec();
     let block = view
         .contact()
@@ -611,19 +618,9 @@ pub(super) fn reduce_peer(
         version: WireVersion::new(),
         account_id: part.account_id,
         peer_account,
-        // A retired pair contributes no live contact, as the monolithic view omits it.
-        contact: if retired.is_none() {
-            view.contact().cloned()
-        } else {
-            None
-        },
-        relationship_heads: if retired.is_some() {
-            TrustedRelationshipLaneHeads::new(Vec::new())
-                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
-        } else {
-            TrustedRelationshipLaneHeads::new(view.relationship_heads().to_vec())
-                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
-        },
+        contact: view.contact().cloned(),
+        relationship_heads: TrustedRelationshipLaneHeads::new(view.relationship_heads().to_vec())
+            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
         document: evidence
             .document
             .as_ref()
@@ -635,14 +632,14 @@ pub(super) fn reduce_peer(
                     .unwrap_or_else(|_| BoundedVec::new(Vec::new()).expect("empty is bounded")),
             }),
         peer_governance: evidence.peer_governance.frontier.clone(),
-        retired,
-        retirement_frontier: if retired.is_some() {
-            AccountViewRetirementFrontier::new(Vec::new())
-                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
-        } else {
-            AccountViewRetirementFrontier::new(view.retirement_frontier().to_vec())
-                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
-        },
+        retirement_frontier: AccountViewRetirementFrontier::new(
+            view.retirement_frontier().to_vec(),
+        )
+        .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
+        retirement_incarnations: AccountViewRetirementFrontier::new(
+            view.retirement_incarnations().to_vec(),
+        )
+        .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
         pending_inbound: view.pending_inbound(),
         policy_digest: policy_digest(policies),
         row_hash: [0; 32],
@@ -666,7 +663,9 @@ struct PreparedRefresh {
     header_missing: bool,
     part: AccountPart,
     rows: Vec<RefreshedPeerRow>,
-    retiring: Vec<AccountId>,
+    /// L11: the peers whose RETIREs among the account's sources name incarnations this
+    /// device's retired set lacks -- a sibling's, synced -- with those incarnations.
+    retiring: Vec<(AccountId, Vec<hub_core::ids::RelationshipEventId>)>,
     unrelated_blocks: BTreeMap<AccountId, OperationId>,
     unrelated_intervals: BTreeMap<AccountId, Vec<hub_viewbase::BlockInterval>>,
     reserved: BTreeSet<AccountId>,
@@ -730,6 +729,27 @@ fn prepare_refresh(
     }
     let mut rows = Vec::with_capacity(rebuild.len());
     let mut retiring = Vec::new();
+    if header_missing {
+        // A new RETIRE comes with the account's sources, so only a header rebuild reads them.
+        for (peer, peer_policies) in &policies {
+            let named = hub_viewbase::retired_incarnations(account_id, *peer, peer_policies);
+            if named.is_empty() {
+                continue;
+            }
+            let held = store
+                .relationships()
+                .retired_incarnations(account_id, *peer)
+                .map_err(|error| {
+                    super::RebuildAccountViewError::Prepare(Box::new(
+                        AccountViewPublicationError::Relationship(error),
+                    ))
+                })?;
+            let missing: Vec<_> = named.difference(&held).copied().collect();
+            if !missing.is_empty() {
+                retiring.push((*peer, missing));
+            }
+        }
+    }
     for peer_account in rebuild {
         let expected_mark = dirty.get(&peer_account).copied();
         let Some(peer_evidence) = store
@@ -765,14 +785,6 @@ fn prepare_refresh(
             policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
             &contexts,
         )?;
-        if reduction.row.retired.is_some()
-            && !store
-                .relationships()
-                .peer_is_retired(account_id, peer_account)
-                .unwrap_or(true)
-        {
-            retiring.push(peer_account);
-        }
         rows.push(RefreshedPeerRow {
             peer_account,
             expected_mark,
@@ -963,14 +975,21 @@ pub(super) fn refresh_account_view(
             continue;
         }
         if !retiring.is_empty() {
-            // Retirement is checked when the peer's row is built: the row says the pair is
-            // retired but the durable reservation has not followed yet.
-            for peer_account in retiring {
-                let _ = crate::relationship_publication::reconcile_peer_retirement(
-                    app,
+            // L11: a sibling's RETIRE folds into this device's retired set, which deletes the
+            // retired incarnations' records (and a pair left with none), then the view reads
+            // the store again.
+            for (peer_account, incarnations) in retiring {
+                if let Err(error) = store.relationships().retire_incarnations(
                     account_id,
                     peer_account,
-                );
+                    &incarnations,
+                ) {
+                    tracing::warn!(
+                        ?error,
+                        peer = ?peer_account,
+                        "account view: a sibling's retirement was not folded"
+                    );
+                }
             }
             continue;
         }

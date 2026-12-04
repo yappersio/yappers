@@ -437,12 +437,7 @@ async fn a_replaced_resync_answer_strands_nothing() {
         .relationships()
         .load_lane_recent(
             account,
-            hub_viewbase::RelationshipLaneSelector {
-                event_account: account,
-                peer_account: peer,
-                device_id: b_node.signing_device().device_id(),
-                device_generation: b_node.signing_device().generation(),
-            },
+            hub_viewbase::RelationshipLaneSelector::of(&accepted.event),
         )
         .unwrap()
         .expect("the lane is kept")

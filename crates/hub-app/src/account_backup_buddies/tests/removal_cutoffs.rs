@@ -474,12 +474,11 @@ async fn a_signed_removal_still_drops_the_held_copy() {
         )
         .unwrap();
     assert!(
-        holder
+        !holder
             .store()
             .relationships()
-            .retired_peers(holder_server.account())
-            .unwrap()
-            .is_empty(),
+            .pair_is_retired(holder_server.account(), owner_account)
+            .unwrap(),
         "the pair is not retired, so only the signed removal can end it"
     );
     let mut schedule = std::collections::BTreeMap::new();

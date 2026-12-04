@@ -132,51 +132,167 @@ pub(crate) fn usage(
     Ok(result)
 }
 
-/// Rule 2.1: the newest request node of `local` toward `peer` this device holds -- among its own
-/// nodes no other held node supersedes, the one with the largest (signed time, node id) -- for
-/// a new request to name. `None` when it holds none.
-pub(crate) fn newest_own_node(
+/// Rule 2.1: what a new request of `local` names, from the pair's records this device holds.
+/// Its newest live request node -- among its own nodes no held node supersedes, the one with the
+/// largest (signed time, node id) -- when that request is still open here, so the new node
+/// renews it (one logical request: an acceptance of it this device has not seen yet still
+/// counts). When a held closure (withdrawal, or removal of an acceptance) ended that request or
+/// a node it renews, the newest such closure instead, so the new node starts a new request.
+/// `None` when it holds no node of its own.
+///
+/// L11: with the target, the incarnation a renewal claims -- the renewed node's own, taken as
+/// that node signed it -- and `None` when the new node starts a new request after a closure,
+/// so it is the root of a new incarnation.
+pub(crate) fn supersession_target(
     records: &[RelationshipDocumentRecord],
     local: AccountId,
-) -> Result<Option<[u8; 32]>, RelationshipStoreError> {
-    let mut nodes = Vec::new();
-    for record in records
-        .iter()
-        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
-    {
-        let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
-            hub_core::mailbox::request::RequestPlain,
-        >(record.value.as_slice())
-        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        if request.sender == local
-            && let Some(node) = record.event_id
+) -> Result<RequestChainLink, RelationshipStoreError> {
+    use hub_core::{
+        codec::decode_canonical_body,
+        relationship::{
+            RelationshipContactAccepted, RelationshipContactRemoved, RelationshipRequestWithdrawn,
+            SignedRelationshipEvent,
+        },
+        wire::RelationshipEventKind,
+    };
+    // Own nodes: id -> (signed time, named, incarnation).
+    let mut nodes = BTreeMap::<[u8; 32], (u64, Option<[u8; 32]>, [u8; 32])>::new();
+    // Acceptance id -> the node it accepts; closure id -> (time, the node or acceptance it ends).
+    let mut accepted = BTreeMap::<[u8; 32], [u8; 32]>::new();
+    let mut closures = Vec::<((u64, [u8; 32]), [u8; 32], bool)>::new();
+    for record in records {
+        if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox::request::RequestPlain,
+            >(record.value.as_slice())
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+            if request.sender == local
+                && let Some(node) = record.event_id
+            {
+                nodes.insert(
+                    node.into_bytes(),
+                    (
+                        request.created_at,
+                        request.ext.supersedes,
+                        hub_core::relationship_publication::relationship_request_incarnation(
+                            &request, node,
+                        )
+                        .into_bytes(),
+                    ),
+                );
+            }
+            continue;
+        }
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            continue;
+        }
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let body = &event.unsigned.id_body;
+        let id = event.unsigned.event_id.into_bytes();
+        let bytes = body.event_body.as_slice();
+        let order = (body.created_at_ms, id);
+        if body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
+            && let Ok(selected) = decode_canonical_body::<RelationshipContactAccepted>(bytes)
         {
-            nodes.push((
-                request.created_at,
-                node.into_bytes(),
-                request.ext.supersedes,
-            ));
+            accepted.insert(id, selected.requested_event_id.into_bytes());
+        } else if body.event_kind == RelationshipEventKind::REQUEST_WITHDRAWN
+            && let Ok(selected) = decode_canonical_body::<RelationshipRequestWithdrawn>(bytes)
+        {
+            closures.push((order, selected.requested_event_id.into_bytes(), false));
+        } else if body.event_kind == RelationshipEventKind::CONTACT_REMOVED
+            && let Ok(selected) = decode_canonical_body::<RelationshipContactRemoved>(bytes)
+        {
+            closures.push((order, selected.accepted_event_id.into_bytes(), true));
         }
     }
-    let named: BTreeSet<_> = nodes.iter().filter_map(|node| node.2).collect();
-    Ok(nodes
-        .into_iter()
-        .filter(|node| !named.contains(&node.1))
-        .map(|node| (node.0, node.1))
+    // The node each closure ends.
+    let ended = |target: [u8; 32], removal: bool| {
+        if removal {
+            accepted.get(&target).copied()
+        } else {
+            Some(target)
+        }
+    };
+    let closure_of: BTreeMap<[u8; 32], [u8; 32]> = closures
+        .iter()
+        .filter_map(|(order, target, removal)| ended(*target, *removal).map(|node| (order.1, node)))
+        .collect();
+    let mut superseded = BTreeSet::new();
+    for (_, named, _) in nodes.values() {
+        let Some(named) = named else {
+            continue;
+        };
+        if nodes.contains_key(named) {
+            superseded.insert(*named);
+        } else if let Some(node) = closure_of.get(named) {
+            superseded.insert(*node);
+        }
+    }
+    let Some(newest) = nodes
+        .iter()
+        .filter(|(node, _)| !superseded.contains(*node))
+        .map(|(node, (created, _, _))| (*created, *node))
         .max()
-        .map(|(_, node)| node))
+        .map(|(_, node)| node)
+    else {
+        return Ok(RequestChainLink::default());
+    };
+    // The newest node's logical request: it and the nodes it renews.
+    let mut chain = BTreeSet::from([newest]);
+    let mut at = newest;
+    while let Some(Some(named)) = nodes.get(&at).map(|(_, named, _)| *named) {
+        if !nodes.contains_key(&named) || !chain.insert(named) {
+            break;
+        }
+        at = named;
+    }
+    let newest_closure = closures
+        .iter()
+        .filter(|(_, target, removal)| {
+            ended(*target, *removal).is_some_and(|node| chain.contains(&node))
+        })
+        .map(|(order, _, _)| *order)
+        .max();
+    Ok(match newest_closure {
+        Some((_, closure)) => RequestChainLink {
+            supersedes: Some(closure),
+            incarnation: None,
+        },
+        None => RequestChainLink {
+            supersedes: Some(newest),
+            incarnation: nodes.get(&newest).map(|(_, _, incarnation)| *incarnation),
+        },
+    })
+}
+
+/// Rule 2.1 and L11: what a new request node names: the node it renews or the closure it
+/// follows (`supersedes`), and on a renewal the incarnation it continues.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestChainLink {
+    /// `RequestPlain` extension field 7.
+    pub supersedes: Option<[u8; 32]>,
+    /// `RequestPlain` extension field 9.
+    pub incarnation: Option<[u8; 32]>,
 }
 
 impl RelationshipRepository<'_> {
-    /// Rule 2.1: the request node a new request of `local` toward `peer` names.
-    pub fn newest_own_request_node(
+    /// Rule 2.1: what a new request of `local` toward `peer` names ([`supersession_target`]).
+    pub fn request_chain_link(
         &self,
         local: AccountId,
         peer: AccountId,
-    ) -> Result<Option<[u8; 32]>, RelationshipStoreError> {
+    ) -> Result<RequestChainLink, RelationshipStoreError> {
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(crate::schema::RELATIONSHIP_REQUEST_NODES)?;
-        newest_own_node(&rows::records(local, peer, &table)?, local)
+        let Some(document) =
+            crate::documents::load_relationship_document_in_read(&read, &descriptor(local, peer)?)?
+        else {
+            return Ok(RequestChainLink::default());
+        };
+        let records =
+            RelationshipDocument::load(descriptor(local, peer)?.id_body, &document.bytes)?
+                .records()?;
+        supersession_target(&records, local)
     }
 }
 
@@ -232,13 +348,12 @@ pub(crate) fn apply_delta(
     }
     let mut account = repository::read_account_usage(write, local)?;
     let mut directory = repository::read_directory_usage(write)?;
-    replace_usage(write, &mut account, &mut directory, previous, next, false)?;
+    replace_usage(&mut account, &mut directory, previous, next, false)?;
     repository::persist_peer_usage(write, &account, &directory, peer)
 }
 
 /// Releases `previous` node usage and charges `next` against the same quotas.
 pub(super) fn replace_usage(
-    write: &WriteTransaction,
     account: &mut crate::repository_usage::RelationshipUsage,
     directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     previous: Usage,
@@ -251,7 +366,7 @@ pub(super) fn replace_usage(
         repository::release_usage(account, directory, previous.count, previous.bytes)?;
         (next.count, next.bytes)
     };
-    repository::apply_usage_delta(write, account, directory, count, bytes, new_reservation)
+    repository::apply_usage_delta(account, directory, count, bytes, new_reservation)
 }
 
 /// A stranger's renewal takes effect at most once per this interval after the pending request
@@ -354,6 +469,31 @@ impl RelationshipRepository<'_> {
         )?
         .records()?;
         renewal_waits(&records, &descriptor.id_body, request, now_ms)
+    }
+
+    /// L11: the incarnation of `target`, a request node or lane event this device holds of the
+    /// pair: what an event naming it claims (CONTACT_ACCEPTED and REQUEST_WITHDRAWN name the
+    /// requested node's, CONTACT_REMOVED the acceptance's). `None` when it holds neither.
+    pub fn incarnation_of(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        target: hub_core::ids::RelationshipEventId,
+    ) -> Result<Option<hub_core::ids::RelationshipEventId>, RelationshipStoreError> {
+        if let Some(node) = self.requested_node(local, peer, target)? {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox::request::RequestPlain,
+            >(node.as_bytes())
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+            return Ok(Some(
+                hub_core::relationship_publication::relationship_request_incarnation(
+                    &request, target,
+                ),
+            ));
+        }
+        Ok(self
+            .load_event(local, target)?
+            .map(|event| event.unsigned.id_body.incarnation()))
     }
 
     /// Reads exact R from the durable relationship source, including future

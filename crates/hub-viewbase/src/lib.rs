@@ -18,7 +18,6 @@ pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
-pub mod relationship_retirement;
 pub mod sender_authority;
 pub mod served_devices;
 pub mod source;
@@ -30,7 +29,7 @@ mod relationship_private_tests;
 #[cfg(test)]
 mod relationship_projection_tests;
 pub use account::{
-    AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
+    AccountRelationshipView, AccountViewBuildError, BuiltAccountView, PendingRetirement,
     ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
     prepare_account_view_checkpoint_with_intervals, project_account_relationship,
 };
@@ -97,7 +96,8 @@ pub use relationship_lane::{
     RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
     RelationshipLaneReduction, RelationshipLaneRejectionReason, RelationshipLaneSelector,
     RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
-    reduce_relationship_lane, reduce_relationship_request, relationship_signature_verifications,
+    forget_verified_relationship_signatures, reduce_relationship_lane, reduce_relationship_request,
+    relationship_signature_verifications,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,
@@ -111,17 +111,13 @@ pub use relationship_private::{
     PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
     PrivateRelationshipPolicyKind, PrivateRelationshipPolicyReduceError,
     PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyRejectionReason,
-    PrivateRelationshipRetirement, RejectedPrivateRelationshipPolicy, blocked_policy_peers,
-    group_private_policies_by_peer, reduce_private_relationship_policies,
+    RejectedPrivateRelationshipPolicy, blocked_policy_peers, group_private_policies_by_peer,
+    reduce_private_relationship_policies, retired_incarnations,
 };
 pub use relationship_projection::{
     MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS, RelationshipContactProjection,
     RelationshipContactProjectionError, RelationshipContactProjectionInput,
     project_relationship_contact,
-};
-pub use relationship_retirement::{
-    JudgedRelationshipRetirement, RelationshipRetirementReduction, RelationshipRetirementVerdict,
-    retirement_verdict,
 };
 pub use sender_authority::{
     ArtifactAuthorityEvaluationError, PacketCarriagePolicy, PreparedArtifactAuthorityEvaluation,

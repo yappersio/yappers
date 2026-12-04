@@ -125,6 +125,10 @@ pub enum AcceptFriendRequestError {
     /// Self Request, prevents completion of this friend action.
     #[error("an account cannot send itself a friend request")]
     SelfRequest,
+    /// Rule 2.1 (review MAJOR 1): the two are friends already; a new request would only renew
+    /// the request the friendship stands on.
+    #[error("the account is a friend already")]
+    AlreadyFriends,
     /// Request Coordination Unavailable, prevents completion of this friend action.
     #[error("friend request authoring coordination is unavailable")]
     RequestCoordinationUnavailable,

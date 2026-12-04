@@ -218,12 +218,7 @@ fn has_unremoved_acceptance(
     let mut accepted = BTreeSet::new();
     let mut removed = BTreeSet::new();
     for head in heads {
-        let selector = RelationshipLaneSelector {
-            event_account: head.event_account,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        };
+        let selector = RelationshipLaneSelector::of_trusted_head(head);
         let Some(lane) = app
             .store()
             .relationships()
@@ -347,7 +342,11 @@ pub(crate) fn sign_lane_closing(
 ) -> Result<SignedRelationshipEvent, AcceptFriendRequestError> {
     let head_body = &head.unsigned.id_body;
     let id_body = RelationshipEventIdBody {
-        ext: hub_core::relationship::RelationshipEventIdExtensions::at(place.epoch, None),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            head_body.incarnation(),
+            place.epoch,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: head_body.account_id,
         peer_account,

@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::reaction_known_target_tests::{apply, fixture, prepared};
 use super::*;
-use hub_core::{channel_reaction::ChannelReactionEmoji, direct_message::DirectMessageReaction};
+use hub_core::direct_message::DirectMessageReaction;
 use redb::ReadableTableMetadata;
 
 fn raw_reaction(store: &Store) -> (Vec<u8>, Vec<u8>) {
@@ -157,34 +157,23 @@ fn reaction_repair_rebuilds_delivery_targets_then_preserves_associated_originals
 }
 
 #[test]
-fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_healthy() {
+fn reaction_repair_resumes_whole_overfull_group_after_an_interrupted_batch() {
     let (dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, account, "👍", true, 1000, 10,
     );
     apply(&store, &row);
     let (key, value) = raw_reaction(&store);
-    let mut originals = Vec::new();
+    let mut originals = vec![(key.clone(), value.clone())];
     let write = store.database().begin_write().unwrap();
-    // Keep the MD5 log consistent with this raw structural fixture mutation;
-    // overfull cardinality alone should make the first audit fail.
-    super::super::history::remove_log_subject_in_write(
-        &write,
-        super::super::reactions::log_subject(&key).unwrap(),
-    )
-    .unwrap();
     {
+        // Longer keys sharing the reactor's group prefix make the group overfull: its one
+        // row plus forty more. Only the real row has a log subject.
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
-        table.remove(key.as_slice()).unwrap();
-        for marker in 0..41 {
+        for marker in 1..41 {
             let mut key = key.clone();
-            key[143] = marker;
+            key.push(marker);
             table.insert(key.as_slice(), value.as_slice()).unwrap();
-            super::super::history::append_log_in_write(
-                &write,
-                super::super::reactions::log_subject(&key).unwrap(),
-            )
-            .unwrap();
             originals.push((key, value.clone()));
         }
     }
@@ -202,8 +191,8 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| repair::repair(&store),)).is_err()
     );
     assert!(
-        audit(&store.database()).is_ok(),
-        "remaining40 structurally fit, but repair must finish"
+        audit(&store.database()).is_err(),
+        "the rest of the overfull group is still there, so repair must finish"
     );
     set_test_batches(1, Box::new(|_| {}));
     drop(store);
@@ -228,41 +217,25 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
 }
 
 #[test]
-fn reaction_structural_audit_is_not_a_crypto_or_emoji_index_authority_claim() {
+fn reaction_structural_audit_is_not_a_crypto_authority_claim() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, account, "👍", true, 1000, 10,
     );
     apply(&store, &row);
-    let (old, mut value) = raw_reaction(&store);
-    let mut key = old.clone();
-    key[143] ^= 1;
+    let (key, mut value) = raw_reaction(&store);
     // A malformed authentication tag remains a structurally canonical sealed value.
     let end = value.len() - CHECKSUM_BYTES;
     value[end - 1] ^= 1;
     let checksum = super::super::codec::checksum("hub.message-archive-reaction.v1", &value[..end]);
     value[end..].copy_from_slice(checksum.as_bytes());
-    replace_raw(&store, &old, &key, &value);
-    // Keep the independently derived log metadata consistent with this raw
-    // fixture mutation; the assertion still proves locked audit is not crypto authority.
-    let write = store.database().begin_write().unwrap();
-    super::super::history::remove_log_subject_in_write(
-        &write,
-        super::super::reactions::log_subject(&old).unwrap(),
-    )
-    .unwrap();
-    super::super::history::append_log_in_write(
-        &write,
-        super::super::reactions::log_subject(&key).unwrap(),
-    )
-    .unwrap();
-    write.commit().unwrap();
+    replace_raw(&store, &key, &key, &value);
     assert!(audit(&store.database()).is_ok());
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: false,
+        emojis: Default::default(),
+        revision: 2,
         ext: Default::default(),
     };
     assert!(

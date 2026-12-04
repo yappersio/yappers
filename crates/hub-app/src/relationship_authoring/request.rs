@@ -90,6 +90,17 @@ impl FriendRequestAuthoring<'_> {
             .lock()
             .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
         let (view, _) = self.app.friend_view(account, crate::SettleWait::Wait)?;
+        if view
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED)
+        {
+            return Err(AcceptFriendRequestError::AlreadyFriends);
+        }
         let existing = view
             .checkpoint()
             .snapshot
@@ -296,10 +307,11 @@ impl FriendRequestAuthoring<'_> {
                 node: authored.node,
             });
         }
-        // A new request supersedes an ended pair's retirement, as an acceptance does.
-        crate::relationship_publication::reconcile_peer_retirement_after_write(
-            self.app, account, peer,
-        );
+        // L11: the pair lives again in a new incarnation; the incarnations it ended before are
+        // retired now, so they never pile up under it.
+        self.app
+            .friend_private_decisions()
+            .retire_ended_best_effort(device, peer, created_at_ms);
         self.app.notify_account_state_changed(account);
         self.app.signal_delivery_retry_for_new_work(account, peer);
         let _ = self

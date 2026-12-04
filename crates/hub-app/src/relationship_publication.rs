@@ -501,7 +501,6 @@ impl<'app> RelationshipPublicationRecovery<'app> {
                 let published = finalize_account_view(self.app, local_account, packet_id)?;
                 self.app
                     .remember_network_route_projection(published.projection, published.receipt);
-                reconcile_peer_retirement(self.app, local_account, published.peer)?;
                 self.app
                     .notify_peer_account_state_changed(local_account, published.peer);
                 Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
@@ -610,11 +609,6 @@ pub(crate) fn publish_staged_relationship(
         };
         let projection = finalize_account_view(app, local_account, packet_id)?;
         app.remember_network_route_projection(projection.projection, projection.receipt);
-        reconcile_peer_retirement(
-            app,
-            local_account,
-            recovery.document.descriptor.id_body.peer_account,
-        )?;
         let published = PublishedRelationshipPublication {
             marker: recovery.marker,
             document: recovery.document,
@@ -637,11 +631,6 @@ pub(crate) fn publish_staged_relationship(
         .map_err(RelationshipPublicationError::from)?;
     let projection = finalize_account_view(app, local_account, packet_id)?;
     app.remember_network_route_projection(projection.projection, projection.receipt);
-    reconcile_peer_retirement(
-        app,
-        local_account,
-        published.document.descriptor.id_body.peer_account,
-    )?;
     app.notify_peer_account_state_changed(
         local_account,
         published.document.descriptor.id_body.peer_account,
@@ -691,75 +680,6 @@ fn staged_growth_admission(
         .prepare_growth_admission(&evidence, Some(&view), peer)?)
 }
 
-/// A normal peer event pays one derived flag lookup. Full trusted evidence is
-/// needed only for a genuinely retired peer whose new public heads supersede
-/// its old retirement; unrelated peers never trigger a history reduction.
-pub(crate) fn reconcile_peer_retirement(
-    app: &crate::HubApp,
-    account: AccountId,
-    peer: AccountId,
-) -> Result<(), RelationshipPublicationError> {
-    if !app.store().relationships().peer_is_retired(account, peer)? {
-        return Ok(());
-    }
-    let prepared = prepare_rebuilt_account_view(app.store(), account)?;
-    if prepared.checkpoint.retirements().contains_key(&peer) {
-        return Ok(());
-    }
-    let proof = app.store().relationships().prepare_retirement(
-        &prepared.evidence,
-        &prepared.checkpoint,
-        peer,
-    )?;
-    if matches!(
-        app.store().relationships().apply_retirement(&proof)?,
-        hub_store::RelationshipRetirementOutcome::Reactivated
-    ) {
-        let refreshed = prepare_rebuilt_account_view(app.store(), account)?;
-        let receipt = app
-            .store()
-            .account_views()
-            .publish_rebuilt_checkpoint_with_receipt(&refreshed.evidence, &refreshed.checkpoint)?;
-        app.remember_network_route_projection(refreshed.checkpoint, receipt);
-    }
-    Ok(())
-}
-
-/// [`reconcile_peer_retirement`] after a write that already committed (a local request or
-/// acceptance, a synced relationship document): a failure is logged and left for the pair's
-/// next relationship write, never returned over a commit that stands. Until it runs, the pair
-/// stays retired here and out of this device's catalog, so its siblings never fetch the new
-/// friendship.
-pub(crate) fn reconcile_peer_retirement_after_write(
-    app: &crate::HubApp,
-    account: AccountId,
-    peer: AccountId,
-) {
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        match reconcile_peer_retirement(app, account, peer) {
-            Ok(()) => return,
-            // Another write moved the account evidence between the proof and its apply (the
-            // peer's own request publishing beside the acceptance, real-network swarm): read
-            // it again rather than leave the pair retired.
-            Err(error) if error.is_publication_race() && attempts < RECONCILE_ATTEMPTS => {}
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    attempts,
-                    "relationship: a re-friended peer's retirement was not reconciled"
-                );
-                return;
-            }
-        }
-    }
-}
-
-/// How often [`reconcile_peer_retirement_after_write`] reads the evidence again after another
-/// write raced it.
-const RECONCILE_ATTEMPTS: u32 = 4;
-
 fn reconstruct_current_lane(
     store: &Store,
     candidate: &StagedRelationshipPublication,
@@ -788,12 +708,7 @@ fn reconstruct_current_lane(
         .find(|event| event.unsigned.event_id == target_id)
         .ok_or(RelationshipPublicationError::TargetMissing)?;
     let body = &target.unsigned.id_body;
-    let selector = RelationshipLaneSelector {
-        event_account: body.account_id,
-        peer_account: body.peer_account,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-    };
+    let selector = RelationshipLaneSelector::of_body(body);
     if body.account_id != peer_account
         || body.peer_account != staging.local_account
         || staging.relationship_descriptor.owner_account != staging.local_account
@@ -1325,14 +1240,3 @@ fn transient_io_error(error: &std::io::Error) -> bool {
 #[cfg(test)]
 #[path = "relationship_publication/recovery_tests.rs"]
 mod recovery_tests;
-
-#[cfg(test)]
-mod re_friend_tests {
-    #[test]
-    fn a_live_peer_needs_no_retirement_repair() {
-        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
-        let account = fixture.local.account_id();
-        let peer = fixture.peer.account_id();
-        super::reconcile_peer_retirement(&fixture.app, account, peer).unwrap();
-    }
-}

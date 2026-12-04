@@ -47,7 +47,11 @@ fn event() -> SignedRelationshipEvent {
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -136,6 +140,7 @@ fn frozen_staging() -> RelationshipStaging {
         account_id: account(1),
         device_id: event.unsigned.id_body.author_device_id,
         device_generation: 1,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: account(2),
         lane_seq: 1,
         event_id: target_event_id,

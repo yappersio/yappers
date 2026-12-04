@@ -137,7 +137,7 @@ pub(crate) async fn apply_friend_entry(
                 .map_err(Into::into)
         }
         DecodedDmHistoryEntry::Reaction(reaction) => {
-            if !reaction.present
+            if reaction.emojis.as_slice().is_empty()
                 || !friend_target_admits(
                     &archive,
                     identity,

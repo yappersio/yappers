@@ -310,6 +310,7 @@ impl TestPair {
                 peer_account: self.local.account_id(),
                 device_id: self.sender.device.device_id(),
                 device_generation: self.sender.device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
             governance: &governance,
             events: &events,
@@ -417,7 +418,11 @@ impl TestPair {
             accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: self.sender.account_id(),
             peer_account: self.local.account_id(),

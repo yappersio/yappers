@@ -129,7 +129,11 @@ fn event(
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
@@ -165,6 +169,7 @@ fn head_from_event(event: &SignedRelationshipEvent) -> RelationshipLaneHead {
         account_id: body.account_id,
         device_id: body.author_device_id,
         device_generation: body.author_device_generation,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: body.peer_account,
         lane_seq: body.lane_seq,
         event_id: event.unsigned.event_id,
@@ -181,6 +186,7 @@ fn head(index: u32) -> RelationshipLaneHead {
         account_id: AccountId::from_bytes([1; 32]),
         device_id: DeviceId::from_bytes(device),
         device_generation: 1,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
         lane_seq: index % 64 + 1,
         event_id: RelationshipEventId::from_bytes(event),

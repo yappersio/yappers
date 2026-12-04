@@ -129,6 +129,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             account_id: AccountId::from_bytes([1; 32]),
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 4,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: AccountId::from_bytes([2; 32]),
             lane_seq: 64,
             event_id: RelationshipEventId::from_bytes([9; 32]),
@@ -231,7 +232,11 @@ fn event<T: CanonicalBody>(
     selected: &T,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),

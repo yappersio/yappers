@@ -1,8 +1,9 @@
-//! Inactive DM-reaction storage primitive for already archived targets only.
-//! App recognition, shared pending-change admission, MD5 log/read projection and
-//! audit/repair integration must land before enabling production reaction ingress.
-//! Existing winners are authenticated outside the writer; a bounded exact-group
-//! ciphertext CAS rejects a stale prepared plan. Presence stays only in ciphertext.
+//! DM reactions: one latest-state row per reactor on one archived DM, holding the reactor's
+//! complete emoji set (D1-01). A newer set replaces the older one whole, by (revision, the
+//! record's delivery id), so a withdrawal is a set without that emoji and a device that missed
+//! records converges on the newest it receives, in any order. The held row is authenticated
+//! outside the writer; an exact-row ciphertext CAS rejects a stale prepared plan. The set stays
+//! only in ciphertext.
 mod copied;
 mod suppression;
 pub(crate) use copied::{
@@ -18,15 +19,14 @@ use super::{
 };
 use crate::{Store, schema};
 use hub_core::{
-    channel_reaction::ChannelReactionEmoji,
     codec::CanonicalBody,
-    direct_message::DirectMessageReaction,
+    direct_message::{DirectMessageReaction, DirectMessageReactionSet},
     ids::{AccountId, DeliveryId, DeviceId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use hub_crypto::local_message::{
-    LocalReactionEmojiIndex, LocalReactionSealBinding, LocalReactionSealId, LocalReactionSealScope,
-    local_reaction_emoji_index, open_local_reaction, seal_local_reaction,
+    LocalReactionSealBinding, LocalReactionSealId, LocalReactionSealScope, open_local_reaction,
+    seal_local_reaction,
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageDirection, MAX_LOCAL_MESSAGE_BYTES,
@@ -34,23 +34,14 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-/// The emoji one reactor may have present on one DM at a time.
-///
-/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
-pub const MAX_DM_REACTION_EMOJI: usize = 20;
-/// D1-01: the rows one reactor's group on one DM holds, present and withdrawn alike. A
-/// withdrawal is never evicted to make room for another emoji: a sibling that had not read
-/// it from the history log yet would hold the withdrawn emoji and refuse the one that
-/// replaced it. A new emoji past this many rows is refused like one past
-/// [`MAX_DM_REACTION_EMOJI`].
-///
-/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
-pub const MAX_DM_REACTION_ROWS: usize = MAX_DM_REACTION_EMOJI * 2;
 const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
 const TARGET_BYTES: usize = 32 + 32 + 16;
-const KEY_BYTES: usize = GROUP_BYTES + 32;
+/// A reactor's row is keyed by its group alone: one row per reactor on one DM.
+const KEY_BYTES: usize = GROUP_BYTES;
+/// The rows one DM's reactions hold: one per participant.
+///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
-const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
+const MAX_TARGET_ROWS: usize = 2;
 /// bound: object -- the size of one item; nothing accumulates.
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
     + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
@@ -76,8 +67,8 @@ pub(crate) struct PreparedReaction {
     peer: AccountId,
     reactor: AccountId,
     target: DeliveryId,
-    emoji: ChannelReactionEmoji,
-    index: LocalReactionEmojiIndex,
+    emojis: DirectMessageReactionSet,
+    revision: u64,
     device: DeviceId,
     generation: u32,
     direction: LocalMessageDirection,
@@ -85,10 +76,16 @@ pub(crate) struct PreparedReaction {
     binding: LocalReactionSealId,
     reacted_at_ms: u64,
     admitted_at_ms: u64,
-    present: bool,
     sealed: SealedLocalMessage,
     observed_group: Vec<crate::OwnedRow>,
     decision: ReactionOutcome,
+}
+
+impl PreparedReaction {
+    /// The order of one reactor's sets: the higher revision, then the greater delivery id.
+    fn rank(&self) -> (u64, DeliveryId) {
+        (self.revision, self.delivery)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +95,6 @@ pub(super) enum ReactionOutcome {
     Tombstoned,
     MissingTarget,
     WrongConversation,
-    AtCapacity,
     RetryPrepared,
 }
 
@@ -152,9 +148,8 @@ pub(super) fn prepare_reaction(
         peer: change.peer,
         reactor: change.reactor,
         target: change.body.target,
-        emoji: change.body.emoji.clone(),
-        index: local_reaction_emoji_index(device, &change.body.emoji)
-            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?,
+        emojis: change.body.emojis.clone(),
+        revision: change.body.revision,
         device: device.device_id(),
         generation: device.generation(),
         direction,
@@ -162,42 +157,28 @@ pub(super) fn prepare_reaction(
         binding: binding.identifier(),
         reacted_at_ms,
         admitted_at_ms,
-        present: change.body.present,
         sealed,
         observed_group: Vec::new(),
         decision: ReactionOutcome::Applied,
     };
-    // At most forty values are authenticated/decrypted outside the writer.
-    // Apply rechecks their exact ciphertext snapshot before using this plan.
+    // The reactor's one held row is authenticated/decrypted outside the writer.
+    // Apply rechecks its exact ciphertext snapshot before using this plan.
     let read = store.database().begin_read()?;
     let table = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
     let prefix = group(row.account, row.peer, row.target, row.reactor);
     row.observed_group = group_rows(&table, &prefix)?;
-    let own_key = key(&row);
-    let mut current = None;
-    let mut present_others = 0;
-    for (key, value) in &row.observed_group {
-        let old = decode(
+    for (_, value) in &row.observed_group {
+        let held = decode(
             device,
             row.account,
             row.peer,
             row.target,
             row.reactor,
-            stored_index(key)?,
             value,
         )?;
-        if key == &own_key {
-            current = Some((old.reacted_at_ms, old.delivery));
-        } else if old.present {
-            present_others += 1;
+        if row.rank() <= held.rank() {
+            row.decision = ReactionOutcome::Older;
         }
-    }
-    if current.is_some_and(|old| (row.reacted_at_ms, row.delivery) <= old) {
-        row.decision = ReactionOutcome::Older;
-    } else if (current.is_none() && row.observed_group.len() == MAX_DM_REACTION_ROWS)
-        || (row.present && present_others >= MAX_DM_REACTION_EMOJI)
-    {
-        row.decision = ReactionOutcome::AtCapacity;
     }
     Ok(row)
 }
@@ -222,9 +203,7 @@ impl PreparedReaction {
 }
 
 fn key(row: &PreparedReaction) -> Vec<u8> {
-    let mut key = group(row.account, row.peer, row.target, row.reactor);
-    key.extend_from_slice(row.index.as_bytes());
-    key
+    group(row.account, row.peer, row.target, row.reactor)
 }
 
 pub(super) fn apply_reaction_in_write(
@@ -277,9 +256,9 @@ fn group_rows(
         if !key.value().starts_with(prefix) {
             break;
         }
-        if rows.len() == MAX_DM_REACTION_ROWS {
+        if rows.len() == MAX_REACTION_GROUP {
             return Err(MessageArchiveStoreError::Corrupt(
-                "reaction group exceeds its bound",
+                "reaction group holds more than one row",
             ));
         }
         if key.value().len() != KEY_BYTES
@@ -315,7 +294,7 @@ pub(super) fn remove_target_in_write(
         }
         if keys.len() == MAX_TARGET_ROWS {
             return Err(MessageArchiveStoreError::Corrupt(
-                "reaction target exceeds two bounded groups",
+                "reaction target holds more than one row per participant",
             ));
         }
         if key.value().len() != KEY_BYTES
@@ -341,7 +320,7 @@ pub(super) fn open_reaction(
         return Err(MessageArchiveStoreError::WrongDevice);
     }
     let body = open_stored_reaction(device, row)?;
-    if body.target != row.target || body.emoji != row.emoji || body.present != row.present {
+    if body.target != row.target || body.emojis != row.emojis || body.revision != row.revision {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     Ok(body)
@@ -395,15 +374,6 @@ fn open_wrapper(
         row.binding,
     )?;
     open_local_reaction(device, &binding, &row.sealed).map_err(Into::into)
-}
-
-fn stored_index(key: &[u8]) -> Result<&[u8; 32], MessageArchiveStoreError> {
-    if key.len() != KEY_BYTES {
-        return Err(MessageArchiveStoreError::InvalidRecord);
-    }
-    key[GROUP_BYTES..]
-        .try_into()
-        .map_err(|_| MessageArchiveStoreError::InvalidRecord)
 }
 
 fn encode(row: &PreparedReaction) -> Result<Vec<u8>, MessageArchiveStoreError> {
@@ -504,14 +474,11 @@ fn decode(
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    index: &[u8; 32],
     encoded: &[u8],
 ) -> Result<PreparedReaction, MessageArchiveStoreError> {
     let wrapper = decode_wrapper(account, peer, target, reactor, encoded)?;
     let body = open_wrapper(device_key, account, peer, target, reactor, &wrapper)?;
-    let actual_index = local_reaction_emoji_index(device_key, &body.emoji)
-        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
-    if body.target != target || actual_index.as_bytes() != index {
+    if body.target != target {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     Ok(PreparedReaction {
@@ -519,8 +486,8 @@ fn decode(
         peer,
         reactor,
         target,
-        emoji: body.emoji,
-        index: actual_index,
+        emojis: body.emojis,
+        revision: body.revision,
         device: wrapper.device,
         generation: wrapper.generation,
         direction: wrapper.direction,
@@ -528,7 +495,6 @@ fn decode(
         binding: wrapper.binding,
         reacted_at_ms: wrapper.reacted_at_ms,
         admitted_at_ms: wrapper.admitted_at_ms,
-        present: body.present,
         sealed: wrapper.sealed,
         observed_group: Vec::new(),
         decision: ReactionOutcome::Applied,
@@ -543,32 +509,21 @@ pub(super) fn read_reaction(
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    emoji: ChannelReactionEmoji,
 ) -> Result<Option<PreparedReaction>, MessageArchiveStoreError> {
-    let mut key = group(account, peer, target, reactor);
-    let index = local_reaction_emoji_index(device, &emoji)
-        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
-    key.extend_from_slice(index.as_bytes());
+    let key = group(account, peer, target, reactor);
     read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?
         .get(key.as_slice())?
-        .map(|value| {
-            decode(
-                device,
-                account,
-                peer,
-                target,
-                reactor,
-                index.as_bytes(),
-                value.value(),
-            )
-        })
+        .map(|value| decode(device, account, peer, target, reactor, value.value()))
         .transpose()
 }
 
 #[cfg(test)]
 impl PreparedReaction {
-    pub(super) fn rank(&self) -> (u64, DeliveryId) {
-        (self.reacted_at_ms, self.delivery)
+    pub(super) fn ranked(&self) -> (u64, DeliveryId) {
+        self.rank()
+    }
+    pub(super) fn reacted_at(&self) -> u64 {
+        self.reacted_at_ms
     }
 }
 
@@ -578,8 +533,10 @@ pub(super) fn max_value_bytes() -> usize {
 }
 
 pub(super) const REACTION_KEY_BYTES: usize = KEY_BYTES;
+/// The rows one reactor's group on one DM holds: its one set.
+///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
-pub(super) const MAX_REACTION_GROUP: usize = MAX_DM_REACTION_ROWS;
+pub(super) const MAX_REACTION_GROUP: usize = 1;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReactionSubject {
@@ -591,7 +548,7 @@ pub(super) struct ReactionSubject {
 }
 
 /// Structural metadata only. A locked audit cannot authenticate ciphertext or
-/// the keyed emoji index; unlocked reads retain their full crypto corroboration.
+/// the sealed set; unlocked reads retain their full crypto corroboration.
 pub(super) fn structural_subject(
     key: &[u8],
     value: &[u8],
@@ -617,7 +574,7 @@ pub(super) fn structural_subject(
         peer,
         target,
         reactor,
-        group: key[..GROUP_BYTES].try_into().unwrap(),
+        group: key.try_into().unwrap(),
     })
 }
 
@@ -661,19 +618,10 @@ pub(super) fn audit_reactions(
     let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let deliveries = read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
     let tombstones = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
-    let mut current = None;
-    let mut count = 0_usize;
     for entry in table.iter()? {
         let (key, value) = entry?;
         let subject = structural_subject(key.value(), value.value())?;
-        if current != Some(subject.group) {
-            current = Some(subject.group);
-            count = 0;
-        }
-        count += 1;
-        if count > MAX_DM_REACTION_ROWS
-            || !subject_matches_target(subject, &records, &deliveries, &tombstones)?
-        {
+        if !subject_matches_target(subject, &records, &deliveries, &tombstones)? {
             return Err(MessageArchiveStoreError::Corrupt(
                 "reaction row is not live bounded target evidence",
             ));
@@ -768,7 +716,7 @@ pub(super) fn queue_reaction_in_write(
 struct PreparedReactionGroup {
     prefix: Vec<u8>,
     observed: Vec<crate::OwnedRow>,
-    winners: Vec<PreparedReaction>,
+    winner: Option<PreparedReaction>,
 }
 
 /// Opaque outside-writer plan. The exact matching pending originals and both
@@ -824,21 +772,11 @@ pub(super) fn prepare_pending_reactions(
         for reactor in [account, peer] {
             let prefix = group(account, peer, target, reactor);
             let observed = group_rows(&table, &prefix)?;
-            let mut winners = observed
+            let mut winner = observed
                 .iter()
-                .map(|(key, value)| {
-                    decode(
-                        device,
-                        account,
-                        peer,
-                        target,
-                        reactor,
-                        stored_index(key)?,
-                        value,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut changes = Vec::new();
+                .map(|(_, value)| decode(device, account, peer, target, reactor, value))
+                .next()
+                .transpose()?;
             for source in pending
                 .iter()
                 .filter(|source| source.reaction.reactor == reactor)
@@ -846,18 +784,16 @@ pub(super) fn prepare_pending_reactions(
                 let wrapper =
                     decode_wrapper(account, peer, target, reactor, source.reaction.encoded())?;
                 let body = open_wrapper(device, account, peer, target, reactor, &wrapper)?;
-                let index = local_reaction_emoji_index(device, &body.emoji)
-                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
                 if body.target != target {
                     return Err(MessageArchiveStoreError::InvalidRecord);
                 }
-                changes.push(PreparedReaction {
+                let row = PreparedReaction {
                     account,
                     peer,
                     reactor,
                     target,
-                    emoji: body.emoji,
-                    index,
+                    emojis: body.emojis,
+                    revision: body.revision,
                     device: wrapper.device,
                     generation: wrapper.generation,
                     direction: wrapper.direction,
@@ -865,39 +801,19 @@ pub(super) fn prepare_pending_reactions(
                     binding: wrapper.binding,
                     reacted_at_ms: wrapper.reacted_at_ms,
                     admitted_at_ms: wrapper.admitted_at_ms,
-                    present: body.present,
                     sealed: wrapper.sealed,
                     observed_group: Vec::new(),
                     decision: ReactionOutcome::Applied,
-                });
-            }
-            changes.sort_by_key(|row| (row.reacted_at_ms, row.delivery));
-            // The same bounds as one known-target change (`prepare_reaction`): a change past
-            // them is dropped, and no withdrawal is evicted for it (D1-01).
-            for row in changes {
-                let present_others = winners
-                    .iter()
-                    .filter(|old| old.present && old.index != row.index)
-                    .count();
-                if row.present && present_others >= MAX_DM_REACTION_EMOJI {
-                    continue;
-                }
-                match winners.iter().position(|old| old.index == row.index) {
-                    Some(at) => {
-                        if (winners[at].reacted_at_ms, winners[at].delivery)
-                            < (row.reacted_at_ms, row.delivery)
-                        {
-                            winners[at] = row;
-                        }
-                    }
-                    None if winners.len() < MAX_DM_REACTION_ROWS => winners.push(row),
-                    None => {}
+                };
+                // The newest set wins whatever order the changes arrived in (D1-01).
+                if winner.as_ref().is_none_or(|held| held.rank() < row.rank()) {
+                    winner = Some(row);
                 }
             }
             groups.push(PreparedReactionGroup {
                 prefix,
                 observed,
-                winners,
+                winner,
             });
         }
     }
@@ -953,8 +869,8 @@ impl PreparedPendingReactions {
                 hash.update(&(value.len() as u64).to_be_bytes());
                 hash.update(value);
             }
-            hash.update(&(group.winners.len() as u64).to_be_bytes());
-            for row in &group.winners {
+            hash.update(&[u8::from(group.winner.is_some())]);
+            if let Some(row) = &group.winner {
                 let value = encode(row)?;
                 hash.update(&key(row));
                 hash.update(&(value.len() as u64).to_be_bytes());
@@ -1016,11 +932,11 @@ impl PreparedPendingReactions {
         for group in &self.groups {
             for (key, _) in &group.observed {
                 table.remove(key.as_slice())?;
-                if !group.winners.iter().any(|row| self::key(row) == *key) {
+                if !group.winner.iter().any(|row| self::key(row) == *key) {
                     remove_log_if_present(write, key)?;
                 }
             }
-            for row in &group.winners {
+            if let Some(row) = &group.winner {
                 let key = key(row);
                 let value = encode(row)?;
                 table.insert(key.as_slice(), value.as_slice())?;
@@ -1045,7 +961,6 @@ pub struct ArchivedReaction {
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    index: [u8; 32],
     delivery: DeliveryId,
     reacted_at_ms: u64,
     encoded: Vec<u8>,
@@ -1079,7 +994,6 @@ impl ArchivedReaction {
             self.peer,
             self.target,
             self.reactor,
-            &self.index,
             &self.encoded,
         )?;
         open_reaction(device, &row)
@@ -1102,7 +1016,6 @@ pub(crate) fn archived_reaction(
         peer: subject.peer,
         target: subject.target,
         reactor: subject.reactor,
-        index: *stored_index(key)?,
         delivery: row.delivery,
         reacted_at_ms: row.reacted_at_ms,
         encoded: value.to_vec(),
@@ -1135,7 +1048,6 @@ pub(super) fn log_subject(
                 .try_into()
                 .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
         ),
-        index: *stored_index(key)?,
     })
 }
 pub(super) fn log_subject_key(
@@ -1143,11 +1055,8 @@ pub(super) fn log_subject_key(
     peer: AccountId,
     target: DeliveryId,
     reactor: AccountId,
-    index: [u8; 32],
 ) -> Vec<u8> {
-    let mut key = group(account, peer, target, reactor);
-    key.extend_from_slice(&index);
-    key
+    group(account, peer, target, reactor)
 }
 pub(super) fn remove_log_if_present(
     write: &redb::WriteTransaction,
@@ -1287,8 +1196,8 @@ impl PreparedPendingReactions {
 }
 
 impl super::model::MessageArchiveRepository<'_> {
-    /// Sealed winners only, in two bounded participant groups. This read never
-    /// decrypts another conversation and admits lengths before copying.
+    /// Each participant's sealed set, at most one row each. This read never decrypts another
+    /// conversation and admits lengths before copying.
     pub fn reactions(
         &self,
         account: AccountId,
@@ -1362,7 +1271,6 @@ pub(super) fn apply_packet_reaction_in_write(
                 Ok(super::changes::ChangeOutcome::Applied)
             }
             ReactionOutcome::RetryPrepared => Err(MessageArchiveStoreError::PreparedStateChanged),
-            ReactionOutcome::AtCapacity => Err(MessageArchiveStoreError::ReactionAtCapacity),
             _ => Err(MessageArchiveStoreError::ReactionTargetUnavailable),
         };
     }

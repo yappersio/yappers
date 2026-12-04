@@ -69,6 +69,13 @@ it("explains the retryable unsynced friend request in every locale", () => {
   expect(presentCommandError("es", "friend_request_not_synced").message).toBe("Esta solicitud aún no ha llegado a este dispositivo. Reinténtalo en un momento.");
   expect(presentCommandError("fr", "friend_request_not_synced").message).toBe("Cette demande n'est pas encore arrivée sur cet appareil. Réessaie dans un instant.");
   expect(presentCommandError("pt-BR", "friend_request_not_synced").message).toBe("Este pedido ainda não chegou a este dispositivo. Tente de novo em instantes.");
+  // Rule 2.1: a request to a friend is refused with its own answer.
+  expect(presentCommandError("en", "friend_already_friends").message).toBe("You are friends with this account already.");
+  expect(presentCommandError("tr", "friend_already_friends").message).toBe("Bu hesapla zaten arkadaşsınız.");
+  expect(presentCommandError("de", "friend_already_friends").message).toBe("Ihr seid bereits befreundet.");
+  expect(presentCommandError("es", "friend_already_friends").message).toBe("Ya sois amigos con esta cuenta.");
+  expect(presentCommandError("fr", "friend_already_friends").message).toBe("Vous êtes déjà amis avec ce compte.");
+  expect(presentCommandError("pt-BR", "friend_already_friends").message).toBe("Você já é amigo desta conta.");
 });
 
 it("explains a mini app that needs a newer host or has a mismatched file", () => {

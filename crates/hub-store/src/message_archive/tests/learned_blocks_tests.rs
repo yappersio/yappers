@@ -34,8 +34,10 @@ fn reaction(target: DeliveryId, reactor: AccountId) -> DmHistoryReaction {
         target,
         reaction_delivery_id: DeliveryId::from_bytes(reaction_delivery),
         reactor,
-        emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         reacted_at_ms: DURING,
         ext: Default::default(),
     }

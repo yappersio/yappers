@@ -692,10 +692,17 @@ pub(crate) fn row_set_from_validated(
             )?,
             document: documents.get(&peer_account).cloned(),
             peer_governance: frontiers.get(&peer_account).cloned(),
-            retired: validated.retirements().get(&peer_account).copied(),
             retirement_frontier: AccountViewRetirementFrontier::new(retirement_frontier).map_err(
                 |_| StoreError::Corrupt("account-view retirement frontier exceeds its bound"),
             )?,
+            retirement_incarnations: AccountViewRetirementFrontier::new(
+                validated
+                    .retirement_incarnations(peer_account)
+                    .map_or_else(Vec::new, <[_]>::to_vec),
+            )
+            .map_err(|_| {
+                StoreError::Corrupt("account-view retirement incarnations exceed their bound")
+            })?,
             pending_inbound: validated.has_pending_inbound(peer_account),
             policy_digest: validated
                 .policy_digest(peer_account)
@@ -814,8 +821,9 @@ pub(crate) fn row_set_from_checkpoint(
             )?,
             document: documents.get(&peer_account).cloned(),
             peer_governance: frontiers.get(&peer_account).cloned(),
-            retired: None,
             retirement_frontier: AccountViewRetirementFrontier::new(Vec::new())
+                .map_err(|_| StoreError::Corrupt("account-view retirement frontier is invalid"))?,
+            retirement_incarnations: AccountViewRetirementFrontier::new(Vec::new())
                 .map_err(|_| StoreError::Corrupt("account-view retirement frontier is invalid"))?,
             pending_inbound: false,
             policy_digest: hub_core::account_view::empty_peer_policy_digest(),

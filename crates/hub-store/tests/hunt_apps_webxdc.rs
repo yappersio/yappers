@@ -705,11 +705,11 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
     }
     let state = store.webxdc_state();
     let (since, cutoff) = (CREATED_AT_MS, CREATED_AT_MS + 2_000);
-    assert_eq!(
+    let purge = [(PEER, PURGE, since, cutoff)];
+    assert!(
         state
-            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
-            .unwrap(),
-        2
+            .follow_author_purges(key(), ACCOUNT, &instance, &[], &purge, [1; 32])
+            .unwrap()
     );
     assert_eq!(
         held(&store, &instance),
@@ -723,11 +723,10 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
         state.author_purges(ACCOUNT, &instance).unwrap(),
         vec![(PEER, PURGE, since, cutoff)]
     );
-    assert_eq!(
-        state
-            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
-            .unwrap(),
-        0
+    assert!(
+        !state
+            .follow_author_purges(key(), ACCOUNT, &instance, &[], &purge, [2; 32])
+            .unwrap()
     );
     // Backdated into the window: refused, whatever the share says.
     assert_eq!(
@@ -740,11 +739,85 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
     ));
     assert!(
         state
-            .lift_author_purge(ACCOUNT, &instance, PEER, PURGE)
+            .follow_author_purges(key(), ACCOUNT, &instance, &[(PEER, PURGE)], &[], [3; 32])
             .unwrap()
     );
     assert!(state.author_purges(ACCOUNT, &instance).unwrap().is_empty());
     assert_eq!(held(&store, &instance).len(), 4);
+}
+
+/// Review (YI-2): markers and the fingerprint they follow change in one write. An instance this
+/// device does not hold records nothing (a rebuilt instance is never taken as following purges
+/// it holds no marker of); a purge that removes nothing asks for no requeue; one that removes
+/// an update, or a lifted marker, does.
+#[test]
+fn purge_markers_and_their_fingerprint_change_in_one_write() {
+    let (store, _temp) = open_with(&[SALT]);
+    let missing = instance(&OTHER_SALT);
+    let instance = instance(&SALT);
+    let state = store.webxdc_state();
+    assert!(
+        !state
+            .follow_author_purges(
+                key(),
+                ACCOUNT,
+                &missing,
+                &[],
+                &[(PEER, PURGE, 0, 1)],
+                [7; 32]
+            )
+            .unwrap()
+    );
+    assert!(
+        !state
+            .author_purges_follow(ACCOUNT, &missing, &[7; 32])
+            .unwrap()
+    );
+    let arrived = CREATED_AT_MS + 10_000;
+    friend_update(&store, instance, 1, CREATED_AT_MS + 1_000, arrived);
+    // A window before the update touches nothing.
+    assert!(
+        !state
+            .follow_author_purges(
+                key(),
+                ACCOUNT,
+                &instance,
+                &[],
+                &[(PEER, PURGE, 0, 10)],
+                [8; 32]
+            )
+            .unwrap()
+    );
+    assert!(
+        state
+            .author_purges_follow(ACCOUNT, &instance, &[8; 32])
+            .unwrap()
+    );
+    const SECOND: RoomOperationId = RoomOperationId::from_bytes([0x52; 32]);
+    assert!(
+        state
+            .follow_author_purges(
+                key(),
+                ACCOUNT,
+                &instance,
+                &[],
+                &[(PEER, SECOND, CREATED_AT_MS, CREATED_AT_MS + 2_000)],
+                [9; 32],
+            )
+            .unwrap(),
+        "a purge that removed an update requeues"
+    );
+    assert!(
+        state
+            .follow_author_purges(key(), ACCOUNT, &instance, &[(PEER, SECOND)], &[], [10; 32])
+            .unwrap(),
+        "a lifted marker requeues"
+    );
+    assert!(
+        state
+            .author_purges_follow(ACCOUNT, &instance, &[10; 32])
+            .unwrap()
+    );
 }
 
 /// Hostile review of YI-2: two devices hold the same purge of a flooding author, one before
@@ -787,16 +860,29 @@ fn a_purge_before_or_after_the_updates_keeps_the_same_rows() {
         assert!(state.insert_instance(key(), &record).unwrap());
         if purge_first {
             state
-                .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                .follow_author_purges(
+                    key(),
+                    ACCOUNT,
+                    &instance,
+                    &[],
+                    &[(FLOODER, PURGE, since, cutoff)],
+                    [1; 32],
+                )
                 .unwrap();
             deliver(&store);
         } else {
             deliver(&store);
             assert!(
                 state
-                    .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                    .follow_author_purges(
+                        key(),
+                        ACCOUNT,
+                        &instance,
+                        &[],
+                        &[(FLOODER, PURGE, since, cutoff)],
+                        [1; 32],
+                    )
                     .unwrap()
-                    > 0
             );
             deliver(&store);
         }

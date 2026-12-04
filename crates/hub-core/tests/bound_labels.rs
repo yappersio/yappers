@@ -74,7 +74,7 @@ const CLASSES: &[&str] = &["live", "stranger", "object", "counter"];
 /// Lanes that own a history-bounded limit. When a lane lands, its labels change to a real
 /// class and the lane leaves this list. `unowned` marks a history bound no lane removes yet; the
 /// owner assigns one.
-const PENDING_LANES: &[&str] = &["gov-checkpoint", "retired-peers", "unowned"];
+const PENDING_LANES: &[&str] = &["gov-checkpoint", "unowned"];
 
 const TAG_PREFIX: &str = "/// bound:";
 
@@ -147,11 +147,20 @@ fn is_max(name: &str) -> bool {
     name.starts_with("MAX_") || name.contains("_MAX_") || name.ends_with("_MAX")
 }
 
+/// A `*_CAP` or `*_LIMIT` name (review of 671950835), not a duration.
+fn is_cap(name: &str) -> bool {
+    (name.ends_with("_CAP")
+        || name.contains("_CAP_")
+        || name.ends_with("_LIMIT")
+        || name.contains("_LIMIT_"))
+        && !SHAPE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
 fn needs_label(rel: &str, name: &str, ty: &str) -> bool {
     if !NUMERIC_TYPES.contains(&ty) {
         return false;
     }
-    if is_max(name) {
+    if is_max(name) || is_cap(name) {
         return true;
     }
     if AGGREGATE_PARTS.iter().any(|part| name.contains(part))
@@ -286,9 +295,11 @@ fn label_checker_accepts_and_refuses_what_the_rule_says() {
         None
     );
     assert_eq!(
-        label_error("/// bound: history-pending:retired-peers -- L11."),
+        label_error("/// bound: history-pending:gov-checkpoint -- A1."),
         None
     );
+    // L11 landed: its lane takes no label any more.
+    assert!(label_error("/// bound: history-pending:retired-peers -- L11.").is_some());
     assert!(label_error("/// bound: live").is_some());
     assert!(label_error("/// bound: live -- ").is_some());
     assert!(label_error("/// bound: history -- grows forever.").is_some());
@@ -307,6 +318,21 @@ fn label_checker_accepts_and_refuses_what_the_rule_says() {
         "u64"
     ));
     assert!(!needs_label("crates/hub-store/src/x.rs", "ROWS", "usize"));
+    assert!(needs_label(
+        "crates/hub-store/src/x.rs",
+        "REF_LOG_CAP",
+        "u16"
+    ));
+    assert!(needs_label(
+        "crates/hub-store/src/x.rs",
+        "ROW_LIMIT",
+        "usize"
+    ));
+    assert!(!needs_label(
+        "crates/hub-store/src/x.rs",
+        "RETRY_CAP_MS",
+        "u64"
+    ));
     assert!(!needs_label(
         "crates/hub-store/src/x.rs",
         "MAX_NAME",

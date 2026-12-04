@@ -220,8 +220,10 @@ impl Fixture {
         let body = encode_canonical_body(&DirectMessageReaction {
             version: WireVersion::new(),
             target,
-            emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
-            present: true,
+            emojis: vec![ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap()]
+                .try_into()
+                .unwrap(),
+            revision: 1,
             ext: Default::default(),
         })
         .unwrap();
@@ -691,8 +693,10 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
                     target: sent,
                     reaction_delivery_id: DeliveryId::from_bytes([0x35; 16]),
                     reactor: fixture.account,
-                    emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
-                    present: true,
+                    emojis: vec![ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap()]
+                        .try_into()
+                        .unwrap(),
+                    revision: 1,
                     reacted_at_ms: 3_300,
                     ext: Default::default(),
                 },

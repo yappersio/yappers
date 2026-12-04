@@ -26,7 +26,9 @@ use crate::{
 const PROOF_HASH_CONTEXT: &str = "hub.relationship-proof-hash.v1";
 const STAGING_HASH_CONTEXT: &str = "hub.relationship-staging-hash.v1";
 mod mailbox_request;
-pub use mailbox_request::derive_relationship_mailbox_request_id;
+pub use mailbox_request::{
+    derive_relationship_mailbox_request_id, relationship_request_incarnation,
+};
 
 pub type RelationshipGovernanceEvidence =
     BoundedVec<GovernanceEnvelope, RELATIONSHIP_STAGING_GOVERNANCE>;

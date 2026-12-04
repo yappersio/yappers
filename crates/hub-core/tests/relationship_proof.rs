@@ -34,7 +34,11 @@ fn event() -> SignedRelationshipEvent {
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -93,7 +97,11 @@ fn largest_shape_valid_active_proof() -> RelationshipLaneProof {
         }
     };
     let anchor = sign(RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -133,7 +141,11 @@ fn largest_shape_valid_active_proof() -> RelationshipLaneProof {
             parents.sort_unstable();
         }
         let id_body = RelationshipEventIdBody {
-            ext: RelationshipEventIdExtensions::at(1, (lane_seq == 1).then_some(anchor_id)),
+            ext: RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                1,
+                (lane_seq == 1).then_some(anchor_id),
+            ),
             version: WireVersion::new(),
             account_id: account(1),
             peer_account: account(2),
@@ -167,6 +179,7 @@ fn frozen_proof() -> FrozenRelationshipLaneProof {
         account_id: event.unsigned.id_body.account_id,
         device_id: event.unsigned.id_body.author_device_id,
         device_generation: event.unsigned.id_body.author_device_generation,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: event.unsigned.id_body.peer_account,
         lane_seq: event.unsigned.id_body.lane_seq,
         event_id: event.unsigned.event_id,
@@ -292,7 +305,7 @@ fn largest_shape_valid_active_proof_stays_bounded_by_nested_cap() {
     let proof = largest_shape_valid_active_proof();
     let nested = encode_canonical_body(&proof).unwrap();
 
-    assert_eq!(nested.len(), 88_878);
+    assert_eq!(nested.len(), 91_054);
     assert!(nested.len() <= RELATIONSHIP_LANE_PROOF_BYTES);
     assert_eq!(proof.events.len(), 64);
     assert!(encode_canonical_body(&RelationshipLaneProofCarrier::active(proof)).is_ok());

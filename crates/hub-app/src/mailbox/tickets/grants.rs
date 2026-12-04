@@ -172,13 +172,6 @@ pub(crate) fn live_contact(
     account: AccountId,
     peer: AccountId,
 ) -> Result<bool, TicketIssueError> {
-    if store
-        .relationships()
-        .peer_is_retired(account, peer)
-        .map_err(hub_store::mailbox::MailboxError::from)?
-    {
-        return Ok(false);
-    }
     let view = store
         .account_views()
         .current_view(account)

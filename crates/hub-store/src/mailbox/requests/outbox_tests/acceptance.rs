@@ -44,6 +44,7 @@ fn view(
         peer_account: peer,
         device_id: f.local.device.device_id(),
         device_generation: f.local.device.generation(),
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
     };
     let events = f
         .store

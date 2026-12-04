@@ -470,13 +470,9 @@ impl ScopedRoomUseCases {
             None => readable_message_channels(&state, account_id),
         };
         // Hostile audit GV-1: a prune by anyone but the owner leaves the owner's and the
-        // Admins' content, its author's own excepted (`hub_room::ModerationPrune::spared`).
-        let owner = state.owner_account_id();
-        let spared = |author: AccountId| {
-            owner != Some(account_id)
-                && author != account_id
-                && (owner == Some(author) || state.is_admin(author))
-        };
+        // Admins' content, its author's own excepted: the evaluator's rule for a prune signed
+        // now (`hub_room::GovernanceState::prune_spares`).
+        let spared = |author: AccountId| state.prune_spares(account_id, author);
         let mut preview = ScopedPrunePreview::default();
         for channel_id in targets {
             let kept = if keep_pinned {

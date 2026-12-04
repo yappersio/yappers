@@ -41,8 +41,10 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
         let body = DirectMessageReaction {
             version: WireVersion::new(),
             target,
-            emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-            present: true,
+            emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+                .try_into()
+                .unwrap(),
+            revision: 1,
             ext: Default::default(),
         };
         let packet_id = fixture
@@ -115,12 +117,15 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
             .reactors,
         vec![fixture.peer_account_id()]
     );
-    // A later user action wins even when the local clock moved backwards.
+    // A later user action wins even when the local clock moved backwards: the set's revision,
+    // not its time, orders it (the draft's add was revision 1, its withdrawal revision 2).
     let after_clock_change = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 3,
         ext: Default::default(),
     };
     fixture.send_outgoing_as(
@@ -156,7 +161,12 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
         .into_iter()
         .find(|reaction| reaction.reactor() == fixture.local_account_id())
         .unwrap();
-    assert!(own.reacted_at_ms() > 5_000);
+    let held = own.open(&fixture.local.device).unwrap();
+    assert_eq!(held.revision, 3);
+    assert_eq!(
+        held.emojis.as_slice(),
+        [ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+    );
     assert!(matches!(
         fixture.app.message_history().reaction_draft(
             &fixture.local.device,
@@ -170,11 +180,8 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
     ));
 }
 #[tokio::test]
-async fn reaction_sender_cap_is_atomic_even_when_raw_authoring_bypasses_draft() {
-    use hub_core::{
-        channel_reaction::ChannelReactionEmoji,
-        direct_message::{DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessageReaction},
-    };
+async fn reaction_set_cap_is_atomic_even_when_raw_authoring_bypasses_draft() {
+    use hub_core::{channel_reaction::ChannelReactionEmoji, direct_message::DirectMessageReaction};
     let fixture = Fixture::new().await;
     fixture.receive_incoming("target", 80, 2000).await;
     let target = hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80);
@@ -214,28 +221,21 @@ async fn reaction_sender_cap_is_atomic_even_when_raw_authoring_bypasses_draft() 
         ),
         Err(MessageHistoryError::ReactionAtCapacity)
     ));
+    // The set is the bound, so a raw body cannot carry a 21st emoji, and a malformed set (out
+    // of byte order) does not even encode: no raw authoring can carry it.
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target,
-        emoji: ChannelReactionEmoji::new(emoji[20].to_owned()).unwrap(),
-        present: true,
+        emojis: vec![
+            ChannelReactionEmoji::new(emoji[1].to_owned()).unwrap(),
+            ChannelReactionEmoji::new(emoji[0].to_owned()).unwrap(),
+        ]
+        .try_into()
+        .unwrap(),
+        revision: 21,
         ext: Default::default(),
     };
-    assert!(
-        fixture
-            .app
-            .friend_packet_authoring()
-            .enqueue(
-                Arc::clone(&fixture.local.device),
-                proof_bytes(&fixture.local),
-                fixture.peer_account_id(),
-                ContentType::new(DIRECT_MESSAGE_REACTION_CONTENT_TYPE.to_owned()).unwrap(),
-                &encode_canonical_body(&body).unwrap(),
-                4000,
-                &mut PatternEntropy(131)
-            )
-            .is_err()
-    );
+    assert!(encode_canonical_body(&body).is_err());
     assert_eq!(
         pending_identity_set(&fixture.app),
         before,

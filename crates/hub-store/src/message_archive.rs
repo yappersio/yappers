@@ -51,8 +51,8 @@ pub use polls::{
     MAX_DM_POLL_VOTES, OwedPollDefinition,
 };
 pub(crate) use polls::{prepare_owed_poll, put_owed_poll_in_write};
+pub use reactions::ArchivedReaction;
 pub(crate) use reactions::incoming_history_suppressed;
-pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 
 pub use model::{
     ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,

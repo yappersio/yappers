@@ -137,6 +137,7 @@ fn concurrent_creators_share_one_request_intent_without_a_lane_or_packet() {
         peer_account: bob.id,
         device_id: alice.device.device_id(),
         device_generation: alice.device.generation(),
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
     };
     assert!(
         alice

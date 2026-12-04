@@ -1512,6 +1512,37 @@ struct GroupedRelationshipRecords {
 }
 
 impl GroupedRelationshipRecords {
+    /// L11: leaves out every record of the `retired` incarnations, so a pair reduces over its
+    /// live incarnations alone, on a holder that still holds a retired one's records as on one
+    /// that deleted them.
+    fn drop_incarnations(
+        &mut self,
+        retired: &BTreeSet<hub_core::ids::RelationshipEventId>,
+    ) -> Result<(), AccountViewPublicationError> {
+        if retired.is_empty() {
+            return Ok(());
+        }
+        self.events
+            .retain(|selector, _| !retired.contains(&selector.incarnation));
+        self.openings
+            .retain(|selector, _| !retired.contains(&selector.incarnation));
+        let mut kept = Vec::with_capacity(self.requests.len());
+        for request in std::mem::take(&mut self.requests) {
+            let node = hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                &request,
+            )?;
+            if !retired.contains(
+                &hub_core::relationship_publication::relationship_request_incarnation(
+                    &request, node,
+                ),
+            ) {
+                kept.push(request);
+            }
+        }
+        self.requests = kept;
+        Ok(())
+    }
+
     fn push(&mut self, record: DecodedRelationshipRecord) {
         match record {
             DecodedRelationshipRecord::Event(selector, event) => {
@@ -1561,15 +1592,7 @@ fn decode_relationship_record(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            DecodedRelationshipRecord::Event(
-                RelationshipLaneSelector {
-                    event_account: body.account_id,
-                    peer_account: body.peer_account,
-                    device_id: body.author_device_id,
-                    device_generation: body.author_device_generation,
-                },
-                event,
-            )
+            DecodedRelationshipRecord::Event(RelationshipLaneSelector::of_body(body), event)
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,
@@ -1579,15 +1602,7 @@ fn decode_relationship_record(
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
             let head = &opening.lane_head;
-            DecodedRelationshipRecord::Opening(
-                RelationshipLaneSelector {
-                    event_account: head.account_id,
-                    peer_account: head.peer_account,
-                    device_id: head.device_id,
-                    device_generation: head.device_generation,
-                },
-                opening,
-            )
+            DecodedRelationshipRecord::Opening(RelationshipLaneSelector::of_head(head), opening)
         },
     ))
 }
@@ -1627,6 +1642,8 @@ type DecodedRecords = BTreeMap<RecordPlace, Option<DecodedRelationshipRecord>>;
 
 struct DecodedDocument {
     used: u64,
+    /// The estimated memory of the revision decoded: what the entry counts toward the bound.
+    weight: usize,
     heads: Vec<[u8; 32]>,
     records: Arc<DecodedRecords>,
     /// Each record's place by its change hash: a newer revision without a change (ADR 0065
@@ -1636,10 +1653,71 @@ struct DecodedDocument {
 
 /// M19 3.2: each pair document's decoded records at its last heads. Like the loaded documents
 /// it is keyed by the exact heads, so a stale entry is never used, and a newer revision decodes
-/// only the records past them; a revision pruned of some records drops theirs. A memory cache; the least recently used pair leaves first.
-static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
-    Mutex::new((0, BTreeMap::new()));
-const DECODED_DOCUMENTS_HELD: usize = 1_024;
+/// only the records past them; a revision pruned of some records drops theirs. A memory cache
+/// bounded by the saved bytes of the documents it decoded; the least recently used pair leaves
+/// first, in O(log n).
+static DECODED_DOCUMENTS: Mutex<DecodedDocuments> = Mutex::new(DecodedDocuments {
+    used: 0,
+    bytes: 0,
+    entries: BTreeMap::new(),
+    order: BTreeMap::new(),
+});
+/// bound: live -- an in-memory cache bounded by the memory it decoded; the least recently used
+/// pair leaves first.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const DECODED_DOCUMENTS_BYTES: usize = 128 * 1024 * 1024;
+/// bound: live -- an in-memory cache bounded by the memory it decoded; the least recently used
+/// pair leaves first. Phones hold a quarter of it.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const DECODED_DOCUMENTS_BYTES: usize = 32 * 1024 * 1024;
+/// Review of eaf8d5827: decoded records and their index take several times the saved
+/// (compressed) bytes they came from; an entry counts this estimate of its memory.
+const DECODED_MEMORY_PER_SAVED_BYTE: usize = 4;
+
+struct DecodedDocuments {
+    used: u64,
+    bytes: usize,
+    entries: BTreeMap<[u8; 68], DecodedDocument>,
+    /// Every pair held, by when it was last used: the first is the next to leave.
+    order: BTreeMap<u64, [u8; 68]>,
+}
+
+impl DecodedDocuments {
+    fn touch(&mut self, key: &[u8; 68]) -> Option<&DecodedDocument> {
+        self.used += 1;
+        let used = self.used;
+        let decoded = self.entries.get_mut(key)?;
+        self.order.remove(&decoded.used);
+        self.order.insert(used, *key);
+        decoded.used = used;
+        Some(decoded)
+    }
+
+    fn remove(&mut self, key: &[u8; 68]) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.order.remove(&removed.used);
+            self.bytes = self.bytes.saturating_sub(removed.weight);
+        }
+    }
+
+    fn insert(&mut self, key: [u8; 68], mut decoded: DecodedDocument) {
+        self.remove(&key);
+        while self.bytes.saturating_add(decoded.weight) > DECODED_DOCUMENTS_BYTES {
+            let Some(oldest) = self.order.first_key_value().map(|(_, key)| *key) else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        if decoded.weight > DECODED_DOCUMENTS_BYTES {
+            return;
+        }
+        self.used += 1;
+        decoded.used = self.used;
+        self.order.insert(decoded.used, key);
+        self.bytes += decoded.weight;
+        self.entries.insert(key, decoded);
+    }
+}
 
 /// Drops every pair's decoded records, so nothing of an account that left stays in this
 /// process (an account swap).
@@ -1647,7 +1725,12 @@ pub(crate) fn forget_decoded_relationship_records() {
     let mut held = DECODED_DOCUMENTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    held.1.clear();
+    *held = DecodedDocuments {
+        used: 0,
+        bytes: 0,
+        entries: BTreeMap::new(),
+        order: BTreeMap::new(),
+    };
 }
 
 fn decoded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
@@ -1684,7 +1767,7 @@ fn grouped_pair_records(
     #[cfg(test)]
     if peer_reduction::pair_view_cache_bypassed() {
         let mut relationship =
-            RelationshipDocument::load_at(descriptor.clone(), &document.heads, &document.bytes)?;
+            RelationshipDocument::load_uncached(descriptor.clone(), &document.bytes)?;
         if relationship.heads() != document.heads {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
@@ -1695,10 +1778,7 @@ fn grouped_pair_records(
         let mut held = DECODED_DOCUMENTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.0 += 1;
-        let used = held.0;
-        held.1.get_mut(&key).map(|decoded| {
-            decoded.used = used;
+        held.touch(&key).map(|decoded| {
             (
                 decoded.heads.clone(),
                 Arc::clone(&decoded.records),
@@ -1743,22 +1823,15 @@ fn grouped_pair_records(
             let mut held = DECODED_DOCUMENTS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            held.0 += 1;
-            let used = held.0;
-            if held.1.len() >= DECODED_DOCUMENTS_HELD
-                && !held.1.contains_key(&key)
-                && let Some(oldest) = held
-                    .1
-                    .iter()
-                    .min_by_key(|(_, decoded)| decoded.used)
-                    .map(|(key, _)| *key)
-            {
-                held.1.remove(&oldest);
-            }
-            held.1.insert(
+            held.insert(
                 key,
                 DecodedDocument {
-                    used,
+                    used: 0,
+                    weight: document
+                        .bytes
+                        .len()
+                        .saturating_mul(DECODED_MEMORY_PER_SAVED_BYTE)
+                        .max(1),
                     heads: document.heads.clone(),
                     records: Arc::clone(&decoded),
                     places: Arc::new(places),

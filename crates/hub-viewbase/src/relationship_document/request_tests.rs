@@ -101,7 +101,9 @@ fn pending_inbound_restart_converges_siblings_on_the_latest_request() {
     stale.apply_record(&first).unwrap();
     let before = left.save().unwrap();
     let mut late = left.fork_candidate();
-    late.document.merge(&mut stale.document).unwrap();
+    std::sync::Arc::make_mut(&mut late.document)
+        .merge(std::sync::Arc::make_mut(&mut stale.document))
+        .unwrap();
     assert!(late.restart_pending_inbound().unwrap());
     assert_eq!(late.save().unwrap(), before);
 
@@ -145,4 +147,71 @@ fn settle(
         }
     }
     panic!("sync never settles");
+}
+
+/// Review (relationship caches, MAJOR 1): two instances of one document at the same heads can
+/// save different bytes (dependency-free changes keep their insertion order). A held instance
+/// whose bytes differ from the stored row never refuses a write: the stored bytes are loaded
+/// and replace it. A stored row with other heads is still refused.
+#[test]
+fn a_held_instance_saving_other_bytes_never_refuses_a_write() {
+    let owner = AccountId::from_bytes([31; 32]);
+    let peer = AccountId::from_bytes([32; 32]);
+    let descriptor = RelationshipDocumentIdBody {
+        version: hub_core::wire::WireVersion::new(),
+        owner_account: owner,
+        peer_account: peer,
+        generation: 1,
+    };
+    let mut request = fixture::request(peer, owner, ManifestId::from_bytes([3; 32]));
+    let mut records = Vec::new();
+    for id in [41_u8, 42, 43] {
+        request.request_id = [id; 16];
+        records.push(RelationshipDocumentRecord::mailbox_request(&request).unwrap());
+    }
+    let mut forward = RelationshipDocument::new(descriptor.clone()).unwrap();
+    let mut backward = RelationshipDocument::new(descriptor.clone()).unwrap();
+    for record in &records {
+        forward.apply_record(record).unwrap();
+    }
+    for record in records.iter().rev() {
+        backward.apply_record(record).unwrap();
+    }
+    let held = forward.save().unwrap();
+    let stored = backward.save().unwrap();
+    assert_eq!(held.heads, stored.heads);
+    forget_loaded(&descriptor);
+    // This process holds the forward instance, loaded from its bytes.
+    RelationshipDocument::load(descriptor.clone(), &held.bytes).unwrap();
+    assert_ne!(
+        held.bytes, stored.bytes,
+        "the two orders save different bytes at the same heads, the case under test"
+    );
+    // The store holds the backward bytes: a write on top of them goes through.
+    prepare_relationship_document_publication(
+        descriptor.clone(),
+        Some(RelationshipDocumentBaseline {
+            revision: 1,
+            heads: &stored.heads,
+            bytes: &stored.bytes,
+        }),
+        &[],
+    )
+    .expect("the stored bytes replace the held instance");
+    // A stored row whose heads differ is still refused.
+    let mut fewer = RelationshipDocument::new(descriptor.clone()).unwrap();
+    fewer.apply_record(&records[0]).unwrap();
+    let other = fewer.save().unwrap();
+    assert!(matches!(
+        prepare_relationship_document_publication(
+            descriptor,
+            Some(RelationshipDocumentBaseline {
+                revision: 1,
+                heads: &stored.heads,
+                bytes: &other.bytes,
+            }),
+            &[],
+        ),
+        Err(RelationshipDocumentError::StoredDocumentMismatch)
+    ));
 }

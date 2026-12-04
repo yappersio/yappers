@@ -58,16 +58,6 @@ fn catalog_documents(
     Ok(documents)
 }
 
-/// How many of `documents` a catalog lists: all but the retired relationship documents.
-fn live_documents(
-    documents: impl Iterator<Item = hub_core::ids::DocumentId>,
-    retired: &std::collections::BTreeSet<hub_core::ids::DocumentId>,
-) -> usize {
-    documents
-        .filter(|document_id| !retired.contains(document_id))
-        .count()
-}
-
 /// Never brick (owner 2026-11-29): the user's own growth toward a peer fits while the rows
 /// that are the user's -- every live row but others' unanswered requests, which live in their
 /// own window -- stay within the friend slots once it lands. `own_rows` counts them now,
@@ -80,12 +70,14 @@ pub(crate) fn own_growth_fits(own_rows: usize, target_counted: bool, friend_slot
 /// [`own_growth_fits`] for `peer` in `view`: a target that already holds a friend slot always
 /// fits; accepting someone's request or asking anyone new takes one.
 fn own_growth_fits_view(view: &CurrentAccountView, peer: AccountId) -> bool {
-    let row = view.peer(peer).filter(|row| row.retired.is_none());
+    let row = view.peer(peer);
     if row.is_some_and(|row| row.is_live_friend_slot()) {
         return true;
     }
-    let live = live_peer_count(view.peers().values().map(|row| row.as_ref()));
-    let own = live.saturating_sub(view.state().pending_inbound_count as usize);
+    let own = view
+        .peers()
+        .len()
+        .saturating_sub(view.state().pending_inbound_count as usize);
     own_growth_fits(
         own,
         row.is_some_and(|row| !row.pending_inbound),
@@ -93,22 +85,18 @@ fn own_growth_fits_view(view: &CurrentAccountView, peer: AccountId) -> bool {
     )
 }
 
-/// The view's live friend rows: a retained retired row takes no live slot.
-fn live_peer_count<'row>(
-    rows: impl Iterator<Item = &'row hub_core::account_view::AccountViewPeerRow>,
-) -> usize {
-    rows.filter(|row| row.retired.is_none()).count()
-}
-
-/// The relationship documents of the view's retired rows, which a catalog does not list.
-fn retired_documents<'row>(
-    rows: impl Iterator<Item = &'row hub_core::account_view::AccountViewPeerRow>,
-) -> std::collections::BTreeSet<hub_core::ids::DocumentId> {
-    rows.filter_map(|row| {
-        row.retired
-            .and(row.document.as_ref().map(|document| document.document_id))
-    })
-    .collect()
+/// Whether `view` is at a catalog bound for growth toward `peer`: a new row past
+/// [`hub_core::device_catalog::MAX_CATALOG_PEERS`], or the documents at
+/// [`hub_core::device_catalog::MAX_CATALOG_ENTRIES`]. A retired pair holds no row or document
+/// (L11), so every row and document counts.
+fn view_at_catalog_bound(view: &CurrentAccountView, peer: AccountId) -> bool {
+    (view.peer(peer).is_none() && view.peers().len() >= hub_core::device_catalog::MAX_CATALOG_PEERS)
+        || view.header().documents.as_slice().len().saturating_add(
+            view.peers()
+                .values()
+                .filter(|row| row.document.is_some())
+                .count(),
+        ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
 }
 impl RelationshipRepository<'_> {
     /// Catalog reservations add only empty peer/frontier metadata. Actual lane
@@ -175,29 +163,10 @@ impl RelationshipRepository<'_> {
             .prepare_current_checkpoint_cas(receipt, validated)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let account = view.account_id();
-        let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
         if own && peer != account && !own_growth_fits_view(&view, peer) {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
-        if peer == account
-            || (!already_live
-                && live_peer_count(view.peers().values().map(|row| row.as_ref()))
-                    >= hub_core::device_catalog::MAX_CATALOG_PEERS)
-            || live_documents(
-                view.header()
-                    .documents
-                    .as_slice()
-                    .iter()
-                    .map(|document| document.document_id)
-                    .chain(
-                        view.peers()
-                            .values()
-                            .filter_map(|row| row.document.as_ref())
-                            .map(|document| document.document_id),
-                    ),
-                &retired_documents(view.peers().values().map(|row| row.as_ref())),
-            ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
-        {
+        if peer == account || view_at_catalog_bound(&view, peer) {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
         Ok(PreparedRelationshipGrowthAdmission {
@@ -225,25 +194,7 @@ impl RelationshipRepository<'_> {
         if let Some(view) = view {
             // A sibling's records were its own decision: only the structural row bounds apply
             // here, never the friend slots, which bind when the user acts.
-            let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
-            if (!already_live
-                && live_peer_count(view.peers().values().map(|row| row.as_ref()))
-                    >= hub_core::device_catalog::MAX_CATALOG_PEERS)
-                || live_documents(
-                    view.header()
-                        .documents
-                        .as_slice()
-                        .iter()
-                        .map(|document| document.document_id)
-                        .chain(
-                            view.peers()
-                                .values()
-                                .filter_map(|row| row.document.as_ref())
-                                .map(|document| document.document_id),
-                        ),
-                    &retired_documents(view.peers().values().map(|row| row.as_ref())),
-                ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
-            {
+            if view_at_catalog_bound(view, peer) {
                 return Err(RelationshipStoreError::SnapshotSizeQuota);
             }
             return Ok(PreparedRelationshipGrowthAdmission {
@@ -259,43 +210,16 @@ impl RelationshipRepository<'_> {
                 }),
             });
         }
-        let already_live = candidate
+        let reserved = candidate
             .reservations()
             .iter()
-            .any(|row| row.descriptor.peer_account == peer && !row.retired);
-        if !already_live
-            && candidate
-                .reservations()
-                .iter()
-                .filter(|row| !row.retired)
-                .count()
-                >= limits::MAX_RELATIONSHIP_ROWS
-        {
+            .any(|row| row.descriptor.peer_account == peer);
+        let reservations = candidate.reservations().len();
+        if !reserved && reservations >= limits::MAX_RELATIONSHIP_ROWS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
-        let live_reservations = candidate
-            .reservations()
-            .iter()
-            .filter(|row| !row.retired)
-            .count();
-        let retired_documents = candidate
-            .reservations()
-            .iter()
-            .filter(|row| row.retired)
-            .map(|row| row.document_id)
-            .collect();
-        if (live_reservations >= hub_core::device_catalog::MAX_CATALOG_PEERS
-            && !candidate
-                .reservations()
-                .iter()
-                .any(|reservation| reservation.descriptor.peer_account == peer))
-            || live_documents(
-                candidate
-                    .documents()
-                    .iter()
-                    .map(|document| document.document_id),
-                &retired_documents,
-            ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
+        if (!reserved && reservations >= hub_core::device_catalog::MAX_CATALOG_PEERS)
+            || candidate.documents().len() >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
@@ -306,11 +230,7 @@ impl RelationshipRepository<'_> {
                 .prepared_account_cas()
                 .ok_or(RelationshipStoreError::RetirementCasConflict)?
                 .clone(),
-            ended_pair: candidate
-                .reservations()
-                .iter()
-                .find(|row| row.descriptor.peer_account == peer)
-                .is_none_or(|row| row.retired),
+            ended_pair: !reserved,
         })
     }
 }
@@ -362,7 +282,6 @@ pub(super) fn require_growth_in_write(
         .map(|row| super::reservation::decode(row.value()))
         .transpose()?;
     let pair_exists = pair.is_some();
-    let retired = pair.as_ref().is_some_and(|row| row.is_retired());
     let selector_exists = if let Some(selector) = selector {
         let (start, end) = super::keys::epoch_lane_range(local, selector, 0);
         write
@@ -373,7 +292,7 @@ pub(super) fn require_growth_in_write(
     } else {
         true
     };
-    if pair_exists && selector_exists && !retired {
+    if pair_exists && selector_exists {
         return Ok(());
     }
     let retained =
@@ -390,12 +309,6 @@ pub(super) fn require_growth_in_write(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use hub_core::ids::DocumentId;
-
-    use super::live_documents;
-
     #[test]
     fn own_growth_counts_only_the_users_own_rows() {
         use hub_core::limits::{MAX_PENDING_INBOUND_REQUESTS, MAX_RELATIONSHIP_PEERS};
@@ -428,37 +341,5 @@ mod tests {
         ));
         // Re-asking a peer whose ended row is already one of the user's own rows takes none.
         assert!(super::own_growth_fits(MAX_RELATIONSHIP_PEERS, true, 15_000));
-    }
-
-    #[test]
-    fn live_documents_counts_only_unretired_documents() {
-        let live_a = DocumentId::from_bytes([1; 32]);
-        let live_b = DocumentId::from_bytes([2; 32]);
-        let retired = DocumentId::from_bytes([3; 32]);
-        let retired_set = BTreeSet::from([retired]);
-        assert_eq!(
-            live_documents([live_a, retired, live_b].into_iter(), &retired_set),
-            2
-        );
-        assert_eq!(live_documents(std::iter::empty(), &retired_set), 0);
-        assert_eq!(
-            live_documents([retired].into_iter(), &retired_set),
-            0,
-            "a retired document frees its catalog slot"
-        );
-    }
-
-    #[test]
-    fn a_retired_document_frees_one_catalog_slot() {
-        // The catalog refusal compares live_documents(...) with MAX_CATALOG_ENTRIES. Counted
-        // the old way (every document row) this candidate is at the bound; with its retired
-        // row excluded it has one free slot.
-        let max = 4;
-        let documents: Vec<_> = (1_u8..=max as u8)
-            .map(|marker| DocumentId::from_bytes([marker; 32]))
-            .collect();
-        let retired = BTreeSet::from([documents[3]]);
-        assert_eq!(documents.len(), max);
-        assert_eq!(live_documents(documents.iter().copied(), &retired), max - 1);
     }
 }

@@ -216,7 +216,7 @@ async fn a_re_friended_peer_reaches_the_sibling_that_did_not_accept() {
         second
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap()
     );
 
@@ -235,7 +235,7 @@ async fn a_re_friended_peer_reaches_the_sibling_that_did_not_accept() {
         !first
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap(),
         "the accepting device lifts the retirement, so its catalog lists the pair again"
     );
@@ -249,7 +249,7 @@ async fn a_re_friended_peer_reaches_the_sibling_that_did_not_accept() {
         !second
             .store()
             .relationships()
-            .peer_is_retired(local, peer)
+            .pair_is_retired(local, peer)
             .unwrap()
     );
     bounded(second_server.shutdown()).await;

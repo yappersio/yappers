@@ -12,14 +12,7 @@ pub(super) fn prepare(
 ) -> Result<Vec<PreparedRelationshipFreeze>, DeviceManagementError> {
     let account = checkpoint.account_id;
     let heads = checkpoint.snapshot.id_body.relationship_heads.as_slice();
-    let key = |head: &hub_core::view::TrustedRelationshipLaneHead| {
-        (
-            head.event_account,
-            head.peer_account,
-            head.device_id,
-            head.device_generation,
-        )
-    };
+    let key = hub_core::view::TrustedRelationshipLaneHead::lane_key;
     let mut selected = heads
         .iter()
         .filter(|head| {
@@ -68,6 +61,7 @@ pub(super) fn prepare(
             body.peer_account,
             body.author_device_id,
             body.author_device_generation,
+            body.incarnation(),
         ));
     }
     let heads = heads
@@ -79,6 +73,7 @@ pub(super) fn prepare(
             peer_account: head.peer_account,
             device_id: head.device_id,
             device_generation: head.device_generation,
+            incarnation: head.incarnation,
             lane_seq: head.lane_seq,
             event_id: head.event_id,
         })

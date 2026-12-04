@@ -19,10 +19,10 @@ use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_viewbase::{RelationshipDocument, account_document_operation_key};
 
 const RELATIONSHIP_DOCUMENT_SAVE: &str =
-    "ee8cae45de6d41b9dbb215dcf7aab228c4783da27a9c3ba719494d2fc7a2f688";
+    "690ea2d5706bc258d7e9897d680e3118efd842822df9738c7b0500042d7b67ed";
 const ACCOUNT_DOCUMENT_SAVE: &str =
     "df8859512f8e7085f939558c7f3e7d9145dbf816ba6f2ea968daad42f832e380";
-const FIRST_SYNC_MESSAGE: &str = "29c5662ef0f8ed1d8dfc2d92c642c87dddc323525b7d5c44e76602659d3f483e";
+const FIRST_SYNC_MESSAGE: &str = "c13afc9302ffe47079a2a377c2a1cdb4ccb7688a1b1b861a7f8af241b4a84456";
 
 struct FixedEntropy(u8);
 
@@ -69,7 +69,11 @@ fn relationship_event(
         created_at_ms: u64::from(marker),
         event_kind: RelationshipEventKind::from_code(6).unwrap(),
         event_body: BoundedBytes::new(Vec::new()).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEvent {

@@ -11,7 +11,8 @@ use hub_core::{
 
 const OPERATION_KEY_PREFIX: &str = "v1/op/";
 const OPERATION_KEY_HEX_BYTES: usize = 64;
-/// bound: object -- the size of one item; nothing accumulates.
+/// bound: live -- the bytes of one account-core generation, which grow with its changes
+/// ([`MAX_CHANGES`]); a rotation (D4) starts a new generation carrying only current state.
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 /// bound: live -- changes of one account-core generation; a rotation (D4, on core growth) starts
 /// a new generation carrying only current state.
@@ -19,7 +20,7 @@ const MAX_CHANGES: usize = 131_072;
 /// bound: live -- changes of one account-core generation; a rotation (D4, on core growth) starts
 /// a new generation carrying only current state.
 const MAX_OPERATIONS: usize = 262_144;
-/// bound: object -- the size of one item; nothing accumulates.
+/// bound: live -- as [`MAX_DOCUMENT_BYTES`]: one account-core generation, rotated (D4).
 const MAX_CANONICAL_BYTES: usize = MAX_DOCUMENT_BYTES;
 /// bound: live -- changes of one account-core generation; a rotation (D4, on core growth) starts
 /// a new generation carrying only current state.

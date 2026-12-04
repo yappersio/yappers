@@ -884,7 +884,13 @@ fn blocked_account(cycles: u64) -> (RootSigningKey, Vec<GovernanceEnvelope>) {
         let authorization = authorize_at(&root, &device, heads(&ops), &ops, true);
         let authorization_id = authorization.unsigned.governance_op_id;
         ops.push(authorization);
-        ops.push(activate_at(&root, &device, authorization_id, heads(&ops), &ops));
+        ops.push(activate_at(
+            &root,
+            &device,
+            authorization_id,
+            heads(&ops),
+            &ops,
+        ));
         ops.push(revoke_at(&root, &device, heads(&ops), &ops, 100 + cycle));
     }
     (root, ops)

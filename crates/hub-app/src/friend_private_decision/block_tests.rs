@@ -2103,10 +2103,14 @@ async fn declining_a_request_waits_for_another_publication_in_flight() {
         .remove_ignored(alice.device.as_ref(), carol.account_id, carols, 1_700)
         .unwrap();
     assert_eq!(contact_state(&alice, carol.account_id), None);
-    let (view, _) = alice.app.action_projection(alice.account_id).unwrap();
     assert!(
-        view.retirements().contains_key(&carol.account_id),
-        "the declined request is retired"
+        alice
+            .app
+            .store()
+            .relationships()
+            .pair_is_retired(alice.account_id, carol.account_id)
+            .unwrap(),
+        "the declined request is retired and its pair deleted"
     );
     assert_eq!(
         contact_state(&alice, bob.account_id),
@@ -3668,12 +3672,43 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
     );
 }
 
-/// ADR 0065: one device writes more than one lane epoch's 64 events toward one peer, and every
-/// transition still lands on both sides: 33 friendships accepted and ended by Bob are 66 events
-/// on his one lane, past its first epoch.
+/// L11: one device keeps changing a relationship with one peer, and every transition still
+/// lands on both sides: 33 friendships accepted and ended by Bob are 33 incarnations, each with
+/// lanes of its own, and each ended one is retired, so his lanes toward Alice never pile up
+/// (33 of them would overflow the direction's selectors).
 #[tokio::test]
 async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
-    keep_changing_one_relationship(33, 1).await;
+    keep_changing_one_relationship(33).await;
+}
+
+/// Rule 2.1 (review MAJOR 1): a request to an account that is a friend already is refused with
+/// its own error, and the friendship stands as it was.
+#[tokio::test]
+async fn a_request_to_an_account_that_is_a_friend_already_is_refused() {
+    let alice = local_account(ALICE_WORDS, "friends-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "friends-bob", 57).await;
+    befriend(&alice, &bob, 1_200, 90);
+    let refused = alice.app.friend_authoring().request(
+        alice.device.as_ref(),
+        alice.authority.clone(),
+        &alice.card,
+        &bob.card,
+        FriendDisplayName::new("Bob".to_owned()).unwrap(),
+        5_000,
+        &mut PatternEntropy(73),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(crate::AcceptFriendRequestError::AlreadyFriends)
+        ),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
 }
 
 /// M19 3.1: a pair whose inputs did not move is never reduced again. Alice has two friends;
@@ -3867,19 +3902,19 @@ async fn a_read_during_a_publication_in_flight_folds_no_unchanged_pair() {
     );
 }
 
-/// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About nine
-/// minutes in a debug build (each action reduces the whole pair history), so it runs on request.
+/// ADR 0065 and L11 test 7: two hundred transitions with one peer, retired as they end, keep
+/// the pair's storage bounded. About nine minutes in a debug build (each action reduces the whole pair history), so it runs on request.
 #[tokio::test]
 #[ignore = "about nine minutes in a debug build; run with --ignored"]
 async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
-    keep_changing_one_relationship(100, 3).await;
+    keep_changing_one_relationship(100).await;
 }
 
 /// Bob accepts and then ends (by removal, every fifth time by a block and an unblock) `cycles`
-/// friendships with Alice: two events each on Bob's one lane, spanning more than `epochs` lane
-/// epochs. Both projections agree after every delivery, and again after Bob's app restarts
+/// friendships with Alice: each its own incarnation, retired once it ended and the next one
+/// began (L11). Both projections agree after every delivery, and again after Bob's app restarts
 /// from disk.
-async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
+async fn keep_changing_one_relationship(cycles: u64) {
     // Accounts of their own: the loaded and decoded relationship caches are process-wide and
     // keyed by the pair, so a test running beside this one with the shared Alice and Bob would
     // replace their entries with another history and make this one's work counts cold.
@@ -3978,6 +4013,8 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         ("verdicts", verdicts_per_cycle),
     ] {
         let early = per_cycle[1..6].iter().copied().max().unwrap();
+        // M4: a kept request node's verdict is reused while its author device's authority
+        // stands, so a reduction computes only the new requests' verdicts.
         assert!(
             per_cycle[6..].iter().all(|later| *later <= early + 8),
             "{work} work per action grows with history: {per_cycle:?}"
@@ -3994,33 +4031,39 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .all(|later| *later <= early + 8),
         "signature work per action grows with history: {verified_per_cycle:?}"
     );
-    // Pruning keeps two recent epochs, so the loaded event count is bounded; the head's epoch
-    // is what proves the whole history ran past several epochs.
-    let lane_events = bob
+    // L11: every ended friendship's incarnation is retired once the next one starts, so the
+    // pair keeps its live incarnations only, whatever the history.
+    let retired = bob
         .app
         .store()
         .relationships()
-        .load_lane_recent(
-            bob.account_id,
-            hub_viewbase::RelationshipLaneSelector {
-                event_account: bob.account_id,
-                peer_account: alice.account_id,
-                device_id: bob.device.device_id(),
-                device_generation: bob.device.generation(),
-            },
-        )
-        .unwrap()
-        .expect("bob's lane")
-        .events;
-    let lane_head = lane_events
-        .iter()
-        .max_by_key(|event| event.unsigned.id_body.lane_position())
-        .expect("bob's lane head");
+        .retired_incarnations(bob.account_id, alice.account_id)
+        .unwrap();
     assert!(
-        lane_head.unsigned.id_body.lane_epoch() >= u32::try_from(epochs).unwrap(),
-        "the lane spans several epochs: {:?}",
-        lane_head.unsigned.id_body.lane_position()
+        retired.len() as u64 + 2 >= cycles,
+        "every ended incarnation but the newest is retired: {} of {cycles}",
+        retired.len()
     );
+    // M4: the reused verdicts give the same views a fold that computes every verdict gives.
+    for local in [&alice, &bob] {
+        let cached = crate::account_view_publication::prepare_rebuilt_account_view(
+            local.app.store(),
+            local.account_id,
+        )
+        .unwrap();
+        let full = crate::account_view_publication::without_pair_view_cache(|| {
+            crate::account_view_publication::prepare_rebuilt_account_view(
+                local.app.store(),
+                local.account_id,
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            cached.checkpoint.checkpoint(),
+            full.checkpoint.checkpoint(),
+            "the reused verdicts differ from computed ones"
+        );
+    }
 
     befriend(&alice, &bob, 2_000_000, 7);
     let LocalAccount {

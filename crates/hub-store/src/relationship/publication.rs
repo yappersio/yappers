@@ -70,25 +70,22 @@ pub const MAX_EVENT_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT: u64 = 2 * 1024 * 1024;
-/// Saved relationship document bytes of one account: every relationship document it may
-/// retain (live peers plus retired evidence) at the largest document a store saves. Lifetime
-/// caps audit 2026-11-29 (L9): the old fixed 8 GiB total was a lifetime wall, reached by a
-/// circle's accumulated history while every document stayed inside its own bound; derived
-/// from those bounds, the total never refuses a document they admit.
+/// Saved relationship document bytes of one account: every relationship document it may hold
+/// (its rows: friend slots and the stranger window) at the largest document a store saves.
+/// Lifetime caps audit 2026-11-29 (L9): derived from the per-document bounds, the total never
+/// refuses a document they admit.
 ///
-/// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
-/// it follows the retained relationship peers, which still count retired peers for life (L11).
+/// bound: live -- the account's live relationship rows; a retired pair's document is deleted
+/// with its last live incarnation (L11), so ended relationships free their share.
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 =
-    super::retirement::MAX_RETAINED_RELATIONSHIP_PEERS as u64
-        * crate::documents::MAX_DOCUMENT_BYTES as u64;
-/// The same derivation for a directory: four accounts' live peers plus the directory's retired
-/// evidence, each at the largest saved document.
+    hub_core::limits::MAX_RELATIONSHIP_ROWS as u64 * crate::documents::MAX_DOCUMENT_BYTES as u64;
+/// The same derivation for a directory: four accounts' rows, each at the largest saved
+/// document.
 ///
-/// bound: history-pending:retired-peers -- L9 is fixed (derived from the per-document bounds), but
-/// it follows the retained relationship peers, which still count retired peers for life (L11).
+/// bound: live -- the directory's live relationship rows; a retired pair's document is deleted
+/// with its last live incarnation (L11).
 pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 =
-    (super::repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
-        + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)
+    super::repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
         * crate::documents::MAX_DOCUMENT_BYTES as u64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1554,12 +1551,7 @@ fn validate_admission(
             | RelationshipEventKind::REQUEST_WITHDRAWN
             | RelationshipEventKind::CONTACT_REMOVED
     );
-    let selector = RelationshipLaneSelector {
-        event_account: body.account_id,
-        peer_account: body.peer_account,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-    };
+    let selector = RelationshipLaneSelector::of_body(body);
     if selector != verified_lane.selector()
         || !event_kind_matches_packet
         || body.account_id != envelope.from_account
@@ -1785,12 +1777,7 @@ fn validate_staged_lane_binding(
         .find(|event| event.unsigned.event_id == staging.target_event_id)
         .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
     let body = &target.unsigned.id_body;
-    let selector = RelationshipLaneSelector {
-        event_account: body.account_id,
-        peer_account: body.peer_account,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-    };
+    let selector = RelationshipLaneSelector::of_body(body);
     if selector != verified_lane.selector()
         || event_map(events) != event_map(verified_lane.verified_events())
         || !verified_lane.accepted().iter().any(|event| event == target)
@@ -2084,6 +2071,33 @@ fn stage_in_write(
     staging: &RelationshipStaging,
     admission: Option<&super::admission::CheckedRelationshipGrowthAdmission>,
 ) -> Result<RelationshipStagingDisposition, RelationshipStoreError> {
+    // L11: an event of a retired incarnation is acknowledged and dropped, as a refused
+    // stranger's is, so the peer's outbox drains and nothing of it is kept.
+    let proof_events = staging
+        .proof
+        .active
+        .as_ref()
+        .map(|proof| proof.events.as_slice())
+        .or_else(|| {
+            staging
+                .proof
+                .frozen
+                .as_ref()
+                .map(|proof| proof.events.as_slice())
+        })
+        .unwrap_or_default();
+    if let Some(target) = proof_events
+        .iter()
+        .find(|event| event.unsigned.event_id == staging.target_event_id)
+        && super::retired_set::peer_set_in_write(
+            write,
+            staging.local_account,
+            staging.relationship_descriptor.peer_account,
+        )?
+        .contains(&target.unsigned.id_body.incarnation())
+    {
+        return Ok(RelationshipStagingDisposition::Muted);
+    }
     super::admission::require_growth_in_write(
         write,
         staging.local_account,
@@ -2155,7 +2169,6 @@ fn stage_in_write(
     }
 
     if let Err(error) = apply_usage_delta(
-        write,
         &mut account_usage,
         &mut directory_usage,
         0,
@@ -2842,9 +2855,11 @@ mod saved_bytes_tests {
         )
         .unwrap();
         assert_eq!(account.saved_document_bytes, old_wall + document as u64);
+        // L11: the account's live rows only (friend slots and the stranger window); a retired
+        // pair's document is deleted.
         assert_eq!(
             MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
-            86_016 * document as u64
+            20_480 * document as u64
         );
         account.saved_document_bytes = MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT;
         assert!(matches!(

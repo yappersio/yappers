@@ -18,11 +18,7 @@ fn account(marker: u8) -> AccountId {
 }
 
 fn retired() -> RelationshipRetired {
-    RelationshipRetired {
-        version: WireVersion::new(),
-        peer_account: account(2),
-        ext: Default::default(),
-    }
+    RelationshipRetired::new(account(2), [RelationshipEventId::from_bytes([0x1c; 32])]).unwrap()
 }
 
 #[test]
@@ -170,8 +166,13 @@ fn future_policy_kind_and_nested_critical_extension_keep_their_unknown_parts() {
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
     ));
     value.policy_kind = PrivateRelationshipPolicyCode::RETIRE;
+    // A later build's body: an unknown critical field 3 after the known incarnations.
     let mut body = encode_canonical_body(&retired()).unwrap();
-    body.extend([3, 3, 1, 0xaa]);
+    // The region is its length (35), then field 1: one incarnation.
+    let at = body.len() - 36;
+    assert_eq!(body[at..at + 3], [35, 1, 33]);
+    body[at] = 35 + 3;
+    body.extend([3, 1, 0xaa]);
     value.body = BoundedBytes::new(body).unwrap();
     assert_eq!(
         value.validate_shape(),
@@ -367,4 +368,31 @@ fn deleted_overflow_policy_codes_stay_reserved() {
     assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
     encoded[1] = 6;
     assert!(decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).is_err());
+}
+
+/// L11: a RETIRE names the incarnations it retires, sorted and unique, at least one; the
+/// constructor sorts and deduplicates, and a body with none is refused.
+#[test]
+fn a_retire_names_one_or_more_sorted_incarnations() {
+    let first = RelationshipEventId::from_bytes([3; 32]);
+    let second = RelationshipEventId::from_bytes([4; 32]);
+    let body = RelationshipRetired::new(account(2), [second, first, second]).unwrap();
+    assert_eq!(body.incarnations(), [first, second]);
+    assert_eq!(body.validate_shape(), Ok(()));
+    let mut none = body.clone();
+    none.ext.incarnations = None;
+    assert!(none.validate_shape().is_err());
+    let mut unsorted = body.clone();
+    unsorted.ext.incarnations =
+        Some(hub_core::bounded::BoundedVec::new(vec![second, first]).unwrap());
+    assert!(unsorted.validate_shape().is_err());
+    assert!(
+        RelationshipRetired::new(
+            account(2),
+            (0..=hub_core::limits::RELATIONSHIP_RETIRED_INCARNATIONS as u8)
+                .map(|marker| RelationshipEventId::from_bytes([marker + 1; 32])),
+        )
+        .is_err(),
+        "one RETIRE names a bounded number of incarnations"
+    );
 }

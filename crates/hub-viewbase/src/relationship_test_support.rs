@@ -101,6 +101,7 @@ pub(crate) fn requested_at(
         ),
         created_at_ms,
         supersedes: None,
+        incarnation: id,
     })
 }
 
@@ -331,7 +332,11 @@ fn event_at(
     parents: Vec<RelationshipEventId>,
 ) -> TestEvent {
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,

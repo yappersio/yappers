@@ -797,6 +797,8 @@ const REF_LOG_PREFIX: &[u8] = b"room-ref-log/";
 const REF_ADD_PREFIX: &[u8] = b"room-ref-add/";
 /// The most reference adds one log keeps; past it the log starts over and the next pass walks
 /// from the first reference, as it would without a log.
+///
+/// bound: live -- a ring of recent adds; past it the log starts over.
 pub(super) const REF_LOG_CAP: u16 = 64;
 /// One `AttachmentRefs` key: (topic, origin, create).
 const REF_KEY_BYTES: usize = 96;

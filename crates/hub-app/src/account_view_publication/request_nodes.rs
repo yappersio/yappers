@@ -22,6 +22,9 @@ pub(super) struct Requests {
     /// Every verdict of this reduction by the identity of what it read (M19 3.3), for the
     /// pair's next reduction.
     pub(super) verdicts: hub_store::RequestVerdicts,
+    /// Whether a verdict rested on a store error: then nothing derived from this reduction is
+    /// kept (review).
+    pub(super) transient: bool,
 }
 
 /// M19 3.3: the identities of the authority each request author's verdict is checked under:
@@ -105,14 +108,13 @@ pub(super) fn reduce(
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     descriptor: &RelationshipDocumentIdBody,
+    evicted: Option<[u8; 16]>,
 ) -> Result<Requests, AccountViewPublicationError> {
-    let evicted = store
-        .relationships()
-        .evicted_inbound_request(descriptor.owner_account, descriptor.peer_account)?;
     let mut output = Requests {
         local: Vec::new(),
         peer: Vec::new(),
         verdicts: hub_store::RequestVerdicts::new(),
+        transient: false,
     };
     let openings = openings_digest(&freeze_openings)?;
     let unavailable_manifests = ManifestCatalog::new();
@@ -147,8 +149,12 @@ pub(super) fn reduce(
             }
             continue;
         }
+        // M4: the test-build oracle reduces every pair without the caches after each
+        // publication; its work is not the per-action work counted here.
         #[cfg(test)]
-        VERDICTS_COMPUTED.with(|computed| computed.set(computed.get() + 1));
+        if !super::peer_reduction::pair_view_cache_bypassed() {
+            VERDICTS_COMPUTED.with(|computed| computed.set(computed.get() + 1));
+        }
         let governance = if local {
             Some(local_governance)
         } else {
@@ -182,6 +188,9 @@ pub(super) fn reduce(
             })
         };
         let mut node = reduce(request_manifests.as_ref());
+        // Review: a verdict that rests on a store error is used once and never kept, so the
+        // next reduction asks again.
+        let mut transient = false;
         let missing = matches!(
             node.status(),
             hub_viewbase::RelationshipRequestStatus::Buffered(
@@ -216,6 +225,7 @@ pub(super) fn reduce(
                         })
                     })
             };
+            transient = resolution.is_err();
             node = match resolution {
                 Ok(RequestAnchorResolution::Ready) if missing => reduce(request_manifests.as_ref()),
                 Ok(RequestAnchorResolution::Ready) => node,
@@ -233,7 +243,11 @@ pub(super) fn reduce(
                 _ => node,
             };
         }
-        output.verdicts.insert(key, node.clone());
+        if transient {
+            output.transient = true;
+        } else {
+            output.verdicts.insert(key, node.clone());
+        }
         if local {
             output.local.push(node);
         } else {

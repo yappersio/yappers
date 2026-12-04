@@ -39,17 +39,17 @@ use crate::{Store, StoreError, schema};
 const KEY_BYTES: usize =
     RoomId::BYTE_LEN + RoomScopeId::BYTE_LEN + DeviceId::BYTE_LEN + size_of::<u32>();
 const VALUE_VERSION: u16 = 1;
-const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>();
+/// Version, sequence, and the local time (ms) the chain's watermark last rose: the eviction order.
+const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + size_of::<u64>();
 
-/// Per-store cap on distinct delivery chains. One chain is one device
-/// generation of the local account in one of its writer lanes -- one lane per
-/// channel it writes in and membership incarnation -- so a real device stays
-/// far below this; a hard ceiling keeps a runaway caller from growing the
-/// table without bound.
+/// Per-store size of the delivery-chain cache. One chain is one device generation of the local
+/// account in one of its writer lanes -- one lane per channel it writes in and membership
+/// incarnation. The table is a lossy hint kept as a cache: a new chain past this size evicts the
+/// chains whose watermark rose longest ago (archived channels, retired device generations and
+/// other chains nothing raises any more), so a new chain's delivered tick always works.
 ///
-/// bound: history-pending:unowned -- SP-16/ST-09: delivery rows of archived channels and retired
-/// own device generations are never reclaimed (past it the delivered tick stops for new
-/// lanes); no lane owns it yet.
+/// bound: live -- a cache of chains raised recently; a new chain evicts the least recently
+/// raised (SP-16/ST-09).
 pub const MAX_ROOM_SCOPED_DELIVERY_WATERMARKS: usize = 65_536;
 
 /// Bound on the distinct chains one read or raise names.
@@ -96,9 +96,6 @@ impl DeliveryBuffer {
 pub(crate) struct PendingRaises {
     /// Each chain's highest sequence raised and not written yet.
     raises: BTreeMap<RoomScopedDeliveryChain, PendingRaise>,
-    /// How many of `raises` name a chain the table held no row of, which
-    /// count toward [`MAX_ROOM_SCOPED_DELIVERY_WATERMARKS`].
-    new_rows: u64,
     /// When the oldest raise held came.
     since: Option<Instant>,
 }
@@ -115,15 +112,15 @@ impl PendingRaises {
 
     /// Writes every raise held into `write`, a watermark never going down
     /// against a row written meanwhile; [`Self::clear`] follows once `write`
-    /// committed. A new row past the table's cap is dropped, as a lossy hint
-    /// may be.
+    /// committed. New rows past the table's size evict the rows raised longest
+    /// ago (never one written here), as a cache does.
     pub(crate) fn write_in(&self, write: &redb::WriteTransaction) -> Result<(), StoreError> {
         if self.raises.is_empty() {
             return Ok(());
         }
-        let maximum = u64::try_from(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS)
-            .expect("room-scoped delivery watermark bound fits u64");
+        let stamp = now_ms();
         let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+        let mut written = std::collections::BTreeSet::new();
         for (chain, raise) in &self.raises {
             let key = encode_key(chain);
             let current = table
@@ -131,12 +128,17 @@ impl PendingRaises {
                 .map(|value| decode_value(value.value()))
                 .transpose()
                 .map_err(|_| StoreError::Corrupt("delivery watermark row is invalid"))?;
-            match current {
-                Some(current) if current >= raise.seq => continue,
-                None if table.len()? >= maximum => continue,
-                _ => {}
+            if current.is_some_and(|current| current >= raise.seq) {
+                continue;
             }
-            table.insert(key.as_slice(), encode_value(raise.seq).as_slice())?;
+            table.insert(key.as_slice(), encode_value(raise.seq, stamp).as_slice())?;
+            written.insert(key);
+        }
+        let maximum = u64::try_from(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS)
+            .expect("room-scoped delivery watermark bound fits u64");
+        let excess = table.len()?.saturating_sub(maximum);
+        if excess != 0 {
+            evict_oldest(&mut table, excess, &written)?;
         }
         Ok(())
     }
@@ -261,7 +263,7 @@ impl Store {
                     author_device_id: device,
                     author_device_generation: u32::try_from(index + 100).unwrap(),
                 };
-                table.insert(encode_key(&chain).as_slice(), encode_value(1).as_slice())?;
+                table.insert(encode_key(&chain).as_slice(), encode_value(1, 0).as_slice())?;
             }
         }
         write.commit()?;
@@ -345,7 +347,6 @@ impl Store {
         }
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
-        let mut count = table.len()? + pending.new_rows;
         let mut rose = Vec::new();
         for (chain, seq) in highest {
             let stored = table
@@ -356,11 +357,7 @@ impl Store {
             if stored.max(held).is_some_and(|current| current >= seq) {
                 continue;
             }
-            if stored.is_none() && held.is_none() {
-                ensure_capacity(count)?;
-                count += 1;
-            }
-            rose.push((chain, seq, stored.is_none()));
+            rose.push((chain, seq));
         }
         if rose.is_empty() {
             return Ok(Vec::new());
@@ -368,13 +365,8 @@ impl Store {
         let held = &mut *pending;
         held.since.get_or_insert_with(Instant::now);
         let mut chains = Vec::with_capacity(rose.len());
-        for (chain, seq, new_row) in rose {
-            if let Some(raise) = held.raises.get_mut(&chain) {
-                raise.seq = seq;
-            } else {
-                held.raises.insert(chain, PendingRaise { seq });
-                held.new_rows += u64::from(new_row);
-            }
+        for (chain, seq) in rose {
+            held.raises.insert(chain, PendingRaise { seq });
             chains.push(chain);
         }
         Ok(chains)
@@ -391,16 +383,45 @@ fn validate_raise(
     Ok(())
 }
 
-fn ensure_capacity(count: u64) -> Result<(), RoomScopedDeliveryError> {
-    let maximum = u64::try_from(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS)
-        .expect("room-scoped delivery watermark bound fits u64");
-    if count > maximum {
-        return Err(RoomScopedDeliveryError::Corrupt);
+/// Removes the `count` rows raised longest ago (an unreadable row first, then by stamp, then by
+/// key), never one of `keep`. One pass over the table, only when a write left it over its size.
+fn evict_oldest(
+    table: &mut redb::Table<'_, &[u8], &[u8]>,
+    count: u64,
+    keep: &std::collections::BTreeSet<[u8; KEY_BYTES]>,
+) -> Result<(), StoreError> {
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    // The `count` oldest seen so far, newest last.
+    let mut oldest = std::collections::BTreeSet::<(u64, Vec<u8>)>::new();
+    for row in table.iter()? {
+        let (key, value) = row?;
+        if keep.contains(key.value()) {
+            continue;
+        }
+        let stamp = decode_stamp(value.value()).unwrap_or(0);
+        if oldest.len() < count {
+            oldest.insert((stamp, key.value().to_vec()));
+        } else if oldest
+            .last()
+            .is_some_and(|newest| (stamp, key.value()) < (newest.0, newest.1.as_slice()))
+        {
+            oldest.pop_last();
+            oldest.insert((stamp, key.value().to_vec()));
+        }
     }
-    if count == maximum {
-        return Err(RoomScopedDeliveryError::QuotaExceeded);
+    for (_, key) in oldest {
+        table.remove(key.as_slice())?;
     }
     Ok(())
+}
+
+/// The local time in ms: only the order a full cache evicts in, never a rule.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn encode_key(chain: &RoomScopedDeliveryChain) -> [u8; KEY_BYTES] {
@@ -415,11 +436,19 @@ fn encode_key(chain: &RoomScopedDeliveryChain) -> [u8; KEY_BYTES] {
     key
 }
 
-fn encode_value(seq: u64) -> [u8; VALUE_BYTES] {
+fn encode_value(seq: u64, stamp: u64) -> [u8; VALUE_BYTES] {
     let mut value = [0_u8; VALUE_BYTES];
     value[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
-    value[2..].copy_from_slice(&seq.to_be_bytes());
+    value[2..10].copy_from_slice(&seq.to_be_bytes());
+    value[10..].copy_from_slice(&stamp.to_be_bytes());
     value
+}
+
+fn decode_stamp(encoded: &[u8]) -> Result<u64, RoomScopedDeliveryError> {
+    decode_value(encoded)?;
+    let mut stamp = [0_u8; 8];
+    stamp.copy_from_slice(&encoded[10..]);
+    Ok(u64::from_be_bytes(stamp))
 }
 
 fn decode_value(encoded: &[u8]) -> Result<u64, RoomScopedDeliveryError> {
@@ -432,7 +461,7 @@ fn decode_value(encoded: &[u8]) -> Result<u64, RoomScopedDeliveryError> {
         return Err(RoomScopedDeliveryError::Corrupt);
     }
     let mut seq = [0_u8; 8];
-    seq.copy_from_slice(&encoded[2..]);
+    seq.copy_from_slice(&encoded[2..10]);
     match u64::from_be_bytes(seq) {
         0 => Err(RoomScopedDeliveryError::Corrupt),
         seq => Ok(seq),
@@ -445,8 +474,6 @@ pub enum RoomScopedDeliveryError {
     InvalidWatermark,
     #[error("room-scoped delivery watermark call names too many chains")]
     TooManyChains,
-    #[error("room-scoped delivery watermark table is full")]
-    QuotaExceeded,
     #[error("room-scoped delivery watermark table is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -459,13 +486,21 @@ store_error_from_redb!(RoomScopedDeliveryError);
 mod tests {
     use super::*;
 
+    /// SP-16/ST-09 (never brick): the table is a cache, not a lifetime wall. Filled with chains
+    /// nothing raises any more (archived channels, retired device generations), it still takes
+    /// twice its size in new chains: each new chain's watermark is kept, the chains raised longest
+    /// ago go, and the table never grows past its size, across a reopen too.
     #[test]
-    fn full_watermark_table_refuses_batch_atomically_but_existing_chains_advance() {
+    fn a_full_watermark_table_takes_twice_its_size_in_new_chains() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
-        let indexed = |index: usize| RoomScopedDeliveryChain {
+        let dormant = |index: usize| RoomScopedDeliveryChain {
             author_device_generation: u32::try_from(index + 1).unwrap(),
             ..chain(1, 2, 3)
+        };
+        let fresh = |index: usize| RoomScopedDeliveryChain {
+            author_device_generation: u32::try_from(index + 1).unwrap(),
+            ..chain(4, 5, 6)
         };
         let write = store.database().begin_write().unwrap();
         {
@@ -475,39 +510,76 @@ mod tests {
             for index in 0..MAX_ROOM_SCOPED_DELIVERY_WATERMARKS {
                 table
                     .insert(
-                        encode_key(&indexed(index)).as_slice(),
-                        encode_value(1).as_slice(),
+                        encode_key(&dormant(index)).as_slice(),
+                        encode_value(1, 0).as_slice(),
                     )
                     .unwrap();
             }
         }
         write.commit().unwrap();
-        let held = indexed(0);
-        let fresh = indexed(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS);
-        assert!(matches!(
-            store.raise_room_scoped_delivery_watermarks(&[(held, 2), (fresh, 1)]),
-            Err(RoomScopedDeliveryError::QuotaExceeded)
-        ));
-        assert_eq!(
+        let rows = |store: &Store| {
             store
-                .room_scoped_delivery_watermarks(&[held, fresh])
-                .unwrap(),
-            BTreeMap::from([(held, 1)])
-        );
-        assert_eq!(
-            store
-                .raise_room_scoped_delivery_watermarks(&[(held, 2)])
-                .unwrap(),
-            vec![held]
-        );
+                .database()
+                .begin_read()
+                .unwrap()
+                .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
+                .unwrap()
+                .len()
+                .unwrap()
+        };
+        let total = 2 * MAX_ROOM_SCOPED_DELIVERY_WATERMARKS;
+        for start in (0..total).step_by(MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL) {
+            let batch: Vec<_> = (start..start + MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL)
+                .map(|index| (fresh(index), 2))
+                .collect();
+            assert_eq!(
+                store
+                    .raise_room_scoped_delivery_watermarks(&batch)
+                    .unwrap()
+                    .len(),
+                batch.len()
+            );
+            assert!(store.flush_relayed_admissions().unwrap());
+            assert!(rows(&store) <= MAX_ROOM_SCOPED_DELIVERY_WATERMARKS as u64);
+            let chains: Vec<_> = batch.iter().map(|(chain, _)| *chain).collect();
+            assert_eq!(
+                store
+                    .room_scoped_delivery_watermarks(&chains)
+                    .unwrap()
+                    .len(),
+                chains.len(),
+                "every new chain keeps its watermark"
+            );
+        }
         drop(store);
         let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(rows(&store), MAX_ROOM_SCOPED_DELIVERY_WATERMARKS as u64);
         assert!(
-            matches!(
-                store.raise_room_scoped_delivery_watermarks(&[(fresh, 1)]),
-                Err(RoomScopedDeliveryError::QuotaExceeded)
-            ),
-            "restart does not reclaim watermark capacity"
+            store
+                .room_scoped_delivery_watermarks(&[dormant(0), fresh(0)])
+                .unwrap()
+                .is_empty(),
+            "the dormant chains went first, then the oldest new ones"
+        );
+        assert_eq!(
+            store
+                .room_scoped_delivery_watermarks(&[fresh(total - 1)])
+                .unwrap()
+                .get(&fresh(total - 1)),
+            Some(&2)
+        );
+        // A chain that keeps rising is never the one evicted.
+        let held = fresh(total - 1);
+        store
+            .raise_room_scoped_delivery_watermarks(&[(held, 3), (dormant(1), 1)])
+            .unwrap();
+        assert!(store.flush_relayed_admissions().unwrap());
+        assert_eq!(
+            store
+                .room_scoped_delivery_watermarks(&[held])
+                .unwrap()
+                .get(&held),
+            Some(&3)
         );
     }
 

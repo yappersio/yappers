@@ -919,7 +919,6 @@ impl AccountSyncUseCases {
                 continue;
             }
             progress.tick();
-            let peer = descriptor.id_body.peer_account;
             let sync = match self
                 .client
                 .sync_managed_relationship_document(
@@ -934,15 +933,6 @@ impl AccountSyncUseCases {
             {
                 Ok(sync) => {
                     failures.succeeded(key);
-                    if sync.applied_changes > 0 {
-                        crate::run_store_work(|| {
-                            crate::relationship_publication::reconcile_peer_retirement_after_write(
-                                &self.app,
-                                identity.account_id(),
-                                peer,
-                            );
-                        });
-                    }
                     sync
                 }
                 // A new contact's lane: the sibling holds no authority for that contact yet,
@@ -1037,14 +1027,6 @@ impl AccountSyncUseCases {
         let (_, local_governance) =
             crate::device_catalog::manifest_and_summaries_from_view(&self.app, &view)?;
         let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
-        let retired: BTreeSet<AccountId> = self
-            .app
-            .store()
-            .relationships()
-            .retired_peers(fetched.account_id())
-            .map_err(crate::device_catalog::DeviceCatalogError::from)?
-            .into_iter()
-            .collect();
         let live_documents: Vec<_> = view
             .header()
             .documents
@@ -1055,13 +1037,6 @@ impl AccountSyncUseCases {
                     .values()
                     .filter_map(|row| row.document.as_ref()),
             )
-            .filter(|frontier| {
-                frontier
-                    .descriptor
-                    .relationship
-                    .as_ref()
-                    .is_none_or(|relationship| !retired.contains(&relationship.peer_account))
-            })
             .cloned()
             .collect();
         let document_delta = catalog_document_delta(&live_documents, fetched.entries())?;

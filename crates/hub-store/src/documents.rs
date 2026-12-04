@@ -36,14 +36,15 @@ const CHECKPOINT_VALUE_VERSION: u16 = 1;
 const DOCUMENT_KEY_BYTES: usize = AccountId::BYTE_LEN + DocumentId::BYTE_LEN;
 const DOCUMENT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 2 + 2 + 4;
 const CHECKPOINT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
-/// bound: object -- the size of one item; nothing accumulates.
+/// bound: live -- one stored document's bytes, which grow with its changes: an account-core
+/// generation rotates (D4) and a relationship document is pruned to live state (ADR 0065).
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 /// bound: live -- concurrent heads; a merge retires them.
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
-/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane deletes them.
+/// bound: live -- live relationship rows' documents beside the account documents; a retired
+/// pair's document is deleted with its last live incarnation (L11).
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
 /// The account documents (account core generations and the rest beside relationships) of up
 /// to four accounts. Bound label (never-brick A3, 2026-11-29): class = live state. Relationship
@@ -55,15 +56,13 @@ pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_
 pub const MAX_ACCOUNT_DOCUMENTS_TOTAL: usize =
     4 * hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
 /// Every document of the store: the account documents beside every relationship document the
-/// relationship quotas admit (live rows of four accounts, pending inbound window included, and
-/// the store's retired peers). It never binds before those quotas do; it only bounds a corrupt
-/// count.
+/// relationship quotas admit (live rows of four accounts, pending inbound window included). It
+/// never binds before those quotas do; it only bounds a corrupt count.
 ///
-/// bound: history-pending:retired-peers -- L11/A3: counts retired relationship documents, kept
-/// for life; the retired-peers lane deletes them.
-pub const MAX_DOCUMENTS_TOTAL: usize = MAX_ACCOUNT_DOCUMENTS_TOTAL
-    + 4 * hub_core::limits::MAX_RELATIONSHIP_ROWS
-    + hub_core::limits::MAX_RETIRED_RELATIONSHIP_PEERS;
+/// bound: live -- live relationship rows' documents beside the account documents; a retired
+/// pair's document is deleted with its last live incarnation (L11).
+pub const MAX_DOCUMENTS_TOTAL: usize =
+    MAX_ACCOUNT_DOCUMENTS_TOTAL + 4 * hub_core::limits::MAX_RELATIONSHIP_ROWS;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
 pub type DocumentHead = [u8; 32];
