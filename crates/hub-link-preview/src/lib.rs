@@ -39,9 +39,11 @@ pub mod thumbnail;
 mod test_server;
 
 pub use fetch::{
-    AllowedAddressResolver, FetchConfig, FetchError, IMAGE_MAX_BYTES, MAX_REDIRECTS,
-    MAX_URL_BYTES, PAGE_MAX_BYTES, Page, PageBody, SafeFetcher,
+    AllowedAddressResolver, FetchConfig, FetchError, IMAGE_MAX_BYTES, MAX_REDIRECTS, MAX_URL_BYTES,
+    PAGE_MAX_BYTES, Page, PageBody, SafeFetcher,
 };
 pub use parse::PageMetadata;
-pub use service::{PreviewConfig, PreviewCounters, PreviewLimits, PreviewService};
+pub use service::{
+    PreviewConfig, PreviewCounters, PreviewLimits, PreviewService, REQUESTER_RUNNING, Requester,
+};
 pub use thumbnail::{ThumbnailError, encode_thumbnail, reencode_thumbnail};

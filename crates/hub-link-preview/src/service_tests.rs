@@ -147,31 +147,42 @@ async fn a_requester_past_its_budget_is_busy_and_others_are_not() {
     assert_eq!(service.counters().busy, 1);
 }
 
-/// The bucket all requesters share holds however many endpoint ids ask: a crowd of fresh ids
-/// gets no more than one requester's share of the service.
+/// The bucket all requesters share holds however many accounts ask: a crowd of fresh ones gets
+/// no more than the shared share of the service, and requesters not established leave the
+/// reserved half of the burst to established ones (MBX-03).
 #[tokio::test]
 async fn the_shared_bucket_holds_against_many_requesters() {
     let server = test_server::start().await;
     let service = service(PreviewLimits {
-        global_burst: 3,
+        global_burst: 4,
         global_refill_every: Duration::from_secs(60),
         max_nodes: 16,
         ..limits()
     });
     let url = server.url("/empty");
-    for node in 0..3_u8 {
+    let established = |key: u8| Requester {
+        key: [key; 32],
+        established: true,
+    };
+    for node in 0..2_u8 {
         let response = service.preview([node; 32], &request(&url)).await;
         assert_eq!(response.outcome, LinkPreviewOutcome::UNAVAILABLE, "{node}");
     }
-    for node in 3..6_u8 {
+    for node in 2..4_u8 {
         let response = service.preview([node; 32], &request(&url)).await;
         assert_eq!(response.outcome, LinkPreviewOutcome::BUSY, "{node}");
     }
+    for node in 4..6_u8 {
+        let response = service.preview_for(established(node), &request(&url)).await;
+        assert_eq!(response.outcome, LinkPreviewOutcome::UNAVAILABLE, "{node}");
+    }
+    let response = service.preview_for(established(6), &request(&url)).await;
+    assert_eq!(response.outcome, LinkPreviewOutcome::BUSY);
     assert_eq!(service.counters().busy, 3);
     // It refills at its own pace.
     let later = Instant::now() + Duration::from_secs(61);
-    assert!(service.take_global_token(later));
-    assert!(!service.take_global_token(later));
+    assert!(service.take_global_token(later, established(7)));
+    assert!(!service.take_global_token(later, established(7)));
 }
 
 #[test]
@@ -242,5 +253,29 @@ async fn previews_past_the_concurrency_cap_are_busy_at_once() {
             busy: 1,
             ..PreviewCounters::default()
         }
+    );
+}
+
+/// MBX-03: garbage urls from fresh endpoint ids must not starve an honest requester.
+#[tokio::test]
+async fn garbage_urls_from_fresh_endpoint_ids_never_starve_another_requester() {
+    let server = test_server::start().await;
+    let production = PreviewLimits::production();
+    let service = service(production);
+    for id in 0..production.global_burst * 2 {
+        let mut node = [0xaa; 32];
+        node[0] = u8::try_from(id).unwrap();
+        assert_eq!(
+            service.preview(node, &request("x")).await.outcome,
+            LinkPreviewOutcome::REFUSED
+        );
+    }
+    assert_eq!(
+        service
+            .preview(NODE, &request(&server.url("/page-with-image")))
+            .await
+            .outcome,
+        LinkPreviewOutcome::PREVIEW,
+        "an honest requester with a full bucket of its own is refused"
     );
 }

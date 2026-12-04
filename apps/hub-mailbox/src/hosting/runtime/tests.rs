@@ -147,7 +147,13 @@ async fn link_previews_serve_only_endpoints_that_authenticated_on_the_mailbox() 
     };
     let member = [3; 32];
     let stranger = [4; 32];
-    authenticated.note(member);
+    authenticated.note(
+        member,
+        hub_net::protocols::mailbox::Authenticated {
+            account: [7; 32],
+            established: false,
+        },
+    );
     let peer = |endpoint: [u8; 32]| {
         AuthenticatedTransportPeer::from_endpoint_id(hub_core::ids::IrohEndpointId::from_bytes(
             endpoint,

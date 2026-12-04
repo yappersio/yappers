@@ -1,12 +1,16 @@
 //! The mailbox host's link preview service: one url in, one [`LinkPreviewResponse`] out.
 //!
-//! Each requester (its authenticated endpoint id) spends from a token bucket of its own, and
-//! every request from one bucket all requesters share; at most [`PreviewLimits::concurrency`]
-//! previews run at once, and a request past any of them is answered
-//! [`LinkPreviewOutcome::BUSY`] at once, never queued. The caller answers busy itself to a
-//! requester it does not serve ([`PreviewService::answer_busy`]). Thumbnails are encoded on the
-//! blocking pool, at most [`PreviewLimits::thumbnail_concurrency`] at once. A preview that
-//! takes longer than [`PreviewLimits::deadline`] is [`LinkPreviewOutcome::UNAVAILABLE`].
+//! Each requester (its account, [`Requester`]) spends from a token bucket of its own, and
+//! every request that will fetch from one bucket all requesters share; at most
+//! [`PreviewLimits::concurrency`] previews run at once, at most [`REQUESTER_RUNNING`] of them for
+//! one requester, and a request past any of them is answered [`LinkPreviewOutcome::BUSY`] at
+//! once, never queued. A url that cannot be fetched is refused before any token is spent.
+//! Requesters whose account is not established share only half of the store-wide bucket and of
+//! the running places, so a fleet of fresh accounts never takes the last of them from an
+//! established user (MBX-03). The caller answers busy itself to a requester it does not serve
+//! ([`PreviewService::answer_busy`]). Thumbnails are encoded on the blocking pool, at most
+//! [`PreviewLimits::thumbnail_concurrency`] at once. A preview that takes longer than
+//! [`PreviewLimits::deadline`] is [`LinkPreviewOutcome::UNAVAILABLE`].
 //!
 //! Nothing about a request is logged or kept: no url, host, title or endpoint id. The buckets
 //! are the only per-requester state, in memory, and the service counts outcomes only
@@ -40,6 +44,17 @@ use crate::{
     parse::{self, PageMetadata},
     thumbnail::encode_thumbnail,
 };
+
+/// The previews one requester runs at once.
+pub const REQUESTER_RUNNING: usize = 2;
+
+/// Who asks: the key its bucket and running places are kept under (the caller's account), and
+/// whether that account is established, which gives it the reserved half of the shared limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Requester {
+    pub key: [u8; 32],
+    pub established: bool,
+}
 
 /// How much the service does, and for whom.
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +167,38 @@ impl Bucket {
     }
 }
 
+/// Running previews per requester, and how many belong to requesters not established.
+#[derive(Debug, Default)]
+struct Places {
+    running: HashMap<[u8; 32], usize>,
+    unestablished: usize,
+}
+
+/// One running preview's place, given back when it ends.
+struct Place<'a> {
+    service: &'a PreviewService,
+    requester: Requester,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut places = self
+            .service
+            .places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = places.running.get_mut(&self.requester.key) {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                places.running.remove(&self.requester.key);
+            }
+        }
+        if !self.requester.established {
+            places.unestablished = places.unestablished.saturating_sub(1);
+        }
+    }
+}
+
 /// A built preview, before it is bounded into a response.
 struct Built {
     title: Option<String>,
@@ -168,6 +215,8 @@ pub struct PreviewService {
     buckets: Mutex<HashMap<[u8; 32], Bucket>>,
     global: Mutex<Bucket>,
     running: Semaphore,
+    /// Running previews per requester, and those of requesters not established.
+    places: Mutex<Places>,
     thumbnails: Arc<Semaphore>,
     counters: Counters,
 }
@@ -180,20 +229,37 @@ impl PreviewService {
             buckets: Mutex::new(HashMap::new()),
             global: Mutex::new(Bucket::full(config.limits.global_burst, Instant::now())),
             running: Semaphore::new(config.limits.concurrency),
+            places: Mutex::new(Places::default()),
             thumbnails: Arc::new(Semaphore::new(config.limits.thumbnail_concurrency)),
             counters: Counters::default(),
         })
     }
 
-    /// The answer to `request` from the requester whose endpoint id is `node`.
+    /// The answer to `request` from a requester not established, kept under `key`.
     pub async fn preview(
         &self,
-        node: [u8; 32],
+        key: [u8; 32],
+        request: &LinkPreviewRequest,
+    ) -> LinkPreviewResponse {
+        self.preview_for(
+            Requester {
+                key,
+                established: false,
+            },
+            request,
+        )
+        .await
+    }
+
+    /// The answer to `request` from `requester`.
+    pub async fn preview_for(
+        &self,
+        requester: Requester,
         request: &LinkPreviewRequest,
     ) -> LinkPreviewResponse {
         self.counters.requests.fetch_add(1, Ordering::Relaxed);
         let request_id = request.request_id;
-        match self.answer(node, request.url.as_str()).await {
+        match self.answer(requester, request.url.as_str()).await {
             Ok(built) => {
                 self.counters.previews.fetch_add(1, Ordering::Relaxed);
                 LinkPreviewResponse {
@@ -201,9 +267,15 @@ impl PreviewService {
                     request_id,
                     outcome: LinkPreviewOutcome::PREVIEW,
                     title: built.title.and_then(|text| BoundedString::new(text).ok()),
-                    description: built.description.and_then(|text| BoundedString::new(text).ok()),
-                    site_name: built.site_name.and_then(|text| BoundedString::new(text).ok()),
-                    image: built.thumbnail.and_then(|bytes| BoundedBytes::new(bytes).ok()),
+                    description: built
+                        .description
+                        .and_then(|text| BoundedString::new(text).ok()),
+                    site_name: built
+                        .site_name
+                        .and_then(|text| BoundedString::new(text).ok()),
+                    image: built
+                        .thumbnail
+                        .and_then(|bytes| BoundedBytes::new(bytes).ok()),
                     ext: OpaqueExtensions::default(),
                 }
             }
@@ -239,14 +311,18 @@ impl PreviewService {
         }
     }
 
-    async fn answer(&self, node: [u8; 32], url: &str) -> Result<Built, LinkPreviewOutcome> {
-        let now = Instant::now();
-        if !self.take_token(node, now) || !self.take_global_token(now) {
-            return Err(LinkPreviewOutcome::BUSY);
-        }
-        if !preview_url_is_valid(url) {
+    async fn answer(&self, requester: Requester, url: &str) -> Result<Built, LinkPreviewOutcome> {
+        // MBX-03: a url that cannot be fetched spends nothing shared.
+        if !preview_url_is_valid(url) || Url::parse(url).is_err() {
             return Err(LinkPreviewOutcome::REFUSED);
         }
+        let now = Instant::now();
+        if !self.take_token(requester.key, now) || !self.take_global_token(now, requester) {
+            return Err(LinkPreviewOutcome::BUSY);
+        }
+        let Some(_place) = self.take_place(requester) else {
+            return Err(LinkPreviewOutcome::BUSY);
+        };
         let Ok(_running) = self.running.try_acquire() else {
             return Err(LinkPreviewOutcome::BUSY);
         };
@@ -278,13 +354,45 @@ impl PreviewService {
             .take(now, burst, refill_every)
     }
 
-    /// Takes one token from the bucket all requesters share, or refuses.
-    fn take_global_token(&self, now: Instant) -> bool {
-        self.global.lock().unwrap_or_else(PoisonError::into_inner).take(
-            now,
-            self.limits.global_burst,
-            self.limits.global_refill_every,
-        )
+    /// Takes one token from the bucket all requesters share, or refuses. A requester not
+    /// established leaves half the burst for established ones.
+    fn take_global_token(&self, now: Instant, requester: Requester) -> bool {
+        let PreviewLimits {
+            global_burst,
+            global_refill_every,
+            ..
+        } = self.limits;
+        let mut global = self.global.lock().unwrap_or_else(PoisonError::into_inner);
+        let reserved = if requester.established {
+            0.0
+        } else {
+            f64::from(global_burst / 2)
+        };
+        if global.refilled(now, global_burst, global_refill_every) - 1.0 < reserved {
+            return false;
+        }
+        global.take(now, global_burst, global_refill_every)
+    }
+
+    /// Takes one of `requester`'s running places: at most [`REQUESTER_RUNNING`] for it, and
+    /// half of [`PreviewLimits::concurrency`] for all requesters not established together.
+    fn take_place(&self, requester: Requester) -> Option<Place<'_>> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = places.running.get(&requester.key).copied().unwrap_or(0);
+        let unestablished_cap = (self.limits.concurrency / 2).max(1);
+        if held >= REQUESTER_RUNNING
+            || (!requester.established && places.unestablished >= unestablished_cap)
+        {
+            return None;
+        }
+        *places.running.entry(requester.key).or_default() += 1;
+        if !requester.established {
+            places.unestablished += 1;
+        }
+        Some(Place {
+            service: self,
+            requester,
+        })
     }
 
     async fn build(&self, url: &str) -> Result<Built, LinkPreviewOutcome> {
@@ -324,7 +432,10 @@ impl PreviewService {
         let clean =
             |text: Option<&str>, max: usize| text.and_then(|text| clean_preview_text(text, max));
         let title = clean(metadata.title.as_deref(), LINK_PREVIEW_TITLE_BYTES);
-        let description = clean(metadata.description.as_deref(), LINK_PREVIEW_DESCRIPTION_BYTES);
+        let description = clean(
+            metadata.description.as_deref(),
+            LINK_PREVIEW_DESCRIPTION_BYTES,
+        );
         if title.is_none() && description.is_none() && thumbnail.is_none() {
             return Err(LinkPreviewOutcome::UNAVAILABLE);
         }
