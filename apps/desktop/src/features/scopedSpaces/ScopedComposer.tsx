@@ -38,6 +38,7 @@ import {
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { holdsSentDraft } from "../composer/sentDraft";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
@@ -854,11 +855,12 @@ export function ScopedComposer({
       pacing.noteSent();
       if (!lifetime.current(revision)) {
         // The composer moved on meanwhile: the kept draft goes, unless it changed since.
-        if (scopedDraft(spaceId, scopeId) === submitted) keepDraft(spaceId, scopeId, "");
+        if (holdsSentDraft(submitted, scopedDraft(spaceId, scopeId))) keepDraft(spaceId, scopeId, "");
         return;
       }
-      // Only what was sent is cleared: text typed meanwhile stays.
-      setValue((current) => (current === submitted ? "" : current));
+      // Only what was sent is cleared: text typed meanwhile stays (a keyboard's trailing line break
+      // after Enter is not typing).
+      setValue((current) => (holdsSentDraft(submitted, current) ? "" : current));
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
