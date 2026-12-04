@@ -196,6 +196,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     message.newcomer === true,
     message.references,
     { linkPreview: message.linkPreview ?? null, renderThumbnail: renderAttachmentThumbnail },
+    null,
+    own,
   );
   // A bot's embeds and components show only for an author whose card marks it a bot.
   const authorFacts = useAuthorFacts(spaceId, message.authorAccountId);

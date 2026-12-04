@@ -38,6 +38,7 @@ export const messageBodyMessages = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Invitación al Space",
+    sent: "Invitación enviada",
     kind: (kind: "invite" | "join" | "code") =>
       kind === "invite" ? "Enlace de invitación personal" : kind === "join" ? "Enlace para unirse al Space" : "Enlace con código del Space",
     waiting: "Buscando esta invitación…",
