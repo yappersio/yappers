@@ -34,6 +34,10 @@ pub(crate) const STICKER_CATALOG_DOMAIN: &str = "yappers-sticker-catalog-v1";
 /// other catalogs so no signature of theirs verifies as this list.
 pub(crate) const COMMUNITY_CATALOG_DOMAIN: &str = "yappers-community-catalog-v1";
 
+/// The Yapp update document's signature domain (`webxdc_catalog/link.rs`):
+/// the add link and Update trust a document only under a pinned key.
+pub(crate) const YAPP_UPDATE_DOMAIN: &str = "yappers-yapp-update-v1";
+
 /// 64 lowercase hex characters: the main catalog key, shared with Yapps.
 pub(crate) const MAIN_PUBLIC_KEY_HEX: &str =
     "b6426ef2efde57f5541b296326578e551f851f7dc890d5035af4fe85431f7ea4";
@@ -228,6 +232,56 @@ pub(crate) fn valid_version(value: &str) -> bool {
         })
 }
 
+/// The order of two versions that pass [`valid_version`]: the numeric core,
+/// then a release above any of its pre-releases, then the pre-release
+/// identifiers as semantic versioning orders them.
+pub(crate) fn version_order(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let split = |value: &str| -> (Vec<u64>, Option<String>) {
+        let (core, pre) = match value.split_once('-') {
+            Some((core, pre)) => (core, Some(pre.to_owned())),
+            None => (value, None),
+        };
+        (
+            core.split('.')
+                .map(|part| part.parse().unwrap_or(0))
+                .collect(),
+            pre,
+        )
+    };
+    let (left_core, left_pre) = split(left);
+    let (right_core, right_pre) = split(right);
+    left_core
+        .cmp(&right_core)
+        .then_with(|| match (left_pre, right_pre) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(left), Some(right)) => {
+                let mut left = left.split('.');
+                let mut right = right.split('.');
+                loop {
+                    match (left.next(), right.next()) {
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                        (Some(a), Some(b)) => {
+                            let order = match (a.parse::<u64>(), b.parse::<u64>()) {
+                                (Ok(a), Ok(b)) => a.cmp(&b),
+                                (Ok(_), Err(_)) => Ordering::Less,
+                                (Err(_), Ok(_)) => Ordering::Greater,
+                                (Err(_), Err(_)) => a.cmp(b),
+                            };
+                            if order != Ordering::Equal {
+                                return order;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+}
+
 pub(crate) fn valid_sha256(value: &str) -> bool {
     value.len() == 64
         && value
@@ -273,6 +327,19 @@ mod tests {
 
     fn signing_key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn versions_order_as_semantic_versions() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        assert_eq!(version_order("1.3.0", "1.2.9"), Greater);
+        assert_eq!(version_order("1.10.0", "1.9.0"), Greater);
+        assert_eq!(version_order("1.3.0", "1.3.0"), Equal);
+        assert_eq!(version_order("1.3.0-beta", "1.3.0"), Less);
+        assert_eq!(version_order("1.3.0-beta.2", "1.3.0-beta.10"), Less);
+        assert_eq!(version_order("1.3.0-beta", "1.3.0-alpha"), Greater);
+        assert_eq!(version_order("1.3.0-1", "1.3.0-beta"), Less);
+        assert_eq!(version_order("1.3.0-beta", "1.3.0-beta.1"), Less);
     }
 
     fn signed(bytes: &[u8], domain: Option<&str>) -> Vec<u8> {

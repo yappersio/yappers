@@ -463,7 +463,7 @@ pub(crate) async fn my_yapps_update(
         }
     };
     let id = data_encoding::HEXLOWER.encode(&hub_core::webxdc::app_bundle_hash(&bytes));
-    if id == held.id {
+    if id == held.id || !newer(held.version.as_deref(), version.as_deref()) {
         return Ok(UpdateOutcome {
             updated: false,
             yapp: held,
@@ -474,6 +474,18 @@ pub(crate) async fn my_yapps_update(
         updated: true,
         yapp,
     })
+}
+
+/// Whether a fetched version may replace the held one: a signed document served again at an
+/// older or the same version never rolls a Yapp back (review YA-8). Without a version on either
+/// side (a bare bundle link) the bundle's hash decides.
+fn newer(held: Option<&str>, fetched: Option<&str>) -> bool {
+    match (held, fetched) {
+        (Some(held), Some(fetched)) => {
+            crate::signed_catalog::version_order(fetched, held) == std::cmp::Ordering::Greater
+        }
+        _ => true,
+    }
 }
 
 #[tauri::command]
@@ -531,6 +543,16 @@ fn link_file_name(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review YA-8: an older document served again at the same address is no update.
+    #[test]
+    fn only_a_newer_version_replaces_a_held_yapp() {
+        assert!(newer(Some("1.2.0"), Some("1.3.0")));
+        assert!(!newer(Some("1.3.0"), Some("1.3.0")));
+        assert!(!newer(Some("1.3.0"), Some("1.2.0")));
+        assert!(!newer(Some("1.3.0"), Some("1.3.0-beta")));
+        assert!(newer(None, None), "a bare bundle link: the hash decides");
+    }
 
     #[test]
     fn every_bundled_official_yapp_is_a_valid_yapp() {

@@ -86,6 +86,23 @@ test("sign writes a detached signature over the exact catalog bytes", () => {
   assert.equal(verify(null, tampered, publicKey, signature), false);
 });
 
+test("sign --update signs a Yapp update document under its domain, beside it", () => {
+  const directory = mkdtempSync(join(tmpdir(), "yappers-update-sign-"));
+  const keyPath = join(directory, "key.pem");
+  const generated = run(keygen, ["--out", keyPath]);
+  assert.equal(generated.status, 0, generated.stderr);
+  const publicKey = publicKeyFromHex(generated.stdout.trim());
+  const documentPath = join(directory, "checklist.update.json");
+  const bytes = Buffer.from(JSON.stringify({ id: "checklist", version: "1.3.0" }), "utf8");
+  writeFileSync(documentPath, bytes);
+  const signed = run(signer, ["--key", keyPath, "--catalog", documentPath, "--update"]);
+  assert.equal(signed.status, 0, signed.stderr);
+  const signature = Buffer.from(readFileSync(join(directory, "checklist.update.sig"), "utf8").trim(), "hex");
+  const message = Buffer.concat([Buffer.from("yappers-yapp-update-v1"), Buffer.from([0]), bytes]);
+  assert.equal(verify(null, message, publicKey, signature), true);
+  assert.equal(verify(null, bytes, publicKey, signature), false, "never a raw signature");
+});
+
 test("sign refuses a missing key", () => {
   const directory = mkdtempSync(join(tmpdir(), "yappers-catalog-missing-"));
   const catalog = writeCatalog(directory);
