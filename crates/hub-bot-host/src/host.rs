@@ -1616,6 +1616,7 @@ impl BotHost {
     /// invocation: its author is the invoker and the script gets the same `command` event a typed
     /// one gives, with `via: "ai"`; a command marked `admin` is never run this way (it must be
     /// typed). The caller checked consent, channel, age, mention and the command's name.
+    #[cfg(feature = "mcp")]
     pub(crate) async fn run_command(
         &self,
         space: &str,
