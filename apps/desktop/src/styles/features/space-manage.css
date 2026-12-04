@@ -139,6 +139,21 @@
   gap: var(--hub-space-3);
 }
 
+/* The title variant (the Space's head): the field set large beside the icon, Save close by; the
+   label is hidden, the control keeps its accessible name. */
+.hub-scope-space-name.hub-part-root[data-variant="title"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "control actions"
+    "message message";
+}
+
+.hub-scope-space-name.hub-part-root[data-variant="title"] .hub-scope-text-field.hub-part-control,
+.hub-scope-space-name.hub-part-root[data-variant="title"] input {
+  font: var(--hub-type-panel-title, var(--hub-type-row-title));
+  font-weight: var(--hub-type-strong-weight);
+}
+
 .hub-scope-space-settings.hub-part-danger-zone {
   margin-block-start: var(--hub-space-6);
   padding-block-start: var(--hub-space-4);

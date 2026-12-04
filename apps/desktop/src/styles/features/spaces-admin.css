@@ -773,6 +773,78 @@
   gap: 16px;
 }
 
+/* Space settings' head: the Space's icon is the hero, its name an inline title beside it, the banner
+   behind when there is one (the profile preview card's cover language). The rows below stay compact. */
+.hub-scope-space-identity.hub-part-root {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.hub-scope-space-identity.hub-part-cover {
+  display: block;
+  aspect-ratio: 3 / 1;
+  border-radius: var(--hub-radius-panel);
+  background-color: var(--hub-surface-sunken);
+  background-image: var(--space-identity-cover);
+  background-position: var(--space-identity-focus, 50% 50%);
+  background-size: cover;
+}
+
+.hub-scope-space-identity.hub-part-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-4);
+  min-width: 0;
+}
+
+.hub-scope-space-identity.hub-part-root[data-cover] > .hub-part-hero {
+  align-items: flex-end;
+  margin-block-start: calc(var(--hub-space-10, 40px) * -1);
+  padding-inline: var(--hub-space-3);
+}
+
+.hub-scope-space-identity.hub-part-hero > .hub-scope-space-name.hub-part-root {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hub-scope-space-avatar-editor.hub-part-root[data-layout="hero"] {
+  flex: none;
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-1);
+  align-items: start;
+}
+
+.hub-scope-space-avatar-editor.hub-part-hero {
+  position: relative;
+  display: inline-flex;
+}
+
+.hub-scope-space-identity.hub-part-root[data-cover] .hub-scope-avatar.hub-part-root {
+  box-shadow: 0 0 0 3px var(--hub-surface-raised, var(--hub-surface-content-muted));
+}
+
+.hub-scope-space-avatar-editor.hub-part-change {
+  position: absolute;
+  inset-block-end: calc(var(--hub-space-1) * -1);
+  inset-inline-end: calc(var(--hub-space-1) * -1);
+  display: inline-flex;
+  border-radius: 50%;
+  background: var(--hub-surface-raised, var(--hub-surface-content-muted));
+  box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}
+
+.hub-scope-space-avatar-editor.hub-part-change .hub-scope-button.hub-part-root {
+  inline-size: var(--hub-control-sm, 28px);
+  block-size: var(--hub-control-sm, 28px);
+  min-inline-size: 0;
+  padding: 0;
+  border-radius: 50%;
+}
+
 .hub-scope-space-avatar-editor.hub-part-body {
   display: flex;
   flex: 1;
