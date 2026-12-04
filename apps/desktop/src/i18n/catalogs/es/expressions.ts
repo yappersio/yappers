@@ -40,6 +40,8 @@ export const expressionsMessages = {
     addPackHint: "Crea un pack con tus propios stickers o importa uno desde un archivo o un enlace.",
     guide: "Cómo crear un pack de stickers",
     manage: "Gestionar stickers",
+    addMenu: "Añadir stickers",
+    packs: "Paquetes de stickers",
     favourite: "Añadir a favoritos",
     unfavourite: "Quitar de favoritos",
     name: "Nombre",

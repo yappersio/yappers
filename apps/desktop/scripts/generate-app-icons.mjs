@@ -10,7 +10,12 @@
 // runtime PNG, a multi-size Windows .ico, a macOS .icns, Android launcher assets and (for the
 // nine non-default looks) an iOS alternate icon set. The default look, sky-light, reads the
 // approved root sources and copies the shipped root assets, so today's icon stays
-// byte-identical. Run from apps/desktop:
+// byte-identical.
+//
+// Small sizes are drawn, not shrunk (icon polish, 2026-12-04): the .ico frames up to 40 px, the
+// 32 px PNG, the Store tiles at 30 and 44 and the .icns 16 and 32 px slots come from the hinted
+// design in buildSmallIconSvg, so the title bar, tray and taskbar show a bird with an eye and a
+// beak instead of a white blob. Run from apps/desktop:
 //   node scripts/generate-app-icons.mjs             (root set + look set)
 //   node scripts/generate-app-icons.mjs --looks-only
 //   node scripts/generate-app-icons.mjs --contact e2e/preview/out/app-icon/contact-sheet.png
@@ -25,7 +30,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 import {
-  DEFAULT_LOOK, LOOK_IDS, SOURCE_FILES, buildLookIconSources, sourceHash,
+  DEFAULT_LOOK, LOOK_IDS, SMALL_ICON_SIZES, SOURCE_FILES, buildLookIconSources, buildSmallIconSvg,
+  sourceHash,
 } from './app-icon-looks.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,9 +55,151 @@ const IOS_ALIASES = {
   'terminal-dark': 'AppIconTerminalDark',
 };
 
-function tauriIcon(source, output) {
-  const args = [cli, 'icon', source, ...(output ? ['--output', output] : [])];
-  execFileSync(process.execPath, args, { cwd: desktop, stdio: 'inherit' });
+function tauriIcon(source, output, sizes) {
+  const args = [cli, 'icon', source, ...(output ? ['--output', output] : []),
+    ...(sizes ? ['--png', sizes.join(',')] : [])];
+  execFileSync(process.execPath, args, { cwd: desktop, stdio: sizes ? 'ignore' : 'inherit' });
+}
+
+/** The .ico frames from the hinted design; 48 px and up keep the full artwork. */
+const ICO_SMALL_SIZES = [16, 20, 24, 32, 40];
+/** Frame order of the written .ico. Tauri's codegen embeds the first frame as the default
+ *  window and tray icon, so the 32 px taskbar size leads. */
+const ICO_ORDER = [32, 16, 20, 24, 40, 48, 64, 256];
+
+/** The hinted PNG of `look` at each size, rasterized by the same CLI as the artwork. */
+function renderSmall(look, sizes, macos) {
+  const css = look === DEFAULT_LOOK ? '' : lookCss(look);
+  const rootSvg = readFileSync(path.join(icons, 'app-icon.svg'), 'utf8');
+  const scratch = mkdtempSync(path.join(tmpdir(), 'yappers-small-icon-'));
+  try {
+    return new Map(sizes.map((size) => {
+      const source = path.join(scratch, `${size}.svg`);
+      writeFileSync(source, buildSmallIconSvg(look, size, { css, rootSvg, macos }));
+      tauriIcon(source, scratch, [size]);
+      return [size, readFileSync(path.join(scratch, `${size}x${size}.png`))];
+    }));
+  } finally {
+    removeScratch(scratch);
+  }
+}
+
+/** The frames of a PNG-framed .ico, keyed by pixel size. */
+function readIco(ico) {
+  if (ico.readUInt16LE(0) !== 0 || ico.readUInt16LE(2) !== 1) throw Error('not an .ico');
+  const frames = new Map();
+  for (let index = 0; index < ico.readUInt16LE(4); index++) {
+    const entry = 6 + index * 16;
+    const size = ico[entry] || 256;
+    const length = ico.readUInt32LE(entry + 8);
+    const offset = ico.readUInt32LE(entry + 12);
+    frames.set(size, Buffer.from(ico.subarray(offset, offset + length)));
+  }
+  return frames;
+}
+
+/** A .ico of PNG frames in ICO_ORDER. */
+function writeIco(frames) {
+  const sizes = ICO_ORDER.filter((size) => frames.has(size));
+  const header = Buffer.alloc(6 + sizes.length * 16);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(sizes.length, 4);
+  let offset = header.length;
+  sizes.forEach((size, index) => {
+    const entry = 6 + index * 16;
+    const png = frames.get(size);
+    header[entry] = size === 256 ? 0 : size;
+    header[entry + 1] = size === 256 ? 0 : size;
+    header.writeUInt16LE(1, entry + 4);
+    header.writeUInt16LE(32, entry + 6);
+    header.writeUInt32LE(png.length, entry + 8);
+    header.writeUInt32LE(offset, entry + 12);
+    offset += png.length;
+  });
+  return Buffer.concat([header, ...sizes.map((size) => frames.get(size))]);
+}
+
+/** The icns run-length coding of one 8-bit channel (`is32`/`il32`). */
+function icnsRle(bytes) {
+  const out = [];
+  let index = 0;
+  while (index < bytes.length) {
+    let run = 1;
+    while (run < 130 && index + run < bytes.length && bytes[index + run] === bytes[index]) run++;
+    if (run >= 3) {
+      out.push(run + 125, bytes[index]);
+      index += run;
+      continue;
+    }
+    const start = index;
+    while (index < bytes.length && index - start < 128) {
+      if (index + 2 < bytes.length && bytes[index] === bytes[index + 1] && bytes[index] === bytes[index + 2]) break;
+      index++;
+    }
+    out.push(index - start - 1, ...bytes.subarray(start, index));
+  }
+  return Buffer.from(out);
+}
+
+function icnsChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.write(type, 0, 'latin1');
+  head.writeUInt32BE(data.length + 8, 4);
+  return Buffer.concat([head, data]);
+}
+
+/** The legacy RGB + mask chunks of a 16 or 32 px icns slot. */
+function icnsLegacy(png, rgbType, maskType) {
+  const image = decodeRgba(png);
+  const pixels = image.width * image.height;
+  const channels = [0, 1, 2].map((channel) => {
+    const bytes = Buffer.alloc(pixels);
+    for (let pixel = 0; pixel < pixels; pixel++) bytes[pixel] = image.data[pixel * 4 + channel];
+    return icnsRle(bytes);
+  });
+  const mask = Buffer.alloc(pixels);
+  for (let pixel = 0; pixel < pixels; pixel++) mask[pixel] = image.data[pixel * 4 + 3];
+  return [icnsChunk(rgbType, Buffer.concat(channels)), icnsChunk(maskType, mask)];
+}
+
+/** Replaces the 16 and 32 px slots of an .icns with the hinted macOS drawings. */
+function hintIcns(icns, small) {
+  const replaced = new Map([
+    ...icnsLegacy(small.get(16), 'is32', 's8mk'),
+    ...icnsLegacy(small.get(32), 'il32', 'l8mk'),
+    icnsChunk('ic11', small.get(32)),
+  ].map((chunk) => [chunk.toString('latin1', 0, 4), chunk]));
+  const chunks = [];
+  let offset = 8;
+  while (offset < icns.length) {
+    const type = icns.toString('latin1', offset, offset + 4);
+    const length = icns.readUInt32BE(offset + 4);
+    if (!replaced.has(type)) chunks.push(icns.subarray(offset, offset + length));
+    offset += length;
+  }
+  chunks.push(...replaced.values());
+  const body = Buffer.concat(chunks);
+  const header = Buffer.alloc(8);
+  header.write('icns', 0, 'latin1');
+  header.writeUInt32BE(body.length + 8, 4);
+  return normaliseIcns(Buffer.concat([header, body]));
+}
+
+/** Writes the hinted small sizes of `look` into its .ico and .icns (and, for the root set,
+ *  the 32 px PNG and the Store tiles). */
+function hintSmallSizes(look, directory, root) {
+  const tile = renderSmall(look, SMALL_ICON_SIZES, false);
+  const mac = renderSmall(look, [16, 32], true);
+  const icoPath = path.join(directory, 'icon.ico');
+  const frames = readIco(readFileSync(icoPath));
+  for (const size of ICO_SMALL_SIZES) frames.set(size, tile.get(size));
+  writeFileSync(icoPath, writeIco(frames));
+  const icnsPath = path.join(directory, 'icon.icns');
+  writeFileSync(icnsPath, hintIcns(readFileSync(icnsPath), mac));
+  if (!root) return;
+  writeFileSync(path.join(directory, '32x32.png'), tile.get(32));
+  writeFileSync(path.join(directory, 'Square30x30Logo.png'), tile.get(30));
+  writeFileSync(path.join(directory, 'Square44x44Logo.png'), tile.get(44));
 }
 
 function chunk(type, data) {
@@ -266,6 +414,20 @@ function copyIos(look, scratch) {
   }
 }
 
+/** The primary iOS AppIcon set: the full-bleed app-icon-ios.svg, saved opaque. The manifest
+ *  run above would put the rounded icon on bg_color there instead. */
+function writeRootIos() {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'yappers-ios-icon-'));
+  try {
+    tauriIcon(path.join(icons, 'app-icon-ios.svg'), scratch);
+    for (const name of readdirSync(path.join(scratch, 'ios'))) {
+      writeFileSync(path.join(appIconSet, name), opaqueRgb(readFileSync(path.join(scratch, 'ios', name))));
+    }
+  } finally {
+    removeScratch(scratch);
+  }
+}
+
 function writeLookAssets() {
   copyDefaultRuntime();
   for (const look of LOOK_IDS) {
@@ -278,6 +440,7 @@ function writeLookAssets() {
       copyFileSync(path.join(scratch, '128x128@2x.png'), path.join(directory, 'icon-256.png'));
       copyFileSync(path.join(scratch, 'icon.ico'), path.join(directory, 'icon.ico'));
       writeFileSync(path.join(directory, 'icon.icns'), normaliseIcns(readFileSync(path.join(scratch, 'icon.icns'))));
+      hintSmallSizes(look, directory, false);
       copyAndroid(look, scratch);
       copyIos(look, scratch);
     } finally {
@@ -322,7 +485,11 @@ function contactSheet(target) {
 
 export function generateLookIcons({ root = true, contact = null } = {}) {
   const hashes = writeSources();
-  if (root) tauriIcon('app-icon.json');
+  if (root) {
+    tauriIcon(path.join(icons, 'app-icon.json'));
+    writeRootIos();
+    hintSmallSizes(DEFAULT_LOOK, icons, true);
+  }
   writeLookAssets();
   writeManifest(hashes);
   if (contact !== null) contactSheet(path.resolve(desktop, contact));
@@ -338,4 +505,4 @@ function main() {
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
 
-export { contactSheet, decodeRgba, encodeRgb, opaqueRgb, writeSources };
+export { contactSheet, decodeRgba, encodeRgb, icnsRle, opaqueRgb, readIco, writeIco, writeSources };

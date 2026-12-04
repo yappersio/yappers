@@ -12,9 +12,9 @@ const BACKGROUND_SQUARE = "M0 0h512v512H0z";
 const PATH_DATA = /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9\s.,+\-eE]*$/u;
 
 describe("the fantasy icon registry", () => {
-  it("holds about 250 icons", () => {
-    expect(ICONS.length).toBeGreaterThanOrEqual(240);
-    expect(ICONS.length).toBeLessThanOrEqual(270);
+  it("holds about 290 icons", () => {
+    expect(ICONS.length).toBeGreaterThanOrEqual(280);
+    expect(ICONS.length).toBeLessThanOrEqual(300);
   });
 
   it("keys every icon by a unique kebab-case id", () => {
@@ -73,6 +73,8 @@ describe("the fantasy icon registry", () => {
       expect(icon.name).toBe(entry.name);
       expect(icon.category).toBe(entry.category);
       expect(icon.tags).toEqual(entry.tags);
+      const frame = (entry as { frame?: number[] }).frame;
+      expect(icon.viewBox).toBe(frame === undefined ? undefined : `${frame.join(" ")} ${frame[2]}`);
     }
   });
 });

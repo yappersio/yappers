@@ -41,6 +41,12 @@ describe("GameIcon", () => {
     expect(svg.children.map((path) => path.attrs.d)).toEqual(GAME_ICONS.crown.paths);
   });
 
+  it("draws a framed icon in its own box, so its drawing sits centred like the rest", () => {
+    const svg = svgOf(renderToStaticMarkup(<GameIcon id="chess-pawn" />));
+    expect(GAME_ICONS["chess-pawn"].viewBox).toBe("71 123 370 370");
+    expect(svg.attrs.viewBox).toBe("71 123 370 370");
+  });
+
   it("is 20 px unless told otherwise, and takes a class", () => {
     const svg = svgOf(renderToStaticMarkup(<GameIcon id="crown" className="badge-icon" />));
     expect(svg.attrs.width).toBe("20");

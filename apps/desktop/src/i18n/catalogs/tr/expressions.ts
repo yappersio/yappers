@@ -42,6 +42,8 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     addPackHint: "Kendi çıkartmalarınla bir paket yap ya da dosyadan veya bağlantıdan bir paket içe aktar.",
     guide: "Çıkartma paketi nasıl yapılır",
     manage: "Çıkartmaları yönet",
+    addMenu: "Çıkartma ekle",
+    packs: "Çıkartma paketleri",
     favourite: "Favori",
     unfavourite: "Favorilerden çıkar",
     name: "Ad",

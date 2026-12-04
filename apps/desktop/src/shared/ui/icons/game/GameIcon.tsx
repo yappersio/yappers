@@ -42,7 +42,7 @@ export function GameIconSvg({ id, def, size = 20, title, className }: GameIconSv
       data-state={def === null ? "empty" : "ready"}
       width={size}
       height={size}
-      viewBox="0 0 512 512"
+      viewBox={def?.viewBox ?? "0 0 512 512"}
       fill="currentColor"
       role={named ? "img" : undefined}
       aria-label={named ? title : undefined}

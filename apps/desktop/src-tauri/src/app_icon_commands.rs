@@ -4,6 +4,12 @@
 //! and, on macOS, the dock icon; Android enables the look's activity alias and
 //! iOS sets the matching alternate icon. `None` is the default look, whose
 //! bytes are the approved shipped icon.
+//!
+//! On Windows the switch uses the look's multi-size `.ico` instead of the
+//! 512 px PNG (icon polish, 2026-12-04): Tauri's `set_icon` hands Windows one
+//! bitmap for the small (title bar) icon only, and a 512 px bird shrunk to
+//! 16 px became a white blob. Here the title bar, Alt+Tab and taskbar get the
+//! hinted frame drawn for their own size, and the tray follows the look too.
 
 use tauri::AppHandle;
 
@@ -56,6 +62,52 @@ const LOOK_PNGS: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// The multi-size Windows icon of each look; its frames up to 40 px are drawn
+/// for their size by `scripts/generate-app-icons.mjs`.
+#[cfg(windows)]
+const LOOK_ICOS: &[(&str, &[u8])] = &[
+    (
+        "sky-light",
+        include_bytes!("../icons/looks/sky-light/icon.ico"),
+    ),
+    (
+        "sky-dark",
+        include_bytes!("../icons/looks/sky-dark/icon.ico"),
+    ),
+    (
+        "night-dark",
+        include_bytes!("../icons/looks/night-dark/icon.ico"),
+    ),
+    (
+        "lens-light",
+        include_bytes!("../icons/looks/lens-light/icon.ico"),
+    ),
+    (
+        "lens-dark",
+        include_bytes!("../icons/looks/lens-dark/icon.ico"),
+    ),
+    (
+        "horizon-dark",
+        include_bytes!("../icons/looks/horizon-dark/icon.ico"),
+    ),
+    (
+        "pixel-light",
+        include_bytes!("../icons/looks/pixel-light/icon.ico"),
+    ),
+    (
+        "pixel-dark",
+        include_bytes!("../icons/looks/pixel-dark/icon.ico"),
+    ),
+    (
+        "relay-dark",
+        include_bytes!("../icons/looks/relay-dark/icon.ico"),
+    ),
+    (
+        "terminal-dark",
+        include_bytes!("../icons/looks/terminal-dark/icon.ico"),
+    ),
+];
+
 /// The icon of `look`; `None` restores the default look's icon.
 fn look_png(look: Option<&str>) -> Result<(&'static str, &'static [u8]), CommandError> {
     let look = look.unwrap_or(DEFAULT_LOOK);
@@ -79,7 +131,7 @@ pub fn set_app_icon(app: AppHandle, look: Option<String>) -> Result<(), CommandE
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", windows)))]
 fn apply<R: tauri::Runtime>(
     app: &AppHandle<R>,
     _look: Option<&str>,
@@ -102,6 +154,174 @@ fn apply<R: tauri::Runtime>(
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn apply<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    look: Option<&str>,
+    _png: &[u8],
+) -> Result<(), String> {
+    use tauri::Manager;
+    use tauri::image::Image;
+
+    let look = look.unwrap_or(DEFAULT_LOOK);
+    let ico = LOOK_ICOS
+        .iter()
+        .find(|(id, _)| *id == look)
+        .map(|(_, ico)| *ico)
+        .ok_or_else(|| format!("no Windows icon for {look}"))?;
+    let mut changed = 0;
+    let mut tray_small = None;
+    for window in app.webview_windows().values() {
+        // Each window's own monitor DPI: the small and big sizes differ per monitor.
+        let dpi = window
+            .scale_factor()
+            .ok()
+            .map(|scale| (scale * f64::from(windows_icon::BASE_DPI)).round() as u32);
+        let small = windows_icon::system_size(true, dpi);
+        let big = windows_icon::system_size(false, dpi);
+        tray_small.get_or_insert(small);
+        let hwnd = match window.hwnd() {
+            Ok(hwnd) => hwnd.0 as isize,
+            Err(error) => {
+                tracing::warn!(%error, label = window.label(), "a window kept its previous icon");
+                continue;
+            }
+        };
+        match windows_icon::set(hwnd, ico, small, big) {
+            Ok(()) => changed += 1,
+            Err(error) => {
+                tracing::warn!(%error, label = window.label(), "a window kept its previous icon")
+            }
+        }
+    }
+    windows_icon::release_previous(2 * changed);
+    if let Some(tray) = app.tray_by_id(crate::window_lifecycle::TRAY_ID) {
+        let small = tray_small.unwrap_or_else(|| windows_icon::system_size(true, None));
+        let frame = ico_frame(ico, small).ok_or("the icon has no frames")?;
+        let image = Image::from_bytes(frame).map_err(|error| error.to_string())?;
+        tray.set_icon(Some(image))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The PNG frame of a PNG-framed `.ico` drawn for `size` px: the smallest
+/// frame at least that big, or the biggest one when every frame is smaller.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ico_frame(ico: &[u8], size: u32) -> Option<&[u8]> {
+    let count = usize::from(u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?));
+    let mut best: Option<(u32, &[u8])> = None;
+    for index in 0..count {
+        let entry = ico.get(6 + index * 16..6 + (index + 1) * 16)?;
+        let side = if entry[0] == 0 {
+            256
+        } else {
+            u32::from(entry[0])
+        };
+        let length = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+        let frame = ico.get(offset..offset.checked_add(length)?)?;
+        let better = match best {
+            None => true,
+            Some((current, _)) if current < size => side > current,
+            Some((current, _)) => side >= size && side < current,
+        };
+        if better {
+            best = Some((side, frame));
+        }
+    }
+    best.map(|(_, frame)| frame)
+}
+
+/// The Win32 side of the Windows switch: one HICON per icon slot, each made
+/// from the frame drawn for the size Windows shows that slot at.
+#[cfg(windows)]
+mod windows_icon {
+    use std::sync::Mutex;
+
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON,
+        ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+    };
+
+    /// The DPI at which one device pixel is one logical pixel (100% scaling).
+    pub(super) const BASE_DPI: u32 = 96;
+
+    /// `CreateIconFromResourceEx`'s `dwVer` for an icon resource: the version Windows documents
+    /// as 0x00030000.
+    const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
+
+    /// The icons the windows show now, as raw handles; the previous set is
+    /// destroyed once every window has the new one.
+    static CURRENT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    /// The pixel size of the small (title bar, tray) or big (taskbar, Alt+Tab) icon, at the
+    /// window's monitor DPI when it is known (per-monitor DPI), else the system's.
+    pub(super) fn system_size(small: bool, dpi: Option<u32>) -> u32 {
+        let metric = if small { SM_CXSMICON } else { SM_CXICON };
+        let size = match dpi.filter(|dpi| *dpi > 0) {
+            Some(dpi) => unsafe { GetSystemMetricsForDpi(metric, dpi) },
+            None => unsafe { GetSystemMetrics(metric) },
+        };
+        u32::try_from(size)
+            .ok()
+            .filter(|size| *size > 0)
+            .unwrap_or(if small { 16 } else { 32 })
+    }
+
+    fn icon(ico: &[u8], size: u32) -> Result<HICON, String> {
+        let frame = super::ico_frame(ico, size).ok_or("the icon has no frames")?;
+        let side = i32::try_from(size).map_err(|error| error.to_string())?;
+        // A PNG frame is a valid icon resource on Vista and later.
+        unsafe { CreateIconFromResourceEx(frame, true, ICON_RESOURCE_VERSION, side, side, LR_DEFAULTCOLOR) }
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn set(hwnd: isize, ico: &[u8], small: u32, big: u32) -> Result<(), String> {
+        let small = icon(ico, small)?;
+        let big = match icon(ico, big) {
+            Ok(big) => big,
+            Err(error) => {
+                let _ = unsafe { DestroyIcon(small) };
+                return Err(error);
+            }
+        };
+        let hwnd = HWND(hwnd as _);
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big.0 as isize)),
+            );
+        }
+        let mut current = CURRENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        current.extend([small.0 as isize, big.0 as isize]);
+        Ok(())
+    }
+
+    /// Destroys the icons of an earlier switch, once no window shows them.
+    pub(super) fn release_previous(keep: usize) {
+        let mut current = CURRENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stale = current.len().saturating_sub(keep);
+        for handle in current.drain(..stale) {
+            let _ = unsafe { DestroyIcon(HICON(handle as _)) };
+        }
+    }
 }
 
 /// The macOS dock icon, on the main thread: `NSApplication`'s app icon API
@@ -235,6 +455,59 @@ mod tests {
                 png.len() > 1_000,
                 "{look} is too small to be the runtime icon"
             );
+        }
+    }
+
+    /// A PNG-framed .ico with one entry per size, each frame its size as one byte.
+    fn fake_ico(sizes: &[u32]) -> Vec<u8> {
+        let mut ico = vec![0, 0, 1, 0];
+        ico.extend(u16::try_from(sizes.len()).expect("count").to_le_bytes());
+        let mut offset = 6 + sizes.len() * 16;
+        for size in sizes {
+            let side = if *size == 256 {
+                0
+            } else {
+                u8::try_from(*size).expect("side")
+            };
+            ico.extend([side, side, 0, 0, 1, 0, 32, 0]);
+            ico.extend(1u32.to_le_bytes());
+            ico.extend(u32::try_from(offset).expect("offset").to_le_bytes());
+            offset += 1;
+        }
+        ico.extend(sizes.iter().map(|size| (*size % 256) as u8));
+        ico
+    }
+
+    #[test]
+    fn the_frame_for_a_size_is_the_smallest_that_is_big_enough() {
+        let ico = fake_ico(&[32, 16, 20, 24, 40, 48, 64, 256]);
+        assert_eq!(ico_frame(&ico, 16), Some(&[16u8][..]));
+        assert_eq!(ico_frame(&ico, 20), Some(&[20u8][..]));
+        assert_eq!(ico_frame(&ico, 30), Some(&[32u8][..]));
+        assert_eq!(ico_frame(&ico, 32), Some(&[32u8][..]));
+        assert_eq!(ico_frame(&ico, 96), Some(&[0u8][..]));
+        assert_eq!(ico_frame(&ico, 512), Some(&[0u8][..]));
+        assert_eq!(ico_frame(&fake_ico(&[]), 16), None);
+        assert_eq!(ico_frame(&ico[..20], 16), None);
+    }
+
+    #[test]
+    fn every_shipped_ico_has_a_drawn_frame_for_each_small_size() {
+        for look in LOOK_IDS {
+            let ico = std::fs::read(format!(
+                "{}/icons/looks/{look}/icon.ico",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("look icon");
+            for size in [16, 20, 24, 32, 40, 48, 256] {
+                let frame = ico_frame(&ico, size).expect("frame");
+                assert!(
+                    frame.starts_with(&[0x89, b'P', b'N', b'G']),
+                    "{look} {size}"
+                );
+                let width = u32::from_be_bytes(frame[16..20].try_into().expect("width"));
+                assert_eq!(width, size, "{look} has no {size} px frame");
+            }
         }
     }
 

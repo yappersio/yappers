@@ -29,7 +29,11 @@ describe("StickerTab", () => {
     // "Manage stickers" links to Settings -> Stickers; the old in-picker manager is gone.
     expect(html).toContain("Manage stickers");
     expect(html).not.toContain('role="dialog"');
-    expect(html).toContain("role=\"grid\"");
+    // The grid is a labelled list of items: no grid role without row wrappers.
+    expect(html).toContain('role="list"');
+    expect(html).toContain('role="listitem"');
+    expect(html).not.toContain('role="grid"');
+    expect(html).not.toContain('role="gridcell"');
     // The bundled packs fill an empty tab: no "No stickers yet." and no empty personal grid.
     expect(html).toContain("Yapper");
     expect(html).toContain('aria-label="Angry, Sticker"');

@@ -251,6 +251,120 @@ export function buildLookIconSources(look, css) {
   };
 }
 
+/**
+ * The pixel sizes drawn from the hinted small design instead of a downscale of
+ * the 1024 artwork: the Windows .ico frames up to 40 px (title bar, tray,
+ * taskbar, Explorer at 100-250 %), the Store tiles at 30 and 44 and the macOS
+ * .icns 16/32 slots. A 1024 drawing shrunk to 16 px keeps a 0.6 px eye and
+ * 1 px beak strokes, so the bird turns into a white blob; these drawings
+ * grow the mark, merge the beak below 32 px and put the eye and the pixel
+ * marks on whole pixels.
+ */
+export const SMALL_ICON_SIZES = [16, 20, 24, 30, 32, 40, 44];
+
+/** The colours of the approved root icon, read from app-icon.svg itself. */
+export function rootIconColours(svg) {
+  const stops = [...svg.matchAll(/stop-color="(#[0-9a-f]{6})"/gi)].map((match) => match[1]);
+  const fills = [...svg.matchAll(/<path fill="(#[0-9a-f]{6})"/gi)].map((match) => match[1]);
+  if (stops.length !== 2 || fills.length !== 2) throw new Error("unexpected root app-icon.svg");
+  return { tile: stops, beak: fills[0], body: fills[1] };
+}
+
+const VECTOR_BEAK_MERGED = "M91 39L124 53L96 72Z";
+
+/** The vector bird on a `side` px box at (x, y), with its eye on a pixel corner. */
+function smallVectorMark(colours, x, y, side) {
+  const scale = (side * 0.8) / 116;
+  // The mark's box is 8..124 by 22..118; centre it, then move the eye (76, 48)
+  // onto a whole-pixel corner so its 2 px disc stays round and dark.
+  let tx = x + side / 2 - 66 * scale;
+  let ty = y + side / 2 - 70 * scale;
+  tx += Math.round(76 * scale + tx) - (76 * scale + tx);
+  ty += Math.round(48 * scale + ty) - (48 * scale + ty);
+  const eye = Math.max(6, 1 / scale);
+  const body = colours.gradient === null ? colours.body : "url(#body)";
+  const beak = side < 32
+    ? `<path fill="${colours.beak}" d="${VECTOR_BEAK_MERGED}"/>`
+    : `<path fill="${colours.beak}" d="M90.77 39.06L96 57L124 50Z"/>` +
+      `<path fill="${colours.beak}" d="M96 62L96.64 72.35L120 66Z"/>`;
+  const gradient = colours.gradient === null ? "" :
+    `<linearGradient id="body" x1="8" y1="22" x2="124" y2="118" gradientUnits="userSpaceOnUse">` +
+    colours.gradient.map((colour, index) =>
+      `<stop offset="${[0, 0.55, 1][index]}" stop-color="${colour}"/>`).join("") + "</linearGradient>";
+  return `<defs><mask id="eye" maskUnits="userSpaceOnUse" x="-20" y="-20" width="170" height="170">` +
+    `<rect x="-20" y="-20" width="170" height="170" fill="#fff"/>` +
+    `<circle cx="76" cy="48" r="${round(eye)}" fill="#000"/></mask>${gradient}</defs>` +
+    `<g transform="translate(${round(tx)} ${round(ty)}) scale(${round(scale)})">` +
+    `<path fill="${body}" mask="url(#eye)" d="${VECTOR_BODY}"/>${beak}</g>`;
+}
+
+/**
+ * The 16-cell pixel bird on whole-pixel cells. At 16 and 32 px it fills the
+ * box edge to edge, so its tail pixel steps past the tile's rounded corner.
+ */
+function smallPixelMark(colours, x, y, side) {
+  const cell = Math.max(1, Math.min(Math.floor((side + 2) / 16), Math.floor(side / 16)));
+  const left = x + Math.floor((side - 16 * cell) / 2);
+  const top = y + Math.floor((side - 14 * cell) / 2) - 2 * cell;
+  return `<g transform="translate(${left} ${top}) scale(${cell})" shape-rendering="crispEdges">` +
+    `<path fill="${colours.body}" d="${PIXEL_BODY}"/>` +
+    `<path fill="${colours.shade}" d="${PIXEL_SHADE}"/>` +
+    (side >= 24 ? `<path fill="${colours.highlight}" d="${PIXEL_HIGHLIGHT}"/>` : "") +
+    `<path fill="${colours.beak}" d="${PIXEL_BEAK}"/>` +
+    `<rect fill="${colours.background}" x="9" y="5" width="1" height="1"/></g>`;
+}
+
+/**
+ * The 1-bit terminal bird. Its art is 24 by 22 cells; from 24 px it sits on
+ * whole cells, below that crisp edges keep every pixel fully on or off.
+ */
+function smallTerminalMark(colours, x, y, side) {
+  const cell = side >= 24 ? Math.max(1, Math.floor(side / 26)) : (side - 2) / 24;
+  const left = x + Math.floor((side - 24 * cell) / 2);
+  const top = y + Math.floor((side - 22 * cell) / 2) - 2 * cell;
+  return `<g transform="translate(${round(left)} ${round(top)}) scale(${round(cell)})" shape-rendering="crispEdges">` +
+    `<path fill="${colours.body}" fill-rule="evenodd" d="${TERMINAL_BODY}"/>` +
+    `<path fill="${colours.body}" d="${TERMINAL_TAIL}"/></g>`;
+}
+
+function round(value) {
+  return Number(value.toFixed(4)).toString();
+}
+
+/**
+ * The hinted icon of `look` at `size` px, in a viewBox of that many pixels so
+ * every coordinate is a device pixel. `css` is the look's token file; the
+ * default look passes its root app-icon.svg as `rootSvg` instead. `macos`
+ * insets the tile by 1/16 of the size per side, the small-size share of
+ * Apple's grid margin.
+ */
+export function buildSmallIconSvg(look, size, { css = "", rootSvg = "", macos = false } = {}) {
+  if (!LOOK_IDS.includes(look)) throw new Error(`unknown look: ${look}`);
+  const inset = macos ? Math.round(size / 16) : 0;
+  const side = size - 2 * inset;
+  const radius = Math.round(side * (macos ? 0.225 : 0.2));
+  let colours;
+  let tileFill;
+  let tileDef = "";
+  if (look === DEFAULT_LOOK) {
+    const root = rootIconColours(rootSvg);
+    colours = { body: root.body, beak: root.beak, gradient: null };
+    tileDef = `<defs><linearGradient id="t" x1="0" y1="0" x2="0.6" y2="1">` +
+      `<stop offset="0" stop-color="${root.tile[0]}"/><stop offset="1" stop-color="${root.tile[1]}"/>` +
+      "</linearGradient></defs>";
+    tileFill = "url(#t)";
+  } else {
+    colours = iconColours(css);
+    tileFill = colours.background;
+  }
+  const kind = look === DEFAULT_LOOK ? "vector" : markFor(look);
+  const mark = kind === "pixel" ? smallPixelMark(colours, inset, inset, side)
+    : kind === "terminal" ? smallTerminalMark(colours, inset, inset, side)
+    : smallVectorMark(colours, inset, inset, side);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="yappers · ${look}">` +
+    `${tileDef}<rect x="${inset}" y="${inset}" width="${side}" height="${side}" rx="${radius}" fill="${tileFill}"/>${mark}</svg>\n`;
+}
+
 /** The SHA-256 of a source set, in the fixed SOURCE_FILES order. */
 export function sourceHash(files) {
   const hash = createHash("sha256");

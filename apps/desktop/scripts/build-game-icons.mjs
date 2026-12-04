@@ -85,6 +85,21 @@ function sourceDirectory() {
 // ---------------------------------------------------------------------------
 // The curated list.
 
+/**
+ * An optional `frame` ([x, y, size]) is the box an icon is drawn in instead of 0 0 512 512:
+ * for the few drawings that sit far off centre or fill much less of the box than the rest
+ * (icon polish, 2026-12-04), so every icon has the same optical size and centre. The paths
+ * stay the artist's own; only the viewBox moves.
+ */
+function validFrame(frame) {
+  return Array.isArray(frame) && frame.length === 3 && frame.every(Number.isInteger) &&
+    frame[2] >= 256 && frame[2] <= 512 && Math.abs(frame[0]) <= 256 && Math.abs(frame[1]) <= 256;
+}
+
+function viewBox(icon) {
+  return icon.frame === undefined ? "0 0 512 512" : `${icon.frame.join(" ")} ${icon.frame[2]}`;
+}
+
 async function readCurated() {
   const curated = JSON.parse(await readFile(path.join(gameDir, "curated.json"), "utf8"));
   const errors = [];
@@ -105,6 +120,7 @@ async function readCurated() {
       if (!/^[a-z0-9-]+$/u.test(tag)) errors.push(`${label}: tag "${tag}" is not lowercase ASCII`);
     }
     if (new Set(icon.tags).size !== icon.tags.length) errors.push(`${label}: duplicate tags`);
+    if (icon.frame !== undefined && !validFrame(icon.frame)) errors.push(`${label}: bad frame`);
   }
   for (const category of curated.categories) {
     if (!curated.icons.some((icon) => icon.category === category.id)) {
@@ -213,6 +229,7 @@ function iconsModule(icons) {
       `    category: ${JSON.stringify(icon.category)},`,
       tsStringArray("tags", icon.tags, "    "),
       `    author: ${JSON.stringify(icon.author)},`,
+      ...(icon.frame === undefined ? [] : [`    viewBox: ${JSON.stringify(viewBox(icon))},`]),
       "    paths: [",
       ...icon.paths.map((d) => `      ${JSON.stringify(d)},`),
       "    ],",
@@ -328,7 +345,7 @@ figcaption small { display: block; color: var(--muted);
 function contactSheet(icons, curated) {
   const symbols = icons.map((icon) => {
     const paths = icon.paths.map((d) => `<path d="${d}"/>`).join("");
-    return `<symbol id="icon-${icon.id}" viewBox="0 0 512 512">${paths}</symbol>`;
+    return `<symbol id="icon-${icon.id}" viewBox="${viewBox(icon)}">${paths}</symbol>`;
   });
   const membersOf = (category) => icons.filter((icon) => icon.category === category.id);
   const navigation = curated.categories.map((category) => {
