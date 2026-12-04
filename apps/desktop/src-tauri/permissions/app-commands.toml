@@ -263,6 +263,7 @@ permissions = [
   "allow-revoke-space-short-code",
   "allow-rotate-friend-short-code",
   "allow-rotate-permanent-friend-code",
+  "allow-rotate-space-short-code",
   "allow-runtime-e2e-drop-files",
   "allow-runtime-e2e-set-backup-path",
   "allow-runtime-e2e-store-fingerprint",

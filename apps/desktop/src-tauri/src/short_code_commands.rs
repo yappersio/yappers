@@ -56,10 +56,11 @@ pub async fn rotate_permanent_friend_code(
 pub async fn create_space_short_code(
     space_id: String,
     target_account_id: Option<String>,
+    short_lifetime: Option<String>,
     state: Active,
 ) -> Result<SpaceShortCodeDto, CommandError> {
     state
-        .create_space_short_code(space_id, target_account_id)
+        .create_space_short_code(space_id, target_account_id, short_lifetime)
         .await
         .map_err(Into::into)
 }
@@ -68,10 +69,23 @@ pub async fn create_space_short_code(
 pub async fn space_join_link_code(
     space_id: String,
     link_operation_id: String,
+    short_lifetime: Option<String>,
     state: Active,
 ) -> Result<SpaceShortCodeDto, CommandError> {
     state
-        .space_join_link_code(space_id, link_operation_id)
+        .space_join_link_code(space_id, link_operation_id, short_lifetime)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn rotate_space_short_code(
+    code: String,
+    short_lifetime: Option<String>,
+    state: Active,
+) -> Result<SpaceShortCodeDto, CommandError> {
+    state
+        .rotate_space_short_code(code, short_lifetime)
         .await
         .map_err(Into::into)
 }

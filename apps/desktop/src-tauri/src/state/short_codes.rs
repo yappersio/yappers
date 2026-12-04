@@ -32,7 +32,7 @@ use std::{
 
 use hub_app::{
     AccountShortCodeClient, AccountShortCodeError, ResolvedShortCode, ShortCodeUseError,
-    SpaceShortCode,
+    SpaceShortCode, SpaceShortCodeLifetime,
 };
 use hub_core::{
     bot_add::{BotAddMode, BotAddPreviewRequest, BotAddRequestUnsigned},
@@ -94,6 +94,14 @@ pub struct SpaceShortCodeDto {
     invite_operation_id: Option<String>,
     /// Null: it lives until revoked.
     expires_at_ms: Option<u64>,
+    /// Its short code, `XXXXX-XXXXX`, while one lives; else null.
+    short_code: Option<String>,
+    /// The lifetime its short code was made with (`day`, `week`, `month` or
+    /// `never`), kept once it ended; null before one was made.
+    short_code_lifetime: Option<&'static str>,
+    /// When the short code stops working; null while none lives or it lives
+    /// until rotated or revoked.
+    short_code_expires_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -280,7 +288,19 @@ fn space_short_code_dto(code: SpaceShortCode) -> SpaceShortCodeDto {
             .invite_operation_id
             .map(|operation_id| encode_id(operation_id.as_bytes())),
         expires_at_ms: code.expires_at_ms,
+        short_code: code.short.as_ref().map(|short| short.code.display()),
+        short_code_lifetime: code.short_lifetime.map(SpaceShortCodeLifetime::name),
+        short_code_expires_at_ms: code.short.and_then(|short| short.ends_at_ms),
     }
+}
+
+/// The short-code lifetime the desktop names, `None` for none given.
+fn parse_short_lifetime(
+    lifetime: Option<&str>,
+) -> Result<Option<SpaceShortCodeLifetime>, DesktopStateError> {
+    lifetime
+        .map(|name| SpaceShortCodeLifetime::from_name(name).ok_or(DesktopStateError::CodeMalformed))
+        .transpose()
 }
 
 /// Every short-code failure as the desktop's stable codes (see the
@@ -740,7 +760,9 @@ impl DesktopState {
         &self,
         space_id: String,
         target_account_id: Option<String>,
+        short_lifetime: Option<String>,
     ) -> Result<SpaceShortCodeDto, DesktopStateError> {
+        let short_lifetime = parse_short_lifetime(short_lifetime.as_deref())?;
         let issued_at = now_ms();
         let targeted = target_account_id.is_some();
         let link_text = match target_account_id {
@@ -770,7 +792,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::ShortCodeFailed)?;
         let client = self.short_code_client().await?;
         let code = client
-            .create_space_code(&link_text, Some(expires_at_ms), now_ms())
+            .create_space_code(&link_text, Some(expires_at_ms), short_lifetime, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(space_short_code_dto(code))
@@ -784,7 +806,9 @@ impl DesktopState {
         &self,
         space_id: String,
         link_operation_id: String,
+        short_lifetime: Option<String>,
     ) -> Result<SpaceShortCodeDto, DesktopStateError> {
+        let short_lifetime = parse_short_lifetime(short_lifetime.as_deref())?;
         let room_id = parse_scoped_room_id(&space_id)?;
         let operation_id = super::scoped_spaces::parse_scoped_operation_id(&link_operation_id)?;
         let link_text = self
@@ -803,7 +827,26 @@ impl DesktopState {
             .expires_at_ms;
         let client = self.short_code_client().await?;
         let code = client
-            .create_space_code(&link_text, expires_at_ms, now)
+            .create_space_code(&link_text, expires_at_ms, short_lifetime, now)
+            .await
+            .map_err(map_short_code_client_error)?;
+        Ok(space_short_code_dto(code))
+    }
+
+    /// A new short code for the Space code `code`, living `short_lifetime`
+    /// (null: as the old one did): the old short code stops resolving once its
+    /// retirement is written (started at once). The lookup code and the full
+    /// link stay as they were.
+    pub async fn rotate_space_short_code(
+        &self,
+        code: String,
+        short_lifetime: Option<String>,
+    ) -> Result<SpaceShortCodeDto, DesktopStateError> {
+        let short_lifetime = parse_short_lifetime(short_lifetime.as_deref())?;
+        let code = PermanentCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
+        let client = self.short_code_client().await?;
+        let code = client
+            .rotate_space_short_code(&code, short_lifetime, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(space_short_code_dto(code))
@@ -1365,7 +1408,7 @@ mod tests {
         let link_operation_id = join["linkOperationId"].as_str().unwrap().to_owned();
         let code = step(
             "create code",
-            owner.space_join_link_code(space_id.clone(), link_operation_id.clone()),
+            owner.space_join_link_code(space_id.clone(), link_operation_id.clone(), None),
         )
         .await
         .unwrap();
