@@ -19,14 +19,23 @@
 .hub-exp-horizon {
   /* ---- the strip: the brand pill and the window-control pills over the environment ---- */
   .hub-scope-shell.hub-part-window-strip[data-pre-product] {
+    --horizon-strip-pill-h: 34px;
     background: none;
+  }
+
+  /* Shorter, narrower keys (still a 40 x 34 target); the snap-layout hover stays on the button. */
+  .hub-scope-shell.hub-part-window-strip[data-pre-product]
+    .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
+    inline-size: 40px;
   }
 
   /* The wordmark pill at the start; the strip's actions and the window controls at the end. */
   .hub-scope-shell.hub-part-window-strip[data-pre-product] > .hub-part-wordmark {
     flex: 0 0 auto;
     margin-inline-end: auto;
-    padding: var(--hub-space-1) var(--hub-space-3);
+    box-sizing: border-box;
+    block-size: var(--horizon-strip-pill-h);
+    padding: 0 var(--hub-space-3);
     border-radius: var(--hub-radius-pill);
     background: var(--horizon-glass-ornament);
     box-shadow: var(--horizon-pill-edge);
@@ -34,7 +43,12 @@
 
   .hub-scope-shell.hub-part-window-strip[data-pre-product]
     .hub-scope-window-controls.hub-part-root {
-    margin-inline-start: 0;
+    /* The pair: this pill is as tall as the wordmark pill and on its centre line, inset from the
+       window's edge by the same amount as the wordmark is from the start. */
+    align-self: center;
+    box-sizing: border-box;
+    block-size: var(--horizon-strip-pill-h);
+    margin-inline: 0 var(--hub-space-3);
     overflow: hidden;
     border-radius: var(--hub-radius-pill);
     background: var(--horizon-glass-ornament);
@@ -43,6 +57,9 @@
 
   .hub-scope-shell.hub-part-window-strip[data-pre-product]
     > .hub-part-window-strip-actions {
+    align-self: center;
+    box-sizing: border-box;
+    block-size: var(--horizon-strip-pill-h);
     margin-inline-start: 0;
     padding: var(--hub-space-0-5);
     border-radius: var(--hub-radius-pill);
