@@ -12,6 +12,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Yapps laufen in einer abgeschotteten Ansicht ohne Internetzugriff. Dieses Gerät kann diese Ansicht noch nicht bereitstellen; öffne die App auf einem anderen Gerät oder aktualisiere Yappers.",
   androidOutdated: "Yapps brauchen Android 11 oder neuer.",
+  engineCheckFailedLine: "Aus bis zum Neustart von Yappers: Die Sicherheitsprüfung ist fehlgeschlagen",
   webviewOutdated: "Yapps brauchen ein neueres Android System WebView. Aktualisiere es über Google Play.",
   webviewUpdate: "Aktualisieren",
   paneLabel: (name: string) => `${name}, Yapp`,

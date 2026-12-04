@@ -42,7 +42,7 @@ const CAPABILITIES: [&str; 5] = [
 const REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const FAILED_REASON: &str = "Yapps are off until Yappers restarts: the web view's built-in check found WebRTC, \
-     camera/microphone access or network hints reachable (or could not finish), so no app may open.";
+     camera/microphone access or network hints reachable, so no app may open.";
 
 /// The process-wide verdict: set by the first run that finished, never by one
 /// that could not finish. Opens run one at a time (the runner's operation

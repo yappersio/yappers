@@ -12,6 +12,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Yapps rodam em uma visão isolada sem acesso à internet. Este dispositivo ainda não consegue criar essa visão; abra o app em outro dispositivo ou atualize o Yappers.",
   androidOutdated: "Os Yapps precisam do Android 11 ou mais recente.",
+  engineCheckFailedLine: "Desligado até o Yappers reiniciar: a verificação de segurança falhou",
   webviewOutdated: "Yapps precisam de uma versão mais nova do Android System WebView. Atualize pelo Google Play.",
   webviewUpdate: "Atualizar",
   paneLabel: (name: string) => `${name}, Yapp`,

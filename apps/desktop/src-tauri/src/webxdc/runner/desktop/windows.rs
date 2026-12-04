@@ -69,24 +69,42 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
 /// auto-resize (its `Resized` handler sets the webview's bounds) replaces it, and a move tells the
 /// engine the window moved, as the lost subclass did, so its popups and IME stay in place. Once
 /// per process, before the first child exists; while wry's subclass still lives both size the
-/// webview to the same box.
+/// webview to the same box. Tauri's auto-resize keeps the webview's share of the window as it is
+/// now, so a minimized or zero-sized window is skipped and the next build tries again.
 fn keep_main_view_following_the_window(window: &tauri::WebviewWindow) {
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(|| {
-        let main: &tauri::Webview = window.as_ref();
-        if let Err(error) = main.set_auto_resize(true) {
-            tracing::warn!(%error, "the main view could not follow the window's size");
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.load(Ordering::Acquire) {
+        return;
+    }
+    let minimized = window.is_minimized().unwrap_or(true);
+    let size = window
+        .inner_size()
+        .map(|size| (size.width, size.height))
+        .ok();
+    if !may_follow_the_window(minimized, size) {
+        return;
+    }
+    let main: &tauri::Webview = window.as_ref();
+    if let Err(error) = main.set_auto_resize(true) {
+        tracing::warn!(%error, "the main view could not follow the window's size");
+        return;
+    }
+    INSTALLED.store(true, Ordering::Release);
+    let moved = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Moved(_)) {
+            let _ = moved.with_webview(|webview| {
+                // SAFETY: a plain call on the main webview's own controller, on the UI thread.
+                let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
+            });
         }
-        let moved = window.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Moved(_)) {
-                let _ = moved.with_webview(|webview| {
-                    // SAFETY: a plain call on the main webview's own controller, on the UI thread.
-                    let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
-                });
-            }
-        });
     });
+}
+
+/// Whether the window's size now is one the main view's share can be taken from.
+fn may_follow_the_window(minimized: bool, inner_size: Option<(u32, u32)>) -> bool {
+    !minimized && inner_size.is_some_and(|(width, height)| width > 0 && height > 0)
 }
 
 /// WebView2 reports a renderer that crashed, was killed or hangs (its own unresponsive detection)
@@ -216,6 +234,15 @@ mod tests {
             "the main view must follow the window before a child view can drop"
         );
         assert!(source.contains("set_auto_resize(true)"));
+    }
+
+    #[test]
+    fn a_minimized_or_empty_window_waits_for_the_next_build() {
+        assert!(may_follow_the_window(false, Some((1280, 800))));
+        assert!(!may_follow_the_window(true, Some((1280, 800))));
+        assert!(!may_follow_the_window(false, Some((0, 800))));
+        assert!(!may_follow_the_window(false, Some((1280, 0))));
+        assert!(!may_follow_the_window(false, None));
     }
 
     #[test]

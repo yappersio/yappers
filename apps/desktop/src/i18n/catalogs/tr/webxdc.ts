@@ -11,6 +11,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Yapp'ler internete erişemeyen kapalı bir görünümde çalışır. Bu cihaz o görünümü henüz kuramıyor; uygulamayı başka bir cihazda aç ya da Yappers'ı güncelle.",
   androidOutdated: "Yapp'ler Android 11 veya daha yenisini gerektiriyor.",
+  engineCheckFailedLine: "Yappers yeniden başlayana kadar kapalı: güvenlik kontrolü başarısız oldu",
   webviewOutdated: "Yapp'ler daha yeni bir Android System WebView gerektiriyor. Google Play'den güncelle.",
   webviewUpdate: "Güncelle",
   paneLabel: (name: string) => `${name}, Yapp`,

@@ -12,6 +12,7 @@ export const webxdcMessages = {
   unavailableTip:
     "Yapps run in a sealed view with no internet access. This device can't build that view yet; open the app on another device or update Yappers.",
   androidOutdated: "Yapps need Android 11 or newer.",
+  engineCheckFailedLine: "Off until Yappers restarts: the safety check failed",
   webviewOutdated: "Yapps need a newer Android System WebView. Update it from Google Play.",
   webviewUpdate: "Update",
   paneLabel: (name: string) => `${name}, Yapp`,

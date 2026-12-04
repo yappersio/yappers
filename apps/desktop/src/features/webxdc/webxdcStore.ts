@@ -74,6 +74,8 @@ export interface WebxdcRunner {
 export const WEBVIEW_OUTDATED = "webview_outdated";
 /** Android older than 11: a Yapp's own process is not possible there. */
 export const ANDROID_OUTDATED = "android_outdated";
+/** The engine self-test found WebRTC, capture or network hints reachable: Yapps are off until a restart. */
+export const ENGINE_CHECK_FAILED = "engine_check_failed";
 
 /** Android System WebView on Google Play, where the user updates it. */
 export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
