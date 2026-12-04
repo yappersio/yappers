@@ -301,11 +301,7 @@ impl PeerGovernanceRepository<'_> {
             .as_ref()
             .map_or_else(
                 || Ok(incoming.clone()),
-                |current| {
-                    current
-                        .union(incoming)
-                        .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)
-                },
+                |current| union_or_adopt_pruned(peer_account, current, incoming),
             )?
             // A peer's stored governance keeps only its base checkpoint and what is above it.
             .pruned_to_base()
@@ -352,9 +348,7 @@ impl PeerGovernanceRepository<'_> {
             .transpose()?;
         let incoming = validate_governance_closure(peer_account, incoming)?;
         let proposed_governance = match expected_governance.as_ref() {
-            Some(current) => current
-                .union(&incoming)
-                .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?,
+            Some(current) => union_or_adopt_pruned(peer_account, current, &incoming)?,
             None => incoming,
         };
         self.prepare_delta_from_capabilities_in_read(
@@ -617,6 +611,61 @@ impl PeerGovernanceRepository<'_> {
         apply_prepared_in_write(&write, prepared)?;
         Err(PeerGovernanceDeltaApplyError::InjectedWriteFault)
     }
+}
+
+/// The union of the stored closure and an incoming one; when they cannot union because the
+/// holder misses part of the covered history (F1: it holds an older checkpoint but missed an
+/// operation concurrent with it, so the union has two roots and no base to prune to), an incoming
+/// closure whose base is
+/// prunable is adopted together with every stored operation that descends from that base. That
+/// is sound: once every live device saw the base, every operation a live device held is either
+/// covered by it or above it, so nothing the stored side keeps below it can still arrive.
+fn union_or_adopt_pruned(
+    peer_account: AccountId,
+    current: &ValidatedGovernanceClosure,
+    incoming: &ValidatedGovernanceClosure,
+) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
+    // A union that validates can still have no single base to prune to: the stored side's older
+    // checkpoint roots part of it while the incoming one roots the rest (the incoming base's
+    // parents are the operations this side missed). Such a union is not kept either.
+    if let Ok(union) = current
+        .union(incoming)
+        .map_err(|_| ())
+        .and_then(|union| union.pruned_to_base().map_err(|_| ()))
+    {
+        return Ok(union);
+    }
+    let Some(base) = incoming.complete_governance().reduction().prunable_base else {
+        return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+    };
+    let mut operations = incoming.operations().to_vec();
+    let held = incoming
+        .operation_ids()
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut combined = operations.clone();
+    combined.extend(
+        current
+            .operations()
+            .iter()
+            .filter(|operation| !held.contains(&operation.unsigned.governance_op_id))
+            .cloned(),
+    );
+    let above = crate::governance::descendants_and_self(&combined, base);
+    operations.extend(
+        current
+            .operations()
+            .iter()
+            .filter(|operation| {
+                let id = operation.unsigned.governance_op_id;
+                !held.contains(&id) && above.contains(&id)
+            })
+            .cloned(),
+    );
+    ValidatedGovernanceClosure::validate(peer_account, operations)
+        .and_then(|adopted| adopted.pruned_to_base())
+        .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)
 }
 
 fn validate_governance_closure(

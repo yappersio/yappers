@@ -308,6 +308,8 @@ fn prune_then_deliver(
     let other_store = Store::open(Some(other_dir.path())).unwrap();
     let peer_dir = tempfile::tempdir().unwrap();
     let peer_store = Store::open(Some(peer_dir.path())).unwrap();
+    let lagging_dir = tempfile::tempdir().unwrap();
+    let lagging_peer = Store::open(Some(lagging_dir.path())).unwrap();
     let local_peer = hub_core::ids::AccountId::from_bytes([77; 32]);
     let root = root();
     let account = root.account_id();
@@ -341,10 +343,12 @@ fn prune_then_deliver(
         other_store.governance().append(&op, &heads).unwrap();
         history.push(op);
     }
-    peer_store
-        .peer_governance()
-        .merge_verified_closure(local_peer, account, &history)
-        .unwrap();
+    for store in [&peer_store, &lagging_peer] {
+        store
+            .peer_governance()
+            .merge_verified_closure(local_peer, account, &history)
+            .unwrap();
+    }
 
     // The other device signs an operation over the shared heads; meanwhile the writer
     // checkpoints them and states it saw its own checkpoint.
@@ -370,10 +374,12 @@ fn prune_then_deliver(
         "the other live device has not seen the checkpoint: nothing is pruned"
     );
     let writer_closure = stored(&writer, &root);
-    peer_store
-        .peer_governance()
-        .merge_verified_closure(local_peer, account, &writer_closure)
-        .unwrap();
+    for store in [&peer_store, &lagging_peer] {
+        store
+            .peer_governance()
+            .merge_verified_closure(local_peer, account, &writer_closure)
+            .unwrap();
+    }
     let peer_held = || {
         peer_store
             .peer_governance()
@@ -455,6 +461,22 @@ fn prune_then_deliver(
         ids(&peer_held()),
         ids(&pruned),
         "the peer converges on the pruned closure"
+    );
+    // F1: a peer that held the first checkpoint but never the concurrent operation nor the
+    // other device's seen cannot union the pruned closure (two roots); it adopts it.
+    lagging_peer
+        .peer_governance()
+        .merge_verified_closure(local_peer, account, &pruned)
+        .unwrap();
+    assert_eq!(
+        ids(&lagging_peer
+            .peer_governance()
+            .snapshot(local_peer, account)
+            .unwrap()
+            .unwrap()
+            .operations),
+        ids(&pruned),
+        "a peer that missed the concurrent operation adopts the pruned closure"
     );
     // Every operation ever accepted still counts: the history, both checkpoints, the concurrent
     // operation and the four seens.
