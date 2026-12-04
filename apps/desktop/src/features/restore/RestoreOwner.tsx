@@ -162,7 +162,7 @@ function RestoreOwnerBody({
     setStatus(next);
     if (next.kind === "found" || next.kind === "confirm_install" || next.kind === "installed") publishInboxEvent(accountId, {
       id: `backup-found:${next.version}`, kind: "backupFound", at: Date.now(), actor: "", context: next.kind === "confirm_install" ? next.holderName ?? "" : "",
-      source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy" }, ext: {},
+      source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy?tab=security" }, ext: {},
     });
     if (phaseRef.current === "idle" && !startedEmptyRef.current && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
     if (next.kind === "installed" && !completed.current) {

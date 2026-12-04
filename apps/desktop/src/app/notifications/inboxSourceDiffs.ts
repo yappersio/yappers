@@ -334,7 +334,7 @@ export function diffBackupStale(
   return stale && before !== true
     ? [
         {
-          event: statusNews("backupStale", `backup-stale:${episode}`, now, "/settings/privacy"),
+          event: statusNews("backupStale", `backup-stale:${episode}`, now, "/settings/privacy?tab=security"),
           quiet: before === undefined,
         },
       ]
