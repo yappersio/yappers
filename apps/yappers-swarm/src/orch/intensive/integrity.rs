@@ -10,12 +10,12 @@
 //!   reactions); the two sides of a DM and the members of an all-retained
 //!   Space should too (soft: a block drops what the blocked side wrote); every
 //!   member of a Space must show the same governance (`space_digest`).
-//! - **Store integrity** after shutdown ([`store_check`]): every local
-//!   device's `hub.redb` opened with redb and its `check_integrity` run.
+//! - **Every store reopened** after the run ([`Intensive::final_restarts`]):
+//!   the app's own open of each device's store (its stores are sealed, so no
+//!   outside tool reads them) on the restart path above.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -207,18 +207,6 @@ pub struct RestartRecord {
     pub ready_ms: Option<u64>,
     pub account_kept: bool,
     pub error: Option<String>,
-}
-
-/// The redb checks after shutdown.
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoreCheck {
-    pub device: String,
-    pub path: String,
-    pub ok: bool,
-    pub repaired: bool,
-    pub error: Option<String>,
-    pub ms: u64,
 }
 
 impl Intensive {
@@ -430,82 +418,10 @@ impl Intensive {
         }
         findings
     }
-
-    /// Opens every local device's store after shutdown and runs redb's
-    /// integrity check.
-    pub fn store_check(&self) -> Vec<Finding> {
-        let mut findings = Vec::new();
-        let mut checks = Vec::new();
-        for slot in self.fleet.slots() {
-            if slot.is_remote() {
-                continue;
-            }
-            for path in redb_files(&slot.data_dir, 3) {
-                let started = Instant::now();
-                let mut check = StoreCheck {
-                    device: slot.id.clone(),
-                    path: path.display().to_string(),
-                    ..StoreCheck::default()
-                };
-                match redb::Database::open(&path)
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut database| {
-                        database
-                            .check_integrity()
-                            .map_err(|error| error.to_string())
-                    }) {
-                    Ok(clean) => {
-                        check.ok = true;
-                        check.repaired = !clean;
-                    }
-                    Err(error) => check.error = Some(error),
-                }
-                check.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                if !check.ok || check.repaired {
-                    findings.push(finding(
-                        "intensive_store_integrity",
-                        true,
-                        Some(&slot.id),
-                        None,
-                        format!(
-                            "{} {} after the run's graceful shutdown; look at the store file and \
-                             the device's last bot log lines",
-                            check.path,
-                            check
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "needed a repair".to_owned())
-                        ),
-                    ));
-                }
-                checks.push(check);
-            }
-        }
-        self.records().store_checks = checks;
-        findings
-    }
 }
 
 /// A graceful quit's grace before the kill.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
-
-fn redb_files(directory: &Path, depth: u32) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if depth > 0 {
-                found.extend(redb_files(&path, depth - 1));
-            }
-        } else if path.file_name().is_some_and(|name| name == "hub.redb") {
-            found.push(path);
-        }
-    }
-    found
-}
 
 /// One Space's digests across member devices: `(account, device, digest)`.
 #[must_use]

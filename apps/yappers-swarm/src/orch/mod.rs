@@ -1759,6 +1759,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     phase("files");
     verify_files(run).await;
+    if let Some(step) = &run.intensive {
+        // After the files, so a restart never stands in a fetch's way.
+        phase("intensive-restarts");
+        step.final_restarts(exec).await;
+    }
     phase("paths");
     let devices: Vec<String> = run.fleet.slots().map(|slot| slot.id.clone()).collect();
     let paths = coverage::paths::collect(exec, &devices, &run.config.network.path_mode).await;
@@ -1782,15 +1787,6 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     phase("shutdown");
     run.fleet.stop_all(true).await;
-    if let Some(step) = &run.intensive {
-        // Every local store, opened with redb now that no bot holds it.
-        let findings = step.store_check();
-        run.outcome
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extra
-            .extend(findings);
-    }
     ledger::lock(&run.ledger).end_phases();
 }
 

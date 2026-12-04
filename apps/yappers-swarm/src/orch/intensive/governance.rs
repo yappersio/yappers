@@ -112,7 +112,14 @@ impl Intensive {
     ) -> Result<(), String> {
         let [owner, stays, away, late] = ACCOUNTS.map(device);
         let fleet = &exec.fleet;
-        let created = call(fleet, &owner, "create_space", json!({"name": "gov 0"}), 60).await?;
+        let created = call(
+            fleet,
+            &owner,
+            "create_space",
+            json!({"name": "gov 0", "joinPolicy": "open"}),
+            60,
+        )
+        .await?;
         let space = created["spaceId"]
             .as_str()
             .ok_or("create_space named no spaceId")?

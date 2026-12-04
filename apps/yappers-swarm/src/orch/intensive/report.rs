@@ -283,10 +283,17 @@ pub fn analyze(
         analysis::verdict(
             "memory",
             &own(&["intensive_memory", "intensive_resource"]),
-            !memory.is_empty(),
+            memory
+                .iter()
+                .any(|row| row.to - row.from >= limits.leak_min_span_s * 1_000),
             format!(
-                "{} process lifetimes fitted; steepest {:.1} MiB/h",
+                "{} process lifetimes fitted ({} long enough to judge, {} min); steepest {:.1} MiB/h",
                 memory.len(),
+                memory
+                    .iter()
+                    .filter(|row| row.to - row.from >= limits.leak_min_span_s * 1_000)
+                    .count(),
+                limits.leak_min_span_s / 60,
                 memory
                     .iter()
                     .map(|row| row.rss_mib_per_hour)
@@ -342,11 +349,8 @@ pub fn analyze(
                 ]),
                 "corruption",
             ),
-            restarts > 0 || !records.store_checks.is_empty(),
-            format!(
-                "{restarts} restarts checked, {} stores checked with redb",
-                records.store_checks.len()
-            ),
+            restarts > 0,
+            format!("{restarts} restarts checked"),
         ),
         analysis::verdict(
             "recovery",
@@ -664,18 +668,6 @@ pub fn attach(
                 .as_ref()
                 .map(|error| format!("; error: {error}"))
                 .unwrap_or_default()
-        );
-    }
-    if !records.store_checks.is_empty() {
-        let bad = records
-            .store_checks
-            .iter()
-            .filter(|check| !check.ok || check.repaired)
-            .count();
-        let _ = writeln!(
-            md,
-            "\n{} local stores opened with redb after shutdown, {bad} failed or needed a repair.",
-            records.store_checks.len()
         );
     }
     if !report.timeouts.is_empty() {

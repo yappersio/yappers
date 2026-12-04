@@ -49,7 +49,7 @@ use serde_json::{Value, json};
 use self::{
     analysis::{ProcSample, StoreSample, finding},
     governance::GovRecord,
-    integrity::{RestartRecord, StoreCheck},
+    integrity::RestartRecord,
     plan::{IntensivePlan, WavePlan},
     watch::CallWatch,
 };
@@ -104,6 +104,8 @@ pub struct WaveRecord {
     pub counters: BTreeMap<String, Value>,
     pub exercised: bool,
     pub note: Option<String>,
+    /// A relay outage: when the run's own relay went away.
+    pub relay_cut_at: Option<u64>,
 }
 
 /// A command outstanding past its bound.
@@ -144,7 +146,6 @@ pub struct Records {
     pub restarts: Vec<RestartRecord>,
     pub coverage: Vec<CoverageRound>,
     pub governance: Option<GovRecord>,
-    pub store_checks: Vec<StoreCheck>,
     pub findings: Vec<Finding>,
     pub notes: Vec<String>,
 }
@@ -627,8 +628,42 @@ impl Intensive {
             record.ended_at = now_ms();
             return record;
         }
+        // A relay outage takes away a relay of the run's own that the devices were switched
+        // to (a dead relay URL is refused up front by the relay settings' reachability
+        // check): a plain-HTTP relay behind a proxy the wave cuts a third of the way in.
+        let mut outage_relay = None;
+        let mut relay_url = None;
+        if wave.kind == "relay_outage" {
+            if live
+                .iter()
+                .any(|device| self.fleet.slot(device).is_some_and(|slot| slot.is_remote()))
+            {
+                live.retain(|device| {
+                    self.fleet
+                        .slot(device)
+                        .is_some_and(|slot| !slot.is_remote())
+                });
+                record.devices.clone_from(&live);
+                record.note = Some(
+                    "remote devices skipped: the run's own relay is on this machine's loopback"
+                        .to_owned(),
+                );
+            }
+            match self.outage_relay().await {
+                Ok((server, proxy, url)) => {
+                    outage_relay = Some((server, proxy));
+                    relay_url = Some(url);
+                }
+                Err(error) => {
+                    record.note = Some(format!("the run's own relay did not start: {error}"));
+                    record.ended_at = now_ms();
+                    return record;
+                }
+            }
+        }
         let mut tasks = tokio::task::JoinSet::new();
         for device in live {
+            let relay_url = relay_url.clone();
             let me = Arc::clone(&self);
             let wave = wave.clone();
             let mailbox = mailbox.clone();
@@ -677,11 +712,11 @@ impl Intensive {
                             &fleet,
                             &device,
                             "fault_relays",
-                            json!({"choice": "custom", "urls": ["http://127.0.0.1:9/"]}),
+                            json!({"choice": "custom", "urls": [relay_url.unwrap_or_default()]}),
                             60,
                         )
                         .await,
-                        "relay down",
+                        "relay switch",
                     ),
                     "network_change" => note(
                         call(&fleet, &device, "fault_network_change", json!({}), 60).await,
@@ -800,6 +835,24 @@ impl Intensive {
                 (device, errors, flaps, counters)
             });
         }
+        if let Some((server, proxy)) = outage_relay {
+            let cut_at = record.started_at + (end.saturating_sub(record.started_at)) / 3;
+            while now_ms() < cut_at {
+                sleep((cut_at - now_ms()).min(2_000)).await;
+            }
+            proxy.cut();
+            record.relay_cut_at = Some(now_ms());
+            while let Some(joined) = tasks.join_next().await {
+                if let Ok((device, errors, flaps, counters)) = joined {
+                    record.flaps += flaps;
+                    if !errors.is_empty() {
+                        record.errors.insert(device.clone(), errors);
+                    }
+                    record.counters.insert(device, counters);
+                }
+            }
+            drop(server);
+        }
         while let Some(joined) = tasks.join_next().await {
             if let Ok((device, errors, flaps, counters)) = joined {
                 record.flaps += flaps;
@@ -816,6 +869,28 @@ impl Intensive {
             record.note = note;
         }
         record
+    }
+
+    /// A relay of the run's own behind a cuttable proxy, and the proxy's URL.
+    async fn outage_relay(
+        &self,
+    ) -> Result<
+        (
+            iroh_relay::server::Server,
+            super::infra_off::Cuttable,
+            String,
+        ),
+        String,
+    > {
+        let (server, direct) = super::infra_off::start_relay().await?;
+        let direct: std::net::SocketAddr = direct
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .parse()
+            .map_err(|error| format!("relay address: {error}"))?;
+        let proxy = super::infra_off::Cuttable::start(direct).await?;
+        let url = format!("http://{}/", proxy.address);
+        Ok((server, proxy, url))
     }
 
     async fn restarts(self: Arc<Self>, exec: Arc<Exec>) {
@@ -924,8 +999,8 @@ impl Intensive {
         relative
     }
 
-    /// The end checks, after convergence: cross-device digests, the
-    /// governance Space's end state and a final restart sample.
+    /// The end checks, after convergence: cross-device digests and the
+    /// governance Space's end state.
     pub async fn end_check(self: &Arc<Self>, exec: &Arc<Exec>) {
         self.progress("end checks: digests, governance, restarts");
         let mut findings = self.space_digests(exec).await;
@@ -935,16 +1010,22 @@ impl Intensive {
         for finding in findings {
             self.push_finding(finding);
         }
-        let mut devices = self.live_devices(exec);
-        let mut rng = Rng::stream(self.plan.seed, "final-restarts");
-        rng.shuffle(&mut devices);
-        for device in devices
-            .into_iter()
-            .take(self.config.intensive.final_restart_count as usize)
-        {
-            Arc::clone(self)
-                .restart_check(exec, &device, false, "final")
-                .await;
+    }
+
+    /// After the file checks: every live device quit and reopened on its own
+    /// store (four at a time), each held to what it showed before.
+    pub async fn final_restarts(self: &Arc<Self>, exec: &Arc<Exec>) {
+        let devices = self.live_devices(exec);
+        self.progress(&format!("final restarts of {} devices", devices.len()));
+        for batch in devices.chunks(4) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for device in batch {
+                let me = Arc::clone(self);
+                let exec = Arc::clone(exec);
+                let device = device.clone();
+                tasks.spawn(async move { me.restart_check(&exec, &device, false, "final").await });
+            }
+            while tasks.join_next().await.is_some() {}
         }
     }
 
@@ -997,6 +1078,9 @@ fn exercised(wave: &WavePlan, record: &WaveRecord) -> (bool, Option<String>) {
             false,
             Some("every device refused the wave's commands".to_owned()),
         );
+    }
+    if wave.kind == "relay_outage" && record.relay_cut_at.is_none() {
+        return (false, Some("the run's own relay was never cut".to_owned()));
     }
     if wave.impairs() {
         let touched = sum("impair", "reliableDelayed")

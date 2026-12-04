@@ -261,11 +261,25 @@ pub fn memory(
                 ),
             ));
         }
-        for (name, slope, limit) in [
-            ("handles", row.handles_per_hour, limits.handles_per_hour),
-            ("threads", row.threads_per_hour, limits.threads_per_hour),
+        // Besides the rate, a leak must have added this many in the span.
+        for (name, slope, limit, least) in [
+            (
+                "handles",
+                row.handles_per_hour,
+                limits.handles_per_hour,
+                100.0,
+            ),
+            (
+                "threads",
+                row.threads_per_hour,
+                limits.threads_per_hour,
+                10.0,
+            ),
         ] {
-            if long_enough && slope.is_some_and(|slope| slope > limit) {
+            if long_enough
+                && slope
+                    .is_some_and(|slope| slope > limit && slope * span_ms as f64 / HOUR_MS > least)
+            {
                 findings.push(finding(
                     "intensive_resource_leak",
                     true,

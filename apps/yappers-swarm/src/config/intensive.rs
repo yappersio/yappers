@@ -38,8 +38,6 @@ pub struct IntensiveConfig {
     /// still show what it showed before.
     pub restart_every_s: u64,
     pub restart_count: u32,
-    /// After the run, this many devices are restarted and checked again.
-    pub final_restart_count: u32,
     /// Coverage ranks run in rotation during the window, each on its own
     /// fresh fixture; a rank starts only with `coverage_min_left_s` left.
     pub coverage_ranks: Vec<u8>,
@@ -141,7 +139,6 @@ impl Default for IntensiveConfig {
             window_s: 600,
             restart_every_s: 1_200,
             restart_count: 2,
-            final_restart_count: 6,
             coverage_ranks: vec![46, 92, 78, 90, 79, 40, 87, 9, 1, 91, 44, 45, 62, 86, 83, 84],
             coverage_min_left_s: 900,
             governance_records: 264,
@@ -168,12 +165,12 @@ impl IntensiveConfig {
             window_s: 120,
             restart_every_s: 240,
             restart_count: 1,
-            final_restart_count: 3,
             coverage_ranks: vec![46, 90],
             coverage_min_left_s: 240,
             governance_at_s: 60,
+            // A process lifetime needs 20 minutes to be judged for leaks, so
+            // the smoke reports memory as not measured rather than flag warm-up.
             thresholds: Thresholds {
-                leak_min_span_s: 240,
                 recovery_s: 180,
                 ..Thresholds::default()
             },
