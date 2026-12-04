@@ -15,6 +15,7 @@ mod app_mirror;
 mod app_room;
 mod ban_invites;
 mod bot_crons;
+mod bots_ai;
 mod calls;
 mod catch_up;
 mod clock_skew;
@@ -79,6 +80,7 @@ mod storage;
 mod threads;
 mod voice_reports;
 mod webxdc_lane;
+mod yapp_crowd;
 mod yapp_gate;
 mod yappers_server;
 mod yappers_server_samples;
@@ -268,7 +270,7 @@ async fn poll(
                     | 64
                     | 69
                     | 70..=75
-                    | 78..=90,
+                    | 78..=92,
                 ]
             ) {
                 180
@@ -692,6 +694,12 @@ coverage_ranks! {
     88 => dm_reaction_sets::run(exec).await,
     89 => creation_flood::run(exec).await,
     90 => voice_reports::run(exec).await,
+    91 => tokio::time::timeout(bots_ai::TIMEOUT, bots_ai::run(exec))
+        .await
+        .map_err(|_| "coverage rank 91 (bots-ai) timed out".to_owned())?,
+    92 => tokio::time::timeout(yapp_crowd::TIMEOUT, yapp_crowd::run(exec))
+        .await
+        .map_err(|_| "coverage rank 92 (yapp-crowd) timed out".to_owned())?,
 }
 
 #[cfg(test)]

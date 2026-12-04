@@ -477,7 +477,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 50] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 52] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -528,6 +528,8 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 50] = [
     ("dm-reaction-sets", 88),
     ("creation-flood", 89),
     ("voice-reports", 90),
+    ("bots-ai", 91),
+    ("yapp-crowd", 92),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -566,6 +568,13 @@ fn relay_route_network_ok(config: &Config) -> Result<(), String> {
     }
     if config.coverage.contains(&66) && config.local_only() {
         return Err("coverage rank 66 (yappers-server) requires --network public".to_owned());
+    }
+    for (rank, name) in [(91, "bots-ai"), (92, "yapp-crowd")] {
+        if config.coverage.contains(&rank) && config.local_only() {
+            return Err(format!(
+                "coverage rank {rank} ({name}) requires --network public"
+            ));
+        }
     }
     if config.coverage.contains(&69) && config.local_only() {
         return Err(

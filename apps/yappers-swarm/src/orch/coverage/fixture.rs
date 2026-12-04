@@ -32,6 +32,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     };
     for index in 0..if rank == 18 {
         1
+    } else if rank == 92 {
+        // The owner and ten members.
+        super::yapp_crowd::ACCOUNTS
     } else if matches!(rank, 79 | 85) {
         // 79: the owner, the code joiner, the link joiner and the refused one. 85: the group
         // owner, its member and the two accounts the member invites.
@@ -320,7 +323,7 @@ mod isolation_tests {
             .chain(50..=56)
             .chain([58, 59, 60, 61, 63, 65, 68])
             .chain([70, 71, 72, 73, 74, 75])
-            .chain(78..=90)
+            .chain(78..=92)
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -534,6 +537,8 @@ mod isolation_tests {
             (88, vec![2, 1]),
             (89, vec![1, 1, 1]),
             (90, vec![1, 1]),
+            (91, vec![1, 1]),
+            (92, vec![1; 11]),
         ] {
             assert_eq!(shape(rank), devices, "rank {rank}");
             let plan = fixture_plan(&base, rank);

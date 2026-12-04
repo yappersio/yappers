@@ -534,6 +534,20 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             .await
         }
 
+        // Rank 92: a real Yapp bundle (an official one) posted into a channel or a group.
+        "webxdc_send_channel_bundle" => {
+            async {
+                let bundle: Vec<u8> = input(args.get("bundle").cloned().unwrap_or(Value::Null))?;
+                Ok(swarm_hooks::webxdc_send_channel_app(
+                    &bot.state,
+                    &text(args, "spaceId")?,
+                    &text(args, "channelId")?,
+                    bundle,
+                )
+                .await?)
+            }
+            .await
+        }
         // Rank 89: many channel creations in one call, and how many channels a device shows.
         "create_channels" => {
             async {
