@@ -41,7 +41,7 @@ use state::{
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
 const DETACHED_AUTHORITY_TAG: u8 = 1;
-const DETACHED_AUTHORITY_HEADER_BYTES: usize = 1 + AccountId::BYTE_LEN + 4 + 4;
+const DETACHED_AUTHORITY_HEADER_BYTES: usize = 1 + AccountId::BYTE_LEN + 4 + 4 + 4;
 const KEY_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4 + 32;
 const CARD_KEY_DOMAIN: &str = "hub.hub-card-cache-key.v1";
 const CURRENT_DESCRIPTOR_VERSION: u16 = 1;
@@ -1014,6 +1014,39 @@ struct CardAuthority {
     local_account: Option<AccountId>,
     pub(super) manifest: DeviceManifest,
     pub(super) reachable: BTreeSet<GovernanceOpId>,
+    /// When the authority's closure is pruned below a base checkpoint (a checkpoint none of
+    /// whose parents it holds): the accepted operations that checkpoint covers. A manifest of
+    /// at most that generation whose heads the closure does not reach lies below the base and
+    /// precedes this one (option C; `state::manifest_relation`).
+    pub(super) base_count: Option<u32>,
+}
+
+/// The accepted count the root checkpoint of a pruned closure covers, or `None` when the
+/// closure holds its whole history (no checkpoint stands without its parents).
+fn pruned_base_count(operations: &[GovernanceEnvelope]) -> Option<u32> {
+    let held = operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    operations
+        .iter()
+        .filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.action_kind == hub_core::wire::GovernanceActionKind::CHECKPOINT
+                && !body
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .any(|parent| held.contains(parent))
+        })
+        .filter_map(|operation| {
+            decode_canonical_body::<hub_core::governance::GovernanceCheckpointPayload>(
+                operation.unsigned.id_body.action_payload.as_slice(),
+            )
+            .ok()
+        })
+        .map(|payload| payload.base_accepted_count)
+        .max()
 }
 
 #[derive(Default)]
@@ -2107,6 +2140,7 @@ fn card_authority(card: &HubCard) -> Option<CardAuthority> {
         local_account: None,
         manifest,
         reachable,
+        base_count: pruned_base_count(proof.governance_operations.as_slice()),
     })
 }
 
@@ -2149,6 +2183,7 @@ fn detached_authority(
         local_account: Some(local_account),
         manifest: manifest.clone(),
         reachable,
+        base_count: pruned_base_count(governance),
     })
 }
 
@@ -2165,6 +2200,7 @@ fn detached_authority_from_validated_closure(
         local_account: Some(local_account),
         manifest: governance.manifest().clone(),
         reachable: governance.operation_ids().iter().copied().collect(),
+        base_count: pruned_base_count(governance.operations()),
     })
 }
 
@@ -2249,6 +2285,7 @@ fn validate_bootstrap_contact_validated(
         local_account: None,
         manifest: governance.manifest().clone(),
         reachable: governance.operation_ids().iter().copied().collect(),
+        base_count: pruned_base_count(governance.operations()),
     }))
 }
 
@@ -2765,6 +2802,12 @@ fn encode_detached_value(
     encoded.extend_from_slice(local_account.as_bytes());
     encoded.extend_from_slice(&manifest_len.to_be_bytes());
     encoded.extend_from_slice(&reachable_len.to_be_bytes());
+    // 0: the closure holds its whole history; else the pruned base's count plus one.
+    let base = authority
+        .base_count
+        .map_or(Some(0), |count| count.checked_add(1))
+        .ok_or(HubCardStoreError::InvalidCard)?;
+    encoded.extend_from_slice(&base.to_be_bytes());
     encoded.extend_from_slice(&manifest);
     for operation_id in &authority.reachable {
         encoded.extend_from_slice(operation_id.as_bytes());

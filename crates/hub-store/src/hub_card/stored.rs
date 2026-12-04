@@ -68,6 +68,10 @@ pub(super) fn decode_stored_value(
     let local_account = AccountId::from_bytes(input.array()?);
     let manifest_len = input.u32()?;
     let reachable_len = input.u32()?;
+    let base_count = input
+        .u32()?
+        .checked_sub(1)
+        .and_then(|count| u32::try_from(count).ok());
     if manifest_len > DEVICE_MANIFEST_BODY_BYTES || reachable_len > MAX_PEER_GOVERNANCE_RECORDS {
         return Err(HubCardStoreError::Corrupt(
             "HubCard detached authority bounds are invalid",
@@ -110,6 +114,7 @@ pub(super) fn decode_stored_value(
             local_account: Some(local_account),
             manifest,
             reachable,
+            base_count,
         }),
     ))
 }

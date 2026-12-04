@@ -169,6 +169,182 @@ fn put_bootstrap_contact_rejects_self_account_card() {
     assert!(matches!(error, HubCardStoreError::AuthorityMismatch));
 }
 
+/// A peer's history, then the same history pruned below a checkpoint, each with a proofless
+/// card of the one device that stays: (older manifest, its whole closure, card) and (current
+/// manifest, the checkpoint-rooted closure, card).
+type PeerCardAt = (
+    ValidatedManifest,
+    Vec<GovernanceEnvelope>,
+    CryptographicallyVerifiedHubCard,
+);
+
+fn pruned_peer() -> (AccountId, PeerCardAt, PeerCardAt) {
+    let root = AccountMnemonic::import(PEER_MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account = root.account_id();
+    let device = device(10);
+    let endpoint = IrohEndpointId::from_bytes([40; 32]);
+    let mut governance = vec![
+        root.authorize_device(
+            &device,
+            endpoint,
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap(),
+    ];
+    let mut head = governance[0].unsigned.governance_op_id;
+    let mut height = 0;
+    for marker in 0..40_u8 {
+        let other = DeviceKeyBundle::generate(
+            1,
+            &mut ScriptEntropy {
+                values: [
+                    [100 + marker; 32],
+                    [150 + marker; 32],
+                    [200 + marker / 2; 32],
+                ],
+                index: 0,
+            },
+        )
+        .unwrap();
+        height += 1;
+        let authorize = root
+            .authorize_device(
+                &other,
+                IrohEndpointId::from_bytes(*other.signing_key().public_key().as_bytes()),
+                GovernanceRefs::new(vec![head]).unwrap(),
+                height,
+            )
+            .unwrap();
+        height += 1;
+        let revoke = root
+            .revoke_device(
+                other.device_id(),
+                1,
+                0,
+                None,
+                GovernanceRefs::new(vec![authorize.unsigned.governance_op_id]).unwrap(),
+                height,
+            )
+            .unwrap();
+        head = revoke.unsigned.governance_op_id;
+        governance.push(authorize);
+        governance.push(revoke);
+    }
+    governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let card_at = |governance: Vec<GovernanceEnvelope>| -> PeerCardAt {
+        let manifest = hub_viewbase::validate_complete_governance(account, &governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let card = device
+            .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id: account,
+                rotation_epoch: 0,
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                signer_public_key: device.signing_key().public_key(),
+                iroh_endpoint_id: endpoint,
+                route: None,
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                inline_manifest_proof: None,
+            })
+            .unwrap();
+        let verified =
+            verify_hub_card(&card, &hub_crypto::TestValidatedManifest(&manifest)).unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &governance).unwrap();
+        (
+            catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            governance,
+            verified,
+        )
+    };
+    let older = card_at(governance.clone());
+    let complete = hub_viewbase::validate_complete_governance(account, &governance).unwrap();
+    let parts = hub_viewbase::sign_governance_checkpoint(&root, &complete).unwrap();
+    let last = parts.last().unwrap();
+    let seen = device
+        .signing_key()
+        .sign_checkpoint_seen(
+            &hub_core::governance::GovernanceCheckpointSeenPayload {
+                version: WireVersion::new(),
+                account_id: account,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                checkpoint_id: last.unsigned.governance_op_id,
+                ext: Default::default(),
+            },
+            GovernanceRefs::new(vec![last.unsigned.governance_op_id]).unwrap(),
+            last.unsigned.id_body.logical_height + 1,
+        )
+        .unwrap();
+    let mut pruned = parts.clone();
+    pruned.push(seen);
+    pruned.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let current = card_at(pruned);
+    assert!(current.1.len() < older.1.len());
+    (account, older, current)
+}
+
+/// A peer card store that keeps a peer's card under its older, whole-history manifest takes
+/// that peer's refresh under its checkpoint-rooted (pruned) closure as an advance, not a lineage
+/// conflict, and the refresh becomes current; offered the other way round, the older card is a
+/// rollback.
+#[test]
+fn a_pruned_peer_closure_advances_over_its_older_manifest_card() {
+    let local_account = AccountId::from_bytes([9; 32]);
+    let (account, older, current) = pruned_peer();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let cards = store.hub_cards();
+    assert_eq!(
+        cards
+            .put_bootstrap_contact(local_account, &older.0, &older.2, &older.1)
+            .unwrap(),
+        HubCardPutOutcome::Inserted
+    );
+    cards
+        .put_bootstrap_contact(local_account, &current.0, &current.2, &current.1)
+        .unwrap();
+    let snapshot = cards.current(account).unwrap().unwrap();
+    assert_eq!(snapshot.manifest(), current.0.manifest());
+    assert_eq!(snapshot.cards().first(), Some(current.2.card()));
+    // Reopened, the stored authorities still order the same way.
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        store
+            .hub_cards()
+            .current(account)
+            .unwrap()
+            .unwrap()
+            .manifest(),
+        current.0.manifest()
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .hub_cards()
+        .put_bootstrap_contact(local_account, &current.0, &current.2, &current.1)
+        .unwrap();
+    assert!(matches!(
+        store
+            .hub_cards()
+            .put_bootstrap_contact(local_account, &older.0, &older.2, &older.1),
+        Err(HubCardStoreError::ManifestLineageRollback)
+    ));
+}
+
 fn device(marker: u8) -> DeviceKeyBundle {
     DeviceKeyBundle::generate(
         1,

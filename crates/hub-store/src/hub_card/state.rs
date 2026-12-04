@@ -304,6 +304,23 @@ pub(super) enum ManifestRelation {
     Incomparable,
 }
 
+/// Whether `older`'s manifest lies below the base checkpoint `newer`'s pruned closure is rooted
+/// at (option C): `newer` no longer reaches its heads, and its generation (the accepted count
+/// it derives from) is at most what that checkpoint covers. Such a manifest precedes `newer`;
+/// pruning removes only the base's ancestors.
+fn below_base(older: &CardAuthority, newer: &CardAuthority) -> bool {
+    newer.base_count.is_some_and(|covered| {
+        older.manifest.id_body.generation <= covered
+            && older
+                .manifest
+                .id_body
+                .governance_heads
+                .as_slice()
+                .iter()
+                .any(|head| !newer.reachable.contains(head))
+    })
+}
+
 /// Compares complete authenticated governance heads, independently of routing hints.
 pub(super) fn manifest_relation(
     existing: &StoredCard,
@@ -320,14 +337,16 @@ pub(super) fn manifest_relation(
         .governance_heads
         .as_slice()
         .iter()
-        .all(|head| proposed_authority.reachable.contains(head));
+        .all(|head| proposed_authority.reachable.contains(head))
+        || below_base(&existing.authority, proposed_authority);
     let proposed_is_ancestor = proposed_authority
         .manifest
         .id_body
         .governance_heads
         .as_slice()
         .iter()
-        .all(|head| existing.authority.reachable.contains(head));
+        .all(|head| existing.authority.reachable.contains(head))
+        || below_base(proposed_authority, &existing.authority);
     match (existing_is_ancestor, proposed_is_ancestor) {
         (true, false) => ManifestRelation::ExistingAncestor,
         (false, true) => ManifestRelation::ProposedAncestor,
