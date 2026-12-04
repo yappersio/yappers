@@ -363,7 +363,12 @@ impl HubApp {
             None => RelationshipDocument::new(body.clone())?,
         };
         let stored = candidate.records()?;
-        candidate.apply_records(records)?;
+        // L11: an old backup's records of an incarnation retired since are no change: they
+        // neither return nor leave the pair parked, carried in every later backup.
+        let records = store
+            .relationships()
+            .without_retired(local, peer, records)?;
+        candidate.apply_records(&records)?;
         candidate.restart_pending_inbound()?;
         let records = candidate.records()?;
         if records == stored {

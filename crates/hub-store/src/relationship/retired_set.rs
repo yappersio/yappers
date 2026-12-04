@@ -221,6 +221,24 @@ impl RelationshipRepository<'_> {
         )
     }
 
+    /// `records` of the pair (`local`, `peer`) without those of an incarnation the retired set
+    /// holds: what a backup or a sibling's copy may still bring once the pair retired them.
+    pub fn without_retired(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        records: &[RelationshipDocumentRecord],
+    ) -> Result<Vec<RelationshipDocumentRecord>, RelationshipStoreError> {
+        let retired = self.retired_incarnations(local, peer)?;
+        Ok(records
+            .iter()
+            .filter(|record| {
+                record_incarnation(record).is_none_or(|incarnation| !retired.contains(&incarnation))
+            })
+            .cloned()
+            .collect())
+    }
+
     /// Whether `local` retired its pair with `peer` and holds it no more: an incarnation of it is
     /// in the retired set and no live incarnation keeps a reservation.
     pub fn pair_is_retired(

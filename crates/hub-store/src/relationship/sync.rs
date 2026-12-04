@@ -296,6 +296,16 @@ impl RelationshipRepository<'_> {
         let candidate_snapshot = candidate.save()?;
 
         let write = crate::durable_write(&self.store.database())?;
+        // L11: the retired set the records were filtered by is still this write's, so a RETIRE
+        // folded since (which may delete nothing here) never lets its incarnation back in.
+        if super::retired_set::peer_set_in_write(
+            &write,
+            descriptor.account_id(),
+            descriptor.id_body.peer_account,
+        )? != retired
+        {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
         let checked_admission = admission
             .map(|proof| {
                 super::admission::check_in_write(

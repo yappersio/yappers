@@ -253,14 +253,12 @@ fn a_friend_decision_waits_for_the_pairs_publication_gate() {
     assert_eq!(contact.state, ContactState::PENDING);
 }
 
-/// The incarnation of every lane event and request node `account` holds of its pair with
-/// `peer`, from the pair's stored document.
-fn held_incarnations(
+/// Every record `account` holds of its pair with `peer`, from the pair's stored document.
+fn held_records(
     app: &HubApp,
     account: AccountId,
     peer: AccountId,
-) -> std::collections::BTreeSet<hub_core::ids::RelationshipEventId> {
-    use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
+) -> Vec<hub_core::relationship_publication::RelationshipDocumentRecord> {
     let descriptor = hub_store::RelationshipDocumentDescriptor::new(
         hub_core::document::RelationshipDocumentIdBody {
             version: hub_core::wire::WireVersion::new(),
@@ -276,12 +274,23 @@ fn held_incarnations(
         .get_relationship(&descriptor)
         .unwrap()
     else {
-        return std::collections::BTreeSet::new();
+        return Vec::new();
     };
     hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
         .unwrap()
         .records()
         .unwrap()
+}
+
+/// The incarnation of every lane event and request node `account` holds of its pair with
+/// `peer`, from the pair's stored document.
+fn held_incarnations(
+    app: &HubApp,
+    account: AccountId,
+    peer: AccountId,
+) -> std::collections::BTreeSet<hub_core::ids::RelationshipEventId> {
+    use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
+    held_records(app, account, peer)
         .iter()
         .filter_map(|record| {
             if record.record_kind == Kind::RELATIONSHIP_EVENT {
@@ -439,6 +448,8 @@ fn an_ended_pair_is_retired_and_deleted_whole_and_a_new_request_starts_a_fresh_i
         before.materialized_document_count
     );
     fixture.app.store().audit_relationships_for_tests().unwrap();
+    // L11 test 8: the incremental view after the RETIRE equals a full rebuild from evidence.
+    assert_view_matches_rebuild(&fixture.app, account);
 
     // Asking again starts a fresh incarnation: a root node, named by nothing retired.
     let authority = fixture.app.current_manifest_authority(account).unwrap();
@@ -480,6 +491,70 @@ fn an_ended_pair_is_retired_and_deleted_whole_and_a_new_request_starts_a_fresh_i
         first,
         "the retired set only grows"
     );
+    assert_view_matches_rebuild(&fixture.app, account);
+}
+
+/// L11 test 8: the published account view equals the oracle's full rebuild from evidence,
+/// bypassing the pair view cache, and the oracle did run.
+fn assert_view_matches_rebuild(app: &HubApp, account: AccountId) {
+    app.current_view(account).unwrap();
+    let _ = crate::account_view_publication::take_oracle_runs_for_test();
+    crate::account_view_publication::assert_rows_match_oracle(app.store(), account);
+    assert_eq!(
+        crate::account_view_publication::take_oracle_runs_for_test(),
+        1,
+        "the oracle compared the view"
+    );
+}
+
+/// L11 test 9: an old backup taken before the retirement brings the retired incarnation's
+/// records again; they are no change -- nothing returns, the pair stays retired and is not
+/// parked to ride in later backups -- and the view still equals a full rebuild.
+#[test]
+fn an_old_backups_records_of_a_retired_incarnation_never_return() {
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    fixture
+        .app
+        .install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
+    let ended = fixture
+        .app
+        .friend_private_decisions()
+        .remove_friend(&fixture.local.device(0), peer, 3_000)
+        .unwrap();
+    for removal in &ended {
+        fixture
+            .app
+            .store()
+            .outbox()
+            .cancel(removal.delivery.envelope.delivery_id, 3_010)
+            .unwrap();
+    }
+    // The backup: the pair's records before the retirement.
+    let backup = held_records(&fixture.app, account, peer);
+    assert!(!backup.is_empty());
+    fixture
+        .app
+        .friend_private_decisions()
+        .retire_ended(&fixture.local.device(0), peer, 3_020)
+        .unwrap()
+        .expect("the ended pair is retired");
+    let relationships = fixture.app.store().relationships();
+    let usage = relationships.usage(account).unwrap();
+    assert!(
+        !fixture
+            .app
+            .adopt_relationship_records(account, peer, &backup)
+            .unwrap(),
+        "the backup's retired records change nothing"
+    );
+    assert!(held_records(&fixture.app, account, peer).is_empty());
+    assert!(relationships.pair_is_retired(account, peer).unwrap());
+    assert_eq!(relationships.usage(account).unwrap(), usage);
+    fixture.app.store().audit_relationships_for_tests().unwrap();
+    assert_view_matches_rebuild(&fixture.app, account);
 }
 
 /// Signs, as the local account's second device, a RETIRE of every incarnation the pair holds
@@ -607,6 +682,7 @@ fn a_siblings_retirement_folds_here_and_holds_rotation_until_it_does() {
         None,
         "a folded RETIRE no longer holds rotation"
     );
+    assert_view_matches_rebuild(&fixture.app, local);
     fixture.app.store().audit_relationships_for_tests().unwrap();
 }
 
