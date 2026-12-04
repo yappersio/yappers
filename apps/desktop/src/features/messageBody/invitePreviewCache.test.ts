@@ -90,7 +90,9 @@ describe("the invitation preview cache", () => {
     const { cache, preview } = setup("needsClick");
     await cache.load(LINK);
     await cache.load(LINK, true, true);
-    expect(preview).toHaveBeenLastCalledWith(LINK, true);
+    expect(preview).toHaveBeenLastCalledWith(LINK, true, null);
+    await cache.load(LINK, true, false, "f".repeat(64));
+    expect(preview).toHaveBeenLastCalledWith(LINK, false, "f".repeat(64));
   });
 
   it("does not keep a lookup that failed, and throws it", async () => {

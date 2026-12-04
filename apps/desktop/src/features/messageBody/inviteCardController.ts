@@ -11,8 +11,10 @@
 // Merely showing the row dials nothing; the card itself decides when a look is asked for (a
 // press, or `autoLoad` for an invite a friend sent: `SpaceInviteCard.tsx`). A press is the reader
 // asking (user-asked: it may dial the link's own addresses and relays, never a private address,
-// M-06); `autoLoad` is not (the link's addresses are chosen by whoever minted it), so the backend
-// answers needsClick for anything that is not M-06-safe and the card then offers Load preview.
+// M-06); `autoLoad` is not, and names the friend instead: the backend then looks only at a link
+// one of that friend's own devices answers, through the route direct messages already take to it
+// (never the link's own relays or addresses), and answers needsClick for any other link, for
+// which the card offers Load preview.
 // One look at a time: a look press
 // while a look is under way does nothing. Answers, and the action a press leads to, are dropped
 // once the card has left the screen (`watch`'s stop).
@@ -72,8 +74,11 @@ export interface InviteCardController {
   /** The card is on screen: presses may act. Returns the stop for when it leaves. */
   watch(): () => void;
   press(action: InviteCardAction): Promise<void>;
-  /** A look nobody asked for (an invite a friend sent): never user-asked, never acts on the answer. */
-  autoLoad(): Promise<void>;
+  /**
+   * A look nobody asked for (an invite the friend `fromFriend` sent): never user-asked, never acts
+   * on the answer.
+   */
+  autoLoad(fromFriend: string): Promise<void>;
 }
 
 export function createInviteCardController(
@@ -106,8 +111,8 @@ export function createInviteCardController(
         store.setState({ busy: false });
       };
     },
-    async autoLoad() {
-      await look(null);
+    async autoLoad(fromFriend) {
+      await look(null, fromFriend);
     },
     async press(action) {
       if (action === "join") {
@@ -122,13 +127,13 @@ export function createInviteCardController(
   };
 
   // One look at a time. A press (`action` set) is the reader asking; an auto look (null) is not.
-  async function look(action: Exclude<InviteCardAction, "join"> | null): Promise<void> {
+  async function look(action: Exclude<InviteCardAction, "join"> | null, fromFriend: string | null = null): Promise<void> {
     if (looking || !current()) return;
     looking = true;
     const mine = watching;
     const ticket = ++request;
     store.setState({ busy: true });
-    const answer = await previews.load(link, true, action !== null).then(
+    const answer = await previews.load(link, true, action !== null, fromFriend).then(
       (preview): InviteAnswer => preview,
       (): InviteAnswer => "failed",
     );

@@ -39,13 +39,14 @@ function setup(cached: ScopedJoinPreview | null = null) {
   const loads: {
     fresh: boolean;
     userAsked: boolean;
+    fromFriend: string | null;
     pending: ReturnType<typeof deferred<ScopedJoinPreview>>;
   }[] = [];
   const previews = {
     peek: vi.fn(() => cached),
-    load: vi.fn((_link: string, fresh = false, userAsked = false) => {
+    load: vi.fn((_link: string, fresh = false, userAsked = false, fromFriend: string | null = null) => {
       const pending = deferred<ScopedJoinPreview>();
-      loads.push({ fresh, userAsked, pending });
+      loads.push({ fresh, userAsked, fromFriend, pending });
       return pending.promise;
     }),
   };
@@ -162,10 +163,11 @@ describe("an automatic look", () => {
   it("is never user-asked, shows what it finds, and acts on nothing", async () => {
     const world = setup();
     world.controller.watch();
-    const look = world.controller.autoLoad();
+    const look = world.controller.autoLoad("f".repeat(64));
     expect(world.loads).toHaveLength(1);
     expect(world.loads[0]!.fresh).toBe(true);
     expect(world.loads[0]!.userAsked).toBe(false);
+    expect(world.loads[0]!.fromFriend).toBe("f".repeat(64));
     world.loads[0]!.pending.resolve(preview("alreadyMember"));
     await look;
     expect(world.controller.store.getState().answer).toMatchObject({ status: "alreadyMember" });
@@ -176,12 +178,13 @@ describe("an automatic look", () => {
   it("leaves needsClick on show, and Load preview then looks as the reader asking", async () => {
     const world = setup();
     world.controller.watch();
-    const auto = world.controller.autoLoad();
+    const auto = world.controller.autoLoad("f".repeat(64));
     world.loads[0]!.pending.resolve(preview("needsClick"));
     await auto;
     expect(world.controller.store.getState().answer).toMatchObject({ status: "needsClick" });
     const press = world.controller.press("load");
     expect(world.loads[1]!.userAsked).toBe(true);
+    expect(world.loads[1]!.fromFriend).toBeNull();
     world.loads[1]!.pending.resolve(preview("open"));
     await press;
     expect(world.controller.store.getState().answer).toMatchObject({ status: "open" });
