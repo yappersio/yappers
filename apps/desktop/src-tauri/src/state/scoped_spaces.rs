@@ -1839,7 +1839,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentExportDestinationInvalid { .. }
         | E::SpaceAvatarImage(_)
         | E::NoCover { .. }
-        | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
+        | E::WordFilterEntriesExceeded { .. }
+        | E::LinkPreviewDropped => ScopedErrorKind::InvalidInput,
     }
 }
 

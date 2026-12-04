@@ -1445,6 +1445,10 @@ pub enum ScopedRoomError {
     /// A sticker marker or its attachment does not satisfy the sticker rules.
     #[error("the sticker does not satisfy the sticker rules")]
     InvalidSticker,
+    /// A link preview no longer fits the text as authored (#220 rewrote it): its thumbnail
+    /// message is not sent, and the caller sends the text without it.
+    #[error("the link preview no longer fits the message")]
+    LinkPreviewDropped,
     /// A sticker's canonical bytes are over the 512 KiB bound.
     #[error("the sticker is over its size bound")]
     StickerTooLarge,

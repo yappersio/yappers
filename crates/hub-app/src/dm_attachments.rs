@@ -844,7 +844,7 @@ fn release_dm_sticker_ciphertext(app: &HubApp, content_id: ContentId, now_ms: u6
     }
 }
 
-/// Stages one link preview thumbnail (`hub_core::link_preview`), a WebP the sender
+/// Stages one link preview thumbnail (`hub_core::link_preview`), a JPEG the sender
 /// re-encoded, from memory as the one file of a DM to `peer_account_id`: it travels as any DM
 /// file does, encrypted under its own key, and the DM's preview names it by index. Released
 /// with [`release_direct_message_attachments`] when the DM does not go out.

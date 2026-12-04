@@ -12,7 +12,8 @@
 //! A composer asks for a link's preview as the user types it ([`DesktopState::link_preview_prepare`]),
 //! so the send finds it ready; a send waits at most [`SEND_WAIT`] for one still on its way and
 //! otherwise goes without it. Prepared previews are kept per account, at most
-//! [`PREPARED_PREVIEWS`] of them, for [`PREPARED_FOR`].
+//! [`PREPARED_PREVIEWS`] of them, for [`PREPARED_FOR`]; a link that got none is asked again
+//! after [`NO_PREVIEW_FOR`].
 use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
@@ -32,7 +33,9 @@ const PREPARED_PREVIEWS: usize = 32;
 /// How long a prepared preview is kept for a send.
 const PREPARED_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a send waits for a preview still on its way before it goes without one.
-const SEND_WAIT: Duration = Duration::from_secs(5);
+const SEND_WAIT: Duration = Duration::from_secs(2);
+/// How long a link that got no preview stays without one before it is asked again.
+const NO_PREVIEW_FOR: Duration = Duration::from_secs(5);
 
 /// One link's preview, fetched once and shared by the composer's prepare and the send.
 type PreparedPreview = Arc<tokio::sync::OnceCell<Option<hub_app::OutgoingLinkPreview>>>;
@@ -71,7 +74,14 @@ impl DesktopLinkPreviews {
     /// The prepared preview of `url`, a new empty one when none is kept or it is stale.
     fn prepared(&self, url: &str, now: Instant) -> PreparedPreview {
         let mut prepared = self.prepared.lock_unpoisoned();
-        prepared.retain(|(_, at, _)| now.saturating_duration_since(*at) < PREPARED_FOR);
+        // Only a preview is kept for long; a link that got none is asked again soon.
+        prepared.retain(|(_, at, cell)| {
+            let age = now.saturating_duration_since(*at);
+            match cell.get() {
+                Some(None) => age < NO_PREVIEW_FOR,
+                _ => age < PREPARED_FOR,
+            }
+        });
         if let Some((_, _, cell)) = prepared.iter().find(|(held, _, _)| held == url) {
             return Arc::clone(cell);
         }
@@ -259,6 +269,43 @@ mod tests {
         let reopened = DesktopState::open(Some(dir.path())).unwrap();
         assert_eq!(reopened.link_previews_get().choice, Some(true));
         assert!(!reopened.link_previews_allowed());
+    }
+
+    #[tokio::test]
+    async fn only_a_preview_is_kept_and_a_missing_one_is_asked_again_soon() {
+        let dir = tempfile::tempdir().unwrap();
+        let previews = DesktopLinkPreviews::open(dir.path());
+        let start = Instant::now();
+        let none = previews.prepared("https://a.example/", start);
+        none.get_or_init(|| async { None }).await;
+        let some = previews.prepared("https://b.example/", start);
+        let preview = hub_core::link_preview::LinkPreview::from_parts(
+            "https://b.example/",
+            Some("B"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        some.get_or_init(|| async {
+            Some(hub_app::OutgoingLinkPreview {
+                preview,
+                thumbnail: None,
+            })
+        })
+        .await;
+        let later = start + NO_PREVIEW_FOR + Duration::from_secs(1);
+        assert!(
+            previews.prepared("https://a.example/", later).get().is_none(),
+            "a missing preview is asked again"
+        );
+        assert!(
+            previews
+                .prepared("https://b.example/", later)
+                .get()
+                .is_some_and(Option::is_some),
+            "a preview is kept"
+        );
     }
 
     #[test]

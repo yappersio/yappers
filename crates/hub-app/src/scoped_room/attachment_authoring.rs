@@ -506,7 +506,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Sends `text` with the preview of one of its links (`hub_core::link_preview`) whose
-    /// thumbnail, `thumbnail`, a WebP the sender re-encoded, travels as the message's one
+    /// thumbnail, `thumbnail`, a JPEG the sender re-encoded, travels as the message's one
     /// attachment: a reply to `reply_to` and in the thread `thread` when named, with `refs`,
     /// completing the send request `request_id` when given exactly as
     /// [`Self::send_text_completing_send`] does (a request that committed already answers with
@@ -1205,6 +1205,11 @@ impl ScopedRoomUseCases {
             .link_preview
             .clone()
             .filter(|preview| sticker.is_none() && preview.for_message(text, &media_types).is_ok());
+        // A thumbnail message whose preview was dropped would leave the picture as a plain file:
+        // nothing is signed, and the caller sends the text alone.
+        if staged.link_preview.is_some() && link_preview.is_none() {
+            return Err(ScopedRoomError::LinkPreviewDropped);
+        }
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
