@@ -17,6 +17,7 @@ getrandom.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
+hub-link-preview.workspace = true
 hub-mailbox-store.workspace = true
 hub-ops-stats.workspace = true
 iroh.workspace = true

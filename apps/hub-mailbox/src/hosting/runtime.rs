@@ -1,6 +1,7 @@
 //! One dedicated-host listener and optional fixed R5 worker over the current service.
 //! The shared endpoint factory owns routing/privacy; custody commits never await
 //! provider I/O. Shutdown closes admission and retains ownership with live jobs.
+//! The same listener serves the link preview protocol unless it is turned off.
 
 use axum::response::IntoResponse;
 
@@ -9,10 +10,13 @@ use crate::{
     PushGateway, Service, ServiceConfigError, ServiceStartError,
     mailbox::{PushAdapterError, PushDispatchTurn},
 };
+use hub_core::link_preview::{LinkPreviewRequest, LinkPreviewResponse};
+use hub_link_preview::{FetchError, PreviewConfig, PreviewService};
 use hub_mailbox_store::{Store, StoreError};
 use hub_net::{
-    EndpointConfig, EndpointMode, HandshakeAdmissionPolicy, HubRouterBuildError, HubRouterBuilder,
-    IrohEndpointAddr, ProtocolLimits, RelayChoice,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HandshakeAdmissionPolicy,
+    HubProtocol, HubRouterBuildError, HubRouterBuilder, IrohEndpointAddr, LinkPreviewHandler,
+    LinkPreviewProvider, ProtocolLimits, RelayChoice,
     mailbox::{MailboxHandler, ServiceError},
 };
 use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf, sync::Arc, time::Duration};
@@ -46,6 +50,8 @@ pub struct ServeOptions {
     pub stats_listen: Option<SocketAddr>,
     /// Optional local GeoIP CSV; absent keeps country counts off.
     pub stats_geoip: Option<PathBuf>,
+    /// Serves the link preview protocol on the same listener.
+    pub link_previews: bool,
 }
 impl Default for ServeOptions {
     fn default() -> Self {
@@ -59,6 +65,7 @@ impl Default for ServeOptions {
             cache_bytes: 512 * 1024 * 1024,
             stats_listen: None,
             stats_geoip: None,
+            link_previews: true,
         }
     }
 }
@@ -114,6 +121,9 @@ pub enum ServeError {
     /// The local GeoIP table could not be read or parsed.
     #[error("mailbox stats GeoIP: {0}")]
     StatsGeoIp(String),
+    /// The link preview service's web client could not be built.
+    #[error("mailbox link preview service could not start: {0}")]
+    LinkPreview(#[from] FetchError),
 }
 
 /// SRV-05 operator path: with the service stopped, trust the host's current
@@ -152,7 +162,8 @@ pub struct HostedService {
     stats_stop: Option<watch::Sender<bool>>,
 }
 impl HostedService {
-    /// Opens current custody, binds once and registers only the current mailbox handler.
+    /// Opens current custody, binds once and registers the current mailbox handler and, unless
+    /// [`ServeOptions::link_previews`] is off, the link preview handler.
     /// Public relay readiness has a single 30-second startup allowance. Cancellation
     /// leaves stable identities and any committed data untouched.
     pub async fn start(
@@ -224,6 +235,10 @@ impl HostedService {
             .as_deref()
             .map(|url| PushGateway::new(url, identity.endpoint_key()))
             .transpose()?;
+        let link_previews = options
+            .link_previews
+            .then(|| PreviewService::new(PreviewConfig::production()).map(Arc::new))
+            .transpose()?;
         let mut endpoint_config =
             EndpointConfig::new(identity.endpoint_key(), options.mode).relays(options.relays);
         if let Some(port) = options.bind_port {
@@ -238,15 +253,22 @@ impl HostedService {
             .map_err(|_| ServeError::Timeout)??;
         // MB-7: endpoints that authenticated here use the established connection lane.
         let known = hub_net::KnownPeerEndpoints::default();
-        let router = HubRouterBuilder::new(endpoint)
+        let mut router = HubRouterBuilder::new(endpoint)
             .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
             .with_known_peers(known.clone())
             .accept_handler_with_limits(
-                hub_net::HubProtocol::Mailbox,
+                HubProtocol::Mailbox,
                 MailboxHandler::new(Arc::clone(&service)).with_known_peers(known),
                 ProtocolLimits::mailbox_service(),
-            )?
-            .spawn()?;
+            )?;
+        if let Some(previews) = &link_previews {
+            router = router.accept_handler_with_limits(
+                HubProtocol::LinkPreview,
+                LinkPreviewHandler::new(LinkPreviews(Arc::clone(previews))),
+                ProtocolLimits::link_preview_service(),
+            )?;
+        }
+        let router = router.spawn()?;
         let (stop, cancelled) = watch::channel(false);
         let mut hosted = Self {
             router,
@@ -269,11 +291,11 @@ impl HostedService {
         }
         if let Some(listener) = stats_listener {
             let (stats_stop, stopped) = watch::channel(false);
-            hosted.stats = Some(tokio::spawn(serve_stats(
-                listener,
-                Arc::clone(&hosted.service),
-                stopped,
-            )));
+            let state = StatsState {
+                service: Arc::clone(&hosted.service),
+                link_previews,
+            };
+            hosted.stats = Some(tokio::spawn(serve_stats(listener, state, stopped)));
             hosted.stats_stop = Some(stats_stop);
         }
         Ok(hosted)
@@ -337,14 +359,36 @@ impl Drop for HostedService {
     }
 }
 
+/// Answers the link preview protocol from one shared service, keyed by the requester's
+/// endpoint id; nothing about the request is logged.
+#[derive(Debug)]
+struct LinkPreviews(Arc<PreviewService>);
+
+impl LinkPreviewProvider for LinkPreviews {
+    async fn preview(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: LinkPreviewRequest,
+    ) -> LinkPreviewResponse {
+        self.0.preview(peer.endpoint_id().into_bytes(), &request).await
+    }
+}
+
+/// What `/stats` reports: the mailbox's snapshot, and the link preview counts when served.
+#[derive(Clone)]
+struct StatsState {
+    service: Arc<Service>,
+    link_previews: Option<Arc<PreviewService>>,
+}
+
 async fn serve_stats(
     listener: tokio::net::TcpListener,
-    service: Arc<Service>,
+    state: StatsState,
     mut stop: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
     let router = axum::Router::new()
         .route("/stats", axum::routing::get(stats_body))
-        .with_state(service);
+        .with_state(state);
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             let _ = stop.changed().await;
@@ -353,9 +397,27 @@ async fn serve_stats(
 }
 
 async fn stats_body(
-    axum::extract::State(service): axum::extract::State<Arc<Service>>,
+    axum::extract::State(state): axum::extract::State<StatsState>,
 ) -> axum::response::Response {
-    match serde_json::to_vec(&service.stats_snapshot()) {
+    let mut snapshot = state.service.stats_snapshot();
+    if let Some(previews) = &state.link_previews {
+        let counts = previews.counters();
+        for (name, value) in [
+            ("mailbox.link_previews.requests", counts.requests),
+            ("mailbox.link_previews.previews", counts.previews),
+            ("mailbox.link_previews.refused", counts.refused),
+            ("mailbox.link_previews.unavailable", counts.unavailable),
+            ("mailbox.link_previews.busy", counts.busy),
+        ] {
+            snapshot.counters.push(hub_ops_stats::CounterSample::new(
+                name,
+                "requests",
+                hub_ops_stats::CounterKind::Counter,
+                value,
+            ));
+        }
+    }
+    match serde_json::to_vec(&snapshot) {
         Ok(body) => (
             [(
                 axum::http::header::CONTENT_TYPE,

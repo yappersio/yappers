@@ -624,7 +624,19 @@ impl ProtocolLimits {
             HubProtocol::AccountBackup => Self::account_backup(),
             HubProtocol::StickerPack => Self::sticker_pack(),
             HubProtocol::BotAdd => Self::bot_add(),
+            HubProtocol::LinkPreview => Self::link_preview(),
         }
+    }
+
+    /// A device asking its mailbox host for a link preview. Devices never serve the protocol,
+    /// so the inbound side is nominal; the receive window holds the largest answer twice.
+    const fn link_preview() -> Self {
+        let mut limits = Self::new(4, 1, 1, 5, 30, 15, 15);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::link_preview::LINK_PREVIEW_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
+        limits
     }
 
     /// A card or an add. Strangers -- every requester the bot does not know,
@@ -906,6 +918,32 @@ impl ProtocolLimits {
             per_source: 64,
             relayed: 1_024,
         });
+        limits
+    }
+
+    /// The hosted mailbox's link preview service, which every account using the mailbox may
+    /// dial: one short request per connection, many connections in all, a small share for one
+    /// endpoint, source address prefix or path, a 2 s handshake deadline and 5 s for the
+    /// request, so a peer that stalls frees its slot quickly. Endpoints that have not
+    /// authenticated on the mailbox hold at most half the connections. The handler answers
+    /// within its own 15 s; the service's per-endpoint budget and concurrency cap bound the
+    /// work behind them. Clients keep [`Self::for_protocol`]'s limits.
+    #[must_use]
+    pub const fn link_preview_service() -> Self {
+        let mut limits = Self::new(1_024, 2, 1, 2, 45, 5, 10);
+        limits.max_inbound_connections_per_ip = Some(16);
+        limits.max_inbound_connections_per_source = Some(32);
+        limits.max_inbound_connections_per_path = Some(768);
+        limits.wide_ipv6_sources = true;
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 512,
+            per_source: 16,
+            relayed: 256,
+        });
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::link_preview::LINK_PREVIEW_REQUEST_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
         limits
     }
 
@@ -2803,7 +2841,10 @@ mod authority_transfer_tests {
         let limits = crate::HubProtocol::ALL
             .into_iter()
             .map(ProtocolLimits::for_protocol)
-            .chain([ProtocolLimits::mailbox_service()]);
+            .chain([
+                ProtocolLimits::mailbox_service(),
+                ProtocolLimits::link_preview_service(),
+            ]);
         for limits in limits {
             let one_endpoint =
                 limits.max_inbound_connections_per_endpoint * limits.streams_per_connection();

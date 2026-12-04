@@ -7,6 +7,8 @@ mod friend_packet;
 pub mod friend_recovery;
 mod friend_request;
 pub(crate) mod hub_link;
+/// A mailbox host's link preview service and its client.
+pub mod link_preview;
 /// Current bounded mailbox service/client on the shared Hub transport.
 pub mod mailbox;
 mod manifest_refresh;
@@ -28,6 +30,9 @@ pub use friend_packet::{
 pub use friend_request::{
     FriendControlBody, FriendReceipt, FriendRequestClient, FriendRequestClientError,
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError, PreparedFriendReceipt,
+};
+pub use link_preview::{
+    LinkPreviewClientError, LinkPreviewHandler, LinkPreviewProvider, fetch_link_preview,
 };
 pub use mailbox::{MailboxClient, MailboxHandler, MailboxService, MailboxSession};
 pub use manifest_refresh::{

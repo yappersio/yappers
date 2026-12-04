@@ -13,6 +13,7 @@ members = [
     "crates/hub-audio-platform",
     "crates/hub-core",
     "crates/hub-crypto",
+    "crates/hub-link-preview",
     "crates/hub-mailbox-store",
     "crates/hub-net",
     "crates/hub-ops-stats",
@@ -95,6 +96,7 @@ hub-audio-platform = { path = "crates/hub-audio-platform" }
 hub-bot-host = { path = "crates/hub-bot-host", default-features = false }
 hub-core = { path = "crates/hub-core" }
 hub-crypto = { path = "crates/hub-crypto" }
+hub-link-preview = { path = "crates/hub-link-preview" }
 hub-mailbox-store = { path = "crates/hub-mailbox-store" }
 hub-net = { path = "crates/hub-net" }
 hub-ops-stats = { path = "crates/hub-ops-stats" }

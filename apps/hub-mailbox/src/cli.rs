@@ -57,6 +57,9 @@ pub(crate) struct Cli {
     /// Local GeoIP CSV for coarse country counts; off unless set.
     #[arg(long)]
     stats_geoip: Option<PathBuf>,
+    /// Do not serve link previews (/hub/link-preview/1) on this mailbox.
+    #[arg(long)]
+    no_link_previews: bool,
     /// With the service stopped: trust this host's clock again although it is
     /// behind the stored clock floor (left by a far-future boot), then exit.
     #[arg(long)]
@@ -174,6 +177,7 @@ impl Cli {
             cache_bytes: usize::from(self.cache_mib) * 1024 * 1024,
             stats_listen,
             stats_geoip,
+            link_previews: !self.no_link_previews,
         };
         Ok((directory, store, options))
     }
@@ -374,6 +378,26 @@ mod tests {
             resolve_stats_listen(Some("not-an-address".into()), None),
             Err(CliError::StatsAddress)
         ));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn link_previews_are_served_unless_turned_off() {
+        let args = [
+            "hub-mailbox",
+            "--data-dir",
+            "data",
+            "--store-id",
+            "11111111111111111111111111111111",
+        ];
+        let served = Cli::try_parse_from(args).unwrap().resolve().unwrap().2;
+        assert!(served.link_previews);
+        let off = Cli::try_parse_from(args.into_iter().chain(["--no-link-previews"]))
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .2;
+        assert!(!off.link_previews);
     }
 
     #[test]
