@@ -22,7 +22,8 @@ pub enum MediaAccessKind {
     Camera,
 }
 
-/// The system's answer.
+/// The system's answer. Only macOS asks, so only it answers granted or denied.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaAccess {
