@@ -523,8 +523,8 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
   describe("the sender's embedded link preview", () => {
     const THUMBNAIL = {
       originOperationId: "t".repeat(64),
-      fileName: "link-preview.webp",
-      mediaType: "image/webp",
+      fileName: "link-preview.jpg",
+      mediaType: "image/jpeg",
       ciphertextBytes: 100,
       plaintextBytes: 90,
       state: "available" as const,
@@ -547,7 +547,7 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       expect(textContent(part(html, "link-embed", "title")[0]!)).toBe("A story");
       expect(part(html, "link-embed", "thumbnail")[0]?.children.length).toBe(1);
       expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
-      expect(html.match(/aria-label="Preview link-preview\.webp"/gu)).toHaveLength(1);
+      expect(html.match(/aria-label="Preview link-preview\.jpg"/gu)).toHaveLength(1);
     });
 
     it("keeps the message's other files below, without the picture", () => {
@@ -559,7 +559,18 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       const [files] = part(html, "message-row", "attachments");
       expect(textContent(files!)).toContain("photo");
       expect(textContent(files!)).not.toContain("link-preview");
-      expect(html.match(/aria-label="Preview link-preview\.webp"/gu)).toHaveLength(1);
+      expect(html.match(/aria-label="Preview link-preview\.jpg"/gu)).toHaveLength(1);
+    });
+
+    it("hides an orphan picture of a dropped preview, and still lists a real file of that name", () => {
+      const html = render({ message: previewed("an edit removed the link", undefined) });
+      expect(card(html)).toHaveLength(0);
+      expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
+      expect(html).not.toContain("link-preview.jpg");
+      const other = render({
+        message: previewed("files", undefined, [{ ...THUMBNAIL, mediaType: "image/png" }]),
+      });
+      expect(other).toContain("link-preview.jpg");
     });
 
     it("draws no card for an address the text does not link, and still hides the picture file", () => {
@@ -570,7 +581,7 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       });
       expect(card(html)).toHaveLength(0);
       expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
-      expect(html).not.toContain("link-preview.webp");
+      expect(html).not.toContain("link-preview.jpg");
     });
   });
 

@@ -18,6 +18,18 @@ function hostOf(url: string): string {
   }
 }
 
+/**
+ * A message's file that is a link preview's picture (named and typed as the host makes it) while
+ * the message carries no preview: the host dropped the preview (an edit removed the link), so the
+ * picture is orphaned preview-only content and is not listed as a file.
+ */
+export function isOrphanPreviewThumbnail(
+  file: { fileName: string; mediaType: string },
+  preview: LinkPreview | undefined,
+): boolean {
+  return preview === undefined && file.fileName === "link-preview.jpg" && file.mediaType === "image/jpeg";
+}
+
 export interface LinkPreviewCardProps {
   preview: LinkPreview;
   /** The preview's picture (one of the message's own files), drawn behind the card's text. */
@@ -29,7 +41,9 @@ export function LinkPreviewCard({ preview, thumbnailNode = null, onOpenLink }: L
   const { messages } = useI18n();
   const text = messages.messageBody.embed;
   const host = hostOf(preview.url);
-  const site = preview.siteName ?? host;
+  // The host always comes from the address itself: a sender's site name can only sit beside it,
+  // never stand in for it.
+  const detail = preview.siteName === undefined ? host : `${preview.siteName} \u00b7 ${host}`;
   const title = preview.title ?? host;
   const open = () => onOpenLink(preview.url);
   return (
@@ -48,7 +62,7 @@ export function LinkPreviewCard({ preview, thumbnailNode = null, onOpenLink }: L
         >
           <span data-scope="link-embed" data-part="provider-glyph" aria-hidden="true"
             className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-provider-glyph"
-          >{Array.from(site).slice(0, 2).join("").toUpperCase()}</span>
+          >{Array.from(host).slice(0, 2).join("").toUpperCase()}</span>
           <span data-scope="link-embed" data-part="poster-copy"
             className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-poster-copy"
           >
@@ -61,7 +75,7 @@ export function LinkPreviewCard({ preview, thumbnailNode = null, onOpenLink }: L
             >{preview.description}</span>}
             <span data-scope="link-embed" data-part="detail" data-type="caption" dir="auto"
               className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-detail"
-            >{site}</span>
+            >{detail}</span>
           </span>
         </button>
       </div>

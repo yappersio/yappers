@@ -411,7 +411,7 @@ export function ScopedComposer({
   // new edit.
   const latestValue = useRef(value);
   latestValue.current = value;
-  useLinkPreviewPrepare(value);
+  const onLinkPaste = useLinkPreviewPrepare(value);
   // The Space's word filter (test round 1, T34b): looks at a text before it is sent or saved.
   const wordFilter = useWordFilterGate(spaceId, latestValue, setFeedback);
   const editingRef = useRef<string | null>(null);
@@ -1035,7 +1035,10 @@ export function ScopedComposer({
           <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
             space={{ spaceId, canManageExpressions, canManageChannels }} />
         </>}
-        onPaste={onPaste}
+        onPaste={(event) => {
+          onLinkPaste(event);
+          onPaste(event);
+        }}
         onDropText={dropText}
         onInputKeyDown={(event) => {
           if (!slash.onKeyDown(event)) mention.onKeyDown(event);

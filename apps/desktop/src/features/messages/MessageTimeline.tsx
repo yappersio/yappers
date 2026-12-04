@@ -21,6 +21,7 @@ import { askDiscardSend } from "../composer/discardSend";
 import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
+import { isOrphanPreviewThumbnail } from "../messageBody/LinkPreviewCard";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
@@ -1175,7 +1176,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   // A mini app's bundle shows as its card, never as a file.
   const bundle = app === undefined ? undefined : message.attachments.find((file) => file.contentId === app.bundleContentId);
-  const files = message.attachments.filter((file) => file !== bundle && file !== thumbnailFile);
+  const files = message.attachments.filter(
+    (file) => file !== bundle && file !== thumbnailFile
+      && !isOrphanPreviewThumbnail(file, message.linkPreview),
+  );
   const appCard = app === undefined || bundle === undefined ? null : (
     <WebxdcCard
       instance={app}

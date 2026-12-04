@@ -61,8 +61,19 @@ describe("the embedded link preview card", () => {
     expect(part(html, "root")[0]?.attrs["data-kind"]).toBe("link");
     expect(textContent(part(html, "title")[0]!)).toBe("A story");
     expect(textContent(part(html, "description")[0]!)).toBe("What it says");
-    expect(textContent(part(html, "detail")[0]!)).toBe("Example News");
+    expect(textContent(part(html, "detail")[0]!)).toBe("Example News \u00b7 example.com");
     expect(part(html, "description")[0]?.attrs["dir"]).toBe("auto");
+  });
+
+  it("always shows the address's own host, so a lying site name never replaces it", () => {
+    const { html } = draw({ url: "https://evil.example/login", title: "Sign in", siteName: "Google" });
+    const detail = textContent(part(html, "detail")[0]!);
+    expect(detail).toContain("evil.example");
+    expect(detail).toBe("Google \u00b7 evil.example");
+    expect(textContent(part(html, "provider-glyph")[0]!)).toBe("EV");
+    const hostile = draw({ url: "https://evil.example/", siteName: "google.com" }).html;
+    expect(textContent(part(hostile, "title")[0]!)).toBe("evil.example");
+    expect(textContent(part(hostile, "detail")[0]!)).toContain("evil.example");
   });
 
   it("falls back to the address's host when the preview has no title or site name", () => {
@@ -80,7 +91,7 @@ describe("the embedded link preview card", () => {
     expect(html).not.toContain("<img");
     expect(textContent(part(html, "title")[0]!)).toBe(hostile);
     expect(textContent(part(html, "description")[0]!)).toBe(hostile);
-    expect(textContent(part(html, "detail")[0]!)).toBe(hostile);
+    expect(textContent(part(html, "detail")[0]!)).toBe(`${hostile} \u00b7 example.com`);
   });
 
   it("draws the thumbnail node beside the play button, not inside it", () => {
