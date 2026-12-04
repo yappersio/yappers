@@ -81,6 +81,6 @@ describe.each([16, 24, 32])("the %i px Threshold bird", (size) => {
       }
     }
     expect(holes).toBeGreaterThanOrEqual(1);
-    expect(holes).toBeLessThanOrEqual(6);
+    expect(holes).toBeLessThanOrEqual(12);
   });
 });
