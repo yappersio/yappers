@@ -11,6 +11,8 @@ fn limits() -> PreviewLimits {
     PreviewLimits {
         burst: 20,
         refill_every: Duration::from_secs(60),
+        global_burst: 1_000,
+        global_refill_every: Duration::from_millis(1),
         max_nodes: 4,
         concurrency: 4,
         thumbnail_concurrency: 1,
@@ -36,7 +38,7 @@ fn request(url: &str) -> LinkPreviewRequest {
 }
 
 #[tokio::test]
-async fn a_page_with_an_image_is_previewed_with_a_webp_thumbnail() {
+async fn a_page_with_an_image_is_previewed_with_a_jpeg_thumbnail() {
     let server = test_server::start().await;
     let service = service(limits());
     let response = service
@@ -57,7 +59,7 @@ async fn a_page_with_an_image_is_previewed_with_a_webp_thumbnail() {
         Some("127.0.0.1")
     );
     let image = response.image.unwrap();
-    assert!(image.as_slice().starts_with(b"RIFF"));
+    assert!(image.as_slice().starts_with(&[0xFF, 0xD8, 0xFF]));
     assert_eq!(
         service.counters(),
         PreviewCounters {
@@ -143,6 +145,49 @@ async fn a_requester_past_its_budget_is_busy_and_others_are_not() {
     let response = service.preview(OTHER_NODE, &request(&url)).await;
     assert_eq!(response.outcome, LinkPreviewOutcome::UNAVAILABLE);
     assert_eq!(service.counters().busy, 1);
+}
+
+/// The bucket all requesters share holds however many endpoint ids ask: a crowd of fresh ids
+/// gets no more than one requester's share of the service.
+#[tokio::test]
+async fn the_shared_bucket_holds_against_many_requesters() {
+    let server = test_server::start().await;
+    let service = service(PreviewLimits {
+        global_burst: 3,
+        global_refill_every: Duration::from_secs(60),
+        max_nodes: 16,
+        ..limits()
+    });
+    let url = server.url("/empty");
+    for node in 0..3_u8 {
+        let response = service.preview([node; 32], &request(&url)).await;
+        assert_eq!(response.outcome, LinkPreviewOutcome::UNAVAILABLE, "{node}");
+    }
+    for node in 3..6_u8 {
+        let response = service.preview([node; 32], &request(&url)).await;
+        assert_eq!(response.outcome, LinkPreviewOutcome::BUSY, "{node}");
+    }
+    assert_eq!(service.counters().busy, 3);
+    // It refills at its own pace.
+    let later = Instant::now() + Duration::from_secs(61);
+    assert!(service.take_global_token(later));
+    assert!(!service.take_global_token(later));
+}
+
+#[test]
+fn a_busy_answer_for_an_unserved_requester_is_counted_and_fetches_nothing() {
+    let service = service(limits());
+    let response = service.answer_busy(&request("http://127.0.0.1:9/"));
+    assert_eq!(response.outcome, LinkPreviewOutcome::BUSY);
+    assert_eq!(response.request_id, [7; 16]);
+    assert_eq!(
+        service.counters(),
+        PreviewCounters {
+            requests: 1,
+            busy: 1,
+            ..PreviewCounters::default()
+        }
+    );
 }
 
 #[test]

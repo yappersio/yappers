@@ -10,6 +10,7 @@
     clippy::indexing_slicing
 )]
 
+mod authenticated;
 mod binding;
 mod client;
 mod error;
@@ -20,6 +21,9 @@ mod policy;
 mod reader;
 mod session;
 
+pub use authenticated::{
+    AUTHENTICATED_ENDPOINT_TTL, AUTHENTICATED_ENDPOINTS_MAX, AuthenticatedEndpoints,
+};
 pub use binding::SessionBinding;
 pub use client::MailboxClient;
 pub use error::{ClientError, ServiceError};

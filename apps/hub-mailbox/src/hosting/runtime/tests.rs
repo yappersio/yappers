@@ -130,3 +130,40 @@ async fn an_unresponsive_optional_worker_cannot_extend_shutdown_past_the_service
     assert!(matches!(host.shutdown().await, Err(ServeError::Timeout)));
     assert!(began.elapsed() < Duration::from_secs(15));
 }
+
+/// M1: the link preview service is no open fetch proxy. An endpoint that never authenticated
+/// a mailbox session here is answered busy before anything is fetched; one that did is served
+/// (here refused, for a private address, without a fetch either).
+#[tokio::test]
+async fn link_previews_serve_only_endpoints_that_authenticated_on_the_mailbox() {
+    use hub_core::{
+        bounded::BoundedString, codec::OpaqueExtensions, link_preview::LinkPreviewOutcome,
+        wire::WireVersion,
+    };
+    let authenticated = AuthenticatedEndpoints::default();
+    let previews = LinkPreviews {
+        service: Arc::new(PreviewService::new(PreviewConfig::production()).unwrap()),
+        authenticated: authenticated.clone(),
+    };
+    let member = [3; 32];
+    let stranger = [4; 32];
+    authenticated.note(member);
+    let peer = |endpoint: [u8; 32]| {
+        AuthenticatedTransportPeer::from_endpoint_id(hub_core::ids::IrohEndpointId::from_bytes(
+            endpoint,
+        ))
+    };
+    let request = LinkPreviewRequest {
+        version: WireVersion::new(),
+        request_id: [9; 16],
+        url: BoundedString::new("http://10.0.0.1/".to_owned()).unwrap(),
+        ext: OpaqueExtensions::default(),
+    };
+    let answer = previews.preview(peer(stranger), request.clone()).await;
+    assert_eq!(answer.outcome, LinkPreviewOutcome::BUSY);
+    assert_eq!(answer.request_id, [9; 16]);
+    let answer = previews.preview(peer(member), request).await;
+    assert_eq!(answer.outcome, LinkPreviewOutcome::REFUSED);
+    let counts = previews.service.counters();
+    assert_eq!((counts.requests, counts.busy, counts.refused), (2, 1, 1));
+}

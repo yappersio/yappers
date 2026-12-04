@@ -14,7 +14,7 @@ use crate::fetch::MAX_URL_BYTES;
 const VALUE_MAX_BYTES: usize = 2 * 1024;
 /// The longest `<meta>` tag read; a longer one is skipped.
 const TAG_MAX_BYTES: usize = 2 * 1024;
-/// The most `<meta>` tags read from one page.
+/// The most `<meta` openings looked at in one page, read or skipped.
 const MAX_META_TAGS: usize = 512;
 
 /// A page's preview parts, as found.
@@ -118,7 +118,8 @@ pub fn parse_page(bytes: &[u8], base: &Url) -> PageMetadata {
 fn meta_tags<'a>(page: &'a str, lower: &str) -> Vec<&'a str> {
     let mut tags = Vec::new();
     let mut cursor = 0;
-    while tags.len() < MAX_META_TAGS {
+    // Every opening counts, a skipped one too: a page of unclosed tags costs no more.
+    for _ in 0..MAX_META_TAGS {
         let Some(offset) = lower.get(cursor..).and_then(|rest| rest.find("<meta")) else {
             break;
         };

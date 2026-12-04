@@ -1,36 +1,40 @@
-//! A preview's thumbnail: a fresh lossless WebP of an image's first frame, at most
-//! [`LINK_PREVIEW_THUMBNAIL_EDGE`] pixels a side and [`LINK_PREVIEW_THUMBNAIL_BYTES`] bytes.
+//! A preview's thumbnail: a fresh JPEG of an image's first frame, at most
+//! [`LINK_PREVIEW_THUMBNAIL_EDGE`] pixels a side and [`LINK_PREVIEW_THUMBNAIL_BYTES`] bytes
+//! (`hub_core::link_preview::LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE`).
 //!
 //! The source is decoded by the memory-safe `image` crate within fixed dimension and
-//! allocation limits, turned as its EXIF orientation asks, scaled down, and only its pixels are
-//! encoded again: metadata, trailing data and the original bitstream stay behind. A thumbnail
-//! too large at the full edge is tried at smaller ones, each once as is and once with every
-//! channel cut to 5 bits, which lossless WebP compresses far better. The service makes one from
-//! a page's image; the requester makes one again from the service's WebP. Blocking work: run it
-//! in `spawn_blocking`.
+//! allocation limits, turned as its EXIF orientation asks, scaled down, its transparency
+//! flattened onto a light grey, and only its pixels are encoded again by the pure-Rust JPEG
+//! encoder: metadata, trailing data and the original bitstream stay behind. A thumbnail too
+//! large at quality 80 is tried at lower qualities, then at smaller edges. The service makes
+//! one from a page's image ([`encode_thumbnail`]); the requester makes one again from the
+//! service's answer ([`reencode_thumbnail`]), which never decodes anything larger than a
+//! thumbnail. Blocking work: run it in `spawn_blocking`.
 
-use std::{borrow::Cow, io::Cursor};
+use std::io::Cursor;
 
 use hub_core::link_preview::{LINK_PREVIEW_THUMBNAIL_BYTES, LINK_PREVIEW_THUMBNAIL_EDGE};
 use image::{
-    DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, Limits,
+    DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, Limits, RgbImage,
     codecs::{
         gif::GifDecoder,
-        jpeg::JpegDecoder,
+        jpeg::{JpegDecoder, JpegEncoder},
         png::PngDecoder,
-        webp::{WebPDecoder, WebPEncoder},
+        webp::WebPDecoder,
     },
     metadata::Orientation,
 };
 
-/// No image wider or taller than this is decoded.
+/// No source image wider or taller than this is decoded.
 const MAX_DIMENSION: u32 = 16_384;
 /// The most a decode may allocate, its pixels included.
-const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 /// The smaller edges a thumbnail too large at [`LINK_PREVIEW_THUMBNAIL_EDGE`] is tried at.
 const SMALLER_EDGES: [u32; 6] = [320, 256, 200, 160, 128, 96];
-/// The low bits every channel loses in a posterized try.
-const POSTERIZE_MASK: u8 = 0xF8;
+/// The JPEG qualities tried at each edge, best first.
+const QUALITIES: [u8; 4] = [80, 70, 60, 50];
+/// What a transparent pixel shows: a light, neutral grey.
+const BACKGROUND: u16 = 224;
 
 /// Why no thumbnail was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -43,10 +47,22 @@ pub enum ThumbnailError {
     Malformed,
 }
 
-/// A fresh lossless WebP of `bytes`' first frame (a PNG, JPEG, GIF or WebP), as the module doc
-/// says.
+/// A fresh JPEG thumbnail of `bytes`' first frame (a PNG, JPEG, GIF or WebP of at most
+/// 16,384 pixels a side), as the module doc says.
 pub fn encode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
-    let (decoded, orientation) = decode(bytes)?;
+    encode_decoded(decode(bytes, MAX_DIMENSION)?)
+}
+
+/// [`encode_thumbnail`] for an image that should already be a thumbnail (a preview service's
+/// answer): one that declares more than [`LINK_PREVIEW_THUMBNAIL_EDGE`] pixels on either side is
+/// [`ThumbnailError::TooLarge`] before a pixel is decoded.
+pub fn reencode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
+    encode_decoded(decode(bytes, LINK_PREVIEW_THUMBNAIL_EDGE)?)
+}
+
+fn encode_decoded(
+    (decoded, orientation): (DynamicImage, Orientation),
+) -> Result<Vec<u8>, ThumbnailError> {
     // Scaled first and turned after: turning keeps the longest edge, and costs less small.
     let mut base = if decoded.width().max(decoded.height()) > LINK_PREVIEW_THUMBNAIL_EDGE {
         decoded.thumbnail(LINK_PREVIEW_THUMBNAIL_EDGE, LINK_PREVIEW_THUMBNAIL_EDGE)
@@ -54,6 +70,7 @@ pub fn encode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
         decoded
     };
     base.apply_orientation(orientation);
+    let base = DynamicImage::ImageRgb8(flattened(&base)?);
     let longest = base.width().max(base.height());
     let mut tried = None;
     for edge in std::iter::once(LINK_PREVIEW_THUMBNAIL_EDGE).chain(SMALLER_EDGES) {
@@ -63,70 +80,80 @@ pub fn encode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
         }
         tried = Some(edge);
         let scaled = if longest > edge {
-            Cow::Owned(base.thumbnail(edge, edge))
+            base.thumbnail(edge, edge).into_rgb8()
         } else {
-            Cow::Borrowed(&base)
+            base.to_rgb8()
         };
-        let (mut pixels, color) = if scaled.color().has_alpha() {
-            (scaled.to_rgba8().into_raw(), ExtendedColorType::Rgba8)
-        } else {
-            (scaled.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
-        };
-        let encoded = encode_webp(&pixels, scaled.width(), scaled.height(), color)?;
-        if encoded.len() <= LINK_PREVIEW_THUMBNAIL_BYTES {
-            return Ok(encoded);
-        }
-        for channel in &mut pixels {
-            *channel &= POSTERIZE_MASK;
-        }
-        let encoded = encode_webp(&pixels, scaled.width(), scaled.height(), color)?;
-        if encoded.len() <= LINK_PREVIEW_THUMBNAIL_BYTES {
-            return Ok(encoded);
+        for quality in QUALITIES {
+            let encoded = encode_jpeg(&scaled, quality)?;
+            if encoded.len() <= LINK_PREVIEW_THUMBNAIL_BYTES {
+                return Ok(encoded);
+            }
         }
     }
     Err(ThumbnailError::TooLarge)
 }
 
-fn encode_webp(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    color: ExtendedColorType,
-) -> Result<Vec<u8>, ThumbnailError> {
+/// `image`'s pixels as RGB, each transparent one blended onto [`BACKGROUND`].
+fn flattened(image: &DynamicImage) -> Result<RgbImage, ThumbnailError> {
+    if !image.color().has_alpha() {
+        return Ok(image.to_rgb8());
+    }
+    let rgba = image.to_rgba8();
+    let mut pixels = Vec::with_capacity(rgba.as_raw().len() / 4 * 3);
+    for pixel in rgba.pixels() {
+        let [red, green, blue, alpha] = pixel.0;
+        let alpha = u16::from(alpha);
+        for channel in [red, green, blue] {
+            let blended = (u16::from(channel) * alpha + BACKGROUND * (255 - alpha) + 127) / 255;
+            pixels.push(u8::try_from(blended).unwrap_or(u8::MAX));
+        }
+    }
+    RgbImage::from_raw(rgba.width(), rgba.height(), pixels).ok_or(ThumbnailError::Malformed)
+}
+
+fn encode_jpeg(image: &RgbImage, quality: u8) -> Result<Vec<u8>, ThumbnailError> {
     let mut encoded = Vec::new();
-    WebPEncoder::new_lossless(&mut encoded)
-        .encode(pixels, width, height, color)
+    JpegEncoder::new_with_quality(&mut encoded, quality)
+        .encode(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgb8,
+        )
         .map_err(|_| ThumbnailError::Malformed)?;
     Ok(encoded)
 }
 
-/// The first frame of `bytes` and the orientation it asks for (not yet applied).
-fn decode(bytes: &[u8]) -> Result<(DynamicImage, Orientation), ThumbnailError> {
+/// The first frame of `bytes`, at most `max_edge` pixels a side as declared, and the
+/// orientation it asks for (not yet applied).
+fn decode(bytes: &[u8], max_edge: u32) -> Result<(DynamicImage, Orientation), ThumbnailError> {
     let cursor = Cursor::new(bytes);
     match image::guess_format(bytes).map_err(|_| ThumbnailError::Unsupported)? {
-        ImageFormat::Png => decode_bounded(PngDecoder::new(cursor).map_err(decode_error)?),
-        ImageFormat::Jpeg => decode_bounded(JpegDecoder::new(cursor).map_err(decode_error)?),
-        ImageFormat::Gif => decode_bounded(GifDecoder::new(cursor).map_err(decode_error)?),
-        ImageFormat::WebP => decode_bounded(WebPDecoder::new(cursor).map_err(decode_error)?),
+        ImageFormat::Png => decode_bounded(PngDecoder::new(cursor), max_edge),
+        ImageFormat::Jpeg => decode_bounded(JpegDecoder::new(cursor), max_edge),
+        ImageFormat::Gif => decode_bounded(GifDecoder::new(cursor), max_edge),
+        ImageFormat::WebP => decode_bounded(WebPDecoder::new(cursor), max_edge),
         _ => Err(ThumbnailError::Unsupported),
     }
 }
 
 /// Decodes `decoder` once its declared size passed the limits.
 fn decode_bounded(
-    mut decoder: impl ImageDecoder,
+    decoder: image::ImageResult<impl ImageDecoder>,
+    max_edge: u32,
 ) -> Result<(DynamicImage, Orientation), ThumbnailError> {
+    let mut decoder = decoder.map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return Err(ThumbnailError::Malformed);
     }
-    if width > MAX_DIMENSION || height > MAX_DIMENSION || decoder.total_bytes() > MAX_DECODE_BYTES
-    {
+    if width > max_edge || height > max_edge || decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(ThumbnailError::TooLarge);
     }
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     decoder
         .set_limits(limits)

@@ -1,5 +1,5 @@
-//! Thumbnails: a fresh WebP within the edge and byte bounds, metadata gone, its own output
-//! accepted again.
+//! Thumbnails: a fresh JPEG within the edge and byte bounds, transparency flattened, metadata
+//! gone, its own output accepted again and nothing larger than a thumbnail re-encoded.
 
 use super::*;
 
@@ -81,15 +81,15 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn assert_thumbnail(bytes: &[u8]) -> DynamicImage {
-    assert!(bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP");
+    assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
     assert!(bytes.len() <= LINK_PREVIEW_THUMBNAIL_BYTES, "{}", bytes.len());
-    let image = image::load_from_memory_with_format(bytes, ImageFormat::WebP).unwrap();
+    let image = image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).unwrap();
     assert!(image.width().max(image.height()) <= LINK_PREVIEW_THUMBNAIL_EDGE);
     image
 }
 
 #[test]
-fn a_noisy_photo_becomes_a_small_webp_within_both_bounds() {
+fn a_noisy_photo_becomes_a_small_jpeg_within_both_bounds() {
     let source = encoded(noise(1600, 1200), ImageFormat::Png);
     let thumbnail = encode_thumbnail(&source).unwrap();
     let image = assert_thumbnail(&thumbnail);
@@ -98,11 +98,29 @@ fn a_noisy_photo_becomes_a_small_webp_within_both_bounds() {
 }
 
 #[test]
-fn a_small_image_keeps_its_size_and_its_alpha() {
+fn a_small_image_keeps_its_size_and_its_transparency_turns_light_grey() {
     let thumbnail = encode_thumbnail(&encoded(gradient(120, 80), ImageFormat::Png)).unwrap();
     let image = assert_thumbnail(&thumbnail);
     assert_eq!((image.width(), image.height()), (120, 80));
-    assert!(image.color().has_alpha());
+    assert!(!image.color().has_alpha());
+    // Fully transparent red shows the background; half-transparent black, half of it.
+    let clear = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        32,
+        32,
+        image::Rgba([255, 0, 0, 0]),
+    ));
+    let half = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        32,
+        32,
+        image::Rgba([0, 0, 0, 128]),
+    ));
+    for (source, grey) in [(clear, 224_i16), (half, 112)] {
+        let thumbnail = encode_thumbnail(&encoded(source, ImageFormat::Png)).unwrap();
+        let rgb = assert_thumbnail(&thumbnail).to_rgb8();
+        for channel in rgb.get_pixel(16, 16).0 {
+            assert!((i16::from(channel) - grey).abs() <= 8, "{channel} vs {grey}");
+        }
+    }
 }
 
 #[test]
@@ -121,7 +139,7 @@ fn every_source_type_is_taken_and_its_own_output_again() {
         let thumbnail = encode_thumbnail(&source).unwrap();
         let decoded = assert_thumbnail(&thumbnail);
         assert_eq!((decoded.width(), decoded.height()), (400, 200));
-        let again = assert_thumbnail(&encode_thumbnail(&thumbnail).unwrap());
+        let again = assert_thumbnail(&reencode_thumbnail(&thumbnail).unwrap());
         assert_eq!((again.width(), again.height()), (400, 200));
     }
 }
@@ -151,4 +169,17 @@ fn anything_else_is_refused() {
         Err(ThumbnailError::Malformed)
     );
     assert_eq!(encode_thumbnail(b""), Err(ThumbnailError::Unsupported));
+}
+
+/// The requester's re-encode never decodes anything larger than a thumbnail, by its declared
+/// size: a service that answers a huge image gets no thumbnail.
+#[test]
+fn a_re_encode_refuses_anything_larger_than_a_thumbnail() {
+    for (width, height) in [(401, 10), (10, 401), (1600, 1200)] {
+        let source = encoded(gradient(width, height), ImageFormat::Png);
+        assert_eq!(reencode_thumbnail(&source), Err(ThumbnailError::TooLarge));
+        assert!(encode_thumbnail(&source).is_ok());
+    }
+    let fits = encoded(gradient(400, 400), ImageFormat::Png);
+    assert_thumbnail(&reencode_thumbnail(&fits).unwrap());
 }

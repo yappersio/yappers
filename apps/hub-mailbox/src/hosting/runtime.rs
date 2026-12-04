@@ -17,7 +17,7 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HandshakeAdmissionPolicy,
     HubProtocol, HubRouterBuildError, HubRouterBuilder, IrohEndpointAddr, LinkPreviewHandler,
     LinkPreviewProvider, ProtocolLimits, RelayChoice,
-    mailbox::{MailboxHandler, ServiceError},
+    mailbox::{AuthenticatedEndpoints, MailboxHandler, ServiceError},
 };
 use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
@@ -253,18 +253,25 @@ impl HostedService {
             .map_err(|_| ServeError::Timeout)??;
         // MB-7: endpoints that authenticated here use the established connection lane.
         let known = hub_net::KnownPeerEndpoints::default();
+        // Endpoints that authenticated a mailbox session lately: the link preview service's users.
+        let authenticated = AuthenticatedEndpoints::default();
         let mut router = HubRouterBuilder::new(endpoint)
             .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
             .with_known_peers(known.clone())
             .accept_handler_with_limits(
                 HubProtocol::Mailbox,
-                MailboxHandler::new(Arc::clone(&service)).with_known_peers(known),
+                MailboxHandler::new(Arc::clone(&service))
+                    .with_known_peers(known)
+                    .with_authenticated_endpoints(authenticated.clone()),
                 ProtocolLimits::mailbox_service(),
             )?;
         if let Some(previews) = &link_previews {
             router = router.accept_handler_with_limits(
                 HubProtocol::LinkPreview,
-                LinkPreviewHandler::new(LinkPreviews(Arc::clone(previews))),
+                LinkPreviewHandler::new(LinkPreviews {
+                    service: Arc::clone(previews),
+                    authenticated,
+                }),
                 ProtocolLimits::link_preview_service(),
             )?;
         }
@@ -360,9 +367,15 @@ impl Drop for HostedService {
 }
 
 /// Answers the link preview protocol from one shared service, keyed by the requester's
-/// endpoint id; nothing about the request is logged.
+/// endpoint id, for endpoints that authenticated a mailbox session here in the last day only
+/// (which the mailbox handler names, whatever their allocation's standing): any other endpoint
+/// is answered busy, so the service is no open fetch proxy for every iroh node. Nothing about a
+/// request is logged.
 #[derive(Debug)]
-struct LinkPreviews(Arc<PreviewService>);
+struct LinkPreviews {
+    service: Arc<PreviewService>,
+    authenticated: AuthenticatedEndpoints,
+}
 
 impl LinkPreviewProvider for LinkPreviews {
     async fn preview(
@@ -370,7 +383,11 @@ impl LinkPreviewProvider for LinkPreviews {
         peer: AuthenticatedTransportPeer,
         request: LinkPreviewRequest,
     ) -> LinkPreviewResponse {
-        self.0.preview(peer.endpoint_id().into_bytes(), &request).await
+        let node = peer.endpoint_id().into_bytes();
+        if !self.authenticated.contains(&node) {
+            return self.service.answer_busy(&request);
+        }
+        self.service.preview(node, &request).await
     }
 }
 

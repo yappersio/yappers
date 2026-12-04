@@ -13,11 +13,12 @@
 //!   image, by declared type and, for an image, by its bytes; anything else is refused;
 //! - reads only bounded `<meta>` tags and the `<title>` of a page, or a known provider's oEmbed
 //!   answer without its `html` ([`parse`]);
-//! - re-encodes the page's image as a fresh lossless WebP thumbnail, metadata dropped
-//!   ([`thumbnail`]);
-//! - limits each requester with a token bucket and all requesters with a concurrency cap,
-//!   answering busy rather than queueing, and counts outcomes only: no url, host, title or
-//!   endpoint id is logged or kept ([`service`]).
+//! - re-encodes the page's image as a fresh JPEG thumbnail, transparency flattened and
+//!   metadata dropped ([`thumbnail`]);
+//! - limits each requester and all requesters together with token buckets, and all of them
+//!   with a concurrency cap, answering busy rather than queueing, and counts outcomes only: no
+//!   url, host, title or endpoint id is logged or kept ([`service`]). The mailbox serves only
+//!   endpoints that authenticated a mailbox session on it lately.
 
 #![cfg_attr(
     not(test),
@@ -43,4 +44,4 @@ pub use fetch::{
 };
 pub use parse::PageMetadata;
 pub use service::{PreviewConfig, PreviewCounters, PreviewLimits, PreviewService};
-pub use thumbnail::{ThumbnailError, encode_thumbnail};
+pub use thumbnail::{ThumbnailError, encode_thumbnail, reencode_thumbnail};

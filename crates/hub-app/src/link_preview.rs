@@ -4,8 +4,9 @@
 //! re-encodes what it answers. A service that does not answer means no preview: the message
 //! goes out without one, and nothing here ever fetches the page directly.
 //!
-//! The hosts asked are the account's own mailbox providers first, then every other configured
-//! mailbox store of the installed catalog, at most [`PREVIEW_HOST_TRIES`] of them.
+//! The hosts asked are the account's own mailbox providers only, at most
+//! [`PREVIEW_HOST_TRIES`] of them: a host serves previews only to endpoints that authenticated
+//! on its mailbox, which this account's endpoint does on its own providers alone.
 
 use crate::HubApp;
 use hub_core::{
@@ -24,7 +25,7 @@ use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId};
 pub const PREVIEW_HOST_TRIES: usize = 2;
 
 /// A preview ready to embed: its texts (its `thumbnail` index still unset) and, when the page
-/// had an image, a fresh WebP thumbnail of at most
+/// had an image, a fresh JPEG thumbnail of at most
 /// [`hub_core::link_preview::LINK_PREVIEW_THUMBNAIL_BYTES`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutgoingLinkPreview {
@@ -50,22 +51,16 @@ impl PreviewHost {
 }
 
 impl HubApp {
-    /// The mailbox hosts this account may ask for a link preview, its own providers first.
+    /// The mailbox hosts this account may ask for a link preview: the endpoints of its own
+    /// mailbox providers, in their order, and no other store of the catalog.
     #[must_use]
     pub fn link_preview_hosts(&self) -> Vec<PreviewHost> {
         let Ok(catalog) = self.mailbox_catalog() else {
             return Vec::new();
         };
         let providers = self.mailbox_providers().unwrap_or_default();
-        let mut stores: Vec<_> = catalog.stores().collect();
-        stores.sort_by_key(|store| {
-            providers
-                .iter()
-                .position(|provider| *provider == store.pin().store_id())
-                .unwrap_or(usize::MAX)
-        });
         let mut hosts = Vec::new();
-        for store in stores {
+        for store in providers.into_iter().filter_map(|provider| catalog.get(provider)) {
             for endpoint in store.endpoints() {
                 if hosts
                     .iter()
@@ -127,7 +122,8 @@ pub async fn fetch_outgoing_link_preview(
 }
 
 /// The preview a service's answer makes: its texts cleaned again, and its image decoded and
-/// re-encoded here, so nothing the host sent reaches a message unchecked.
+/// re-encoded here, so nothing the host sent reaches a message unchecked. An image larger than a
+/// thumbnail is not decoded at all ([`hub_link_preview::reencode_thumbnail`]).
 pub async fn outgoing_preview(
     url: &str,
     response: LinkPreviewResponse,
@@ -135,7 +131,7 @@ pub async fn outgoing_preview(
     let thumbnail = match response.image {
         Some(image) => {
             let bytes = image.as_slice().to_vec();
-            tokio::task::spawn_blocking(move || hub_link_preview::encode_thumbnail(&bytes))
+            tokio::task::spawn_blocking(move || hub_link_preview::reencode_thumbnail(&bytes))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -203,7 +199,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_is_cleaned_and_its_image_re_encoded_as_a_small_webp() {
+    async fn an_answer_is_cleaned_and_its_image_re_encoded_as_a_small_jpeg() {
         let mut response = answer();
         response.image = Some(BoundedBytes::new(png(64, 48)).unwrap());
         let outgoing = outgoing_preview("https://example.com/a", response)
@@ -212,8 +208,24 @@ mod tests {
         assert_eq!(outgoing.preview.url.as_str(), "https://example.com/a");
         assert_eq!(outgoing.preview.thumbnail, None);
         let thumbnail = outgoing.thumbnail.unwrap();
-        assert!(thumbnail.starts_with(b"RIFF") && &thumbnail[8..12] == b"WEBP");
+        assert!(thumbnail.starts_with(&[0xFF, 0xD8, 0xFF]));
         assert!(thumbnail.len() <= LINK_PREVIEW_THUMBNAIL_BYTES);
+    }
+
+    /// A host that answers an image larger than a thumbnail gets no thumbnail through: it is
+    /// refused by its declared size, before a pixel is decoded.
+    #[tokio::test]
+    async fn an_answered_image_larger_than_a_thumbnail_is_not_decoded() {
+        let mut response = answer();
+        response.image = Some(BoundedBytes::new(png(401, 8)).unwrap());
+        let outgoing = outgoing_preview("https://example.com/a", response)
+            .await
+            .unwrap();
+        assert_eq!(outgoing.thumbnail, None);
+        assert_eq!(
+            outgoing.preview.title.as_ref().map(BoundedString::as_str),
+            Some("A page")
+        );
     }
 
     #[tokio::test]

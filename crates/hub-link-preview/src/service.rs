@@ -1,8 +1,10 @@
 //! The mailbox host's link preview service: one url in, one [`LinkPreviewResponse`] out.
 //!
-//! Each requester (its authenticated endpoint id) spends from a token bucket of its own; at
-//! most [`PreviewLimits::concurrency`] previews run at once, and a request past either is
-//! answered [`LinkPreviewOutcome::BUSY`] at once, never queued. Thumbnails are encoded on the
+//! Each requester (its authenticated endpoint id) spends from a token bucket of its own, and
+//! every request from one bucket all requesters share; at most [`PreviewLimits::concurrency`]
+//! previews run at once, and a request past any of them is answered
+//! [`LinkPreviewOutcome::BUSY`] at once, never queued. The caller answers busy itself to a
+//! requester it does not serve ([`PreviewService::answer_busy`]). Thumbnails are encoded on the
 //! blocking pool, at most [`PreviewLimits::thumbnail_concurrency`] at once. A preview that
 //! takes longer than [`PreviewLimits::deadline`] is [`LinkPreviewOutcome::UNAVAILABLE`].
 //!
@@ -46,6 +48,10 @@ pub struct PreviewLimits {
     pub burst: u32,
     /// How often one more comes back. Not zero.
     pub refill_every: Duration,
+    /// The previews all requesters together may ask for in a burst.
+    pub global_burst: u32,
+    /// How often one more comes back for all of them. Not zero.
+    pub global_refill_every: Duration,
     /// The requesters whose buckets are kept; past it, full ones are forgotten, and a new
     /// requester is answered busy while none is.
     pub max_nodes: usize,
@@ -58,13 +64,16 @@ pub struct PreviewLimits {
 }
 
 impl PreviewLimits {
-    /// Twelve in a burst and one more every five seconds, 16,384 requesters, sixteen previews
-    /// and two thumbnails at once, twelve seconds each.
+    /// Twelve in a burst and one more every five seconds for one requester, ten in a burst and
+    /// five a second for all of them, 16,384 requesters, sixteen previews and two thumbnails at
+    /// once, twelve seconds each.
     #[must_use]
     pub const fn production() -> Self {
         Self {
             burst: 12,
             refill_every: Duration::from_secs(5),
+            global_burst: 10,
+            global_refill_every: Duration::from_millis(200),
             max_nodes: 16_384,
             concurrency: 16,
             thumbnail_concurrency: 2,
@@ -109,11 +118,38 @@ struct Counters {
     busy: AtomicU64,
 }
 
-/// One requester's tokens left and when they were counted.
+/// A token bucket: the tokens left and when they were counted.
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
     tokens: f64,
     counted: Instant,
+}
+
+impl Bucket {
+    fn full(burst: u32, now: Instant) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            counted: now,
+        }
+    }
+
+    /// The tokens at `now`, one more every `refill_every`, at most `burst`.
+    fn refilled(self, now: Instant, burst: u32, refill_every: Duration) -> f64 {
+        let refill_seconds = refill_every.as_secs_f64().max(f64::MIN_POSITIVE);
+        (self.tokens + now.saturating_duration_since(self.counted).as_secs_f64() / refill_seconds)
+            .min(f64::from(burst))
+    }
+
+    /// Takes one token at `now`, or refuses.
+    fn take(&mut self, now: Instant, burst: u32, refill_every: Duration) -> bool {
+        let tokens = self.refilled(now, burst, refill_every);
+        let allowed = tokens >= 1.0;
+        *self = Self {
+            tokens: if allowed { tokens - 1.0 } else { tokens },
+            counted: now,
+        };
+        allowed
+    }
 }
 
 /// A built preview, before it is bounded into a response.
@@ -130,6 +166,7 @@ pub struct PreviewService {
     fetcher: SafeFetcher,
     limits: PreviewLimits,
     buckets: Mutex<HashMap<[u8; 32], Bucket>>,
+    global: Mutex<Bucket>,
     running: Semaphore,
     thumbnails: Arc<Semaphore>,
     counters: Counters,
@@ -141,6 +178,7 @@ impl PreviewService {
             fetcher: SafeFetcher::new(config.fetch)?,
             limits: config.limits,
             buckets: Mutex::new(HashMap::new()),
+            global: Mutex::new(Bucket::full(config.limits.global_burst, Instant::now())),
             running: Semaphore::new(config.limits.concurrency),
             thumbnails: Arc::new(Semaphore::new(config.limits.thumbnail_concurrency)),
             counters: Counters::default(),
@@ -181,6 +219,14 @@ impl PreviewService {
         }
     }
 
+    /// [`LinkPreviewOutcome::BUSY`] for `request`, counted, from a requester the caller does
+    /// not serve; nothing is fetched and no bucket is spent.
+    pub fn answer_busy(&self, request: &LinkPreviewRequest) -> LinkPreviewResponse {
+        self.counters.requests.fetch_add(1, Ordering::Relaxed);
+        self.counters.busy.fetch_add(1, Ordering::Relaxed);
+        LinkPreviewResponse::without_preview(request.request_id, LinkPreviewOutcome::BUSY)
+    }
+
     /// The counts so far.
     #[must_use]
     pub fn counters(&self) -> PreviewCounters {
@@ -194,7 +240,8 @@ impl PreviewService {
     }
 
     async fn answer(&self, node: [u8; 32], url: &str) -> Result<Built, LinkPreviewOutcome> {
-        if !self.take_token(node, Instant::now()) {
+        let now = Instant::now();
+        if !self.take_token(node, now) || !self.take_global_token(now) {
             return Err(LinkPreviewOutcome::BUSY);
         }
         if !preview_url_is_valid(url) {
@@ -210,32 +257,34 @@ impl PreviewService {
 
     /// Takes one token from `node`'s bucket, or refuses.
     fn take_token(&self, node: [u8; 32], now: Instant) -> bool {
-        let burst = f64::from(self.limits.burst);
-        let refill_seconds = self.limits.refill_every.as_secs_f64().max(f64::MIN_POSITIVE);
-        let refilled = |bucket: &Bucket| {
-            (bucket.tokens
-                + now.saturating_duration_since(bucket.counted).as_secs_f64() / refill_seconds)
-                .min(burst)
-        };
+        let PreviewLimits {
+            burst,
+            refill_every,
+            max_nodes,
+            ..
+        } = self.limits;
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if !buckets.contains_key(&node) && buckets.len() >= self.limits.max_nodes {
+        if !buckets.contains_key(&node) && buckets.len() >= max_nodes {
             // A full bucket is what a forgotten requester starts with again.
-            buckets.retain(|_, bucket| refilled(&*bucket) < burst);
-            if buckets.len() >= self.limits.max_nodes {
+            let full = f64::from(burst);
+            buckets.retain(|_, bucket| bucket.refilled(now, burst, refill_every) < full);
+            if buckets.len() >= max_nodes {
                 return false;
             }
         }
-        let bucket = buckets.entry(node).or_insert(Bucket {
-            tokens: burst,
-            counted: now,
-        });
-        let tokens = refilled(&*bucket);
-        let allowed = tokens >= 1.0;
-        *bucket = Bucket {
-            tokens: if allowed { tokens - 1.0 } else { tokens },
-            counted: now,
-        };
-        allowed
+        buckets
+            .entry(node)
+            .or_insert(Bucket::full(burst, now))
+            .take(now, burst, refill_every)
+    }
+
+    /// Takes one token from the bucket all requesters share, or refuses.
+    fn take_global_token(&self, now: Instant) -> bool {
+        self.global.lock().unwrap_or_else(PoisonError::into_inner).take(
+            now,
+            self.limits.global_burst,
+            self.limits.global_refill_every,
+        )
     }
 
     async fn build(&self, url: &str) -> Result<Built, LinkPreviewOutcome> {

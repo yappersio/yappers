@@ -236,3 +236,21 @@ fn oembed_gives_title_provider_and_thumbnail_but_never_html() {
     assert_eq!(parse_oembed(&bytes, &endpoint), None);
     assert_eq!(parse_oembed(b"not JSON", &endpoint), None);
 }
+
+/// Every `<meta` opening counts toward the bound, read or skipped: a page of unclosed or
+/// bogus tags is cut short, so its cost stays small.
+#[test]
+fn junk_meta_tags_are_bounded() {
+    for junk in ["<meta '", "<metax", "<meta>", "<meta property='og:title' content='x'>"] {
+        let mut html = junk.repeat(100_000);
+        html.push_str("<meta property='og:description' content='late'>");
+        let started = std::time::Instant::now();
+        let metadata = page(&html);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{junk}: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(metadata.description, None, "{junk}");
+    }
+}
