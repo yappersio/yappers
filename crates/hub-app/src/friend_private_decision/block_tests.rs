@@ -3676,6 +3676,36 @@ async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
     keep_changing_one_relationship(33, 1).await;
 }
 
+/// Rule 2.1 (review MAJOR 1): a request to an account that is a friend already is refused with
+/// its own error, and the friendship stands as it was.
+#[tokio::test]
+async fn a_request_to_an_account_that_is_a_friend_already_is_refused() {
+    let alice = local_account(ALICE_WORDS, "friends-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "friends-bob", 57).await;
+    befriend(&alice, &bob, 1_200, 90);
+    let refused = alice.app.friend_authoring().request(
+        alice.device.as_ref(),
+        alice.authority.clone(),
+        &alice.card,
+        &bob.card,
+        FriendDisplayName::new("Bob".to_owned()).unwrap(),
+        5_000,
+        &mut PatternEntropy(73),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(crate::AcceptFriendRequestError::AlreadyFriends)
+        ),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
 /// M19 3.1: a pair whose inputs did not move is never reduced again. Alice has two friends;
 /// folding her whole account twice reduces no pair the second time, and ending her friendship
 /// with Bob reduces Bob's pair only: Carol's stays the view reduced before. Every cached fold
@@ -3978,18 +4008,10 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         ("verdicts", verdicts_per_cycle),
     ] {
         let early = per_cycle[1..6].iter().copied().max().unwrap();
-        // Review MAJOR 2: a superseded request node stays while a kept lane epoch names it, so
-        // the verdicts a reduction computes follow the pair's kept window (two lane epochs of
-        // each side, ADR 0065) -- bounded by it, never by the history before it.
-        // TODO(gov-checkpoint, account-view-incremental): reuse the verdicts of unchanged request
-        // nodes across reductions, then drop this slack and restore the flat `early + 8` check.
-        let slack = if work == "verdicts" {
-            8 + 4 * 2 * hub_core::limits::RELATIONSHIP_LANE_EVENTS as u64
-        } else {
-            8
-        };
+        // M4: a kept request node's verdict is reused while its author device's authority
+        // stands, so a reduction computes only the new requests' verdicts.
         assert!(
-            per_cycle[6..].iter().all(|later| *later <= early + slack),
+            per_cycle[6..].iter().all(|later| *later <= early + 8),
             "{work} work per action grows with history: {per_cycle:?}"
         );
     }
@@ -4031,6 +4053,26 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         "the lane spans several epochs: {:?}",
         lane_head.unsigned.id_body.lane_position()
     );
+    // M4: the reused verdicts give the same views a fold that computes every verdict gives.
+    for local in [&alice, &bob] {
+        let cached = crate::account_view_publication::prepare_rebuilt_account_view(
+            local.app.store(),
+            local.account_id,
+        )
+        .unwrap();
+        let full = crate::account_view_publication::without_pair_view_cache(|| {
+            crate::account_view_publication::prepare_rebuilt_account_view(
+                local.app.store(),
+                local.account_id,
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            cached.checkpoint.checkpoint(),
+            full.checkpoint.checkpoint(),
+            "the reused verdicts differ from computed ones"
+        );
+    }
 
     befriend(&alice, &bob, 2_000_000, 7);
     let LocalAccount {

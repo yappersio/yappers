@@ -149,8 +149,12 @@ pub(super) fn reduce(
             }
             continue;
         }
+        // M4: the test-build oracle reduces every pair without the caches after each
+        // publication; its work is not the per-action work counted here.
         #[cfg(test)]
-        VERDICTS_COMPUTED.with(|computed| computed.set(computed.get() + 1));
+        if !super::peer_reduction::pair_view_cache_bypassed() {
+            VERDICTS_COMPUTED.with(|computed| computed.set(computed.get() + 1));
+        }
         let governance = if local {
             Some(local_governance)
         } else {
