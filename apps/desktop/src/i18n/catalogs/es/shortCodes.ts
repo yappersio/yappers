@@ -57,7 +57,7 @@ export const shortCodesMessages = {
   friendFieldRequired: "Introduce un código de amigo o pega una invitación.",
   wrongKindInFriendField: "Ese es un código de Space. Úsalo en Unirse con un código o enlace.",
   spaceFieldLabel: "Código de invitación o enlace",
-  spaceFieldHint: "Un código empieza por YAPPERS:. Una invitación larga o un enlace para unirse también sirven.",
+  spaceFieldHint: "Pega un código corto como 4XH2K-9MQ7R, un código que empiece por YAPPERS: o un enlace para unirte.",
   wrongKindInSpaceField: "Ese es un código de amigo. Úsalo en Añadir persona.",
   memberRequestSent: (name: string) => `Solicitud de amistad enviada a ${name}.`,
   memberRequestFailed: (name: string) => `No se pudo enviar una solicitud de amistad a ${name}`,

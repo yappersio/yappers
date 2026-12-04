@@ -59,7 +59,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   friendFieldRequired: "Bir arkadaş kodu gir ya da bir davet yapıştır.",
   wrongKindInFriendField: "Bu bir Space kodu. “Kod ya da bağlantıyla katıl”da kullan.",
   spaceFieldLabel: "Davet kodu ya da bağlantı",
-  spaceFieldHint: "Kod YAPPERS: ile başlar. Uzun davet ya da katılma bağlantısı da olur.",
+  spaceFieldHint: "4XH2K-9MQ7R gibi kısa bir kod, YAPPERS: ile başlayan kod ya da katılma bağlantısı yapıştır.",
   wrongKindInSpaceField: "Bu bir arkadaş kodu. “Arkadaş ekle”de kullan.",
   memberRequestSent: (name: string) => `Arkadaşlık isteği gönderildi: ${name}.`,
   memberRequestFailed: (name: string) => `Arkadaşlık isteği gönderilemedi: ${name}`,
