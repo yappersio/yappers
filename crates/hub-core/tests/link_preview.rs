@@ -1,7 +1,7 @@
 //! Private link previews (`hub_core::link_preview`): the embedded preview (even field 34 of a
 //! DM's, a DM with files' and a channel message's region) round-trips through the codec, an
 //! older reader keeps it verbatim and shows the message alone, a reader drops a preview whose
-//! url is not in the text or whose thumbnail names no WebP attachment, and every text is cleaned
+//! url is not in the text or whose thumbnail names no JPEG attachment, and every text is cleaned
 //! and cut to its bound. The proxy's request and answer match their golden bytes.
 
 use hub_core::{
@@ -117,7 +117,7 @@ fn response() -> LinkPreviewResponse {
     let mut answer = LinkPreviewResponse::without_preview([9; 16], LinkPreviewOutcome::PREVIEW);
     answer.title = Some(BoundedString::new("A post".to_owned()).unwrap());
     answer.site_name = Some(BoundedString::new("Example".to_owned()).unwrap());
-    answer.image = Some(BoundedBytes::new(b"RIFF\x04\x00\x00\x00WEBP".to_vec()).unwrap());
+    answer.image = Some(BoundedBytes::new(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00".to_vec()).unwrap());
     answer
 }
 
@@ -249,20 +249,20 @@ fn a_preview_whose_url_is_not_in_the_text_is_dropped() {
 }
 
 #[test]
-fn a_thumbnail_must_name_a_webp_attachment_of_the_message() {
+fn a_thumbnail_must_name_a_jpeg_attachment_of_the_message() {
     let text = format!("see {URL}");
     let with = preview(Some(0));
-    assert_eq!(with.for_message(&text, &["image/webp"]), Ok(()));
+    assert_eq!(with.for_message(&text, &["image/jpeg"]), Ok(()));
     assert_eq!(
         with.for_message(&text, &[]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        with.for_message(&text, &["application/pdf"]),
+        with.for_message(&text, &["image/webp"]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        preview(Some(1)).for_message(&text, &["image/webp"]),
+        preview(Some(1)).for_message(&text, &["image/jpeg"]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
 }
@@ -304,6 +304,10 @@ fn texts_are_cleaned_and_cut_at_a_character_boundary() {
         Some("Hello world!")
     );
     assert_eq!(clean_preview_text(" \u{200b}\n", 64), None);
+    assert_eq!(
+        clean_preview_text("a\u{00ad}b\u{034f}c\u{061c}d\u{180e}e", 64).as_deref(),
+        Some("abcde")
+    );
     let cut = clean_preview_text(&"\u{e7}".repeat(200), LINK_PREVIEW_TITLE_BYTES).unwrap();
     assert!(cut.len() <= LINK_PREVIEW_TITLE_BYTES);
     assert!(cut.ends_with('\u{2026}'));

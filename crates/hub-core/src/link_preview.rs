@@ -4,7 +4,7 @@
 //! contacts the linked site. The preview's text travels inline as one [`LinkPreview`] in the
 //! message's extension region (even field [`LINK_PREVIEW_FIELD`] of a DM, a DM with files and a
 //! channel message), at most [`LINK_PREVIEW_ENCODED_BYTES`] of it. Its thumbnail is not inline:
-//! it is one of the message's own attachments, named by index, a WebP of at most
+//! it is one of the message's own attachments, named by index, a JPEG of at most
 //! [`LINK_PREVIEW_THUMBNAIL_EDGE`] pixels a side and [`LINK_PREVIEW_THUMBNAIL_BYTES`] bytes.
 //!
 //! The sender fetches a page only through its mailbox host's link preview service
@@ -43,12 +43,12 @@ pub const LINK_PREVIEW_DESCRIPTION_BYTES: usize = 240;
 pub const LINK_PREVIEW_SITE_NAME_BYTES: usize = 48;
 /// The longest edge of a preview thumbnail, in pixels.
 pub const LINK_PREVIEW_THUMBNAIL_EDGE: u32 = 400;
-/// The largest preview thumbnail, a re-encoded WebP.
+/// The largest preview thumbnail, a re-encoded JPEG.
 pub const LINK_PREVIEW_THUMBNAIL_BYTES: usize = 30 * 1024;
 /// The media type a preview thumbnail travels under.
-pub const LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE: &str = "image/webp";
+pub const LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE: &str = "image/jpeg";
 /// The file name a preview thumbnail travels under.
-pub const LINK_PREVIEW_THUMBNAIL_FILE_NAME: &str = "link-preview.webp";
+pub const LINK_PREVIEW_THUMBNAIL_FILE_NAME: &str = "link-preview.jpg";
 
 /// One encoded [`LinkPreview`]'s worst case: the url (2-byte varint + 480), the title, the
 /// description (each an `Option` tag, a 2-byte varint and its bytes), the site name (a tag, a
@@ -164,7 +164,7 @@ impl LinkPreview {
     /// The preview a reader takes for a message saying `text` whose attachments' media types
     /// are `attachments`, or why none is: its own shape, its url written in the text
     /// ([`url_in_text`]), and its thumbnail, when named, one of those attachments that is a
-    /// WebP image.
+    /// JPEG image.
     pub fn for_message(&self, text: &str, attachments: &[&str]) -> Result<(), LinkPreviewError> {
         self.validate_shape()?;
         if !url_in_text(text, self.url.as_str()) {
@@ -208,7 +208,11 @@ fn is_unsafe_character(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
-            '\u{200b}'..='\u{200f}'
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
@@ -380,7 +384,7 @@ pub struct LinkPreviewRequest {
 }
 
 /// The service's answer: for [`LinkPreviewOutcome::PREVIEW`] the page's cleaned texts and its
-/// image, re-encoded as a WebP thumbnail; nothing else for any other outcome. The requester
+/// image, re-encoded as a JPEG thumbnail; nothing else for any other outcome. The requester
 /// checks and re-encodes all of it again; nothing here is trusted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkPreviewResponse {
