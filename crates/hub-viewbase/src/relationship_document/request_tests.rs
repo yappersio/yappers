@@ -101,7 +101,9 @@ fn pending_inbound_restart_converges_siblings_on_the_latest_request() {
     stale.apply_record(&first).unwrap();
     let before = left.save().unwrap();
     let mut late = left.fork_candidate();
-    late.document.merge(&mut stale.document).unwrap();
+    std::sync::Arc::make_mut(&mut late.document)
+        .merge(std::sync::Arc::make_mut(&mut stale.document))
+        .unwrap();
     assert!(late.restart_pending_inbound().unwrap());
     assert_eq!(late.save().unwrap(), before);
 

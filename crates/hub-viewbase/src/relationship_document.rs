@@ -4,7 +4,7 @@ use std::{
 };
 
 use automerge::{
-    ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc, ScalarValue,
+    ActorId, AutoCommit, Automerge, Change, ChangeHash, ROOT, ReadDoc, ScalarValue,
     sync::{Have, Message, State, SyncDoc},
     transaction::Transactable,
 };
@@ -163,8 +163,8 @@ struct LoadedDocument {
     /// Whether a reader loaded this revision (it was stored), not only a writer saved it.
     read: bool,
     heads: Vec<[u8; 32]>,
-    /// Shared, so a reader clones it outside the cache's lock.
-    document: Arc<AutoCommit>,
+    /// Shared with every reader of this revision; never changed in place.
+    document: Arc<Automerge>,
     metrics: RelationshipDocumentMetrics,
     records: Arc<ValidatedRecordMap>,
 }
@@ -181,7 +181,7 @@ impl LoadedDocument {
 /// What a reader takes of a held revision, to use outside the lock.
 struct HeldRevision {
     heads: Vec<[u8; 32]>,
-    document: Arc<AutoCommit>,
+    document: Arc<Automerge>,
     metrics: RelationshipDocumentMetrics,
     records: Arc<ValidatedRecordMap>,
 }
@@ -312,7 +312,9 @@ pub fn relationship_records_validated() -> u64 {
 pub struct RelationshipDocument {
     descriptor: RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
-    document: AutoCommit,
+    /// Shared with the loaded-document cache and its readers: a change makes a new document
+    /// (fork, then replace), so a load never copies the whole document.
+    document: Arc<Automerge>,
     metrics: RelationshipDocumentMetrics,
     /// Every record of `document`, validated, by its document key.
     records: Arc<ValidatedRecordMap>,
@@ -329,13 +331,13 @@ impl RelationshipDocument {
     ) -> Result<Self, RelationshipDocumentError> {
         validate_descriptor(&descriptor)?;
         limits.validate()?;
-        let mut document = AutoCommit::new();
+        let document = Automerge::new();
         let bytes = document.save_nocompress();
         ensure_document_bytes(bytes.len(), limits)?;
         Ok(Self {
             descriptor,
             limits,
-            document,
+            document: Arc::new(document),
             metrics: RelationshipDocumentMetrics::empty(bytes.len()),
             records: Arc::default(),
         })
@@ -350,10 +352,10 @@ impl RelationshipDocument {
         let limits = RelationshipDocumentLimits::production();
         validate_descriptor(&descriptor)?;
         ensure_document_bytes(bytes.len(), limits)?;
-        let mut document = AutoCommit::load(bytes)
+        let document = Automerge::load(bytes)
             .map_err(Box::new)
             .map_err(RelationshipDocumentError::Automerge)?;
-        let heads = sorted_heads(&mut document);
+        let heads = sorted_heads(&document);
         let key = loaded_document_key(&descriptor);
         // The loaded revision sharing the most changes with this one: the fewest changes left to
         // validate. Every change is one standalone record with no dependencies, so the heads are
@@ -394,7 +396,7 @@ impl RelationshipDocument {
                 records,
             ),
             base => validate_history(
-                &mut document,
+                &document,
                 &descriptor,
                 limits,
                 bytes.len(),
@@ -406,7 +408,7 @@ impl RelationshipDocument {
         let loaded = Self {
             descriptor,
             limits,
-            document,
+            document: Arc::new(document),
             metrics,
             records,
         };
@@ -423,18 +425,18 @@ impl RelationshipDocument {
         let limits = RelationshipDocumentLimits::production();
         validate_descriptor(&descriptor)?;
         ensure_document_bytes(bytes.len(), limits)?;
-        let mut document = AutoCommit::load(bytes)
+        let document = Automerge::load(bytes)
             .map_err(Box::new)
             .map_err(RelationshipDocumentError::Automerge)?;
         // An oracle's work is not the per-action work `relationship_records_validated` counts.
         let counted = relationship_records_validated();
-        let validated = validate_history(&mut document, &descriptor, limits, bytes.len(), None);
+        let validated = validate_history(&document, &descriptor, limits, bytes.len(), None);
         RECORDS_VALIDATED.with(|count| count.set(counted));
         let (metrics, records) = validated?;
         Ok(Self {
             descriptor,
             limits,
-            document,
+            document: Arc::new(document),
             metrics,
             records,
         })
@@ -461,12 +463,12 @@ impl RelationshipDocument {
                 metrics: loaded.metrics,
                 records: Arc::clone(&loaded.records),
             });
-        // Cloned outside the cache's lock.
+        // Shared, never copied: a change makes a new document.
         if let Some(held) = held {
             return Ok(Self {
                 descriptor,
                 limits: RelationshipDocumentLimits::production(),
-                document: (*held.document).clone(),
+                document: held.document,
                 metrics: RelationshipDocumentMetrics {
                     document_bytes: bytes.len(),
                     ..held.metrics
@@ -485,8 +487,7 @@ impl RelationshipDocument {
             return;
         }
         let key = loaded_document_key(&self.descriptor);
-        // Cloned before the cache's lock is taken.
-        let document = Arc::new(self.document.clone());
+        let document = Arc::clone(&self.document);
         let mut held = LOADED_DOCUMENTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -549,7 +550,7 @@ impl RelationshipDocument {
         }
 
         let (change, applied) = standalone_change(identity, value)?;
-        let base_heads = sorted_heads(&mut self.document);
+        let base_heads = sorted_heads(&self.document);
         let mut candidate = self.document.fork();
         candidate
             .apply_changes([change])
@@ -558,13 +559,13 @@ impl RelationshipDocument {
         let bytes = candidate.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;
         let (metrics, records) = validate_history(
-            &mut candidate,
+            &candidate,
             &self.descriptor,
             self.limits,
             bytes.len(),
             Some((base_heads.as_slice(), self.records.as_ref(), self.metrics)),
         )?;
-        self.document = candidate;
+        self.document = Arc::new(candidate);
         self.metrics = metrics;
         self.records = records;
         Ok(RelationshipRecordApply::Inserted(applied))
@@ -613,7 +614,7 @@ impl RelationshipDocument {
                 release_record(&mut metrics, &removed)?;
             }
         }
-        let mut document = AutoCommit::new();
+        let mut document = Automerge::new();
         document
             .apply_changes(kept)
             .map_err(Box::new)
@@ -625,7 +626,7 @@ impl RelationshipDocument {
         Ok(Self {
             descriptor: self.descriptor.clone(),
             limits: self.limits,
-            document,
+            document: Arc::new(document),
             metrics,
             records: Arc::new(records),
         })
@@ -633,7 +634,7 @@ impl RelationshipDocument {
 
     /// The document's heads, sorted, without serializing it.
     pub fn heads(&mut self) -> Vec<[u8; 32]> {
-        sorted_heads(&mut self.document)
+        sorted_heads(&self.document)
     }
 
     /// Serializes the document and leaves it loaded for the next reader of these heads (a
@@ -641,7 +642,7 @@ impl RelationshipDocument {
     pub fn save(&mut self) -> Result<RelationshipDocumentSnapshot, RelationshipDocumentError> {
         let bytes = self.document.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;
-        let heads = sorted_heads(&mut self.document);
+        let heads = sorted_heads(&self.document);
         self.metrics.document_bytes = bytes.len();
         self.remember(heads.clone(), false);
         Ok(RelationshipDocumentSnapshot { bytes, heads })
@@ -692,7 +693,7 @@ impl RelationshipDocument {
     }
 
     pub fn generate_sync_message(&mut self, state: &mut State) -> Option<Message> {
-        self.document.sync().generate_sync_message(state)
+        self.document.generate_sync_message(state)
     }
 
     pub fn receive_sync_message(
@@ -704,10 +705,10 @@ impl RelationshipDocument {
         // shared and answers with an empty sync point. Start that point over: both sides then
         // offer everything by bloom, instead of resetting each other forever.
         let restarted_peer = message.have.first() == Some(&Have::default());
-        let base_heads = sorted_heads(&mut self.document);
+        let base_heads = sorted_heads(&self.document);
         let mut candidate = self.document.fork();
         let before = candidate.get_changes_meta(&[]).len();
-        let received = candidate.sync().receive_sync_message(state, message);
+        let received = candidate.receive_sync_message(state, message);
         if restarted_peer {
             state.shared_heads.clear();
         }
@@ -727,7 +728,7 @@ impl RelationshipDocument {
             }
         })?;
         let (metrics, records) = validate_history(
-            &mut candidate,
+            &candidate,
             &self.descriptor,
             self.limits,
             bytes.len(),
@@ -737,7 +738,7 @@ impl RelationshipDocument {
             processed_changes,
             error: Box::new(error),
         })?;
-        self.document = candidate;
+        self.document = Arc::new(candidate);
         self.metrics = metrics;
         self.records = records;
         Ok(RelationshipSyncReceive {
@@ -750,7 +751,8 @@ impl RelationshipDocument {
         Self {
             descriptor: self.descriptor.clone(),
             limits: self.limits,
-            document: self.document.fork(),
+            // Shared: a change to either makes a new document.
+            document: Arc::clone(&self.document),
             metrics: self.metrics,
             records: Arc::clone(&self.records),
         }
@@ -1122,9 +1124,9 @@ fn shared_base(
     }
     let mut records = (*loaded.records).clone();
     let mut metrics = loaded.metrics;
-    let mut document = (*loaded.document).clone();
     for head in removed {
-        let change = document
+        let change = loaded
+            .document
             .get_change_by_hash(&ChangeHash(head))
             .ok_or(RelationshipDocumentError::InvalidChange)?;
         let operations = crate::change_ops::operations(&change);
@@ -1173,7 +1175,7 @@ type ValidatedBase<'a> = (
 /// document's metrics and record index. Each record is its own standalone change, so a change
 /// past `base` adds exactly one record, and `base`'s records stay valid as they were.
 fn validate_history(
-    document: &mut AutoCommit,
+    document: &Automerge,
     descriptor: &RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
     document_bytes: usize,
@@ -1226,7 +1228,7 @@ type ValidatedRecordMap =
     BTreeMap<String, Arc<(RecordIdentity, Vec<u8>, RelationshipDocumentRecord)>>;
 
 /// The heads of `document`, sorted.
-fn sorted_heads(document: &mut AutoCommit) -> Vec<[u8; 32]> {
+fn sorted_heads(document: &Automerge) -> Vec<[u8; 32]> {
     let mut heads = document
         .get_heads()
         .into_iter()
@@ -1667,11 +1669,14 @@ mod tests {
         let record = record(3);
         let identity = RecordIdentity::from_record(&record).unwrap();
         let mut document = RelationshipDocument::new(descriptor()).unwrap();
-        document
-            .document
+        let mut conflicting = AutoCommit::new();
+        conflicting
             .put(ROOT, identity.key(), ScalarValue::Bytes(vec![0xff]))
             .unwrap();
-        document.document.commit();
+        conflicting.commit();
+        Arc::make_mut(&mut document.document)
+            .apply_changes(conflicting.get_changes(&[]))
+            .unwrap();
         let heads = document.document.get_heads();
         assert!(matches!(
             document.apply_record(&record),
@@ -1975,7 +1980,7 @@ mod tests {
                     used,
                     read: true,
                     heads: vec![[index; 32]],
-                    document: Arc::new(AutoCommit::new()),
+                    document: Arc::new(Automerge::new()),
                     metrics: RelationshipDocumentMetrics::empty(half),
                     records: Arc::default(),
                 },
