@@ -279,18 +279,29 @@ impl AccountProtocolServer {
         Ok((server, runtime))
     }
 
-    /// The recovery service's context from the device vault's derived material (SEC-2), and the
-    /// restore rendezvous grants due this session: signed with the root the app password already
-    /// opened, or else, off a local-only network, with a keystore-sealed root opened for them
-    /// alone while one is due ([`Self::keystore_root_grants`]).
+    /// The services the device vault's derived recovery material (SEC-2) runs, each in its own
+    /// failure scope: the account recovery service's context (`None`, logged, when this device
+    /// cannot offer recovery; `load_context` is [`AccountRecoveryContext::load`] outside tests),
+    /// the restore rendezvous grants due this session and the open backup search's secrets. A
+    /// recovery context that fails to load never turns the grants or the search off. Grants are
+    /// signed with the root the app password already opened, or else, off a local-only network,
+    /// with a keystore-sealed root opened for them alone while one is due
+    /// ([`Self::keystore_root_grants`]).
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
         recovery: Option<&hub_crypto::DeviceRecoveryMaterial>,
         mode: EndpointMode,
+        load_context: impl FnOnce(
+            &HubApp,
+            hub_crypto::AccountRecoveryMaterial,
+        ) -> Result<
+            AccountRecoveryContext,
+            crate::account_recovery::AccountRecoveryError,
+        >,
     ) -> Result<
         (
-            AccountRecoveryContext,
+            Option<AccountRecoveryContext>,
             Option<crate::account_restore::friends::GrantIssuer>,
             Option<Arc<hub_crypto::RestoreRendezvousSecrets>>,
         ),
@@ -332,7 +343,17 @@ impl AccountProtocolServer {
                         .is_some_and(|status| status.phase != crate::AccountRestorePhase::Ready)
             })
             .map(|_| Arc::new(recovery.restore_rendezvous()));
-        Ok((AccountRecoveryContext::load(app, material)?, grants, search))
+        let context = match load_context(app, material) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "account network: the account recovery service is off on this device"
+                );
+                None
+            }
+        };
+        Ok((context, grants, search))
     }
 
     /// The grants due on a device whose root the OS keystore seals (no app password), signed
@@ -410,14 +431,17 @@ impl AccountProtocolServer {
                     node.identity().account_id(),
                     recovery_material.as_ref(),
                     mode,
+                    AccountRecoveryContext::load,
                 )
                 .await
                 {
-                    Ok((context, grants, search)) => (Some(context), grants, search),
+                    Ok(services) => services,
+                    // Without the vault's recovery material (or with another account's) none of
+                    // the three can run.
                     Err(error) => {
                         tracing::warn!(
                             ?error,
-                            "account network: the account recovery service is off on this device"
+                            "account network: the recovery material is unavailable on this device"
                         );
                         (None, None, None)
                     }
@@ -1139,6 +1163,69 @@ mod tests {
             test_support::space_scope_operations_for_tests,
         },
     };
+
+    /// A recovery context that fails to load turns only the recovery service off: the call
+    /// still succeeds, and the restore grants and the backup search scopes come out as they do
+    /// when the context loads.
+    #[tokio::test]
+    async fn a_failed_recovery_context_leaves_grants_and_the_backup_search_on() {
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let directory = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+        app.short_codes().use_registry(std::sync::Arc::new(
+            hub_net::short_code_registry::MemoryShortCodeRegistry::default(),
+        ));
+        let identity = app
+            .create_seeded_password_account_fixture(
+                MNEMONIC,
+                &hub_crypto::VaultPassword::new("scope test password"),
+            )
+            .account()
+            .identity();
+        let recovery = hub_crypto::DeviceRecoveryMaterial::derive_from_mnemonic(
+            &hub_crypto::AccountMnemonic::import(MNEMONIC).unwrap(),
+        )
+        .unwrap();
+        let mode = hub_net::EndpointMode::LocalOnly;
+        let (loaded, loaded_grants, loaded_search) =
+            super::AccountProtocolServer::load_recovery_context(
+                &app,
+                identity.account_id(),
+                Some(&recovery),
+                mode,
+                crate::account_recovery::AccountRecoveryContext::load,
+            )
+            .await
+            .unwrap();
+        assert!(loaded.is_some());
+        let (failed, failed_grants, failed_search) =
+            super::AccountProtocolServer::load_recovery_context(
+                &app,
+                identity.account_id(),
+                Some(&recovery),
+                mode,
+                |_, _| {
+                    Err(crate::account_recovery::AccountRecoveryError::LocalAuthorizationUnavailable)
+                },
+            )
+            .await
+            .expect("a failed recovery context is not a failure of the other services");
+        assert!(failed.is_none());
+        assert_eq!(failed_grants.is_some(), loaded_grants.is_some());
+        assert_eq!(failed_search.is_some(), loaded_search.is_some());
+        // Missing material is still the one failure all three share.
+        assert!(
+            super::AccountProtocolServer::load_recovery_context(
+                &app,
+                identity.account_id(),
+                None,
+                mode,
+                crate::account_recovery::AccountRecoveryContext::load,
+            )
+            .await
+            .is_err()
+        );
+    }
 
     /// M2: a light server installs only the DM, call and mailbox protocols. Space,
     /// voice, backup, device-sync and history-share are not in its handler set and
