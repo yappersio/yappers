@@ -281,9 +281,6 @@ impl<'app> PairingApprovalUseCases<'app> {
         })
     }
 
-    /// Consumes root authority for one authorization and returns the still-unlocked session.
-    /// The caller keeps it only until the approval call ends, for the abandoned-approval
-    /// withdrawal, and drops it with the existing root handle.
     /// Writes the account's governance checkpoint when due, before
     /// [`Self::authorize_with_root`] signs the new device's authorization over it
     /// (`PreparedPairingAuthorizationCeremony::checkpoint_if_due`), and at once rebuilds the
@@ -309,6 +306,9 @@ impl<'app> PairingApprovalUseCases<'app> {
         }
     }
 
+    /// Consumes root authority for one authorization and returns the still-unlocked session.
+    /// The caller keeps it only until the approval call ends, for the abandoned-approval
+    /// withdrawal, and drops it with the existing root handle.
     pub fn authorize_with_root(
         &self,
         root: RootVaultSession,
