@@ -7,8 +7,10 @@
 //!   its client opening a new creation bucket (`CREATION_BUCKET_OPENED`) before the first
 //!   fills, and A shows all of them. Its next creation within the hour is refused before it
 //!   is signed, never signed into a creation without effect.
-//! - **Flood.** C skips both client refusals (`SKIP_CREATION_LIMITS`) and signs past the
-//!   burst: every device, C's own too, shows exactly a burst of C's channels and no more.
+//! - **Flood.** C skips both client refusals (`SKIP_CREATION_LIMITS`) and asks for more than a
+//!   burst: its own governance still refuses to sign a creation without effect, so it signs a
+//!   burst, and every device shows exactly a burst of C's channels and no more. (A record
+//!   signed past it by other means is the receivers' to drop: hub-room's governance tests.)
 
 use super::{call, call_within, pair, poll, spaces};
 use crate::orch::exec::Exec;
@@ -142,10 +144,16 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     )
     .await;
     call(exec, flooder, "spam_modified_client", json!({"flags": 0})).await?;
+    // Skipping the client's refusals is not enough to sign past the burst: the device's own
+    // governance judges each record before it signs and refuses one without effect
+    // (`scoped_channel_creation_rate`), so the flood stops at the burst on its own device too.
     let flood = flood?;
-    if flood["created"].as_u64().unwrap_or(0) <= BURST {
+    let refused_rate = flood["refused"]["scoped_channel_creation_rate"]
+        .as_u64()
+        .unwrap_or(0);
+    if flood["created"] != BURST || refused_rate == 0 {
         return Err(format!(
-            "the modified client did not sign past the burst: {flood}"
+            "a flood skipping the client refusals was not held to the burst when signed: {flood}"
         ));
     }
     for device in [owner, honest, flooder] {

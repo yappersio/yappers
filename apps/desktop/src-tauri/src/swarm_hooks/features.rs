@@ -27,6 +27,7 @@ pub async fn link_preview_probe(
     crate::state::swarm_coverage::link_preview_probe(state, url).await
 }
 
+#[cfg(feature = "gui")]
 /// "Save to My Yapps" on the Yapp instance `instance` (`my_yapps_save_instance`).
 pub async fn my_yapps_save_instance(state: &DesktopState, instance: &str) -> Result<Value, String> {
     let request = serde_json::from_value(json!({ "instance": instance }))
@@ -37,11 +38,13 @@ pub async fn my_yapps_save_instance(state: &DesktopState, instance: &str) -> Res
     serde_json::to_value(kept).map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "gui")]
 /// The official and kept Yapps (`my_yapps_list`).
 pub fn my_yapps_list(state: &DesktopState) -> Result<Value, String> {
     serde_json::to_value(crate::my_yapps::list(state)).map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "gui")]
 /// A kept Yapp's bundle bytes (`my_yapps_bundle`), as a chat's send reads them.
 pub fn my_yapps_bundle(state: &DesktopState, id: &str) -> Result<Vec<u8>, String> {
     let request = serde_json::from_value(json!({ "id": id })).map_err(|error| error.to_string())?;
@@ -50,6 +53,7 @@ pub fn my_yapps_bundle(state: &DesktopState, id: &str) -> Result<Vec<u8>, String
     serde_json::from_value(bundle["bytes"].clone()).map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "gui")]
 /// The sticker catalog, fetched and verified after the privacy notice was answered
 /// (`sticker_catalog_fetch` with `acknowledgeIp`).
 pub async fn sticker_catalog_fetch(state: &DesktopState) -> Result<Value, String> {
@@ -61,6 +65,7 @@ pub async fn sticker_catalog_fetch(state: &DesktopState) -> Result<Value, String
     serde_json::to_value(catalog).map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "gui")]
 /// One catalog pack downloaded, verified and installed (`sticker_catalog_install`).
 pub async fn sticker_catalog_install(state: &DesktopState, pack_id: &str) -> Result<Value, String> {
     let installed = crate::sticker_catalog::install_pack(state, pack_id.to_owned())
@@ -186,3 +191,34 @@ pub fn space_avatar_blob(state: &DesktopState, space_id: &str) -> Result<Value, 
 pub fn blob_held(state: &DesktopState, hash: &str) -> Result<bool, String> {
     hub_app::swarm_hooks::blob_held(state.app(), hash)
 }
+
+/// The headless bot (no `gui`) has no My Yapps or sticker catalog: they live in GUI-only
+/// modules. A probe that needs them reports `unavailable_headless`.
+#[cfg(not(feature = "gui"))]
+mod headless {
+    use super::{DesktopState, Value};
+
+    const HEADLESS: &str = "unavailable_headless";
+
+    pub async fn my_yapps_save_instance(_: &DesktopState, _: &str) -> Result<Value, String> {
+        Err(HEADLESS.to_owned())
+    }
+
+    pub fn my_yapps_list(_: &DesktopState) -> Result<Value, String> {
+        Err(HEADLESS.to_owned())
+    }
+
+    pub fn my_yapps_bundle(_: &DesktopState, _: &str) -> Result<Vec<u8>, String> {
+        Err(HEADLESS.to_owned())
+    }
+
+    pub async fn sticker_catalog_fetch(_: &DesktopState) -> Result<Value, String> {
+        Err(HEADLESS.to_owned())
+    }
+
+    pub async fn sticker_catalog_install(_: &DesktopState, _: &str) -> Result<Value, String> {
+        Err(HEADLESS.to_owned())
+    }
+}
+#[cfg(not(feature = "gui"))]
+pub use headless::*;

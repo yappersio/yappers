@@ -44,6 +44,11 @@ pub struct Config {
     /// placed by the hosts' weights from the seed.
     #[serde(default)]
     pub host_pins: BTreeMap<String, String>,
+    /// The devices across machines suite: every coverage device not pinned in `host_pins`
+    /// goes to a host by its account and device number (`orch::hosts::spread_pin`), so one
+    /// account's devices, and a restorer and its original, sit on different machines.
+    #[serde(default)]
+    pub coverage_spread: bool,
     pub people: PeopleConfig,
     pub friends: FriendsConfig,
     pub dms: DmConfig,
@@ -365,6 +370,7 @@ impl Default for Config {
             pairing_approval_retry: true,
             seed: 1,
             host_pins: BTreeMap::new(),
+            coverage_spread: false,
             people: PeopleConfig::default(),
             friends: FriendsConfig::default(),
             dms: DmConfig::default(),

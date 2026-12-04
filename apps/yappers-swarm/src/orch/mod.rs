@@ -857,7 +857,18 @@ async fn run(args: SwarmArgs) -> ExitCode {
     all_devices.sort();
     all_devices.dedup();
     let mut hosts = hosts;
-    if let Err(error) = hosts.place(&all_devices, &config.host_pins, config.seed) {
+    let mut pins = config.host_pins.clone();
+    if config.coverage_spread {
+        let names = hosts.names();
+        for device in &all_devices {
+            if !pins.contains_key(device)
+                && let Some(host) = hosts::spread_pin(device, &names)
+            {
+                pins.insert(device.clone(), host);
+            }
+        }
+    }
+    if let Err(error) = hosts.place(&all_devices, &pins, config.seed) {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
     }

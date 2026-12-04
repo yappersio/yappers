@@ -111,7 +111,15 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (c, cid) = account(exec, 2)?;
     let (d, _) = account(exec, 3)?;
     let (owner, d_dev) = (&a.devices[0], &d.devices[0]);
-    let created = call(exec, owner, "create_space", json!({"name": "short codes"})).await?;
+    // A code without a target stands for a join link, which an invite-only Space refuses:
+    // the Space is open to joins, as sharing a code makes it (rank 52, the UI's share dialog).
+    let created = call(
+        exec,
+        owner,
+        "create_space",
+        json!({"name": "short codes", "joinPolicy": "open"}),
+    )
+    .await?;
     let space = created["spaceId"].clone();
 
     // A day code.

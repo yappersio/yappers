@@ -79,14 +79,15 @@ fn control_payload(marker: &str, position: f64) -> Value {
     })
 }
 
-/// The state a page folds from `updates`: the newest control.
+/// The state a page folds from `updates`: the newest control by its sender's clock (`at`),
+/// as Watch together picks it, not the order a device stored them in.
 fn fold(updates: &Value) -> Value {
     updates
         .as_array()
         .into_iter()
         .flatten()
         .filter(|update| update["payload"]["v"] == 1)
-        .next_back()
+        .max_by_key(|update| update["payload"]["at"].as_u64().unwrap_or(0))
         .map(|update| update["payload"].clone())
         .unwrap_or(Value::Null)
 }

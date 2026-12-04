@@ -8,7 +8,7 @@
 //! - **Sent on.** H sends the kept Yapp from My Yapps to R; R's device archives an instance of
 //!   the same bundle, fetches it from H and opens it with that hash.
 
-use super::{call, poll};
+use super::{SKIPPED, call, poll};
 use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -75,7 +75,14 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         |_| true,
     )
     .await?;
-    let saved = call(exec, h_dev, "my_yapps_save", json!({"instance": received})).await?;
+    let saved = match call(exec, h_dev, "my_yapps_save", json!({"instance": received})).await {
+        Err(code) if code == "unavailable_headless" => {
+            return Err(format!(
+                "{SKIPPED}My Yapps lives in a GUI module; this headless bot build has none"
+            ));
+        }
+        other => other?,
+    };
     if saved["id"] != hash.as_str() {
         return Err(format!("My Yapps kept {saved} for the bundle {hash}"));
     }

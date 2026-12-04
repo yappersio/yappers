@@ -11,7 +11,7 @@
 //! - **Link.** B imports a pack by its `pack.json` link (`HUB_SWARM_STICKER_PACK_LINK`, else
 //!   the catalog pack's published `pack.json` on yappers.io): every sticker is stored and held.
 
-use super::{call, pair, poll};
+use super::{SKIPPED, call, pair, poll};
 use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -173,8 +173,30 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         return Err(format!("the pack file stored {from_file}"));
     }
 
-    // The catalog.
-    let catalog = call(exec, device, "sticker_catalog_fetch", json!({})).await?;
+    // The catalog (a GUI module: the headless bot build has none, and says so) and a link.
+    let catalog = match call(exec, device, "sticker_catalog_fetch", json!({})).await {
+        Err(code) if code == "unavailable_headless" => None,
+        other => Some(other?),
+    };
+    let Some(catalog) = catalog else {
+        if let Ok(link) = std::env::var("HUB_SWARM_STICKER_PACK_LINK")
+            && !link.is_empty()
+        {
+            let linked = call(
+                exec,
+                device,
+                "sticker_pack_link_import",
+                json!({"link": link}),
+            )
+            .await
+            .map_err(|error| format!("the pack link {link} did not import: {error}"))?;
+            all_held(exec, device, &linked, "the linked pack").await?;
+        }
+        return Err(format!(
+            "{SKIPPED}the sticker catalog lives in a GUI module; this headless bot build has none \
+             (received stickers and the pack file passed)"
+        ));
+    };
     let first = catalog["packs"][0].clone();
     let pack = first["id"]
         .as_str()

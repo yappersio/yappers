@@ -313,13 +313,8 @@ pub(super) fn refused(result: Result<Value, String>) -> Result<String, String> {
     }
 }
 
-/// Ranks whose accounts and mailbox traffic must stay on stores this run
-/// owns, never the configured operator mailbox.
-pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) -> Option<String> {
-    run_owned_store_guard_on(rank, config, false)
-}
-
-/// [`run_owned_store_guard`] for a run whose bots span machines (`remote`): the run-owned
+/// Ranks whose accounts and mailbox traffic must stay on stores this run owns, never the
+/// configured operator mailbox; for a run whose bots span machines (`remote`) the run-owned
 /// stores still serve them (their catalog travels to each host, `orch::procs`), while the base
 /// run uses the operator mailbox, as a multi-host run must.
 pub(super) fn run_owned_store_guard_on(
@@ -779,18 +774,18 @@ mod tests {
         assert_eq!(config.network.mailbox, "production");
         for rank in [31, 70, 71, 73] {
             assert!(
-                super::run_owned_store_guard(rank, &config).is_some(),
+                super::run_owned_store_guard_on(rank, &config, false).is_some(),
                 "rank {rank} accepted the production mailbox"
             );
         }
         config.network.mailbox = "local".to_owned();
         for rank in [31, 70, 71, 73] {
             assert!(
-                super::run_owned_store_guard(rank, &config).is_none(),
+                super::run_owned_store_guard_on(rank, &config, false).is_none(),
                 "rank {rank} refused the run-owned mailbox"
             );
         }
         config.network.mailbox = "file:operator.json".to_owned();
-        assert!(super::run_owned_store_guard(71, &config).is_some());
+        assert!(super::run_owned_store_guard_on(71, &config, false).is_some());
     }
 }

@@ -571,7 +571,7 @@ impl Fleet {
             .is_ssh()
             .then(|| env.get("HUB_MAILBOX_CATALOG").cloned())
             .flatten()
-            .filter(|path| Path::new(path).is_file())
+            .filter(|path| std::path::Path::new(path).is_file())
             .map(std::fs::read_to_string)
             .transpose()
             .map_err(|error| format!("mailbox catalog for a remote bot: {error}"))?;

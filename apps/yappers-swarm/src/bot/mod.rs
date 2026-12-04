@@ -122,7 +122,9 @@ pub fn main_entry() -> ExitCode {
     if let Some(password) = std::env::var_os("HUB_SWARM_DATA_KEY_PASSWORD") {
         let _ = std::fs::create_dir_all(&args.data_dir);
         let password = hub_crypto::VaultPassword::new(password.to_string_lossy().into_owned());
-        if let Err(error) = hub_store::data_key::unlock_or_create_with_password(&args.data_dir, &password) {
+        if let Err(error) =
+            hub_store::data_key::unlock_or_create_with_password(&args.data_dir, &password)
+        {
             eprintln!("yappers-bot: data key: {error}");
             return ExitCode::from(2);
         }

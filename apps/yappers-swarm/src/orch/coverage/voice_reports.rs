@@ -3,8 +3,8 @@
 //! told network from code. A and B talk in a Space voice channel (the synthetic audio backend
 //! speaks for both), then leave.
 //!
-//! - **Produced.** Each bot's log holds a link report for the call with the path, round trip,
-//!   jitter, loss, late frames, NetEQ's delay target, PLC/expand and FEC counters and the
+//! - **Produced.** Each bot's log holds a link report for the call, the side whose peer hung up
+//!   first too (`end=Failed`), with how it ended, the path, round trip, RED state, jitter, loss, late frames, NetEQ's delay target, PLC/expand and FEC counters and the
 //!   encoder's final and lowest bitrate, and the link carried frames both ways.
 //! - **No drop on jitter.** Where the peer lost none of a sender's frames and the sender's
 //!   queue never dropped any, the sender's lowest bitrate never went under its start
@@ -12,8 +12,8 @@
 //!   on jitter.
 //!
 //! Not asserted, with the reason recorded in the run log: the `AudioPipelineReport` is written
-//! by the desktop audio device worker, which a swarm bot (synthetic backend) does not run, and
-//! the link report carries no RED state field. Video reports: swarm bots cannot share a screen
+//! by the desktop audio device worker, which a swarm bot (synthetic backend) does not run. Video
+//! reports: swarm bots cannot share a screen
 //! or camera (no capture backend), so none is asked for.
 
 use super::{call, pair, poll};
@@ -26,7 +26,7 @@ const START_BITRATE_BPS: u64 = 32_000;
 /// How long the two talk.
 const TALK: Duration = Duration::from_secs(15);
 /// The fields a link report must carry.
-const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 18] = [
     "path",
     "final_rtt_ms",
     "max_jitter_ms",
@@ -43,6 +43,8 @@ const FIELDS: [&str; 16] = [
     "min_bitrate_bps",
     "fec",
     "send_pressure_drops",
+    "red",
+    "end",
 ];
 
 /// The `key=value` fields of one tracing line (values may be quoted or `Debug`-printed).
@@ -192,7 +194,6 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "reports":[found[0].last(), found[1].last()],
         "notAsserted":[
             "AudioPipelineReport: written by the desktop audio device worker, not the synthetic backend",
-            "RED state: the link report has no RED field",
             "video reports: swarm bots have no capture backend",
         ],
     }));
