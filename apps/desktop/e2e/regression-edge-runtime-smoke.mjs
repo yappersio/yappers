@@ -1116,29 +1116,21 @@ async function outboundLines(file) {
   }
 }
 
-await check("LNK-01", "previews off dials nothing; on, the log sees the attempt", async () => {
+await check("LNK-01", "previews off asks nothing; on, the log sees the preview service asked", async () => {
   const f = await fixture();
   const logFile = path.join(f.clients[0].runtimeDir, "outbound.jsonl");
   const A = await f.start("a", { extraEnv: { HUB_E2E_OUTBOUND_LOG: logFile } });
   await createAccount(A, "Alice");
   await invoke(A, "link_previews_set", { enabled: false });
-  const refused = await tryInvoke(A, "fetch_link_image", {
-    url: "https://catalogue.example/image.png",
-    requestId: null,
-  });
-  assert.equal(refused.ok, false, "a preview was fetched while previews were off");
-  assert.equal(refused.code, "link_previews_off");
-  assert.deepEqual(await outboundLines(logFile), [], "previews off still dialed");
+  await invoke(A, "link_preview_prepare", { url: "https://catalogue.example/page" });
+  assert.deepEqual(await outboundLines(logFile), [], "previews off still asked for a preview");
   await invoke(A, "link_previews_set", { enabled: true });
-  await tryInvoke(A, "fetch_link_image", {
-    url: "https://catalogue.example/image.png",
-    requestId: null,
-  });
+  await invoke(A, "link_preview_prepare", { url: "https://catalogue.example/page" });
   await wait(async () => (await outboundLines(logFile)).length === 1, "the positive control did not log");
-  return "off: 0 lines; on: 1 attempt";
+  return "off: 0 lines; on: 1 ask of the preview service";
 });
 
-await check("LNK-04", "a Private reader never dials the sender's link", async () => {
+await check("LNK-04", "a reader never asks for the sender's link", async () => {
   const f = await fixture();
   const logFile = path.join(f.clients[1].runtimeDir, "outbound.jsonl");
   const A = await f.start("a");
@@ -1146,18 +1138,12 @@ await check("LNK-04", "a Private reader never dials the sender's link", async ()
   const alice = await createAccount(A, "Alice");
   const bob = await createAccount(B, "Bob");
   await friend(A, B);
-  await invoke(B, "link_previews_set", { enabled: false });
   await sendDm(A, bob.account.accountId, "see https://catalogue.example/page");
   await wait(async () => (await dmTexts(B, alice.account.accountId)).some(
     (text) => text.includes("catalogue.example"),
   ), "the message did not arrive");
-  const refused = await tryInvoke(B, "fetch_link_image", {
-    url: "https://catalogue.example/page.png",
-    requestId: null,
-  });
-  assert.equal(refused.ok, false);
-  assert.deepEqual(await outboundLines(logFile), [], "the Private reader dialed the link");
-  return "message arrived; reader dialed 0";
+  assert.deepEqual(await outboundLines(logFile), [], "the reader asked for the link");
+  return "message arrived; reader asked 0";
 });
 
 // -- Recovery words interrupted --

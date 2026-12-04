@@ -19,6 +19,7 @@ import { MessageTimeline } from "./MessageTimeline";
 vi.mock("../messageBody/linkPreviewsSettingsStore", async (original) => ({
   ...(await original<typeof import("../messageBody/linkPreviewsSettingsStore")>()),
   usePreviewsEnabled: () => true,
+  usePreviewsAllowed: () => true,
 }));
 
 const ACCOUNT_ID = "a".repeat(64);
@@ -308,6 +309,59 @@ describe("MessageTimeline files", () => {
       expect(withFiles.indexOf("route.pdf")).toBeGreaterThan(files);
     },
   );
+});
+
+// The preview a sender embedded for a link: a card under the text with the picture (one of the
+// message's own files) inside it, never again in the list of files.
+describe("MessageTimeline embedded link previews", () => {
+  const jpeg = (index: number): DmAttachmentSnapshot => ({
+    contentId: String(index).repeat(64),
+    fileName: "link-preview.jpg",
+    mediaType: "image/jpeg",
+    plaintextBytes: 900,
+    state: "available",
+    failure: null,
+    fetchCancelId: null,
+  });
+  const photo: DmAttachmentSnapshot = { ...jpeg(5), fileName: "photo.png", mediaType: "image/png" };
+  const cardCount = (html: string) =>
+    (html.match(/data-scope="link-embed" data-part="root" data-kind="link"/g) ?? []).length;
+  const pictureOpeners = (html: string) =>
+    (html.match(/aria-label="Preview link-preview\.jpg"/g) ?? []).length;
+  const preview = { url: "https://example.com/story", title: "A story", thumbnail: 1 };
+
+  it("draws the card with its picture inside, and keeps the other files in the list", () => {
+    const html = render([fixture({
+      text: "read https://example.com/story", attachments: [photo, jpeg(1)], linkPreview: preview,
+    })]);
+    expect(cardCount(html)).toBe(1);
+    expect(html).toContain("A story");
+    expect(pictureOpeners(html)).toBe(1);
+    expect(html).toContain("photo.png");
+    const thumbnailAt = html.indexOf('data-part="thumbnail"');
+    expect(html.indexOf("photo.png")).toBeGreaterThan(thumbnailAt);
+  });
+
+  it("hides an orphan picture of a dropped preview, and still lists a real file of that name", () => {
+    const html = render([fixture({ text: "an edit removed the link", attachments: [jpeg(1)] })]);
+    expect(cardCount(html)).toBe(0);
+    expect(html).not.toContain("link-preview.jpg");
+    const other = render([fixture({
+      text: "files",
+      attachments: [{ ...jpeg(2), mediaType: "image/png" }, { ...jpeg(3), fileName: "link-preview.png" }],
+    })]);
+    expect(other).toContain("link-preview.jpg");
+  });
+
+  it("draws no card for an address the text does not link, and still hides the picture file", () => {
+    const html = render([fixture({
+      text: "see https://example.com/other", attachments: [jpeg(1)],
+      linkPreview: { ...preview, thumbnail: 0 },
+    })]);
+    expect(cardCount(html)).toBe(0);
+    expect(pictureOpeners(html)).toBe(0);
+    expect(html).not.toContain("link-preview.jpg");
+  });
 });
 
 // Test round 1, wave 4: a DM's text is drawn as markup with pills for the two people's names, and a

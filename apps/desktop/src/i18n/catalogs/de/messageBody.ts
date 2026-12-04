@@ -75,27 +75,12 @@ export const messageBodyMessages = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name: string) => `Bild ${name} öffnen`,
-    loadImage: "Bild laden",
-    loadPreview: "Vorschau laden",
-    loadingImage: "Bild wird geladen…",
-    failures: {
-      unavailable: "Das Bild konnte nicht geladen werden.",
-      tooLarge: "Das Bild ist zu groß für die Vorschau.",
-      failed: "Das Bild konnte nicht angezeigt werden.",
-    },
-    retry: "Erneut versuchen",
     playVideo: "Video abspielen",
-    playAudio: "Audio abspielen",
     loadPlayer: "Spotify-Player laden",
     providerTitle: (provider: string) => `${provider}-Player`,
     providerPlayer: (provider: string) => `${provider}-Player`,
-    loadingMedia: "Medien werden geladen…",
-    mediaTooLarge: "Zu groß zum Abspielen hier. Öffne es in deinem Browser.",
-    mediaUnsupported: "Diese Medien können hier nicht abgespielt werden. Öffne sie in deinem Browser.",
-    mediaUnavailable: "Die Medien konnten nicht geladen werden. Versuche es erneut oder öffne sie in deinem Browser.",
     twitchUnsupported: "Twitch kann hier nicht abgespielt werden. Öffne es in deinem Browser.",
     spotifyManualPlay: "Spotify verlangt nach dem Laden Play im eigenen Player.",
     stopVideo: "Stopp",
@@ -121,12 +106,10 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Linkvorschauen",
-    groupDescription: "Was Links laden können, bevor du sie antippst.",
-    previews: "Linkvorschauen laden",
-    previewsDescription:
-      "Zeigt Bilder, Titel und Einladungsdetails. Seiten können deine IP sehen.",
-    previewsPrivate:
-      "Linkvorschauen sind im privaten Modus aus. Wechsle zu Standard, um sie zu laden.",
+    groupDescription: "Vorschauen für Links, die du sendest und erhältst.",
+    previews: "Linkvorschauen verwenden",
+    previewsDescription: "Links, die du sendest, bekommen eine Vorschau, die über Yappers-Server erstellt wird: Die Seite sieht den Server, nie deine Adresse. Wer die Nachricht liest, kontaktiert die Seite nie. Du siehst auch die Vorschauen, die andere senden.",
+    previewsPrivate: "Im privaten Modus werden keine Vorschauen für deine Links erstellt. Die von anderen siehst du weiterhin.",
     previewsUnavailable: "Linkvorschau-Einstellungen konnten nicht gelesen werden.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("de", code),
     trustedTitle: "Vertrauenswürdige Seiten",

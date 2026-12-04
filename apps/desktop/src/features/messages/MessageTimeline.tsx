@@ -21,6 +21,7 @@ import { askDiscardSend } from "../composer/discardSend";
 import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
+import { isOrphanPreviewThumbnail } from "../messageBody/LinkPreviewCard";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
@@ -67,6 +68,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type MutableRefObject,
+  type ReactNode,
 } from "react";
 
 import { windowAttention } from "../../app/notifications/windowAttention";
@@ -699,6 +701,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const startReply = useCallback(() => {
     composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
   }, [accountId, message, peerName, replyKey]);
+  // The embedded link preview's picture is one of the message's files: it shows inside the card
+  // (or nowhere, when the card is not shown), never again in the file list.
+  const thumbnailFile = message.linkPreview?.thumbnail === undefined
+    ? undefined : message.attachments[message.linkPreview.thumbnail];
+  const renderThumbnail = (index: number): ReactNode => {
+    const file = message.attachments[index];
+    return file === undefined || file.state !== "available" ? null : fileCard(file);
+  };
   const gifCard =
     (message.gif !== undefined && message.gif !== null) || message.gifInvalid === true ? (
       <GifCard gif={message.gif} invalid={message.gifInvalid === true} messageId={message.deliveryId} />
@@ -717,6 +727,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     accountId,
     false,
     message.references,
+    { linkPreview: message.linkPreview ?? null, renderThumbnail },
     own ? null : message.peerAccountId,
   );
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
@@ -1177,7 +1188,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   // A mini app's bundle shows as its card, never as a file.
   const bundle = app === undefined ? undefined : message.attachments.find((file) => file.contentId === app.bundleContentId);
-  const files = bundle === undefined ? message.attachments : message.attachments.filter((file) => file !== bundle);
+  const files = message.attachments.filter(
+    (file) => file !== bundle && file !== thumbnailFile
+      && !isOrphanPreviewThumbnail(file, message.linkPreview),
+  );
   const appCard = app === undefined || bundle === undefined ? null : (
     <WebxdcCard
       instance={app}

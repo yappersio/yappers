@@ -584,6 +584,8 @@ export interface ConversationMessageSnapshot {
   friendCopy?: boolean;
   /** The author forwarded this DM from another chat. */
   forwarded?: boolean;
+  /** The preview the sender embedded for a link in the text; absent when none. */
+  linkPreview?: import("./scopedMessageDto").LinkPreview;
   /** #220: stable references, spans in UTF-16 units of the shown text. */
   references?: readonly import("./scopedMessageDto").ScopedMessageReference[];
 }

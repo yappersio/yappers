@@ -1,7 +1,7 @@
 import type { ConversationPageResponse, ConversationAroundResponse, ConversationMessageSnapshot,
   ConversationReplySnapshot, DirectPinnedMessagesResponse } from "./backend";
 import { parseDmAttachment } from "./dmAttachmentDto";
-import { parseScopedPoll, parseStickerPackRef } from "./scopedMessageDto";
+import { parseLinkPreview, parseScopedPoll, parseStickerPackRef } from "./scopedMessageDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalString,
@@ -13,9 +13,9 @@ const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "c
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
   "attachments", "reactions", "gif"];
 /** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy, a poll,
- * a GIF reference that does not validate, a sticker, the forwarded label). */
+ * a GIF reference that does not validate, a sticker, the forwarded label, a link preview). */
 const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
-  "poll", "gifInvalid", "sticker", "forwarded"];
+  "poll", "gifInvalid", "sticker", "forwarded", "linkPreview"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -93,12 +93,14 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   const gif = message.gif === null ? null : parseGif(message.gif);
   const sticker = message.sticker === undefined || message.sticker === null
     ? null : parseSticker(message.sticker);
+  const linkPreview = message.linkPreview === undefined ? undefined : parseLinkPreview(message.linkPreview);
   return {
     ...message,
     replyTo,
     attachments,
     gif,
     sticker,
+    ...(linkPreview === undefined ? {} : { linkPreview }),
     pinned: message.pinned === true,
     friendCopy: message.friendCopy === true,
     ...(message.poll === undefined ? {} : { poll }),

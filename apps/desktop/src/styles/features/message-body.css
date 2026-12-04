@@ -522,45 +522,6 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   max-inline-size: 100%;
 }
 
-/* An image: sized to fit the column, opening in the viewer. */
-.hub-scope-link-embed[data-kind="image"] {
-  inline-size: fit-content;
-  max-inline-size: min(100%, 26rem);
-}
-
-.hub-scope-link-embed.hub-part-image-button {
-  display: block;
-  max-inline-size: 100%;
-  padding: 0;
-  border-radius: var(--msg-embed-radius, var(--hub-radius-md));
-  background: var(--hub-surface-sunken);
-  box-shadow: var(--msg-embed-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
-  line-height: 0;
-  overflow: hidden;
-  cursor: zoom-in;
-}
-
-.hub-scope-link-embed.hub-part-image {
-  display: block;
-  inline-size: auto;
-  block-size: auto;
-  max-inline-size: 100%;
-  max-block-size: 20rem;
-  object-fit: contain;
-}
-
-.hub-scope-link-embed.hub-part-placeholder {
-  display: grid;
-  place-items: center;
-  inline-size: min(100vw - 8rem, 22rem);
-  max-inline-size: 100%;
-  aspect-ratio: 16 / 9;
-  border-radius: var(--msg-embed-radius, var(--hub-radius-md));
-  background: var(--hub-surface-sunken);
-  box-shadow: var(--msg-embed-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
-  color: var(--hub-text-tertiary);
-}
-
 .hub-scope-link-embed.hub-part-note {
   display: flex;
   align-items: center;
@@ -569,7 +530,7 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   color: var(--hub-text-tertiary);
 }
 
-/* Providers and direct media arrive as open, paused players, with a stable 16:9 stage. */
+/* Providers and link previews arrive as paused cards, with a stable 16:9 stage. */
 .hub-scope-link-embed-observer {
   inline-size: 30rem;
   max-inline-size: 100%;
@@ -605,12 +566,29 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 
 .hub-scope-link-embed.hub-part-play:disabled { cursor: default; }
 
-.hub-scope-link-embed.hub-part-poster-image {
+/* A preview's picture (a message file) sits behind the card's own button, inert: pressing the card
+ * opens the link and nothing in the picture is a control of its own. */
+.hub-scope-link-embed.hub-part-thumbnail {
   position: absolute;
   inset: 0;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hub-scope-link-embed.hub-part-thumbnail > * {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.hub-scope-link-embed.hub-part-thumbnail :is(img, canvas, video) {
   inline-size: 100%;
   block-size: 100%;
   object-fit: cover;
+}
+
+.hub-scope-link-embed.hub-part-thumbnail:not(:empty) ~ .hub-part-play {
+  background: transparent;
 }
 
 .hub-scope-link-embed.hub-part-provider-glyph {
@@ -623,7 +601,7 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   letter-spacing: var(--hub-type-space-title-tracking);
 }
 
-.hub-scope-link-embed.hub-part-poster-image ~ .hub-part-provider-glyph {
+.hub-scope-link-embed.hub-part-thumbnail:not(:empty) ~ .hub-part-play .hub-part-provider-glyph {
   display: none;
 }
 
@@ -668,6 +646,16 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   color: var(--hub-text-tertiary);
 }
 
+/* A preview's description: a caption of at most two lines. */
+.hub-scope-link-embed.hub-part-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-secondary);
+}
+
 .hub-scope-link-embed.hub-part-side {
   display: flex;
   flex-wrap: wrap;
@@ -678,6 +666,7 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 }
 
 .hub-scope-link-embed.hub-part-frame {
+  position: relative;
   min-inline-size: 0;
   aspect-ratio: 16 / 9;
   border-radius: var(--msg-embed-radius, var(--hub-radius-md));
@@ -788,7 +777,6 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 
 @media (forced-colors: active) {
   .hub-scope-message-markup:is(.hub-part-code, .hub-part-mention, .hub-part-channel-mention, .hub-part-code-block),
-  .hub-scope-link-embed:is(.hub-part-image-button, .hub-part-placeholder),
   .hub-scope-link-embed[data-player-card] {
     border: 1px solid CanvasText;
     box-shadow: none;

@@ -109,7 +109,8 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             }
             HubProtocol::AccountBackup => LocalDiagnosticProtocol::AccountBackup,
             HubProtocol::Pairing => LocalDiagnosticProtocol::Pairing,
-            HubProtocol::Mailbox => LocalDiagnosticProtocol::Mailbox,
+            // A device never serves link previews; the mailbox host's service is a mailbox's.
+            HubProtocol::Mailbox | HubProtocol::LinkPreview => LocalDiagnosticProtocol::Mailbox,
             HubProtocol::DeviceCatalog => LocalDiagnosticProtocol::DeviceCatalog,
             HubProtocol::PeerGovernance => LocalDiagnosticProtocol::PeerGovernance,
             HubProtocol::ManifestRefresh => LocalDiagnosticProtocol::ManifestRefresh,

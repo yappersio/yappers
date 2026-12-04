@@ -69,6 +69,7 @@ pub mod hub_card_governance_bootstrap;
 pub mod ids;
 pub mod key_bundle;
 pub mod limits;
+pub mod link_preview;
 pub mod mailbox;
 pub mod manifest;
 pub mod manifest_authority;
@@ -185,6 +186,9 @@ pub const ALPN_STICKER_PACK: &[u8] = b"/hub/sticker-pack/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
 /// Bots: one preview or add request, and its answer, to the bot's endpoint.
 pub const ALPN_BOT_ADD: &[u8] = b"/hub/bot-add/1";
+/// Link previews: one url asked of a mailbox host's preview service, and its answer
+/// (`link_preview`).
+pub const ALPN_LINK_PREVIEW: &[u8] = b"/hub/link-preview/1";
 
 /// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
 /// and never reused. The dormant byte stream, then the legacy room protocols.

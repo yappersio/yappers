@@ -66,6 +66,10 @@ pub enum MessageType {
     BotAddRequest = 0x0034,
     /// Bots: the bot's closed-set answer.
     BotAddResponse = 0x0035,
+    /// Link previews: one url asked of a mailbox host's preview service.
+    LinkPreviewRequest = 0x0036,
+    /// Link previews: the service's answer.
+    LinkPreviewResponse = 0x0037,
 }
 
 impl MessageType {
@@ -139,6 +143,8 @@ impl MessageType {
             0x0033 => Some(Self::BotAddPreviewResponse),
             0x0034 => Some(Self::BotAddRequest),
             0x0035 => Some(Self::BotAddResponse),
+            0x0036 => Some(Self::LinkPreviewRequest),
+            0x0037 => Some(Self::LinkPreviewResponse),
             _ => None,
         }
     }

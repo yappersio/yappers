@@ -69,27 +69,12 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     },
   },
 
-  // Embeds under a message: images, YouTube videos and video links.
+  // Press-to-play YouTube and provider embeds, and the sender's link preview card.
   embed: {
-    openImage: (name) => `${name} görselini aç`,
-    loadImage: "Görseli yükle",
-    loadPreview: "Önizlemeyi yükle",
-    loadingImage: "Görsel yükleniyor…",
-    failures: {
-      unavailable: "Görsel yüklenemedi.",
-      tooLarge: "Görsel önizleme için çok büyük.",
-      failed: "Görsel gösterilemedi.",
-    },
-    retry: "Tekrar dene",
     playVideo: "Videoyu oynat",
-    playAudio: "Sesi oynat",
     loadPlayer: "Spotify oynatıcısını yükle",
     providerTitle: (provider) => `${provider} oynatıcısı`,
     providerPlayer: (provider) => `${provider} oynatıcısı`,
-    loadingMedia: "Medya yükleniyor…",
-    mediaTooLarge: "Burada oynatmak için çok büyük. Tarayıcında aç.",
-    mediaUnsupported: "Bu medya burada oynatılamıyor. Tarayıcında aç.",
-    mediaUnavailable: "Medya yüklenemedi. Tekrar dene ya da tarayıcında aç.",
     twitchUnsupported: "Twitch burada oynatılamıyor. Tarayıcında aç.",
     spotifyManualPlay: "Spotify yüklenince kendi oynatıcısındaki Oynat'a bas.",
     stopVideo: "Durdur",
@@ -114,12 +99,10 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Bağlantı önizlemeleri",
-    groupDescription: "Bağlantılara basmadan önce ne yüklensin.",
-    previews: "Önizlemeleri yükle",
-    previewsDescription:
-      "Görselleri, başlıkları ve davet bilgilerini gösterir. Siteler IP adresini görebilir.",
-    previewsPrivate:
-      "Gizli modda bağlantı önizlemeleri kapalı. Yüklemek için Standart'a geç.",
+    groupDescription: "Gönderdiğin ve aldığın bağlantıların önizlemeleri.",
+    previews: "Bağlantı önizlemelerini kullan",
+    previewsDescription: "Gönderdiğin bağlantılara Yappers sunucularından geçen bir önizleme eklenir: site yalnızca sunucuyu görür, adresini asla. Okuyanlar siteye hiç bağlanmaz. Başkalarının gönderdiği önizlemeleri de görürsün.",
+    previewsPrivate: "Gizli modda bağlantılarına önizleme hazırlanmaz. Başkalarının gönderdiklerini yine görürsün.",
     previewsUnavailable: "Bağlantı önizleme ayarları okunamadı.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("tr", code),
     trustedTitle: "Güvenilen siteler",

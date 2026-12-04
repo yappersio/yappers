@@ -1040,6 +1040,10 @@ pub struct ScopedMessageView {
     /// The author forwarded this message from another chat (the create's even field 32): a
     /// label only, which names neither the original author nor the chat.
     pub forwarded: bool,
+    /// The link preview the create's author embedded (`hub_core::link_preview`), only when it
+    /// passes every reader check against the shown text and attachments; its thumbnail names
+    /// one of the attachments by index, which a reader shows in the card and not as a file.
+    pub link_preview: Option<Box<hub_core::link_preview::LinkPreview>>,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -3039,6 +3043,7 @@ impl ScopedRoomUseCases {
                 bot_command: None,
                 bot_rich: None,
                 forwarded: false,
+                link_preview: None,
             });
         }
         let Some(current) = &message.current else {
@@ -3067,6 +3072,7 @@ impl ScopedRoomUseCases {
                 bot_command: None,
                 bot_rich: None,
                 forwarded: false,
+                link_preview: None,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3095,6 +3101,25 @@ impl ScopedRoomUseCases {
         let content = shown.content;
         let review = shown.review;
         let poll = ext.poll.is_some().then(super::ScopedPollView::unresolved);
+        // A held or masked text shows no card: the preview is checked against what shows.
+        let link_preview = match (&content, review.is_none()) {
+            (
+                ScopedMessageContent::Available {
+                    text: Some(text),
+                    attachments,
+                    ..
+                },
+                true,
+            ) => {
+                let media_types: Vec<&str> = attachments
+                    .iter()
+                    .map(|attachment| attachment.media_type.as_str())
+                    .collect();
+                crate::readable_link_preview(ext.link_preview.as_ref(), text, &media_types)
+                    .map(Box::new)
+            }
+            _ => None,
+        };
 
         Ok(ScopedMessageView {
             message_id,
@@ -3137,6 +3162,7 @@ impl ScopedRoomUseCases {
                 })
             }),
             forwarded: ext.forwarded.is_some(),
+            link_preview,
         })
     }
 
@@ -3641,8 +3667,9 @@ pub(super) fn shown_revision(
     // is in, and which command it runs.
     ext.thread = create.payload.ext.thread;
     ext.bot_command = create.payload.ext.bot_command;
-    // Only the create says whether the message was forwarded.
+    // Only the create says whether the message was forwarded, and what its link preview is.
     ext.forwarded = create.payload.ext.forwarded;
+    ext.link_preview = create.payload.ext.link_preview;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             ext,

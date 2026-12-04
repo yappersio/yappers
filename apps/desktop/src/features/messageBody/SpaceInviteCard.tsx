@@ -47,7 +47,7 @@ import {
 } from "./inviteCardModel";
 import { useInvitePreviewSession } from "./invitePreviewSession";
 import { createInvitePreviewCache } from "./invitePreviewCache";
-import { usePreviewAccess, usePreviewsEnabled, type JoinPreviewAccess } from "./linkPreviewsSettingsStore";
+import { usePreviewAccess, usePreviewsAllowed, type JoinPreviewAccess } from "./linkPreviewsSettingsStore";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useSeen } from "./useSeen";
 
@@ -317,7 +317,7 @@ export function SpaceInviteCard({
   sender?: string | null;
 }) {
   const { messages } = useI18n();
-  const previews = usePreviewsEnabled();
+  const previews = usePreviewsAllowed();
   const access = usePreviewAccess();
   const fromFriend = useIsFriend(sender);
   const session = useInvitePreviewSession();

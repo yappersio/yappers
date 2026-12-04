@@ -313,13 +313,11 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
   long list to page through (a query reads at most 60 messages, so its pages come back short).
   Tokyo Crew's `#general` has three links in its messages next to its attachments.
 - `scoped-link-preview.mjs` answers `scoped_preview_join` (a Space invitation's card),
-  `fetch_link_image` (an embed's picture) and the opener plugin's `plugin:opener|open_url`, whose
+  `link_preview_prepare` (a no-op) and the opener plugin's `plugin:opener|open_url`, whose
   calls `preview_opened_urls` lists. No network is touched. A link's fate is read from a marker in
   its text: `OPEN` (the default), `MEMBER`, `EXPIRED`, `REVOKED`, `NOTFORYOU`, `INVALID`,
   `UNREACHABLE`, `FULL` (an open preview with 3,000 members, Join disabled), `FROMGRANT` (joiners
-  hold only from their grant, so no history line), and `SLOW` (answers after two seconds); an image address answers a generated PNG,
-  `wide` and `tall` change its shape, `slow` holds it, and `broken`, `toolarge`, `notimage` and
-  `private` refuse with the backend's own `link_image_*` codes. The reply quotes of
+  hold only from their grant, so no history line), and `SLOW` (answers after two seconds). The reply quotes of
   `scoped_channel_messages` and `get_conversation_page` are resolved from the target as it stands.
   `RACEFULL` starts below the cap, refuses redemption with `scoped_space_full`, and its one
   refreshed preview reads 3,000 members, exercising the terminal full state after a race.

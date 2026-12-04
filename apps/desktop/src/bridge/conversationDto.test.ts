@@ -93,3 +93,22 @@ describe("the forwarded label", () => {
     expect(() => parseConversationPage(page([message({ forwarded: "yes" })]))).toThrow();
   });
 });
+
+describe("the embedded link preview", () => {
+  const preview = { url: "https://example.com/a", title: "A page", thumbnail: 0 };
+
+  it("reads it when the host sends it, and its absence as none", () => {
+    const [plain, previewed] = parseConversationPage(
+      page([message(), message({ linkPreview: preview })]),
+    ).messages;
+    expect(plain.linkPreview).toBeUndefined();
+    expect(previewed.linkPreview).toEqual(preview);
+  });
+
+  it("refuses a preview that is not strictly shaped", () => {
+    for (const bad of [{ ...preview, url: "ftp://example.com/" }, { ...preview, extra: 1 },
+      { ...preview, thumbnail: 300 }, { ...preview, title: "t".repeat(161) }]) {
+      expect(() => parseConversationPage(page([message({ linkPreview: bad })]))).toThrow();
+    }
+  });
+});

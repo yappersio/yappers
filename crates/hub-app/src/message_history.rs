@@ -135,6 +135,10 @@ pub struct ConversationMessage {
     /// The author forwarded this DM from another chat (its even field 32): a label only, which
     /// names neither the original author nor the chat.
     pub forwarded: bool,
+    /// The link preview its sender embedded (`hub_core::link_preview`), only when it passes
+    /// every reader check against the text as last edited; its thumbnail names one of
+    /// `attachments` by index, which a reader shows in the card and not as a file.
+    pub link_preview: Option<hub_core::link_preview::LinkPreview>,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -300,6 +304,9 @@ pub(crate) struct OpenedDirectMessage {
     pub(crate) sticker: Option<StickerMarker>,
     /// The DM carries the forwarded label.
     pub(crate) forwarded: bool,
+    /// The link preview its sender embedded, unchecked: a reader takes it only through
+    /// [`crate::readable_link_preview`] against the text as last edited.
+    pub(crate) link_preview: Option<hub_core::link_preview::LinkPreview>,
 }
 
 impl OpenedDirectMessage {
@@ -426,6 +433,56 @@ impl DirectMessageDraft {
                 encode_canonical_body(&body)?
             }
             _ => return Err(MessageHistoryError::NotForwardable),
+        };
+        Ok(Self {
+            content_type: self.content_type,
+            payload,
+        })
+    }
+}
+
+impl DirectMessageDraft {
+    /// This draft carrying `preview`, the preview of a link in its text that its sender built
+    /// (the DM's even extension field 34): a DM with text, or one with files whose thumbnail
+    /// `preview.thumbnail` names. A preview that would not pass a reader's checks against this
+    /// draft's own text and files, or a draft of any other content type, is
+    /// [`MessageHistoryError::InvalidLinkPreview`].
+    pub fn with_link_preview(
+        self,
+        preview: hub_core::link_preview::LinkPreview,
+    ) -> Result<Self, MessageHistoryError> {
+        let payload = match self.content_type.as_str() {
+            DIRECT_MESSAGE_CONTENT_TYPE => {
+                let mut body = decode_canonical_body::<DirectMessage>(&self.payload)?;
+                if body.ext.poll.is_some()
+                    || preview.thumbnail.is_some()
+                    || preview.for_message(body.text.as_str(), &[]).is_err()
+                {
+                    return Err(MessageHistoryError::InvalidLinkPreview);
+                }
+                body.ext.link_preview = Some(preview);
+                encode_canonical_body(&body)?
+            }
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
+                let mut body = decode_canonical_body::<DirectMessageAttachments>(&self.payload)?;
+                let media_types: Vec<&str> = body
+                    .attachments
+                    .as_slice()
+                    .iter()
+                    .map(|attachment| attachment.media_type.as_str())
+                    .collect();
+                if body.ext.app.is_some()
+                    || body.ext.sticker.is_some()
+                    || preview
+                        .for_message(body.text.as_str(), &media_types)
+                        .is_err()
+                {
+                    return Err(MessageHistoryError::InvalidLinkPreview);
+                }
+                body.ext.link_preview = Some(preview);
+                encode_canonical_body(&body)?
+            }
+            _ => return Err(MessageHistoryError::InvalidLinkPreview),
         };
         Ok(Self {
             content_type: self.content_type,
@@ -1767,8 +1824,17 @@ impl<'app> MessageHistoryUseCases<'app> {
                 gif_invalid: false,
                 sticker: None,
                 forwarded: false,
+                link_preview: None,
             });
             let poll_marker = body.poll;
+            let link_preview = {
+                let media_types: Vec<&str> = body
+                    .attachments
+                    .iter()
+                    .map(|attachment| attachment.media_type.as_str())
+                    .collect();
+                crate::readable_link_preview(body.link_preview.as_ref(), &body.text, &media_types)
+            };
             let direction = message.direction();
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
@@ -1826,6 +1892,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 pinned_by_me: pin.is_some_and(|pin| pin.pinned && pin.actor == local_account),
                 friend_copy: message.is_friend_copy(),
                 forwarded: body.forwarded,
+                link_preview,
             });
         }
         Ok(ConversationHistoryPage {
@@ -1991,6 +2058,8 @@ pub(crate) fn open_archived(
             OpenedDirectMessage {
                 poll: body.ext.poll.is_some(),
                 forwarded: body.ext.forwarded.is_some(),
+                // A text DM carries no file, so no thumbnail.
+                link_preview: body.ext.link_preview.filter(|preview| preview.thumbnail.is_none()),
                 text: body.text.into_inner(),
                 attachments: Vec::new(),
                 gif: None,
@@ -2008,6 +2077,7 @@ pub(crate) fn open_archived(
             OpenedDirectMessage {
                 poll: false,
                 forwarded: body.ext.forwarded.is_some(),
+                link_preview: body.ext.link_preview,
                 text: body.text.into_inner(),
                 attachments,
                 gif: None,
@@ -2026,6 +2096,7 @@ pub(crate) fn open_archived(
                 gif_invalid: !valid,
                 sticker: None,
                 forwarded: false,
+                link_preview: None,
             }
         }
     })
@@ -2175,6 +2246,9 @@ pub enum MessageHistoryError {
     /// Only a DM with text or with files can be labelled forwarded.
     #[error("this message cannot be forwarded")]
     NotForwardable,
+    /// A link preview that does not fit its draft (`DirectMessageDraft::with_link_preview`).
+    #[error("the link preview does not fit this message")]
+    InvalidLinkPreview,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

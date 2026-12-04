@@ -341,7 +341,7 @@ use connection_privacy::DesktopConnectionPrivacy;
 mod link_previews;
 pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
 use link_previews::DesktopLinkPreviews;
-pub use link_previews::LinkPreviewsResponse;
+pub use link_previews::{LinkPreviewSnapshot, LinkPreviewsResponse};
 pub use lock_indicators::LockIndicatorsResponse;
 mod last_resort_rebind;
 pub(crate) mod network_change;

@@ -40,6 +40,7 @@ pub struct MailboxHandler<S> {
     receive: ReceiveBudget,
     response: ResponseBudget,
     established: Established,
+    authenticated: Option<super::AuthenticatedEndpoints>,
 }
 
 impl<S: MailboxService> fmt::Debug for MailboxHandler<S> {
@@ -56,6 +57,7 @@ impl<S: MailboxService> Clone for MailboxHandler<S> {
             receive: self.receive.clone(),
             response: self.response.clone(),
             established: self.established.clone(),
+            authenticated: self.authenticated.clone(),
         }
     }
 }
@@ -67,6 +69,7 @@ impl<S: MailboxService> MailboxHandler<S> {
             receive: ReceiveBudget::default(),
             response: ResponseBudget::default(),
             established: Established::default(),
+            authenticated: None,
         }
     }
     /// MB-7: names every endpoint that authenticates an allocation here in `known` (the
@@ -74,6 +77,16 @@ impl<S: MailboxService> MailboxHandler<S> {
     #[must_use]
     pub fn with_known_peers(mut self, known: crate::KnownPeerEndpoints) -> Self {
         self.established = self.established.with_known(known);
+        self
+    }
+    /// Names every endpoint that authenticates a session here in `authenticated`, whatever
+    /// its allocation's standing (a service beside the mailbox serves those endpoints).
+    #[must_use]
+    pub fn with_authenticated_endpoints(
+        mut self,
+        authenticated: super::AuthenticatedEndpoints,
+    ) -> Self {
+        self.authenticated = Some(authenticated);
         self
     }
     #[cfg(test)]
@@ -182,12 +195,15 @@ impl<S: MailboxService> MailboxHandler<S> {
                 &mut recv,
             )
             .await;
-        // Once per connection, after it authenticated: named only while the store counts
-        // the allocation as established.
+        // Once per connection, after it authenticated: named as authenticated, and as
+        // established only while the store counts the allocation so.
         if !noted.load(std::sync::atomic::Ordering::Acquire)
             && let Some(account) = self.service.response_account(session)
         {
             noted.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(authenticated) = &self.authenticated {
+                authenticated.note(remote);
+            }
             self.established.note(account, remote, |candidate| {
                 self.service.is_established(candidate)
             });

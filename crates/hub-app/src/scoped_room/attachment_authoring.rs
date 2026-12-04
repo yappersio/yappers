@@ -255,6 +255,11 @@ pub struct ScopedStagedAttachments {
     bot_rich: Option<super::ScopedBotRich>,
     /// The message is forwarded from another chat ([`ScopedStagedAttachments::set_forwarded`]).
     forwarded: bool,
+    /// The link preview the message carries, its thumbnail one of these attachments
+    /// ([`ScopedRoomUseCases::send_text_with_link_thumbnail`]).
+    link_preview: Option<hub_core::link_preview::LinkPreview>,
+    /// The send request the message's commit completes (FE-02), when it has one.
+    completes: Option<hub_store::PendingSendRequest>,
 }
 
 impl ScopedStagedAttachments {
@@ -498,6 +503,110 @@ impl ScopedRoomUseCases {
             tracing::warn!(?error, "sticker sent; a pin waits for repair");
         }
         Ok(sent)
+    }
+
+    /// Sends `text` with the preview of one of its links (`hub_core::link_preview`) whose
+    /// thumbnail, `thumbnail`, a JPEG the sender re-encoded, travels as the message's one
+    /// attachment: a reply to `reply_to` and in the thread `thread` when named, with `refs`,
+    /// completing the send request `request_id` when given exactly as
+    /// [`Self::send_text_completing_send`] does (a request that committed already answers with
+    /// its message and commits nothing). `preview.thumbnail` is set here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_text_with_link_thumbnail(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[TextRef],
+        reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
+        request_id: Option<hub_store::SendRequestId>,
+        preview: &hub_core::link_preview::LinkPreview,
+        thumbnail: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<super::ScopedRequestSent, ScopedRoomError> {
+        use hub_core::link_preview::{
+            LINK_PREVIEW_THUMBNAIL_BYTES, LINK_PREVIEW_THUMBNAIL_FILE_NAME,
+            LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE,
+        };
+        let request = match request_id {
+            Some(request_id) => {
+                let request = hub_store::PendingSendRequest {
+                    owner: hub_store::PendingSendOwner {
+                        account_id: self.local_account_authority(room_id)?.account_id(),
+                        device_id: device.device_id(),
+                        device_generation: device.generation(),
+                    },
+                    request_id,
+                };
+                if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
+                    return super::sent_by_receipt(receipt, room_id, channel_id).map(|sent| {
+                        super::ScopedRequestSent {
+                            sent,
+                            authored: false,
+                        }
+                    });
+                }
+                Some(request)
+            }
+            None => None,
+        };
+        if thumbnail.is_empty() || thumbnail.len() > LINK_PREVIEW_THUMBNAIL_BYTES {
+            return Err(ScopedRoomError::AttachmentFileSizeInvalid {
+                max: LINK_PREVIEW_THUMBNAIL_BYTES as u64,
+                actual: thumbnail.len() as u64,
+            });
+        }
+        scoped_attachment_caption(text)?;
+        self.refuse_unsendable_text(room_id, text)?;
+        let attachment = StagingInput {
+            source: StagingSource::Memory(Arc::from(thumbnail)),
+            file_name: ContentFileName::new(LINK_PREVIEW_THUMBNAIL_FILE_NAME.to_owned())
+                .map_err(|_| ScopedRoomError::AttachmentSourceChanged)?,
+            media_type: ContentType::new(LINK_PREVIEW_THUMBNAIL_MEDIA_TYPE.to_owned())
+                .map_err(|_| ScopedRoomError::AttachmentSourceChanged)?,
+        };
+        let mut staged = self
+            .stage_inputs(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                vec![attachment],
+                now_ms,
+                None,
+            )
+            .await?;
+        staged.set_thread(thread);
+        staged.link_preview = Some(hub_core::link_preview::LinkPreview {
+            thumbnail: Some(0),
+            ..preview.clone()
+        });
+        staged.completes = request;
+        let result = self.commit_staged_attachments(device, &mut staged, text, refs, reply_to, now_ms);
+        let completed = self.finish_staged_attachments(blobs, staged).await;
+        let sent = match result {
+            Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
+                hub_store::PendingSendError::AlreadySent(receipt),
+            ))) => {
+                return super::sent_by_receipt(*receipt, room_id, channel_id).map(|sent| {
+                    super::ScopedRequestSent {
+                        sent,
+                        authored: false,
+                    }
+                });
+            }
+            result => result?,
+        };
+        if let Err(error) = completed {
+            tracing::warn!(?error, "link preview message sent; a pin waits for repair");
+        }
+        Ok(super::ScopedRequestSent {
+            sent,
+            authored: true,
+        })
     }
 
     /// The checks every attachment send makes first, staged or by reference:
@@ -850,6 +959,8 @@ impl ScopedRoomUseCases {
             thread: None,
             bot_rich: None,
             forwarded: false,
+            link_preview: None,
+            completes: None,
         })
     }
 
@@ -1053,6 +1164,7 @@ impl ScopedRoomUseCases {
             staged.thread,
             staged.bot_rich.as_ref(),
             staged.forwarded,
+            None,
         )?;
         if staged.bot_rich.is_some()
             && !super::member_profiles::local_automated(&self.app, self.local_account_id()?)
@@ -1083,6 +1195,21 @@ impl ScopedRoomUseCases {
             super::text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let caption = scoped_attachment_caption(&text)?;
         let text = text.as_str();
+        // A preview that no longer fits the caption as authored is left out.
+        let media_types: Vec<&str> = staged
+            .attachments
+            .iter()
+            .map(|attachment| attachment.media_type.as_str())
+            .collect();
+        let link_preview = staged
+            .link_preview
+            .clone()
+            .filter(|preview| sticker.is_none() && preview.for_message(text, &media_types).is_ok());
+        // A thumbnail message whose preview was dropped would leave the picture as a plain file:
+        // nothing is signed, and the caller sends the text alone.
+        if staged.link_preview.is_some() && link_preview.is_none() {
+            return Err(ScopedRoomError::LinkPreviewDropped);
+        }
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
@@ -1261,6 +1388,7 @@ impl ScopedRoomUseCases {
             thread,
             staged.bot_rich.as_ref(),
             staged.forwarded,
+            link_preview.as_ref(),
         )?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -1310,16 +1438,33 @@ impl ScopedRoomUseCases {
         // commit comment -- a new message changes this channel's own
         // message list/unread state, which the channel's scope alone names
         // (MC3 F1-d).
-        self.commit_one(
+        let invalidation = vec![StateInvalidationScope::SpaceChannel {
             room_id,
-            signed,
-            vec![object],
-            &authorities,
-            vec![StateInvalidationScope::SpaceChannel {
+            channel_id,
+        }];
+        match staged.completes {
+            // FE-02: the request's unsent row goes and its receipt stays, in this one write.
+            Some(request) => self.commit_operations_inner(
                 room_id,
-                channel_id,
-            }],
-        )?;
+                vec![signed],
+                vec![object],
+                &authorities,
+                invalidation,
+                None,
+                Some((
+                    request,
+                    hub_store::SendReceipt::Space {
+                        room_id,
+                        channel_id,
+                        message_id,
+                        operation_id,
+                    },
+                )),
+                None,
+                None,
+            )?,
+            None => self.commit_one(room_id, signed, vec![object], &authorities, invalidation)?,
+        }
         if let Some(anchor) = thread {
             self.note_thread_sent(room_id, anchor, now_ms, operation_id);
         }
@@ -1365,8 +1510,10 @@ fn attachment_message_body(
     thread: Option<RoomOperationId>,
     rich: Option<&super::ScopedBotRich>,
     forwarded: bool,
+    link_preview: Option<&hub_core::link_preview::LinkPreview>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
+    ext.link_preview = link_preview.cloned();
     ext.set_text_refs(text_refs);
     ext.app = app;
     ext.sticker = sticker;

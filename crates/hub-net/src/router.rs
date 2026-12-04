@@ -284,11 +284,13 @@ pub enum HubProtocol {
     StickerPack,
     /// Bots: the card preview and the signed add request.
     BotAdd,
+    /// Link previews: a hosted mailbox's preview service. A device router never serves it.
+    LinkPreview,
 }
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
@@ -307,6 +309,7 @@ impl HubProtocol {
         Self::AccountBackup,
         Self::StickerPack,
         Self::BotAdd,
+        Self::LinkPreview,
     ];
 
     #[must_use]
@@ -330,6 +333,7 @@ impl HubProtocol {
             Self::AccountBackup => ALPN_ACCOUNT_BACKUP,
             Self::StickerPack => hub_core::ALPN_STICKER_PACK,
             Self::BotAdd => hub_core::ALPN_BOT_ADD,
+            Self::LinkPreview => hub_core::ALPN_LINK_PREVIEW,
         }
     }
 
@@ -354,6 +358,7 @@ impl HubProtocol {
             Self::AccountBackup => "account-backup",
             Self::StickerPack => "sticker-pack",
             Self::BotAdd => "bot-add",
+            Self::LinkPreview => "link-preview",
         }
     }
 }

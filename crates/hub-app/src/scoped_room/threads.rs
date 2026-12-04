@@ -648,8 +648,9 @@ impl ScopedRoomUseCases {
         reply_to: Option<RoomOperationId>,
         thread: RoomOperationId,
         now_ms: u64,
+        link_preview: Option<&hub_core::link_preview::LinkPreview>,
     ) -> Result<super::ScopedMessageSent, ScopedRoomError> {
-        self.author_text(
+        self.author_text_previewed(
             device,
             room_id,
             channel_id,
@@ -660,6 +661,7 @@ impl ScopedRoomUseCases {
             now_ms,
             None,
             Some(thread),
+            link_preview,
         )
     }
 

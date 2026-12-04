@@ -114,9 +114,13 @@ pub enum AccountProtocolProfile {
 }
 
 impl AccountProtocolProfile {
-    /// Whether this profile installs `protocol`.
+    /// Whether this profile installs `protocol`. No device serves link previews: only a hosted
+    /// mailbox does.
     #[must_use]
     pub const fn serves(self, protocol: HubProtocol) -> bool {
+        if matches!(protocol, HubProtocol::LinkPreview) {
+            return false;
+        }
         match self {
             Self::Full | Self::Seeder => true,
             Self::Light => !matches!(
@@ -1183,7 +1187,11 @@ mod tests {
     fn a_seeder_server_serves_spaces_and_files_but_no_voice_links() {
         let seeder = AccountProtocolProfile::Seeder;
         for protocol in hub_net::HubProtocol::ALL {
-            assert!(seeder.serves(protocol), "the seeder serves {protocol:?}");
+            assert_eq!(
+                seeder.serves(protocol),
+                protocol != HubProtocol::LinkPreview,
+                "the seeder serves every protocol but link previews: {protocol:?}"
+            );
         }
         assert!(seeder.serves_space_sessions());
         assert!(!seeder.serves_voice_links());

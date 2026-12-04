@@ -1,0 +1,24 @@
+[package]
+name = "hub-link-preview"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hub-core.workspace = true
+hub-net.workspace = true
+image.workspace = true
+# The version hub-net and hub-mailbox pin; TLS comes from `hub_net::endpoint::web_tls_client_config`.
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# `net` resolves a page's host itself (`fetch::AllowedAddressResolver`).
+tokio = { workspace = true, features = ["net"] }
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }

@@ -106,21 +106,25 @@ describe("the link previews group", () => {
   it("is a device group with the previews switch, as the host says", () => {
     const html = drawView();
     expect(html).toContain("Link previews");
-    expect(html).toContain("What links can load before you press them.");
-    expect(isChecked(html, "Load link previews")).toBe(true);
-    expect(isChecked(drawView({ previews: false }), "Load link previews")).toBe(false);
+    expect(html).toContain("Previews for links you send and receive.");
+    expect(isChecked(html, "Use link previews")).toBe(true);
+    expect(isChecked(drawView({ previews: false }), "Use link previews")).toBe(false);
   });
 
-  it("says what a preview tells the other side: the reader's IP address", () => {
+  it("says who contacts the site: the Yappers servers, never the reader or your address", () => {
     const html = drawView();
-    expect(html).toContain("Sites can see your IP.");
-    expect(html).toContain("Shows images, titles and invite details.");
+    expect(html).toContain("built through Yappers servers");
+    expect(html).toContain("the site sees the server, never your address");
+    expect(html).toContain("Readers never contact the site");
+    expect(html).toContain("You also see the previews others send.");
+    expect(html).not.toContain("Sites can see your IP.");
   });
 
-  it("shows previews as unavailable once in Private mode", () => {
+  it("says in Private mode that no previews are built, and keeps the switch usable", () => {
     const html = drawView({ unavailable: true, previews: false });
-    expect(html).toContain("Link previews are off in Private mode. Switch to Standard to load them.");
-    expect(html).toContain('disabled=""');
+    expect(html).toContain("In Private mode no previews are built for your links.");
+    expect(html).toContain("You still see the ones others send.");
+    expect(html).not.toContain('disabled=""');
   });
 
   it("says no site is trusted yet, with nothing to remove", () => {
@@ -149,10 +153,9 @@ describe("the link previews group", () => {
 
   it("speaks Turkish, with none of the English left", () => {
     const html = drawView({ trusted: ["docs.example.com"] }, "tr");
-    const previews =
-      "\u{d6}nizlemeleri y\u{fc}kle";
+    const previews = "Ba\u{011f}lant\u{0131} \u{f6}nizlemelerini kullan";
     expect(isChecked(html, previews)).toBe(true);
-    expect(html).not.toContain("Load link previews");
+    expect(html).not.toContain("Use link previews");
     const untrust = "docs.example.com sitesine g\u{fc}venmeyi b\u{0131}rak";
     expect(byRole(html, "button", untrust)).not.toBeNull();
   });
@@ -181,17 +184,17 @@ describe("the group on this device", () => {
     seen.host = { setting: { previews: false, choice: false, allowed: true }, loading: false, error: null };
     seen.trusted = ["docs.example.com"];
     const html = drawGroup();
-    expect(isChecked(html, "Load link previews")).toBe(false);
+    expect(isChecked(html, "Use link previews")).toBe(false);
     expect(byRole(html, "button", "Stop trusting docs.example.com")).not.toBeNull();
   });
 
-  it("disables the switch and says why in Private mode", () => {
+  it("says in Private mode that no previews are built, with the switch still usable", () => {
     seen.host = { setting: { previews: false, choice: null, allowed: false }, loading: false, error: null };
     seen.privacy = { connectionPrivacy: "private" };
     const html = drawGroup();
-    expect(isChecked(html, "Load link previews")).toBe(false);
-    expect(html).toContain("Link previews are off in Private mode.");
-    expect(html).toContain('disabled=""');
+    expect(isChecked(html, "Use link previews")).toBe(false);
+    expect(html).toContain("In Private mode no previews are built for your links.");
+    expect(html).not.toContain('disabled=""');
   });
 
   it("takes trust back for this account only after confirmation", async () => {

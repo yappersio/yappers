@@ -1,8 +1,8 @@
-// The host's link preview setting (M10): whether automatic previews load at all, and the
-// reader's explicit choice behind it. Private mode answers `allowed: false`, so every link fetch
-// refuses with `link_previews_off`; the UI shows previews as unavailable where the setting lives
-// instead of reporting a failure per link. The host is the only owner: no preview choice is kept
-// in this device's browser storage.
+// The host's link preview setting (M10): `previews` is the reader's choice in effect (links they
+// send get a preview, and the previews others embed show); `allowed` is whether this device may
+// build or dial anything now, which Private mode refuses whatever the choice. A received preview
+// fetches nothing, so Private mode still shows it. The host is the only owner: no preview choice
+// is kept in this device's browser storage.
 
 import { useEffect } from "react";
 import { useStore } from "zustand";
@@ -63,12 +63,23 @@ export function useLinkPreviewsSetting(): LinkPreviewsState {
   return useStore(linkPreviewsStore);
 }
 
+/** Whether the previews others embed in their messages show: the reader's choice in effect. */
+export const previewsEnabled = (state: LinkPreviewsState): boolean =>
+  state.setting?.previews ?? false;
+
 /**
- * Whether a link fetch may go out now. `allowed`, not `previews`: Private mode keeps the
- * reader's explicit choice but refuses every fetch, and the UI must not offer one.
+ * Whether this device may build or dial a preview now. `allowed`, not `previews`: Private mode
+ * keeps the reader's explicit choice but builds and dials nothing, and the UI must not offer it.
  */
+export const previewsAllowed = (state: LinkPreviewsState): boolean =>
+  state.setting?.allowed ?? false;
+
 export function usePreviewsEnabled(): boolean {
-  return useStore(linkPreviewsStore, (state) => state.setting?.allowed ?? false);
+  return useStore(linkPreviewsStore, previewsEnabled);
+}
+
+export function usePreviewsAllowed(): boolean {
+  return useStore(linkPreviewsStore, previewsAllowed);
 }
 
 /** Whether this device may load a preview now: the host's link preview setting and Private mode. */

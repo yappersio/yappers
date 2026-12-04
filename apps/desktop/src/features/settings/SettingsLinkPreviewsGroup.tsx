@@ -20,7 +20,7 @@ import { SettingsGroup } from "./SettingsPage";
 
 export interface LinkPreviewsViewProps {
   previews: boolean;
-  /** True in Private mode: the host answers `allowed: false` and fetches nothing. */
+  /** True in Private mode: the host answers `allowed: false` and builds no preview. */
   unavailable?: boolean;
   loading?: boolean;
   error?: string | null;
@@ -50,7 +50,7 @@ export function LinkPreviewsView({
         checked={previews}
         label={text.previews}
         description={text.previewsDescription}
-        disabled={loading || unavailable}
+        disabled={loading}
         onCheckedChange={onPreviewsChange}
       />
       {unavailable && (
@@ -113,12 +113,13 @@ export function LinkPreviewsView({
 
 /**
  * What a message's links can do, the third group of Settings > Privacy (test round 1, T6 and
- * T16/T64). The switch asks the host (`link_previews_get` / `link_previews_set`, M10) whether
- * automatic image, player metadata and Space invitation fetches load; paused player posters
- * remain available, and Private mode answers `allowed: false` so the switch is shown off and
- * unavailable here rather than failing on every link. The list is the sites this account trusted
- * when a link asked to open (`linkPolicyStore.ts`): their links open without the question, and
- * Remove takes the trust back at once, so the next link asks again.
+ * T16/T64). The switch asks the host (`link_previews_get` / `link_previews_set`, M10) whether the
+ * links the reader sends get a preview (built through the Yappers servers, never by the reader's
+ * device dialing the site) and whether the previews others embed show. Private mode answers
+ * `allowed: false`: no preview is built, which the note says, while the switch still governs the
+ * previews others sent. The list is the sites this account trusted when a link asked to open
+ * (`linkPolicyStore.ts`): their links open without the question, and Remove takes the trust back
+ * at once, so the next link asks again.
  */
 export function SettingsLinkPreviewsGroup({ accountId }: { accountId: string }) {
   const { messages } = useI18n();

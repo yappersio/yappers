@@ -3104,6 +3104,7 @@ dependencies = [
  "hub-audio",
  "hub-core",
  "hub-crypto",
+ "hub-link-preview",
  "hub-mailbox",
  "hub-mailbox-store",
  "hub-net",
@@ -3263,6 +3264,7 @@ dependencies = [
  "hub-bot-host",
  "hub-core",
  "hub-crypto",
+ "hub-link-preview",
  "hub-mailbox",
  "hub-net",
  "hub-store",
@@ -3322,6 +3324,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-link-preview"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hub-core",
+ "hub-net",
+ "image",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hub-mailbox"
 version = "0.1.0"
 dependencies = [
@@ -3333,6 +3351,7 @@ dependencies = [
  "hub-app",
  "hub-core",
  "hub-crypto",
+ "hub-link-preview",
  "hub-mailbox-store",
  "hub-net",
  "hub-ops-stats",

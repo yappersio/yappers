@@ -1144,6 +1144,7 @@ mod tests {
             pinned_by_me: false,
             friend_copy: false,
             forwarded: false,
+            link_preview: None,
         }
     }
 

@@ -10,6 +10,13 @@
 // Everything is memoised on the text, so a row re-renders without reading its message again. A
 // `plain` text (a newcomer's on probation, 6e E3) is drawn as it is: no links, cards or embeds,
 // and no mention of the reader.
+//
+// The sender may have embedded a preview for one of the message's links (`linkPreview`). It is
+// sender content: it shows only while the reader's previews setting is on, only for an address
+// the text itself writes as a link (so the address shown is the one in the text), and its picture
+// (`renderThumbnail`, one of the message's own files) only inside the card. A link that also is a
+// YouTube or provider frame embed gets the preview's title and picture on that embed's poster
+// instead of a second card.
 
 import { useMemo, type ReactNode } from "react";
 
@@ -19,14 +26,41 @@ import { collectLinks, isOnlyAtom } from "../../shared/ui/composite/messageMarku
 import type { MessageTextReference } from "../../shared/ui/composite/messageMarkup/messageReferences";
 import { useI18n } from "../../i18n/I18nProvider";
 
+import type { LinkPreview } from "../../bridge/scopedMessageDto";
+
 import { planEmbeds } from "./embedModel";
-import { LinkEmbed } from "./LinkEmbed";
+import { LinkPreviewCard } from "./LinkPreviewCard";
+import { ProviderEmbed } from "./ProviderEmbed";
 import { useLinkOpener } from "./linkOpen";
 import { usePreviewsEnabled } from "./linkPreviewsSettingsStore";
 import { useChannelMentionEnvironment, useMentionEnvironment } from "./mentionEnvironment";
 import { SpaceInviteCard } from "./SpaceInviteCard";
 import { SpaceLinkChip } from "./SpaceLinkChip";
 import { inviteCardLinks, messageMarkup, SPACE_LINK_TAG } from "./spaceLinks";
+
+export interface MessageBodyOptions {
+  /** The preview the sender embedded in the message, if any. */
+  linkPreview?: LinkPreview | null;
+  /** Draws the message's own file at `index`; null when it is not there to draw. */
+  renderThumbnail?: (index: number) => ReactNode;
+}
+
+/** The address `a` and `b` both write, compared as the browser reads them. */
+function sameAddress(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Draws a picture at the row's own time: the row defines how it shows a file after it has called
+ * `useMessageBody`, so the card cannot ask for it while the hook runs.
+ */
+function Thumbnail({ render, index }: { render(index: number): ReactNode; index: number }) {
+  return <>{render(index)}</>;
+}
 
 export interface MessageBodyParts {
   text: string | null;
@@ -45,6 +79,7 @@ export function useMessageBody(
   accountId: string,
   plain = false,
   references: readonly MessageTextReference[] = [],
+  { linkPreview = null, renderThumbnail }: MessageBodyOptions = {},
   inviteSender: string | null = null,
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
@@ -58,12 +93,16 @@ export function useMessageBody(
   );
   const alone = useMemo(() => isOnlyAtom(document, SPACE_LINK_TAG), [document]);
   const invites = useMemo(() => inviteCardLinks(document), [document]);
-  const plans = useMemo(
-    () => planEmbeds(collectLinks(document)).filter(
-      (plan) => previews || (plan.kind !== "image" && plan.kind !== "link"),
-    ),
-    [document, previews],
-  );
+  const plans = useMemo(() => planEmbeds(collectLinks(document)), [document]);
+  // The embedded preview, with the address the text writes: null unless the reader shows previews
+  // and the text links that address.
+  const preview = useMemo(() => {
+    if (!previews || linkPreview === null) return null;
+    const link = collectLinks(document).find(
+      (candidate) => candidate.embeddable && sameAddress(candidate.href, linkPreview.url),
+    );
+    return link === undefined ? null : { ...linkPreview, url: link.href };
+  }, [document, linkPreview, previews]);
   const mentionsReader = useMemo(
     () => !plain && text !== null && selfNames.length > 0 && mentionsAny(text, selfNames),
     [plain, selfNames, text],
@@ -100,20 +139,30 @@ export function useMessageBody(
     );
   }, [alone, channels, directory, document, memberName, messages.messageBody, openLink, openMember, plain, references, roleName, text]);
 
-  const embeds = useMemo(
-    () =>
-      invites.length + plans.length === 0 ? undefined : (
-        <>
-          {invites.map((invite) => (
-            <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} sender={inviteSender} />
-          ))}
-          {plans.map((plan) => (
-            <LinkEmbed key={plan.href} plan={plan} onOpenLink={(href) => void openLink(href)} />
-          ))}
-        </>
-      ),
-    [accountId, invites, inviteSender, openLink, plans],
-  );
+  const embeds = useMemo(() => {
+    const thumbnail = preview?.thumbnail === undefined || renderThumbnail === undefined
+      ? null
+      : <Thumbnail render={renderThumbnail} index={preview.thumbnail} />;
+    const frame = preview === null ? undefined : plans.find((plan) => sameAddress(plan.href, preview.url));
+    const card = preview === null || frame !== undefined ? null : (
+      <LinkPreviewCard preview={preview} thumbnailNode={thumbnail}
+        onOpenLink={(href) => void openLink(href)} />
+    );
+    if (invites.length + plans.length === 0 && card === null) return undefined;
+    return (
+      <>
+        {invites.map((invite) => (
+          <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} sender={inviteSender} />
+        ))}
+        {card}
+        {plans.map((plan) => (
+          <ProviderEmbed key={plan.href} plan={plan} onOpenLink={(href) => void openLink(href)}
+            poster={plan === frame && preview !== null
+              ? { title: preview.title ?? null, thumbnailNode: thumbnail } : undefined} />
+        ))}
+      </>
+    );
+  }, [accountId, invites, inviteSender, openLink, plans, preview, renderThumbnail]);
 
   return { text: alone ? null : text, body, embeds, mentionsReader };
 }

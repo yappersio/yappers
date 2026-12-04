@@ -30,6 +30,8 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-audio.workspace = true
 hub-net.workspace = true
+# Link previews: the sender re-encodes the preview service's thumbnail itself.
+hub-link-preview.workspace = true
 hub-room.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true

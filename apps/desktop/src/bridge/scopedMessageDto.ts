@@ -341,6 +341,70 @@ export interface ScopedMessage {
   botRich?: BotRich;
   /** The author forwarded this message from another chat; absent when not. */
   forwarded?: boolean;
+  /** The preview the sender embedded for a link in the text; absent when none. */
+  linkPreview?: LinkPreview;
+}
+
+/** The longest text a message's `linkPreview` carries, in UTF-16 units (`LinkPreview`). */
+const LINK_PREVIEW_URL_MAX = 480;
+const LINK_PREVIEW_TITLE_MAX = 160;
+const LINK_PREVIEW_DESCRIPTION_MAX = 240;
+const LINK_PREVIEW_SITE_NAME_MAX = 48;
+
+/**
+ * The preview the sender embedded in a message (Signal model, `link_preview_prepare`). All of it is sender content:
+ * `thumbnail` indexes the message's own `attachments`, the small `image/webp` that is the
+ * preview's picture and belongs inside the card, not in the attachment list.
+ */
+export interface LinkPreview {
+  url: string;
+  title?: string;
+  description?: string;
+  siteName?: string;
+  thumbnail?: number;
+}
+
+function assertBoundedText(value: unknown, label: string, max: number): asserts value is string {
+  if (typeof value !== "string" || value.length > max) {
+    throw new BridgeValidationError(`${label} is invalid`);
+  }
+}
+
+/** A message's `linkPreview`, strictly: exact keys, bounded text, an http(s) address. */
+export function parseLinkPreview(value: unknown): LinkPreview {
+  const preview = record(value, "Message link preview");
+  const optional = ["title", "description", "siteName", "thumbnail"].filter((key) =>
+    Object.prototype.hasOwnProperty.call(preview, key));
+  exactKeys(preview, ["url", ...optional], "Message link preview");
+  const { url, title, description, siteName, thumbnail } = preview;
+  assertBoundedText(url, "Link preview url", LINK_PREVIEW_URL_MAX);
+  let protocol: string;
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    throw new BridgeValidationError("Link preview url is invalid");
+  }
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new BridgeValidationError("Link preview url is invalid");
+  }
+  if (title !== undefined) assertBoundedText(title, "Link preview title", LINK_PREVIEW_TITLE_MAX);
+  if (description !== undefined) {
+    assertBoundedText(description, "Link preview description", LINK_PREVIEW_DESCRIPTION_MAX);
+  }
+  if (siteName !== undefined) {
+    assertBoundedText(siteName, "Link preview siteName", LINK_PREVIEW_SITE_NAME_MAX);
+  }
+  if (thumbnail !== undefined &&
+      (!Number.isInteger(thumbnail) || (thumbnail as number) < 0 || (thumbnail as number) > 255)) {
+    throw new BridgeValidationError("Link preview thumbnail is invalid");
+  }
+  return {
+    url,
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    ...(siteName === undefined ? {} : { siteName }),
+    ...(thumbnail === undefined ? {} : { thumbnail: thumbnail as number }),
+  };
 }
 
 /** A slash command a message runs (docs/design/bot-accounts.md). */
@@ -651,6 +715,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       ...(Object.prototype.hasOwnProperty.call(message, "botCommand") ? ["botCommand"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "botRich") ? ["botRich"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "forwarded") ? ["forwarded"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "linkPreview") ? ["linkPreview"] : []),
     ],
     "Scoped message",
   );
@@ -687,6 +752,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
   const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
   if (message.forwarded !== undefined) assertBoolean(message.forwarded, "forwarded");
+  const linkPreview = message.linkPreview === undefined ? undefined : parseLinkPreview(message.linkPreview);
   // A bot's cards and buttons that do not read are left out; the message itself stays.
   let botRich: BotRich | undefined;
   try {
@@ -721,6 +787,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     ...(botCommand === undefined ? {} : { botCommand }),
     ...(botRich === undefined ? {} : { botRich }),
     ...(message.forwarded === true ? { forwarded: true } : {}),
+    ...(linkPreview === undefined ? {} : { linkPreview }),
   };
 }
 

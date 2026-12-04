@@ -1,11 +1,13 @@
 import { BridgeValidationError } from "./commandErrors";
-// Link previews (test round 1): the Space join preview (T8) and the safe
-// link image fetch (T16). Mirrors the Tauri commands in
-// `src-tauri/src/link_preview_commands.rs`: `scoped_preview_join`, whose DTO
-// lives in `state/join_preview.rs`, and `fetch_link_image`, whose bytes and
-// refusals live in `link_image.rs`.
+// Link previews. The Space join preview (T8) mirrors `scoped_preview_join` in
+// `src-tauri/src/link_preview_commands.rs`, whose DTO lives in `state/join_preview.rs`. The
+// link preview of a message (the Signal model) is built once by the SENDER, through the mailbox
+// servers and never the site, and embedded in the message: a reader fetches nothing for a link.
+// `linkPreviewPrepare` asks the host to build the preview of a link being typed so the send finds
+// it ready; the message DTOs carry the result as `linkPreview` (`LinkPreview` in
+// `scopedMessageDto.ts`).
 //
-// A preview never rejects for what the link is. Every verdict is a status:
+// A join preview never rejects for what the link is. Every verdict is a status:
 // `open` with its details; `alreadyMember`, with them when this device holds
 // the Space; `expired`, `revoked`, `notForYou` (an invite for another
 // account), `invalid` (no link, no code standing for one, or a Space or
@@ -19,13 +21,6 @@ import { BridgeValidationError } from "./commandErrors";
 // Repeated previews are cheap: the backend keeps an answer for 30 s (5 s for
 // `unreachable`) and reads joined and expired from local state every time,
 // so a card can call it again to refresh its state.
-//
-// `fetchLinkImage` resolves with the image bytes and the type they show,
-// always a PNG, JPEG, GIF or WebP. It rejects with `{ code }`:
-// `link_image_invalid_url`, `link_image_private_address`,
-// `link_image_too_many_redirects`, `link_image_too_large` (over 8 MiB),
-// `link_image_not_an_image`, `link_image_http_status` or
-// `link_image_unavailable` (DNS, connection, TLS or the 10 s timeout).
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -96,72 +91,6 @@ export interface ScopedJoinPreview {
   details: ScopedJoinPreviewDetails | null;
 }
 
-export const LINK_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-
-export type LinkImageType = (typeof LINK_IMAGE_TYPES)[number];
-
-export interface LinkImage {
-  contentType: LinkImageType;
-  bytes: ArrayBuffer;
-}
-
-export interface LinkMetadata {
-  title: string | null;
-  thumbnailUrl: string | null;
-}
-
-export const LINK_MEDIA_TYPES = ["video/mp4", "video/webm", "audio/mpeg", "audio/ogg"] as const;
-export interface LinkMedia {
-  contentType: (typeof LINK_MEDIA_TYPES)[number];
-  bytes: ArrayBuffer;
-}
-export const LINK_MEDIA_MAX_BYTES = 32 * 1_048_576;
-
-function validFetchUrl(url: string): void {
-  if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
-    throw new BridgeValidationError("url is invalid");
-  }
-}
-
-/** Provider metadata contains text and an image address, never remote HTML or iframe code. */
-export async function fetchLinkMetadata(url: string): Promise<LinkMetadata> {
-  validFetchUrl(url);
-  const value = record(await invoke<unknown>("fetch_link_metadata", { url }), "Link metadata");
-  exactKeys(value, ["title", "thumbnailUrl"], "Link metadata");
-  const { title, thumbnailUrl } = value;
-  assertOptionalString(title, "Link metadata title");
-  assertOptionalString(thumbnailUrl, "Link metadata thumbnailUrl");
-  if (title !== null && title.length > 512) throw new BridgeValidationError("Link metadata title is invalid");
-  if (thumbnailUrl !== null) {
-    validFetchUrl(thumbnailUrl);
-    const imageUrl = new URL(thumbnailUrl);
-    if (!["http:", "https:"].includes(imageUrl.protocol) || imageUrl.username || imageUrl.password) {
-      throw new BridgeValidationError("Link metadata thumbnailUrl is invalid");
-    }
-  }
-  return { title, thumbnailUrl };
-}
-
-/** Called only on Play. The backend enforces the cap before and while reading remote bytes. */
-export async function fetchLinkMedia(url: string): Promise<LinkMedia> {
-  validFetchUrl(url);
-  const value = await invoke<unknown>("fetch_link_media", { url });
-  if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
-    throw new BridgeValidationError("Link media response is invalid");
-  }
-  const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
-  const size = value.byteLength - 1 - typeLength;
-  if (typeLength === 0 || size <= 0 || size > LINK_MEDIA_MAX_BYTES) {
-    throw new BridgeValidationError("Link media response is invalid");
-  }
-  const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
-  assertClosedValue(contentType, LINK_MEDIA_TYPES, "Link media content type");
-  return { contentType, bytes: value.slice(1 + typeLength) };
-}
-
-/** `LINK_IMAGE_MAX_URL_BYTES` in `link_image.rs`: a longer URL is refused before any call. */
-const LINK_IMAGE_URL_MAX_CHARS = 4_096;
-
 function parseDetails(value: unknown): ScopedJoinPreviewDetails {
   const details = record(value, "Scoped join preview details");
   exactKeys(
@@ -216,24 +145,6 @@ function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {
 }
 
 /**
- * The raw bytes `fetch_link_image` answers with: one byte of the content
- * type's length, the content type in ASCII, then the image. A JSON value, a
- * typed-array view or a string means the command did not answer with bytes.
- */
-function parseLinkImage(value: unknown): LinkImage {
-  if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
-    throw new BridgeValidationError("Link image response is invalid");
-  }
-  const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
-  if (value.byteLength < 1 + typeLength) {
-    throw new BridgeValidationError("Link image response is invalid");
-  }
-  const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
-  assertClosedValue(contentType, LINK_IMAGE_TYPES, "Link image content type");
-  return { contentType, bytes: value.slice(1 + typeLength) };
-}
-
-/**
  * Previews an invite link, a join link or a Space code, as typed (see the top of this file).
  * `userAsked` is true only for a preview the user asked for (a "Load preview" click on a
  * `needsClick` card); a card showing itself leaves it false.
@@ -250,35 +161,11 @@ export async function scopedPreviewJoin(
 }
 
 /**
- * The image an http or https link points at, fetched by the backend under its
- * rules (see the top of this file), for an embed or a video's thumbnail: the
- * webview never loads the remote URL itself. Show it through a blob URL made
- * from `bytes` with `contentType`.
- */
-export async function fetchLinkImage(url: string, signal?: AbortSignal): Promise<LinkImage> {
-  if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
-    throw new BridgeValidationError("url is invalid");
-  }
-  if (signal === undefined) {
-    return invoke<unknown>("fetch_link_image", { url }).then(parseLinkImage);
-  }
-  if (signal.aborted) throw { code: "link_image_unavailable" };
-  const requestId = crypto.randomUUID();
-  const cancel = () => { void invoke("cancel_link_image", { requestId }).catch(() => {}); };
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    return await invoke<unknown>("fetch_link_image", { url, requestId }).then(parseLinkImage);
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
-/**
- * The host's link preview setting (M10): `previews` is the choice in effect
- * (explicit, else on in Standard and off in Private), `choice` the explicit one,
- * and `allowed` whether the host fetches at all (never in Private mode). Every
- * link fetch above rejects with `link_previews_off` while `allowed` is false,
- * and with `link_preview_rate_limited` past the host's fetch budget.
+ * The host's link preview setting (M10): `previews` is the choice in effect (explicit, else on
+ * in Standard and off in Private): links the reader sends get a preview AND the previews others
+ * embed show. `choice` is the explicit one; `allowed` is whether this device builds previews now
+ * (never in Private mode). Showing a received preview fetches nothing, so Private mode does not
+ * hide it.
  */
 export interface LinkPreviewsSetting {
   previews: boolean;
@@ -303,4 +190,13 @@ export async function linkPreviewsGet(): Promise<LinkPreviewsSetting> {
 
 export async function linkPreviewsSet(enabled: boolean): Promise<LinkPreviewsSetting> {
   return parseLinkPreviewsSetting(await invoke<unknown>("link_previews_set", { enabled }));
+}
+
+/**
+ * Asks the host to build the preview of a link being typed, so the send finds it ready. It never
+ * rejects for what the link is; a caller ignores the result and the errors.
+ */
+export async function linkPreviewPrepare(url: string): Promise<void> {
+  if (typeof url !== "string" || url.length === 0) throw new BridgeValidationError("url is invalid");
+  await invoke<unknown>("link_preview_prepare", { url });
 }

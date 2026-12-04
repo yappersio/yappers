@@ -4,9 +4,7 @@ import { createMarkupParser } from "../../shared/ui/composite/messageMarkup/mark
 import { collectLinks } from "../../shared/ui/composite/messageMarkup/markupText";
 
 import {
-  embedFileName,
   embedFor,
-  imageFailure,
   LINK_FRAME_ORIGINS,
   LINK_PROVIDERS,
   MAX_EMBEDS,
@@ -29,47 +27,18 @@ const parser = createMarkupParser();
 const plan = (text: string) => planEmbeds(collectLinks(parser.parse(text)));
 
 describe("which addresses get an embed", () => {
-  it("shows an image address by its extension, in any case and with a query", () => {
-    for (const address of [
-      "https://cdn.example.com/a.png",
-      "https://cdn.example.com/a.JPG",
-      "https://cdn.example.com/dir/a.jpeg?size=large#frag",
-      "https://cdn.example.com/a.gif",
-      "https://cdn.example.com/a.webp",
-    ]) {
-      expect(embedFor(address), address).toMatchObject({ kind: "image" });
-    }
-    expect(embedFor("https://cdn.example.com/My%20Photo.png")).toEqual({
-      kind: "image",
-      href: "https://cdn.example.com/My%20Photo.png",
-      fileName: "My Photo.png",
-    });
-  });
-
-  it("leaves an address with no image or video extension without an embed", () => {
+  it("leaves every address that is no YouTube or provider page without an embed", () => {
     for (const address of [
       "https://example.com/",
       "https://example.com/page",
-      "https://example.com/photo",
-      "https://example.com/photo.png.html",
-      "https://example.com/a.svg",
-      "https://example.com/a.avif",
-      "https://example.com/a.pdf",
-      "https://example.com/png",
+      "https://cdn.example.com/a.png",
+      "https://media.example.com/a.mp4",
+      "https://media.example.com/audio.mp3",
+      "https://x.com/jack",
+      "https://github.com/iroh/iroh",
     ]) {
       expect(embedFor(address), address).toBeNull();
     }
-  });
-
-  it("shows a direct .mp4 or .webm address as a card with its file name and site", () => {
-    expect(embedFor("https://media.example.com/clips/harbour.MP4?dl=0")).toEqual({
-      kind: "video",
-      href: "https://media.example.com/clips/harbour.MP4?dl=0",
-      fileName: "harbour.MP4",
-      host: "media.example.com",
-    });
-    expect(embedFor("https://media.example.com/a.webm")).toMatchObject({ kind: "video" });
-    expect(embedFor("https://media.example.com/a.mkv")).toBeNull();
   });
 
   it("shows a YouTube watch, youtu.be or shorts address as a video card", () => {
@@ -98,35 +67,6 @@ describe("which addresses get an embed", () => {
       "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
       "https://notyoutu.be/dQw4w9WgXcQ",
       "https://evil.example/youtu.be/dQw4w9WgXcQ",
-    ]) {
-      expect(embedFor(address), address).toBeNull();
-    }
-  });
-
-  it("shows a trusted page as a title-and-poster card (#147)", () => {
-    expect(embedFor("https://x.com/jack")).toEqual({
-      kind: "link",
-      href: "https://x.com/jack",
-      site: "X",
-    });
-    expect(embedFor("https://twitter.com/jack/status/1")).toMatchObject({ kind: "link", site: "X" });
-    expect(embedFor("https://github.com/iroh/iroh")).toMatchObject({ kind: "link", site: "GitHub" });
-    expect(embedFor("https://en.wikipedia.org/wiki/Rust")).toMatchObject({
-      kind: "link",
-      site: "Wikipedia",
-    });
-    // The owner's exact report: an x.com link is no longer bare text.
-    expect(plan("see https://x.com/jack")[0]).toMatchObject({ kind: "link", site: "X" });
-  });
-
-  it("keeps untrusted, insecure and look-alike pages as plain links", () => {
-    for (const address of [
-      "https://example.com/page",
-      "http://x.com/jack",
-      "https://x.com.evil.example/jack",
-      "https://notwikipedia.org/wiki/Rust",
-      "https://user@x.com/jack",
-      "https://x.com:8443/jack",
     ]) {
       expect(embedFor(address), address).toBeNull();
     }
@@ -178,75 +118,34 @@ describe("the player address", () => {
 describe("a message's embeds", () => {
   it(`are at most ${MAX_EMBEDS}, in order, each address once`, () => {
     const text = [
-      "https://a.example/one.png",
-      "https://a.example/one.png",
-      "https://a.example/two.jpg",
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      "https://a.example/three.gif",
-      "https://a.example/four.webp",
+      "https://youtu.be/dQw4w9WgXcQ",
+      "https://youtu.be/dQw4w9WgXcQ",
+      "https://vimeo.com/123456789",
+      "https://streamable.com/abcd12",
+      "https://soundcloud.com/artist/song",
+      "https://www.dailymotion.com/video/x123abc",
     ].join(" ");
-    expect(plan(text).map((embed) => embed.kind)).toEqual(["image", "image", "youtube"]);
     expect(plan(text).map((embed) => embed.href)).toEqual([
-      "https://a.example/one.png",
-      "https://a.example/two.jpg",
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://youtu.be/dQw4w9WgXcQ",
+      "https://vimeo.com/123456789",
+      "https://streamable.com/abcd12",
     ]);
   });
 
-  it("skip an address in angle brackets, which asks for no preview", () => {
-    const embeds = plan("<https://a.example/one.png> https://a.example/two.png");
-    expect(embeds.map((embed) => embed.href)).toEqual(["https://a.example/two.png"]);
+  it("skip an address in angle brackets, which asks for no embed", () => {
+    const embeds = plan("<https://youtu.be/dQw4w9WgXcQ> https://vimeo.com/123456789");
+    expect(embeds.map((embed) => embed.href)).toEqual(["https://vimeo.com/123456789"]);
   });
 
   it("skip an address in code, in a code block or in a spoiler", () => {
-    expect(plan("`https://a.example/one.png`")).toEqual([]);
-    expect(plan(["```", "https://a.example/one.png", "```"].join("\n"))).toEqual([]);
-    expect(plan("||https://a.example/one.png||")).toEqual([]);
+    expect(plan("`https://youtu.be/dQw4w9WgXcQ`")).toEqual([]);
+    expect(plan(["```", "https://youtu.be/dQw4w9WgXcQ", "```"].join("\n"))).toEqual([]);
+    expect(plan("||https://youtu.be/dQw4w9WgXcQ||")).toEqual([]);
   });
 
-  it("are none for text with no address", () => {
+  it("are none for text with no address or a plain one", () => {
     expect(plan("hello there")).toEqual([]);
     expect(plan("see https://example.com/page")).toEqual([]);
-  });
-
-  it("do not count a plain address against the limit", () => {
-    const plain = ["a", "b", "c"].map((name) => `https://example.com/${name}`);
-    const text = [...plain, "https://a.example/x.png"].join(" ");
-    expect(plan(text)).toHaveLength(1);
-  });
-});
-
-describe("naming an embed's file", () => {
-  it("decodes the last path part, drops control and direction marks, and falls back to the host", () => {
-    const cafe = new URL("https://cdn.example.com/dir/caf%C3%A9.png");
-    expect(embedFileName(cafe)).toBe("caf\u{e9}.png");
-    expect(embedFileName(new URL("https://cdn.example.com/a%E2%80%AEgnp.exe"))).toBe("agnp.exe");
-    expect(embedFileName(new URL("https://cdn.example.com/"))).toBe("cdn.example.com");
-    expect(embedFileName(new URL("https://cdn.example.com/bad%zz.png"))).toBe("bad%zz.png");
-    const long = new URL(`https://cdn.example.com/${"a".repeat(300)}.png`);
-    expect(embedFileName(long).length).toBeLessThanOrEqual(120);
-  });
-});
-
-describe("what a failed image says", () => {
-  it("says nothing for an address that is no image, a local address or no address", () => {
-    for (const code of [
-      "link_image_not_an_image",
-      "link_image_private_address",
-      "link_image_invalid_url",
-      "link_previews_off",
-      "link_preview_rate_limited",
-    ]) {
-      expect(imageFailure(code), code).toBeNull();
-    }
-  });
-
-  it("says what went wrong, with Try again only where trying again can help", () => {
-    expect(imageFailure("link_image_too_large")).toEqual({ note: "tooLarge", retry: false });
-    expect(imageFailure("link_image_too_many_redirects")).toEqual({ note: "failed", retry: false });
-    expect(imageFailure("link_image_unavailable")).toEqual({ note: "unavailable", retry: true });
-    expect(imageFailure("link_image_http_status")).toEqual({ note: "unavailable", retry: true });
-    expect(imageFailure("anything_else")).toEqual({ note: "unavailable", retry: true });
   });
 });
 
@@ -289,12 +188,6 @@ describe("additional isolated providers", () => {
       expect(embedFor(addresses[provider].replace("https://", "https://attacker@"))).toBeNull();
     });
   }
-
-  it("supports direct mp3 and ogg but does not classify arbitrary pages as media", () => {
-    expect(embedFor("https://media.example.com/audio.MP3?x=1")).toMatchObject({ kind: "audio" });
-    expect(embedFor("https://media.example.com/audio.ogg")).toMatchObject({ kind: "audio" });
-    expect(embedFor("https://media.example.com/audio.ogg.html")).toBeNull();
-  });
 
   it("derives Twitch parent from supported origins and rejects opaque or insecure native origins", () => {
     expect(twitchParent("https://tauri.localhost")).toBe("tauri.localhost");

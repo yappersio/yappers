@@ -287,6 +287,10 @@ extensions! {
         /// the original author or chat. Only a create's value counts. Even: an older build
         /// shows the message without the label.
         32 => forwarded: (),
+        /// The preview of a link in the text, built by the sender (`crate::link_preview`); its
+        /// thumbnail names one of the attachments by index. Only a create's value counts. Even:
+        /// an older build shows the text and the thumbnail as a plain image.
+        34 => link_preview: crate::link_preview::LinkPreview,
     }
 }
 

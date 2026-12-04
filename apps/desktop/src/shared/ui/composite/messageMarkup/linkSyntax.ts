@@ -3,7 +3,7 @@
 // the one that was written (no masked links), and the one that opens is what the platform's URL
 // parser makes of it. Nothing here opens anything: `messageBody/linkOpen` asks the reader first.
 
-/** A longer address is not linked (the image fetch refuses it too, `LINK_IMAGE_URL_MAX_CHARS`). */
+/** A longer address is not linked. */
 const MAX_LINK_CHARS = 4_096;
 
 /**
