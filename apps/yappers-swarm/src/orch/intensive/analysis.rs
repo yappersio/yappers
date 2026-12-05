@@ -36,6 +36,8 @@ pub const START_BITRATE_BPS: u64 = 32_000;
 /// After a wave ends its trouble may linger this long before a sample
 /// counts as calm again.
 const CALM_AFTER_WAVE_MS: u64 = 60_000;
+/// The first minutes of every process lifetime stay out of its leak fit.
+pub const LIFETIME_WARMUP_MS: u64 = 600_000;
 
 pub fn finding(
     category: &str,
@@ -86,6 +88,9 @@ pub struct StoreSample {
     pub stored: u64,
     pub fragmented: u64,
     pub table_ms: u64,
+    /// The app's own memory components (`perf_stats`) and the store's page
+    /// cache, read with the store sizes: what a leak finding names as growing.
+    pub components: BTreeMap<String, u64>,
 }
 
 /// A least-squares line through `points`: slope (y per x) and R^2.
@@ -198,9 +203,13 @@ pub fn memory(
                 break;
             }
         }
+        // Each process warms up again after a restart: its caches and views
+        // fill for a while, which is not a leak.
+        let born = series.first().map_or(0, |sample| sample.at);
+        let steady_from = warmup_end.max(born + LIFETIME_WARMUP_MS);
         let steady: Vec<&&ProcSample> = series
             .iter()
-            .filter(|sample| sample.at >= warmup_end)
+            .filter(|sample| sample.at >= steady_from)
             .collect();
         let (Some(first), Some(last)) = (steady.first(), steady.last()) else {
             continue;
@@ -1002,6 +1011,23 @@ mod tests {
                 .iter()
                 .any(|f| f.category == "intensive_memory_leak")
         );
+    }
+
+    #[test]
+    fn a_fresh_process_warming_up_is_not_a_leak() {
+        // 2026-12-05 two-hour run: restarted processes grew while their caches
+        // filled, then levelled off.
+        let samples: Vec<ProcSample> = (0..=60)
+            .map(|minute: u64| ProcSample {
+                at: 30 * 60_000 + minute * 60_000,
+                device: "dev".to_owned(),
+                pid: 7,
+                rss: Some((100 + 6 * minute.min(9)) * 1024 * 1024),
+                ..ProcSample::default()
+            })
+            .collect();
+        let (_, findings) = memory(&samples, 0, 0, &limits());
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[test]

@@ -1951,32 +1951,73 @@ fn weighted_pick<'a>(rng: &mut Rng, choices: &'a [(&'static str, f64)]) -> &'a s
 }
 
 #[allow(clippy::too_many_lines)]
+/// Every person's random actions, drawn in time order across people: each
+/// draw sees the world as the actions planned before it in time left it, so
+/// no one posts in a Space, votes on a poll or reacts to a message that
+/// another person only creates later in the window (2026-12-05: drawing one
+/// person's whole timeline after another's planned exactly that).
 fn random_loop(config: &Config, world: &mut World, actions: &mut Vec<LifeAction>, rng: &mut Rng) {
     let window = config.activity.duration_s * 1_000;
     let start = plan::frac(window, 0.12);
     let end = plan::frac(window, 0.88);
     let mean_gap = (3_600_000.0 / config.life.actions_per_person_hour.max(0.1)) as u64;
     let accounts = world.accounts.clone();
-    for account in accounts {
-        let mut at = start + rng.range(0, mean_gap.max(1));
-        while at < end {
-            let choices = weighted(config, world, &account);
-            let kind = weighted_pick(rng, &choices).to_owned();
-            if let Some(next) = perform(
-                config, world, actions, rng, &account, &kind, at, window, &end,
-            ) {
-                at = if rng.chance(config.life.quiet_share) {
-                    at + rng.range(
-                        config.life.quiet_min_s.max(1) * 1_000,
-                        config.life.quiet_max_s.max(config.life.quiet_min_s + 1) * 1_000,
-                    )
-                } else {
-                    at + rng.range(2_000, (mean_gap * 2).max(3_000)) + next
-                };
-            } else {
-                at += rng.range(2_000, mean_gap.max(3_000));
-            }
+    let mut queue: BTreeSet<(u64, usize)> = accounts
+        .iter()
+        .enumerate()
+        .map(|(index, _)| (start + rng.range(0, mean_gap.max(1)), index))
+        .collect();
+    // The prologue's Spaces and groups are in the world from the start but
+    // created at their own time; until then no draw may use them.
+    let created: BTreeMap<String, u64> = actions
+        .iter()
+        .filter(|action| matches!(action.kind.as_str(), "create_space" | "create_group"))
+        .map(|action| (action.space.clone(), action.at_ms))
+        .collect();
+    while let Some((at, index)) = queue.pop_first() {
+        if at >= end {
+            continue;
         }
+        let account = &accounts[index];
+        let later = |id: &String| created.get(id).is_some_and(|created| *created > at);
+        let hidden_spaces: Vec<(String, WSpace)> = world
+            .spaces
+            .keys()
+            .filter(|id| later(id))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|id| world.spaces.remove(&id).map(|space| (id, space)))
+            .collect();
+        let hidden_groups: Vec<(String, WGroup)> = world
+            .groups
+            .keys()
+            .filter(|id| later(id))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|id| world.groups.remove(&id).map(|group| (id, group)))
+            .collect();
+        let choices = weighted(config, world, account);
+        let kind = weighted_pick(rng, &choices).to_owned();
+        let performed = perform(
+            config, world, actions, rng, account, &kind, at, window, &end,
+        );
+        world.spaces.extend(hidden_spaces);
+        world.groups.extend(hidden_groups);
+        let next_at = if let Some(next) = performed {
+            if rng.chance(config.life.quiet_share) {
+                at + rng.range(
+                    config.life.quiet_min_s.max(1) * 1_000,
+                    config.life.quiet_max_s.max(config.life.quiet_min_s + 1) * 1_000,
+                )
+            } else {
+                at + rng.range(2_000, (mean_gap * 2).max(3_000)) + next
+            }
+        } else {
+            at + rng.range(2_000, mean_gap.max(3_000))
+        };
+        queue.insert((next_at, index));
     }
 }
 
@@ -2418,6 +2459,40 @@ mod tests {
 
     fn config() -> Config {
         Config::life()
+    }
+
+    #[test]
+    fn no_action_uses_a_space_or_group_before_it_is_created() {
+        // 2026-12-05 two-hour intensive run (seed 7): s3 was created at 2311 s while
+        // a11 already reacted in it at 875 s.
+        for (config, seeds) in [(Config::intensive(7_200), 1..=8_u64), (config(), 1..=8_u64)] {
+            for seed in seeds {
+                let mut config = config.clone();
+                config.seed = seed;
+                let mut base = plan::generate(&config);
+                let life = generate(&config, &mut base);
+                let created: BTreeMap<&str, u64> = life
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        matches!(action.kind.as_str(), "create_space" | "create_group")
+                    })
+                    .map(|action| (action.space.as_str(), action.at_ms))
+                    .collect();
+                for action in &life.actions {
+                    if let Some(at) = created.get(action.space.as_str()) {
+                        assert!(
+                            action.at_ms >= *at,
+                            "seed {seed}: {} {} at {} before {} is created at {at}",
+                            action.id,
+                            action.kind,
+                            action.at_ms,
+                            action.space
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

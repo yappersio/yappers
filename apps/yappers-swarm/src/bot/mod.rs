@@ -347,6 +347,14 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
         }
     };
     let store_open_ms = now_ms().saturating_sub(opened_at);
+    // A password-sealed account comes back from a restart locked, as the app does: the bot
+    // types the password at the lock screen before its services start.
+    if let Ok(password) = std::env::var("HUB_SWARM_DATA_KEY_PASSWORD") {
+        match swarm_hooks::coverage::unlock_with_password(&state, password).await {
+            Ok(unlocked) => tracing::info!(target: "swarm", unlocked, "app lock at start"),
+            Err(error) => tracing::warn!(target: "swarm", %error, "app unlock at start failed"),
+        }
+    }
     let voice = swarm_hooks::SyntheticVoice::install(&state, args.work_dir.join("voice.jsonl"));
     swarm_hooks::install_soundboard_log(&state, args.work_dir.join("soundboard.jsonl"));
     let invalidations = swarm_hooks::start_services(&state);

@@ -227,7 +227,18 @@ pub(super) async fn wait_dm(
     peer: &str,
     nonce: &str,
 ) -> Result<Value, String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    wait_dm_within(exec, device, peer, nonce, Duration::from_secs(30)).await
+}
+
+/// [`wait_dm`] with its own bound, for a DM that may take the deferred path.
+pub(super) async fn wait_dm_within(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+    nonce: &str,
+    bound: Duration,
+) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + bound;
     loop {
         match call(
             exec,

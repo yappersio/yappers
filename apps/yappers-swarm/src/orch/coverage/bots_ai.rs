@@ -88,7 +88,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or("bots root missing")?
-        .join("cov91-bots")
+        .join(format!("cov91-bots-{}", crate::now_ms()))
         .join("bots");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let ai = open_bot(&root, "ai-bot", "chess-bot").await?;
@@ -115,6 +115,23 @@ async fn probe(
         accounts.push(bot.account.account_id().ok_or("bot account")?);
     }
     let (ai_id, plain_id) = (accounts[0].clone(), accounts[1].clone());
+    // The approval hold is for a tool the bot may run: without the permission the
+    // tool is refused `forbidden` before any hold (`McpEngine`, `Self::need`). A owns
+    // the Space and gives the AI bot a role that deletes others' messages.
+    let role = call(
+        exec,
+        a,
+        "define_role",
+        json!({"spaceId": space, "name": "ai-moderator", "permissions": ["delete_others_messages"]}),
+    )
+    .await?;
+    call(
+        exec,
+        a,
+        "assign_role",
+        json!({"spaceId": space, "roleId": role["roleId"], "accountId": ai_id}),
+    )
+    .await?;
     let engine = McpEngine::for_bot(&ai.bot);
     engine
         .enable()
@@ -213,13 +230,16 @@ async fn probe(
         json!({"space": space, "channel": channel, "message_id": message_id}),
     )
     .await?;
-    if deleted
-        .as_ref()
-        .map_or(true, |v| v["status"] != "pending_approval")
-    {
-        return Err(format!(
-            "a destructive tool ran without approval: {deleted:?}"
-        ));
+    match &deleted {
+        Ok(answer) if answer["status"] == "pending_approval" => {}
+        Ok(answer) => {
+            return Err(format!("a destructive tool ran without approval: {answer}"));
+        }
+        Err(code) => {
+            return Err(format!(
+                "a destructive tool was refused ({code}) instead of waiting for the owner's approval"
+            ));
+        }
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
     call(

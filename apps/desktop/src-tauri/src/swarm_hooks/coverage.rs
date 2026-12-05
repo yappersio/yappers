@@ -489,6 +489,24 @@ pub fn space_checkpoint(state: &DesktopState, space: &str) -> Result<Value, Stri
     crate::state::swarm_coverage::space_checkpoint(state, space)
 }
 
+/// Harness only: a bot whose keys are sealed with an app password
+/// (`HUB_SWARM_DATA_KEY_PASSWORD`) types it at start, as a person does at the
+/// lock screen after a restart; `true` when it was locked and is now open.
+pub async fn unlock_with_password(state: &DesktopState, password: String) -> Result<bool, String> {
+    let status = state
+        .app_lock_status()
+        .map_err(|error| format!("{error:?}"))?;
+    let status = serde_json::to_value(status).map_err(|error| error.to_string())?;
+    if status["locked"] != true {
+        return Ok(false);
+    }
+    state
+        .app_unlock(password)
+        .await
+        .map(|_| true)
+        .map_err(|error| format!("{error:?}"))
+}
+
 /// Harness only: wake the backup buddy runtime now.
 pub fn backup_wake(state: &DesktopState) {
     state.app().wake_backup_buddies();

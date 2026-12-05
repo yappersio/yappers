@@ -92,14 +92,19 @@ fn fold(updates: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// What a device's log says, comparable across devices: (sender address, payload) in order.
-fn shape(log: &Value) -> Vec<(Value, Value)> {
-    log["updates"]
+/// A device's update log as a multiset of (sender address, payload): each
+/// device numbers its updates in the order they reached it, so two devices hold
+/// the same log in different orders when updates cross (2026-12-05 intensive
+/// run, under load every round); the Yapp folds by its own `at`, not arrival.
+fn shape(log: &Value) -> Vec<String> {
+    let mut entries: Vec<String> = log["updates"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|update| (update["sender_addr"].clone(), update["payload"].clone()))
-        .collect()
+        .map(|update| format!("{}|{}", update["sender_addr"], update["payload"]))
+        .collect();
+    entries.sort();
+    entries
 }
 
 fn count_marker(log: &Value, marker: &str) -> usize {
@@ -360,6 +365,13 @@ impl Round<'_> {
     async fn pace(&self) -> Result<(), String> {
         let (honest, flooder) = (self.members[5], self.members[6]);
         let mark = format!("{}-pace-honest", self.name);
+        // The honest member's own controls from the round still count in its lane's
+        // window; a burst from an empty window is what the pace grants (2026-12-05
+        // intensive run: the burst's last update was refused `scoped_send_paced`).
+        tokio::time::sleep(Duration::from_millis(
+            hub_core::webxdc_records::APP_UPDATE_PACE.window_ms() + 2_000,
+        ))
+        .await;
         for index in 0..BURST {
             self.write(honest, &control_payload(&format!("{mark}-{index}"), 1.0))
                 .await?;
@@ -498,7 +510,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         exec,
         &owner.devices[0],
         "create_space",
-        json!({"name": "yapp crowd"}),
+        // Open to joins: round 2's bot joins by a link, which an invite-only Space refuses.
+        json!({"name": "yapp crowd", "joinPolicy": "open"}),
     )
     .await?;
     let space = created["spaceId"].clone();
@@ -554,25 +567,42 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or("bots root missing")?
-        .join("cov92-bots")
+        .join(format!("cov92-bots-{}", crate::now_ms()))
         .join("bots");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let bot = open_bot(&root, "crowd-bot", "echo").await?;
     let botted = async {
         join(exec, &bot, &owner.devices[0], &space_id).await?;
         control(&bot, ControlCommand::Start).await?;
-        let posted = bot
-            .account
-            .send_yapp(
-                space_id.clone(),
-                channel_id.clone(),
-                YappSource::Package {
-                    path: bundle_path(),
-                },
-                Some("Watch together".to_owned()),
-            )
-            .await
-            .map_err(|error| format!("the bot could not post the Yapp: {}", error.code))?;
+        // The join answers before the bot's own store holds its membership; under
+        // load it posted too early (`scoped_not_member`, 2026-12-05), so it tries
+        // again for a minute as a bot's script would.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let posted = loop {
+            match bot
+                .account
+                .send_yapp(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    YappSource::Package {
+                        path: bundle_path(),
+                    },
+                    Some("Watch together".to_owned()),
+                )
+                .await
+            {
+                Ok(posted) => break posted,
+                Err(error)
+                    if error.code == "scoped_not_member"
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(error) => {
+                    return Err(format!("the bot could not post the Yapp: {}", error.code));
+                }
+            }
+        };
         let mut all_ids = ids.clone();
         all_ids.push(bot.account.account_id().ok_or("bot account")?);
         let round = Round {

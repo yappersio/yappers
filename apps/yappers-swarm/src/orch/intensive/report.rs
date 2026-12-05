@@ -58,12 +58,29 @@ const SLOW_BY_DESIGN: &[&str] = &[
 ];
 
 fn deliveries(intensive: &Intensive, ledger: &Ledger) -> Vec<Delivery> {
-    let mut by_account: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // A device receives what is sent after it joined its account (its pairing
+    // ended; the first device from the start), while it is the account's: an
+    // unpaired spare and a device the life loop removed receive nothing.
+    let ready_at: BTreeMap<&str, u64> = ledger
+        .pairings
+        .iter()
+        .filter_map(|pairing| Some((pairing.device.as_str(), pairing.ready_at?)))
+        .collect();
+    let mut by_account: BTreeMap<&str, Vec<(&str, u64)>> = BTreeMap::new();
     for (device, record) in &ledger.devices {
+        if record.device_id.is_none()
+            || ledger.life_unpaired.contains(device)
+            || ledger.life_removed_devices.contains(device)
+        {
+            continue;
+        }
         by_account
             .entry(record.account.as_str())
             .or_default()
-            .push(device.as_str());
+            .push((
+                device.as_str(),
+                ready_at.get(device.as_str()).copied().unwrap_or(0),
+            ));
     }
     let mut out = Vec::new();
     for item in ledger.items.values() {
@@ -77,15 +94,18 @@ fn deliveries(intensive: &Intensive, ledger: &Ledger) -> Vec<Delivery> {
             .get(to)
             .into_iter()
             .flatten()
-            .map(|device| (*device).to_owned())
+            .filter(|(_, joined)| *joined <= sent_at)
+            .map(|(device, _)| (*device).to_owned())
             .collect();
         recipients.extend(
             by_account
                 .get(item.from.as_str())
                 .into_iter()
                 .flatten()
-                .filter(|device| Some(**device) != item.device.as_deref())
-                .map(|device| (*device).to_owned()),
+                .filter(|(device, joined)| {
+                    Some(*device) != item.device.as_deref() && *joined <= sent_at
+                })
+                .map(|(device, _)| (*device).to_owned()),
         );
         out.push(Delivery {
             nonce: item.nonce.clone(),
@@ -105,6 +125,10 @@ fn deliveries(intensive: &Intensive, ledger: &Ledger) -> Vec<Delivery> {
                 .iter()
                 .filter(|(account, _)| **account != message.from)
                 .flat_map(|(_, devices)| devices.iter().cloned())
+                .filter(|device| {
+                    !ledger.life_unpaired.contains(device)
+                        && !ledger.life_removed_devices.contains(device)
+                })
                 .collect();
             out.push(Delivery {
                 nonce: message.nonce.clone(),
@@ -248,7 +272,23 @@ pub fn analyze(
     );
     let never_seen = analysis::never_seen(&deliveries, seen).len();
 
-    findings.extend(memory_findings);
+    findings.extend(memory_findings.into_iter().map(|mut found| {
+        if found.category == "intensive_memory_leak"
+            && let Some(device) = found.device.clone()
+            && let Some(row) = memory
+                .iter()
+                .filter(|row| row.device == device)
+                .max_by(|a, b| a.rss_mib_per_hour.total_cmp(&b.rss_mib_per_hour))
+        {
+            found.detail.push_str(&component_growth(
+                &records.stores,
+                &device,
+                row.from,
+                row.to,
+            ));
+        }
+        found
+    }));
     findings.extend(disk_findings);
     findings.extend(slowdown_findings);
     findings.extend(hang_findings);
@@ -403,6 +443,40 @@ pub fn analyze(
     }
 }
 
+/// What grew in the app's own memory components on `device` between `from`
+/// and `to` (the store samples nearest inside), largest first.
+fn component_growth(stores: &[analysis::StoreSample], device: &str, from: u64, to: u64) -> String {
+    let inside: Vec<&analysis::StoreSample> = stores
+        .iter()
+        .filter(|sample| sample.device == device && sample.at >= from && sample.at <= to)
+        .filter(|sample| !sample.components.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+        return "; no memory component samples in that span".to_owned();
+    };
+    let mut growth: Vec<(String, i64)> = last
+        .components
+        .iter()
+        .map(|(name, bytes)| {
+            let before = first.components.get(name).copied().unwrap_or(0);
+            (
+                name.clone(),
+                i64::try_from(*bytes).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(0),
+            )
+        })
+        .collect();
+    growth.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    format!(
+        "; app memory components grew: {}",
+        growth
+            .iter()
+            .take(4)
+            .map(|(name, bytes)| format!("{name} {:+.1} MiB", *bytes as f64 / 1_048_576.0))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 fn csvs(intensive: &Intensive, records: &Records) {
     let directory = intensive.run_dir().join("intensive");
     let _ = std::fs::create_dir_all(&directory);
@@ -437,6 +511,16 @@ fn csvs(intensive: &Intensive, records: &Records) {
         );
     }
     let _ = std::fs::write(directory.join("store.csv"), store);
+    let mut components = String::from(
+        "at_ms,device,component,bytes
+",
+    );
+    for sample in &records.stores {
+        for (name, bytes) in &sample.components {
+            let _ = writeln!(components, "{},{},{name},{bytes}", sample.at, sample.device);
+        }
+    }
+    let _ = std::fs::write(directory.join("memory-components.csv"), components);
     let mut commands = String::from("started_ms,finished_ms,device,cmd,error\n");
     for call in intensive.watch.samples() {
         let _ = writeln!(

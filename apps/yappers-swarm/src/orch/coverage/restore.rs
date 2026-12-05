@@ -1,4 +1,4 @@
-use super::{call, online, pair, poll, wait_dm};
+use super::{call, online, pair, poll, wait_dm_within};
 use crate::orch::exec::Exec;
 use serde_json::json;
 use std::time::Duration;
@@ -166,7 +166,10 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             let input = json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)});
             let sent = call(exec, source, "send_dm", input).await
                 .map_err(|e| format!("post-restore DM after reopened ready network and accepted contact (file={file}): {e}"))?;
-            wait_dm(exec, buddy, &aid, &nonce).await
+            // The restored device's first DM may go the deferred way (its sessions
+            // still opening): under the intensive run's load that took longer than the
+            // usual 30 s every round (2026-12-05), so it gets three minutes.
+            wait_dm_within(exec, buddy, &aid, &nonce, std::time::Duration::from_secs(180)).await
                 .map_err(|e| format!("{e}; restored sender reported {sent}"))?;
             // Issues #58/#59: a restored account reaches an accepted friend after the copy lands.
             exec.log.write(&json!({"event":"coverage_issue_58_59_post_restore_dm","file":file,

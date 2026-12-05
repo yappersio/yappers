@@ -668,7 +668,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_offer_ownership(
                     a.str("spaceId")?,
                     a.str("accountId")?,
-                    a.opt_str("rootPassword"),
+                    a.opt_str("rootPassword").or_else(root_password),
                 )
                 .await?,
         )?),
@@ -677,7 +677,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_accept_ownership(
                     a.str("spaceId")?,
                     a.str("offerId")?,
-                    a.opt_str("rootPassword"),
+                    a.opt_str("rootPassword").or_else(root_password),
                 )
                 .await?,
         )?),
@@ -686,7 +686,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_close_ownership_offer(
                     a.str("spaceId")?,
                     a.str("offerId")?,
-                    a.opt_str("rootPassword"),
+                    a.opt_str("rootPassword").or_else(root_password),
                 )
                 .await?,
         )?),
@@ -754,6 +754,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 &bot.state,
                 a.str("accountId")?,
                 &bot.work_dir.join("coverage.yappers-backup"),
+                root_password(),
             )
             .await
             .map_err(|e| CmdError::new("backup_export", e))?;
@@ -811,16 +812,24 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "recovery_published" => swarm_hooks::recovery_published(&bot.state)
             .map_err(|error| CmdError::new("recovery_published", error)),
         "restore_confirm" => Ok(to_json(
-            &bot.state.confirm_restore_backup(true, None).await?,
+            &bot.state
+                .confirm_restore_backup(true, root_password())
+                .await?,
         )?),
         // #59: the "Get your backup from a trusted friend" dialog's ask.
         "restore_ask" => Ok(to_json(
             &bot.state
-                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"), None)
+                .ask_friend_for_restore_backup(
+                    a.opt_str("code"),
+                    a.opt_str("accountId"),
+                    root_password(),
+                )
                 .await?,
         )?),
         "restore_decline" => Ok(to_json(
-            &bot.state.confirm_restore_backup(false, None).await?,
+            &bot.state
+                .confirm_restore_backup(false, root_password())
+                .await?,
         )?),
         // Owner request 2026-11-06: merge a friend's copy into a working device.
         "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
@@ -869,7 +878,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 })
                 .unwrap_or_default();
             // The bot waits for the background part too, so a probe reads the finished removal.
-            let (response, follow_up) = bot.state.remove_devices(targets, None).await?;
+            let (response, follow_up) = bot.state.remove_devices(targets, root_password()).await?;
             bot.state.finish_device_removal(follow_up).await;
             Ok(to_json(&response)?)
         }
@@ -897,7 +906,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )
         .map_err(|e| CmdError::new("export_channel_records", e)),
         "enable_admin" => {
-            bot.state.enable_device_admin(a.str("words")?, None).await?;
+            bot.state
+                .enable_device_admin(a.str("words")?, root_password())
+                .await?;
             Ok(json!({}))
         }
         "count_device_messages" | "delete_device_messages" => {
@@ -1465,11 +1476,19 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
     }
 }
 
+/// The app password a person types where the app asks for it (pairing approval, device
+/// removal, restores, ownership): a password-sealed bot's (`HUB_SWARM_DATA_KEY_PASSWORD`);
+/// a keystore account needs none.
+fn root_password() -> Option<String> {
+    std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok()
+}
+
 async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    // A password-sealed account (`HUB_SWARM_DATA_KEY_PASSWORD`) asks for it to approve, as
-    // the app's approval dialog does; a keystore account needs none.
-    let password = std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok();
-    let approved = to_json(&bot.state.approve_pairing(a.str("code")?, password).await?)?;
+    let approved = to_json(
+        &bot.state
+            .approve_pairing(a.str("code")?, root_password())
+            .await?,
+    )?;
     Ok(json!({
         "pairedDeviceId": approved["pairedDeviceId"],
         "pairedDeviceGeneration": approved["pairedDeviceGeneration"],

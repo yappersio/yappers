@@ -213,12 +213,19 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     if revoked["revoked"] != true {
         return Err(format!("the revoke answered {revoked}"));
     }
+    // The revoke cancels the link at once; the code's own record retires on the
+    // republisher's next pass (`ShortCodes::revoke_space_code`), so a lookup in
+    // between still finds it and the join is refused by the revoked link.
     refused_join(
         exec,
         d_dev,
         &current,
         &space,
-        &["code_not_found", "short_code_failed"],
+        &[
+            "code_not_found",
+            "short_code_failed",
+            "join_link_unavailable",
+        ],
         "a revoked code",
     )
     .await?;
