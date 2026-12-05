@@ -28,7 +28,7 @@ use super::macos_keychain::MacOsDekStore;
 use super::macos_keychain::SYSTEM_DEK_STORE;
 
 #[cfg(target_os = "linux")]
-use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
+use super::linux_secret_service::{LinuxDekStore, SYSTEM_LINUX_DEK_STORE};
 
 #[cfg(test)]
 use super::payload::EncodedVaultPayload;
@@ -118,8 +118,8 @@ impl PreparedPlatformVaultRecord {
             ProtectorRecord::WindowsUserDpapi { .. } if cfg!(windows) => {}
             #[cfg(target_os = "linux")]
             ProtectorRecord::LinuxSecretService { credential_id } => {
-                SystemLinuxDekStore
-                    .store(
+                SYSTEM_LINUX_DEK_STORE
+                    .store_cached(
                         *credential_id,
                         self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
                     )
@@ -477,7 +477,7 @@ impl VaultRecord {
         }
         #[cfg(target_os = "linux")]
         {
-            Self::seal_root_linux_with(mnemonic, entropy, &SystemLinuxDekStore)
+            Self::seal_root_linux_with(mnemonic, entropy, &SYSTEM_LINUX_DEK_STORE)
                 .await
                 .map(|record| PendingPlatformVaultRecord { record })
         }
@@ -779,11 +779,11 @@ impl VaultRecord {
             }
             #[cfg(target_os = "linux")]
             ProtectorRecord::LinuxSecretService { credential_id } => {
-                let Some(dek) = SystemLinuxDekStore.load_optional(credential_id).await? else {
+                let Some(dek) = SYSTEM_LINUX_DEK_STORE.load_cached(credential_id).await? else {
                     return Ok(());
                 };
                 self.authenticate_cleanup_device(&dek, expected_device_id, expected_generation)?;
-                SystemLinuxDekStore.delete(credential_id).await
+                SYSTEM_LINUX_DEK_STORE.delete_cached(credential_id).await
             }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             ProtectorRecord::MacOsUserKeychain { .. } => {
@@ -880,7 +880,7 @@ impl VaultRecord {
         }
         #[cfg(target_os = "linux")]
         {
-            let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+            let plaintext = self.unlock_linux_raw_with(&SYSTEM_LINUX_DEK_STORE).await?;
             decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -914,7 +914,7 @@ impl VaultRecord {
         }
         #[cfg(target_os = "linux")]
         {
-            let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+            let plaintext = self.unlock_linux_raw_with(&SYSTEM_LINUX_DEK_STORE).await?;
             decode_device_session(self.account_id, &plaintext)
                 .map_err(Self::device_payload_error)?
                 .bind_opened_record(self)
@@ -962,7 +962,7 @@ impl VaultRecord {
         }
         #[cfg(target_os = "linux")]
         if let ProtectorRecord::LinuxSecretService { credential_id } = self.protector {
-            SystemLinuxDekStore.delete(credential_id).await?;
+            SYSTEM_LINUX_DEK_STORE.delete_cached(credential_id).await?;
             return Ok(());
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1861,7 +1861,7 @@ impl VaultRecord {
         #[cfg(windows)]
         let plaintext = self.unlock_windows_raw()?;
         #[cfg(target_os = "linux")]
-        let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+        let plaintext = self.unlock_linux_raw_with(&SYSTEM_LINUX_DEK_STORE).await?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
         #[cfg(not(any(

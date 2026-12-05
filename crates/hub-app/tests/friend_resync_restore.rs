@@ -799,6 +799,266 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
     .expect("friend re-sync must not hang");
 }
 
+/// Swarm rank 9 (2026-12-05): a device restored from a backup file holds the friendship's
+/// accepted request R0. Its re-sync request to the friend (who already knows the device) must
+/// renew nothing: naming R0 as superseded would close the friendship on both sides, so the
+/// friend lists a pending request, never answers it as a re-sync, refuses the device's hints,
+/// and the restored device's first DM waits for minutes. The friend stays a friend, answers
+/// the request and admits the DM promptly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_restored_devices_resync_request_keeps_the_friendship_and_its_first_dm_lands() {
+    use hub_core::{
+        account_state_export::ExportPreferences,
+        bounded::BoundedString,
+        direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+        wire::ContentType,
+    };
+    use hub_crypto::{OsEntropy, VaultRecordKind};
+    if let Ok(filter) = std::env::var("FRIEND_RESYNC_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
+    let _hints = HINTS_LOCK.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let service = current_mailbox::start(directory.path()).await;
+    // The lost device, and the device the restore makes: a device of the account that never
+    // saw the friendship (paired before it), which the friend therefore already knows.
+    let mut source = Device::open("lost-device", &service);
+    source
+        .app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    source.start().await;
+    let mut restored = Device::open("restored-device", &service);
+    pair(&mut source, &mut restored).await;
+    restored.stop().await;
+    let owner = source.account();
+    let mut friend = Device::open("friend", &service);
+    friend
+        .app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    friend.start().await;
+    let peer = friend.account();
+    request(&mut source, &mut friend).await;
+    until(
+        &mut [&mut friend],
+        "initial request",
+        |devices| devices[0].contact(owner) == Some(ContactState::PENDING),
+        |_| String::new(),
+    )
+    .await;
+    let request_id = friend
+        .app
+        .store()
+        .account_views()
+        .materialize_current_checkpoint(peer)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == owner)
+        .unwrap()
+        .request_id
+        .unwrap();
+    friend
+        .network()
+        .accept_friend(request_id, now_ms())
+        .await
+        .unwrap();
+    until(
+        &mut [&mut source, &mut friend],
+        "initial acceptance",
+        |devices| devices[0].contact(peer) == Some(ContactState::ACCEPTED),
+        |_| String::new(),
+    )
+    .await;
+    let root = source
+        .app
+        .store()
+        .vault()
+        .unlock_root_windows(hub_store::VaultKey::new(owner, VaultRecordKind::Root))
+        .unwrap();
+    let backup = source
+        .app
+        .export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".into()).unwrap(),
+                theme: BoundedString::new("dark".into()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: Default::default(),
+                spaces: Default::default(),
+                desktop_documents: Default::default(),
+                ext: Default::default(),
+            },
+            &mut OsEntropy,
+        )
+        .unwrap();
+    source.stop().await;
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        hub_core::codec::decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap())
+            .unwrap();
+    let contact = snapshot
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap()
+        .clone();
+    let adopted = restored
+        .app
+        .adopt_account_backup(Some(&root), backup.bytes())
+        .unwrap();
+    assert_eq!(adopted.contacts, 1);
+    restored
+        .app
+        .finish_account_backup_adoption(adopted.ciphertext_hash)
+        .unwrap();
+    assert_eq!(restored.contact(peer), Some(ContactState::ACCEPTED));
+    hub_net::swarm_hooks::set_endpoint_hints(vec![
+        service.endpoint_addr(),
+        friend.network().endpoint_addr().unwrap(),
+    ])
+    .unwrap();
+    // As the import does: read requests, signed by the root, for the friend's backed-up
+    // endpoints, which hand back the friend's discovery.
+    let claimant = restored
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .iroh_endpoint_id();
+    let recovery_reads: Vec<_> = snapshot
+        .contact_reachability
+        .as_slice()
+        .iter()
+        .filter(|routes| routes.account_id == peer)
+        .flat_map(|routes| routes.endpoints.as_slice().iter().take(2).copied())
+        .map(|endpoint| {
+            let mut request_id = [0; 16];
+            let mut nonce = [0; 32];
+            hub_crypto::EntropySource::fill(&mut OsEntropy, &mut request_id).unwrap();
+            hub_crypto::EntropySource::fill(&mut OsEntropy, &mut nonce).unwrap();
+            root.root()
+                .sign_friend_recovery_read(hub_core::friend_recovery::RecoveryReadUnsigned {
+                    version: hub_core::wire::WireVersion::new(),
+                    request_id,
+                    account_id: owner,
+                    service_endpoint_id: endpoint,
+                    claimant_endpoint_id: claimant,
+                    nonce,
+                    expected: None,
+                    after: None,
+                    limit: 512,
+                    ext: hub_core::friend_recovery::RecoveryReadExt {
+                        friend_discovery: Some(true),
+                        expires_at_ms: Some(
+                            now_ms() + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                        ),
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        !recovery_reads.is_empty(),
+        "the backup holds the friend's endpoints"
+    );
+    // A device restored from its words keeps its backup's accepted friends on its recovery
+    // list (`account_state_import/friends.rs`): its re-sync worker asks each one again at start,
+    // for the friend still lacks this device's authority.
+    restored
+        .app
+        .store()
+        .put_pending_backup_friend(
+            owner,
+            &hub_store::PendingBackupFriend {
+                contact,
+                requests: hub_core::bounded::BoundedVec::new(recovery_reads).unwrap(),
+                retry_at_ms: 0,
+            },
+        )
+        .unwrap();
+    let own_requests = |device: &Device| {
+        device
+            .document_contents(peer)
+            .iter()
+            .filter(|record| {
+                record.record_kind
+                    == hub_core::relationship_publication::RelationshipDocumentRecordKind::MAILBOX_REQUEST
+            })
+            .count()
+    };
+    let before = own_requests(&restored);
+    restored.start().await;
+    until(
+        &mut [&mut restored, &mut friend],
+        "the restored device's re-sync request authored",
+        |devices| own_requests(&*devices[0]) > before,
+        |devices| format!("restored={:?}", devices[0].contact(peer)),
+    )
+    .await;
+    let started = Instant::now();
+    let device = restored.app.unlock_local_device_windows().unwrap();
+    let delivery = hub_app::enqueue_friend_packet_for_retry(
+        &restored.app,
+        device.signing_device(),
+        owner,
+        peer,
+        ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+        &DirectMessage::encode_text(
+            "first after restore",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut OsEntropy).unwrap(),
+        )
+        .unwrap(),
+        now_ms(),
+    )
+    .unwrap();
+    until(
+        &mut [&mut restored, &mut friend],
+        "the restored device's first DM admitted by the friend",
+        |devices| {
+            devices[1]
+                .app
+                .store()
+                .inbox()
+                .lookup_receipt(delivery.packet_id)
+                .unwrap()
+                .is_some()
+        },
+        |devices| {
+            format!(
+                "restored={:?} friend={:?}",
+                devices[0].contact(peer),
+                devices[1].contact(owner)
+            )
+        },
+    )
+    .await;
+    eprintln!(
+        "first DM after the restore admitted in {} ms",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(friend.contact(owner), Some(ContactState::ACCEPTED));
+    assert_eq!(restored.contact(peer), Some(ContactState::ACCEPTED));
+    restored.audit();
+    friend.audit();
+    restored.stop().await;
+    friend.stop().await;
+    service.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_list_only_friend_waits_for_real_resync_after_restart() {
     use hub_core::{

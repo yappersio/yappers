@@ -5,6 +5,7 @@ use secret_service::{EncryptionType, SecretService};
 use zeroize::Zeroizing;
 
 use super::VaultError;
+use super::dek_cache::{CachedDekStore, KeychainItems, KeystoreFailure, retry_transient};
 
 const APPLICATION_ATTRIBUTE: &str = "application";
 const APPLICATION_VALUE: &str = "io.yappers.app";
@@ -17,20 +18,40 @@ const ITEM_LABEL: &str = "Yappers vault key";
 pub(super) trait LinuxDekStore {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError>;
     async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
-    async fn load_optional(
-        &self,
-        locator: [u8; 16],
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
-    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
 }
 
-pub(super) struct SystemLinuxDekStore;
-
-impl LinuxDekStore for SystemLinuxDekStore {
+impl<K: KeychainItems> LinuxDekStore for CachedDekStore<K> {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
-        let service = SecretService::connect(EncryptionType::Dh)
+        self.store_cached(locator, dek).await
+    }
+
+    async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.load_cached(locator)
+            .await?
+            .ok_or(VaultError::UnlockFailed)
+    }
+}
+
+/// The process's Secret Service DEKs: each item is read once, then served from memory, so a
+/// busy keyring daemon no longer fails every later read (swarm 2026-12-05: 7 of 89 rounds).
+pub(super) static SYSTEM_LINUX_DEK_STORE: CachedDekStore<SecretServiceItems> =
+    CachedDekStore::new(SecretServiceItems);
+
+pub(super) struct SecretServiceItems;
+
+/// A Secret Service session; a daemon that does not answer is tried again briefly.
+async fn connect() -> Result<SecretService<'static>, VaultError> {
+    retry_transient(|| async {
+        SecretService::connect(EncryptionType::Dh)
             .await
-            .map_err(|_| VaultError::ProtectorUnavailable)?;
+            .map_err(|_| KeystoreFailure::Transient(VaultError::ProtectorUnavailable))
+    })
+    .await
+}
+
+impl KeychainItems for SecretServiceItems {
+    async fn add(&self, locator: [u8; 16], dek: Zeroizing<[u8; 32]>) -> Result<(), VaultError> {
+        let service = connect().await?;
         let locator = encode_locator(locator);
         let attributes = attributes(&locator);
         let existing = service
@@ -58,7 +79,7 @@ impl LinuxDekStore for SystemLinuxDekStore {
             .ensure_unlocked()
             .await
             .map_err(|_| VaultError::ProtectorUnavailable)?;
-        let encoded = Zeroizing::new(HEXLOWER.encode(dek));
+        let encoded = Zeroizing::new(HEXLOWER.encode(dek.as_slice()));
         collection
             .create_item(
                 ITEM_LABEL,
@@ -72,53 +93,48 @@ impl LinuxDekStore for SystemLinuxDekStore {
         Ok(())
     }
 
-    async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        self.load_optional(locator)
-            .await?
-            .ok_or(VaultError::UnlockFailed)
-    }
-
-    async fn load_optional(
-        &self,
-        locator: [u8; 16],
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        let service = SecretService::connect(EncryptionType::Dh)
-            .await
-            .map_err(|_| VaultError::ProtectorUnavailable)?;
+    /// A read changes nothing, so the whole read is tried again while the service does not
+    /// answer; a missing, duplicated or refused (prompt dismissed) item is final.
+    async fn read(&self, locator: [u8; 16]) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
         let locator = encode_locator(locator);
-        let search = service
-            .search_items(attributes(&locator))
-            .await
-            .map_err(|_| VaultError::ProtectorUnavailable)?;
-        if search.unlocked.is_empty() && search.locked.is_empty() {
-            return Ok(None);
-        }
-        if search.unlocked.len() + search.locked.len() != 1 {
-            return Err(VaultError::UnlockFailed);
-        }
-        if !search.locked.is_empty() {
-            let locked = search.locked.iter().collect::<Vec<_>>();
-            service
-                .unlock_all(&locked)
+        retry_transient(|| async {
+            let service = SecretService::connect(EncryptionType::Dh)
                 .await
-                .map_err(|_| VaultError::UnlockFailed)?;
-        }
-        let mut items = search.unlocked;
-        items.extend(search.locked);
-        let secret = Zeroizing::new(
-            items
-                .remove(0)
-                .get_secret()
+                .map_err(|_| KeystoreFailure::Transient(VaultError::ProtectorUnavailable))?;
+            let search = service
+                .search_items(attributes(&locator))
                 .await
-                .map_err(|_| VaultError::UnlockFailed)?,
-        );
-        decode_dek(&secret).map(Some)
+                .map_err(|_| KeystoreFailure::Transient(VaultError::ProtectorUnavailable))?;
+            if search.unlocked.is_empty() && search.locked.is_empty() {
+                return Ok(None);
+            }
+            if search.unlocked.len() + search.locked.len() != 1 {
+                return Err(KeystoreFailure::Final(VaultError::UnlockFailed));
+            }
+            if !search.locked.is_empty() {
+                let locked = search.locked.iter().collect::<Vec<_>>();
+                service
+                    .unlock_all(&locked)
+                    .await
+                    .map_err(|_| KeystoreFailure::Final(VaultError::UnlockFailed))?;
+            }
+            let mut items = search.unlocked;
+            items.extend(search.locked);
+            let secret = Zeroizing::new(
+                items
+                    .remove(0)
+                    .get_secret()
+                    .await
+                    .map_err(|_| KeystoreFailure::Transient(VaultError::UnlockFailed))?,
+            );
+            let dek = decode_dek(&secret).map_err(KeystoreFailure::Final)?;
+            Ok(Some(Zeroizing::new(dek.to_vec())))
+        })
+        .await
     }
 
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-        let service = SecretService::connect(EncryptionType::Dh)
-            .await
-            .map_err(|_| VaultError::ProtectorUnavailable)?;
+        let service = connect().await?;
         let locator = encode_locator(locator);
         let search = service
             .search_items(attributes(&locator))

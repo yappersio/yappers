@@ -579,21 +579,6 @@ struct MemoryLinuxDekStore {
 
 #[cfg(target_os = "linux")]
 impl LinuxDekStore for MemoryLinuxDekStore {
-    async fn load_optional(
-        &self,
-        locator: [u8; 16],
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        if let Some(error) = *self.load_error.lock().unwrap() {
-            return Err(error);
-        }
-        Ok(self
-            .values
-            .lock()
-            .unwrap()
-            .get(&locator)
-            .copied()
-            .map(Zeroizing::new))
-    }
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
         if let Some(error) = *self.store_error.lock().unwrap() {
             return Err(error);
@@ -616,15 +601,6 @@ impl LinuxDekStore for MemoryLinuxDekStore {
             .copied()
             .map(Zeroizing::new)
             .ok_or(VaultError::UnlockFailed)
-    }
-
-    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-        self.values
-            .lock()
-            .unwrap()
-            .remove(&locator)
-            .map(|_| ())
-            .ok_or(VaultError::ProtectionFailed)
     }
 }
 

@@ -961,9 +961,8 @@ impl Intensive {
         // recovery words written (ranks 9, 20, 38, 93 read them). Every fixture bot is
         // sealed by a password (the rotation creates accounts for two hours, and the OS
         // keyring starts refusing, `platform_vault_unavailable`, under that churn), except
-        // the restore ranks': a password-sealed account's export is refused
-        // `account_export_root_unavailable` (open question, reported). The main fleet
-        // keeps the OS keystore.
+        // the restore ranks', whose restores from the words seal with the OS keystore. The
+        // main fleet keeps the OS keystore.
         let Some(first) = exec.plan.devices.first() else {
             return;
         };

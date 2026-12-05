@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
-
 use zeroize::Zeroizing;
 
 use super::VaultError;
+use super::dek_cache::{CachedDekStore, KeychainItems};
 
 const SERVICE: &str = "io.yappers.app.vault-dek.v1";
 const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
@@ -35,44 +34,9 @@ pub(super) trait MacOsDekStore: Send + Sync {
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
 }
 
-/// The keychain items behind [`CachedDekStore`], one per locator.
-pub(super) trait KeychainItems: Send + Sync {
-    async fn add(&self, locator: [u8; 16], dek: Zeroizing<[u8; 32]>) -> Result<(), VaultError>;
-    async fn read(&self, locator: [u8; 16]) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError>;
-    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
-}
-
-/// Keeps every DEK this process stored or read, so each keychain item is read at most once per
-/// process: the login keychain asks for the user's password on every read by a build the item
-/// does not trust. Every keychain call runs under the one lock, so two first opens of a vault
-/// still read its item once. Entries live only in memory and are zeroized when deleted.
-pub(super) struct CachedDekStore<K> {
-    keychain: K,
-    deks: tokio::sync::Mutex<BTreeMap<[u8; 16], Zeroizing<[u8; 32]>>>,
-}
-
-impl<K> CachedDekStore<K> {
-    pub(super) const fn new(keychain: K) -> Self {
-        Self {
-            keychain,
-            deks: tokio::sync::Mutex::const_new(BTreeMap::new()),
-        }
-    }
-
-    /// Forgets every DEK this process cached; each `Zeroizing` entry zeroizes
-    /// on drop, and a later open reads its keychain item again. An account
-    /// switch calls this so the key of the account that left is not kept.
-    pub(super) async fn purge(&self) {
-        self.deks.lock().await.clear();
-    }
-}
-
 impl<K: KeychainItems> MacOsDekStore for CachedDekStore<K> {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
-        let mut deks = self.deks.lock().await;
-        self.keychain.add(locator, Zeroizing::new(*dek)).await?;
-        deks.insert(locator, Zeroizing::new(*dek));
-        Ok(())
+        self.store_cached(locator, dek).await
     }
 
     async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
@@ -85,39 +49,17 @@ impl<K: KeychainItems> MacOsDekStore for CachedDekStore<K> {
         &self,
         locator: [u8; 16],
     ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        let mut deks = self.deks.lock().await;
-        if let Some(dek) = deks.get(&locator) {
-            return Ok(Some(Zeroizing::new(**dek)));
-        }
-        let Some(dek) = self.keychain.read(locator).await? else {
-            return Ok(None);
-        };
-        let dek: [u8; 32] = dek
-            .as_slice()
-            .try_into()
-            .map_err(|_| VaultError::UnlockFailed)?;
-        let dek = Zeroizing::new(dek);
-        deks.insert(locator, Zeroizing::new(*dek));
-        Ok(Some(dek))
+        self.load_cached(locator).await
     }
 
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-        let mut deks = self.deks.lock().await;
-        // The DEK leaves memory even if the keychain refuses: a later open reads it again.
-        deks.remove(&locator);
-        self.keychain.delete(locator).await
+        self.delete_cached(locator).await
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) static SYSTEM_DEK_STORE: CachedDekStore<SystemKeychain> =
     CachedDekStore::new(SystemKeychain);
-
-/// Drops the process's cached system DEKs (see [`CachedDekStore::purge`]).
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub async fn purge_system_dek_cache() {
-    SYSTEM_DEK_STORE.purge().await;
-}
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) struct SystemKeychain;
@@ -301,11 +243,6 @@ fn add_device_only_password(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
-
     use super::*;
 
     #[test]
@@ -343,147 +280,5 @@ mod tests {
     #[test]
     fn locator_is_canonical_lowercase_hex() {
         assert_eq!(locator_hex([0xab; 16]), "abababababababababababababababab");
-    }
-
-    /// Counts keychain reads; `read` yields first so concurrent loads can interleave.
-    #[derive(Default)]
-    struct CountingKeychain {
-        items: Mutex<BTreeMap<[u8; 16], Vec<u8>>>,
-        reads: AtomicUsize,
-        refuse_delete: bool,
-    }
-
-    impl KeychainItems for CountingKeychain {
-        async fn add(&self, locator: [u8; 16], dek: Zeroizing<[u8; 32]>) -> Result<(), VaultError> {
-            let mut items = self.items.lock().unwrap();
-            if items.contains_key(&locator) {
-                return Err(VaultError::ProtectionFailed);
-            }
-            items.insert(locator, dek.to_vec());
-            Ok(())
-        }
-
-        async fn read(&self, locator: [u8; 16]) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
-            tokio::task::yield_now().await;
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            Ok(self
-                .items
-                .lock()
-                .unwrap()
-                .get(&locator)
-                .cloned()
-                .map(Zeroizing::new))
-        }
-
-        async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-            if self.refuse_delete {
-                return Err(VaultError::ProtectorUnavailable);
-            }
-            self.items.lock().unwrap().remove(&locator);
-            Ok(())
-        }
-    }
-
-    fn reads(store: &CachedDekStore<CountingKeychain>) -> usize {
-        store.keychain.reads.load(Ordering::SeqCst)
-    }
-
-    #[tokio::test]
-    async fn stored_dek_opens_without_reading_the_keychain() {
-        let store = CachedDekStore::new(CountingKeychain::default());
-        store.store([1; 16], &[7; 32]).await.unwrap();
-        assert_eq!(*store.load([1; 16]).await.unwrap(), [7; 32]);
-        assert_eq!(*store.load([1; 16]).await.unwrap(), [7; 32]);
-        assert_eq!(reads(&store), 0);
-    }
-
-    #[tokio::test]
-    async fn existing_dek_is_read_once_per_process() {
-        let keychain = CountingKeychain::default();
-        keychain.items.lock().unwrap().insert([2; 16], vec![9; 32]);
-        let store = CachedDekStore::new(keychain);
-        for _ in 0..3 {
-            assert_eq!(*store.load([2; 16]).await.unwrap(), [9; 32]);
-        }
-        assert_eq!(reads(&store), 1);
-    }
-
-    #[tokio::test]
-    async fn concurrent_first_opens_read_the_keychain_once() {
-        let keychain = CountingKeychain::default();
-        keychain.items.lock().unwrap().insert([3; 16], vec![5; 32]);
-        let store = CachedDekStore::new(keychain);
-        let (first, second, third) = tokio::join!(
-            store.load([3; 16]),
-            store.load([3; 16]),
-            store.load([3; 16])
-        );
-        for dek in [first, second, third] {
-            assert_eq!(*dek.unwrap(), [5; 32]);
-        }
-        assert_eq!(reads(&store), 1);
-    }
-
-    #[tokio::test]
-    async fn missing_or_malformed_items_are_not_kept() {
-        let keychain = CountingKeychain::default();
-        keychain.items.lock().unwrap().insert([4; 16], vec![1; 31]);
-        let store = CachedDekStore::new(keychain);
-        assert_eq!(store.load_optional([5; 16]).await, Ok(None));
-        assert_eq!(store.load_optional([5; 16]).await, Ok(None));
-        assert_eq!(
-            store.load([5; 16]).await,
-            Err(VaultError::ProtectorUnavailable)
-        );
-        assert_eq!(store.load([4; 16]).await, Err(VaultError::UnlockFailed));
-        assert_eq!(store.load([4; 16]).await, Err(VaultError::UnlockFailed));
-        assert_eq!(reads(&store), 5);
-    }
-
-    #[tokio::test]
-    async fn purge_forgets_every_cached_dek() {
-        let store = CachedDekStore::new(CountingKeychain::default());
-        store.store([9; 16], &[7; 32]).await.unwrap();
-        assert_eq!(reads(&store), 0);
-        store.purge().await;
-        assert_eq!(*store.load([9; 16]).await.unwrap(), [7; 32]);
-        assert_eq!(reads(&store), 1);
-    }
-
-    #[tokio::test]
-    async fn delete_forgets_the_dek() {
-        let store = CachedDekStore::new(CountingKeychain::default());
-        store.store([6; 16], &[3; 32]).await.unwrap();
-        store.delete([6; 16]).await.unwrap();
-        assert_eq!(store.load_optional([6; 16]).await, Ok(None));
-        assert_eq!(reads(&store), 1);
-    }
-
-    #[tokio::test]
-    async fn refused_delete_still_forgets_the_dek() {
-        let store = CachedDekStore::new(CountingKeychain {
-            refuse_delete: true,
-            ..CountingKeychain::default()
-        });
-        store.store([7; 16], &[4; 32]).await.unwrap();
-        assert_eq!(
-            store.delete([7; 16]).await,
-            Err(VaultError::ProtectorUnavailable)
-        );
-        assert_eq!(*store.load([7; 16]).await.unwrap(), [4; 32]);
-        assert_eq!(reads(&store), 1);
-    }
-
-    #[tokio::test]
-    async fn refused_store_keeps_nothing() {
-        let keychain = CountingKeychain::default();
-        keychain.items.lock().unwrap().insert([8; 16], vec![2; 32]);
-        let store = CachedDekStore::new(keychain);
-        assert_eq!(
-            store.store([8; 16], &[6; 32]).await,
-            Err(VaultError::ProtectionFailed)
-        );
-        assert_eq!(*store.load([8; 16]).await.unwrap(), [2; 32]);
-        assert_eq!(reads(&store), 1);
     }
 }
