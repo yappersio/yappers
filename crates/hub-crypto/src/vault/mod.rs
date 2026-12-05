@@ -4,13 +4,18 @@
 //! protection, unlock throttling state, and secret lifetimes.
 
 mod android_keystore;
+#[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "linux"))]
+mod dek_cache;
 #[cfg(any(test, target_os = "macos", target_os = "ios"))]
 mod macos_keychain;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub use macos_keychain::purge_system_dek_cache;
-/// Other platforms keep no system DEK cache.
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub async fn purge_system_dek_cache() {}
+/// Drops the process's cached keystore DEKs (macOS/iOS keychain, Linux Secret Service); a
+/// later open reads its keystore item again. Other platforms keep no DEK cache.
+pub async fn purge_system_dek_cache() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    macos_keychain::SYSTEM_DEK_STORE.purge().await;
+    #[cfg(target_os = "linux")]
+    linux_secret_service::SYSTEM_LINUX_DEK_STORE.purge().await;
+}
 mod mailbox;
 mod operations;
 mod password;

@@ -42,6 +42,7 @@ windows = { workspace = true, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service.workspace = true
+tokio.workspace = true
 
 # `OSX_10_15` exposes `kSecUseDataProtectionKeychain` (macOS 10.15+).
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
