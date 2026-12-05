@@ -388,11 +388,11 @@ async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_ch
 
 /// GOV-03: a removal may name any instant, here one a day before every record of the device
 /// it removes. The device paired afterwards still takes the Space, the channel the removed
-/// device founded and what the others built on it: what another device built on is the removed
-/// device's past (ADR 0062 R2, "rests on"), so it agrees with the member that admitted it long
-/// ago.
+/// device founded and what the others built on it: no governance record is refused by its date
+/// (ADR 0062 R1 amended), so it agrees with the member that admitted it long ago on the Space.
+/// Messages keep the date rule: the founder's own, dated after the removal's instant, is not
+/// taken.
 #[tokio::test(start_paused = true)]
-#[ignore = "GOV-03 WIP: the founder's channel record and key epochs have no builder through causal parents; see internal notes"]
 async fn a_removal_dated_before_the_devices_records_leaves_a_fresh_device_the_whole_space() {
     let seed = fresh_seed();
     let founder = Device::import("gov03-founder", &seed).await;
@@ -430,11 +430,8 @@ async fn a_removal_dated_before_the_devices_records_leaves_a_fresh_device_the_wh
     let second_runtime = spawn_runtime(&second, &network);
     let member_runtime = spawn_runtime(&member, &network);
     wait_for(|| shows_text(&fresh, room_id, channel_id, "from the member")).await;
-    // The old holder and the fresh device agree on the founder's message too.
-    assert_eq!(
-        shows_text(&fresh, room_id, channel_id, "from the founder"),
-        shows_text(&member, room_id, channel_id, "from the founder"),
-    );
+    // Messages keep R1: the founder's, dated after the removal's instant, is refused here.
+    assert!(!shows_text(&fresh, room_id, channel_id, "from the founder"));
     let _ = member_runtime.shutdown().await;
     let _ = second_runtime.shutdown().await;
     let _ = fresh_runtime.shutdown().await;

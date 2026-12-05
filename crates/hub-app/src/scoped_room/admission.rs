@@ -24,15 +24,14 @@
 //!    slice S37b, owner decision 64: the author's account moved on, a device
 //!    added say, since this device last learned its authority). A registered
 //!    authority that itself rejects the exact signature/device/manifest
-//!    binding is [`ScopedAdmissionRejectReason::Signature`]. ADR 0062: an
-//!    operation signed by a device its author's account removed, dated at or
-//!    after the removal ([`hub_room::verify_signed_before_device_removal`]),
+//!    binding is [`ScopedAdmissionRejectReason::Signature`]. ADR 0062: a
+//!    writer-lane operation signed by a device its author's account removed,
+//!    dated at or after the removal ([`hub_room::verify_signed_before_device_removal`]),
 //!    is [`ScopedAdmissionRejectReason::SignedAfterDeviceRemoval`] -- the
-//!    local account's own included -- unless a verified candidate by an
-//!    active device rests on it (GOV-03), through any candidate of the call
-//!    or the pending buffer: what another member already built on stays, so
-//!    nothing it admitted is stranded. One dated before the removal is the
-//!    device's past and is judged like any other. An operation whose
+//!    local account's own included. A governance record of such a device is
+//!    judged like any other whatever its date, with effect only within the
+//!    fixes of the device's past (R1 amended, GOV-03), so a device catching
+//!    up stores what an older holder stored. An operation whose
 //!    signature verified keeps the proof ([`hub_room::VerifiedRoomScopedOperation`],
 //!    ADR 0055 plan slice S46d) while it waits in the pending buffer, so a
 //!    later admission of it checks its signature no more, and the store
@@ -238,9 +237,8 @@ pub enum ScopedAdmissionRejectReason {
     /// the pending buffer for good. Not a verdict on the operation: a peer
     /// may offer it again once this device holds the authority.
     StaleAuthorityExpired { account_id: AccountId },
-    /// ADR 0062: the operation is signed by a device its author's account
-    /// removed, at or after the removal, and no verified candidate of an
-    /// active device rests on it (GOV-03). Never stored.
+    /// ADR 0062: the writer-lane operation is signed by a device its
+    /// author's account removed, at or after the removal. Never stored.
     SignedAfterDeviceRemoval {
         account_id: AccountId,
         device_id: DeviceId,
@@ -1036,144 +1034,28 @@ fn signed_before_removal(
     hub_room::verify_signed_before_device_removal(operation, authority).is_ok()
 }
 
-/// What `operation` rests on (ADR 0062, GOV-03): its previous operation, its causal parents
-/// and, for an acceptance, the invite it accepts.
-fn rests_on(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
-    let body = &operation.unsigned.id_body;
-    let mut dependencies = body.causal_parents.as_slice().to_vec();
-    dependencies.extend(body.previous_operation_id);
-    if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) =
-        decode_room_scoped_control_action(operation)
-    {
-        dependencies.push(acceptance.invite_operation_id);
-    }
-    dependencies
-}
-
-/// GOV-03 (ADR 0062 R1 "rests on"): `removed`, the candidates refused as a removed device's,
-/// less each one refused only as signed at or after the removal that a builder rests on,
-/// through any verified candidate of the call (the pending buffer's included). A builder is a
-/// verified candidate signed by a device its account never removed. A removal's instant is its account's word alone and may name any time
-/// before the device's records; what another active device already built on is that
-/// device's past on every holder, so a device that admitted it long ago and one catching up
-/// today keep the same Space. Only content names what a record rests on, and only a verified
-/// builder starts the walk, so no fabricated record stands in it. A device holding the
-/// removed one could date a record before the removal anyway; the fixes of the device's past
-/// (R2, R3) bound it either way.
-fn released_by_builders(
-    signature_passed: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-    authorities: &BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
-    removed: Vec<(RoomOperationId, ScopedAdmissionRejectReason)>,
-) -> Vec<(RoomOperationId, ScopedAdmissionRejectReason)> {
-    let after_removal: BTreeSet<RoomOperationId> = removed
-        .iter()
-        .filter(|(_, reason)| {
-            matches!(
-                reason,
-                ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
-            )
-        })
-        .map(|(operation_id, _)| *operation_id)
-        .collect();
-    if after_removal.is_empty() {
-        return removed;
-    }
-    let refused: BTreeSet<RoomOperationId> = removed
-        .iter()
-        .map(|(operation_id, _)| *operation_id)
-        .collect();
-    let mut walk: Vec<RoomOperationId> = signature_passed
-        .iter()
-        .filter(|(operation_id, operation)| {
-            !refused.contains(operation_id)
-                && authorities
-                    .get(&operation.unsigned.id_body.author_account_id)
-                    .is_some_and(|authority| {
-                        let (_, device, generation) = signer_of(operation);
-                        authority.device_removed_at(device, generation).is_none()
-                    })
-        })
-        .flat_map(|(_, operation)| rests_on(operation))
-        .collect();
-    let mut reached = BTreeSet::new();
-    while let Some(operation_id) = walk.pop() {
-        // A candidate refused on other grounds (above a fix's cut) is no builder's past here.
-        if reached.insert(operation_id)
-            && (!refused.contains(&operation_id) || after_removal.contains(&operation_id))
-            && let Some(operation) = signature_passed.get(&operation_id)
-        {
-            walk.extend(rests_on(operation));
-        }
-    }
-    removed
-        .into_iter()
-        .filter(|(operation_id, _)| {
-            !(after_removal.contains(operation_id) && reached.contains(operation_id))
-        })
-        .collect()
-}
-
 /// Why an operation of a device its author's account removed is refused here (ADR 0062), if
-/// it is. Every operation signed at or after the removal is refused (R1, absolute): a fix names
-/// only records signed before it, and rests on none signed after it (N2). A writer-lane
-/// operation is also refused above the top the device's first fixes name for its lane (R3),
-/// unless a fix names it as a top -- an effective first fix `state` holds, or one of
-/// `batch_tops`, the tops the verified fixes of the same batch name -- so a batch in any order
-/// strands no fix's content (H5). A governance record signed before the removal is stored, with
-/// effect only within the fixes, which the evaluator judges.
-type TitleChainKey = (AccountId, DeviceId, u32);
-type TitleTopKey = (AccountId, DeviceId, u32, RoomOperationId);
-type TitleChainCache = BTreeMap<TitleTopKey, BTreeSet<RoomOperationId>>;
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The refusal check needs the batch's fixes, title chain, floors and cache."
-)]
+/// it is. Only a writer-lane operation is: one signed at or after the removal (R1), and one
+/// above the top the device's first fixes name for its lane (R3), unless a fix names it as a
+/// top -- an effective first fix `state` holds, or one of `batch_tops`, the tops the verified
+/// fixes of the same batch name -- so a batch in any order strands no fix's content (H5). A
+/// governance record of the device is stored whatever its date and has effect only within the
+/// fixes, which the evaluator judges (R1 amended 2026-12-05, GOV-03).
 fn removed_device_refusal(
-    store: &hub_store::Store,
     state: &GovernanceState,
     batch_tops: &BTreeSet<RoomOperationId>,
-    batch_titles: &BTreeMap<TitleChainKey, (u64, RoomOperationId)>,
-    batch_chain: &BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)>,
-    floors: &BTreeMap<TitleChainKey, u64>,
-    title_chains: &mut TitleChainCache,
     authority: &AcceptedRoomAccountAuthority,
     operation: &SignedRoomScopedOperation,
 ) -> Result<Option<ScopedAdmissionRejectReason>, ScopedRoomError> {
     let body = &operation.unsigned.id_body;
-    if authority
-        .device_removed_at(body.author_device_id, body.author_device_generation)
-        .is_none()
+    if body.scope.kind != RoomScopeKind::WRITER_LANE
+        || authority
+            .device_removed_at(body.author_device_id, body.author_device_generation)
+            .is_none()
     {
         return Ok(None);
     }
     let (account, device, generation) = signer_of(operation);
-    // ADR 0063 F7: a root-signed title record vouches for its own device
-    // chain at and below it in the Space scope -- stored, or in this batch --
-    // so no removal refuses any record on that actual chain. A fork at or
-    // below the title record's position is not on it.
-    if body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE {
-        let tops = state
-            .title_top(account, device, generation)
-            .into_iter()
-            .chain(batch_titles.get(&(account, device, generation)).copied());
-        for (top_seq, top_id) in tops {
-            if body.author_seq <= top_seq
-                && on_title_chain(
-                    store,
-                    body.scope,
-                    batch_chain,
-                    floors,
-                    title_chains,
-                    (account, device, generation),
-                    top_id,
-                    operation.unsigned.operation_id,
-                )?
-            {
-                return Ok(None);
-            }
-        }
-    }
     if !signed_before_removal(authority, operation) {
         return Ok(Some(
             ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
@@ -1182,9 +1064,6 @@ fn removed_device_refusal(
                 device_generation: generation,
             },
         ));
-    }
-    if body.scope.kind != RoomScopeKind::WRITER_LANE {
-        return Ok(None);
     }
     let operation_id = operation.unsigned.operation_id;
     if batch_tops.contains(&operation_id)
@@ -1197,70 +1076,6 @@ fn removed_device_refusal(
         .device_fixed_top(account, device, generation, scope_id)
         .is_some_and(|top| body.author_seq > top)
         .then_some(ScopedAdmissionRejectReason::RefusedAboveCut))
-}
-
-/// ADR 0063 F7, OWN-5: whether `operation` lies on the title record `top`'s
-/// actual device chain. The chain is walked once per (device chain, top) and
-/// batch down to the lowest candidate position on that chain, then cached;
-/// a fork at the same or a lower position is a different chain.
-#[allow(clippy::too_many_arguments)]
-fn on_title_chain(
-    store: &hub_store::Store,
-    scope: RoomScopeIdBody,
-    batch_chain: &BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)>,
-    floors: &BTreeMap<TitleChainKey, u64>,
-    title_chains: &mut TitleChainCache,
-    chain: TitleChainKey,
-    top: RoomOperationId,
-    operation: RoomOperationId,
-) -> Result<bool, ScopedRoomError> {
-    let key = (chain.0, chain.1, chain.2, top);
-    if let std::collections::btree_map::Entry::Vacant(entry) = title_chains.entry(key) {
-        let floor = floors.get(&chain).copied().unwrap_or(0);
-        let scope_id = derive_room_scope_id(&scope)?;
-        let mut ids = BTreeSet::new();
-        let mut current = Some(top);
-        while let Some(id) = current {
-            ids.insert(id);
-            let (seq, previous) = match batch_chain.get(&id) {
-                Some(step) => *step,
-                None => match store.room_scoped_durable_operation(scope_id, id)? {
-                    Some(operation) => {
-                        let body = &operation.unsigned.id_body;
-                        (body.author_seq, body.previous_operation_id)
-                    }
-                    None => break,
-                },
-            };
-            if seq <= floor {
-                break;
-            }
-            current = previous;
-        }
-        entry.insert(ids);
-    }
-    Ok(title_chains
-        .get(&key)
-        .is_some_and(|ids| ids.contains(&operation)))
-}
-
-/// The lowest Space-scope candidate position of each device chain in a call.
-fn title_floors<'a>(
-    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
-) -> BTreeMap<TitleChainKey, u64> {
-    let mut floors = BTreeMap::new();
-    for operation in operations {
-        let body = &operation.unsigned.id_body;
-        if body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
-            continue;
-        }
-        let (account, device, generation) = signer_of(operation);
-        let floor = floors
-            .entry((account, device, generation))
-            .or_insert(body.author_seq);
-        *floor = (*floor).min(body.author_seq);
-    }
-    floors
 }
 
 /// The fixes of removed devices' pasts among `operations` (ADR 0062 R3).
@@ -1276,42 +1091,6 @@ fn device_past_fixes<'a>(
 }
 
 /// The chain tops the fixes among `operations` name (ADR 0062 H5).
-/// ADR 0063 F7: the highest Space-scope title record of each device chain
-/// among `operations`, by (account, device, generation).
-fn title_tops<'a>(
-    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
-) -> BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)> {
-    let mut tops = BTreeMap::new();
-    for operation in operations {
-        if !hub_core::room_scoped_control::is_title_record(operation) {
-            continue;
-        }
-        let body = &operation.unsigned.id_body;
-        let candidate = (body.author_seq, operation.unsigned.operation_id);
-        let top = tops.entry(signer_of(operation)).or_insert(candidate);
-        if candidate > *top {
-            *top = candidate;
-        }
-    }
-    tops
-}
-
-/// The chain steps of the batch's operations, by id (ADR 0063 F7, OWN-5).
-fn batch_chain<'a>(
-    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
-) -> BTreeMap<RoomOperationId, (u64, Option<RoomOperationId>)> {
-    operations
-        .into_iter()
-        .map(|operation| {
-            let body = &operation.unsigned.id_body;
-            (
-                operation.unsigned.operation_id,
-                (body.author_seq, body.previous_operation_id),
-            )
-        })
-        .collect()
-}
-
 fn fix_tops<'a>(
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
 ) -> BTreeSet<RoomOperationId> {
@@ -1331,8 +1110,7 @@ impl ScopedRoomUseCases {
     /// devices' content of the batch is judged again against the fixes the room holds now --
     /// what the fix named passed before it landed, and stays only if the fix took effect, and
     /// nothing above a first fix's top passes -- and the room forgets what it refused, so what
-    /// the fix covers is fetched again. ADR 0063 F7: the same holds once a batch stores a
-    /// root-signed title record, which covers the records on its own device chain below it.
+    /// the fix covers is fetched again.
     fn refuse_unfixed_content(
         &self,
         room_id: RoomId,
@@ -1344,23 +1122,11 @@ impl ScopedRoomUseCases {
         let repairs = self.app.scoped_room_runtime.repairs();
         repairs.forgive_refused(room_id);
         let state = governance::state(&self.app, room_id)?;
-        let floors = title_floors(waiting.iter());
-        let mut title_chains = TitleChainCache::new();
         let none = BTreeSet::new();
         let mut refused = Vec::new();
         for operation in std::mem::take(waiting) {
             let reason = match authorities.get(&operation.unsigned.id_body.author_account_id) {
-                Some(authority) => removed_device_refusal(
-                    self.app.store(),
-                    &state,
-                    &none,
-                    &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    &floors,
-                    &mut title_chains,
-                    authority,
-                    &operation,
-                )?,
+                Some(authority) => removed_device_refusal(&state, &none, authority, &operation)?,
                 None => None,
             };
             match reason {
@@ -2011,28 +1777,15 @@ impl ScopedRoomUseCases {
         // ADR 0062: a removed device's operations, judged once every candidate's signature is
         // checked, so the verified fixes of the batch count (H5).
         let batch_tops = fix_tops(signature_passed.values());
-        let batch_titles = title_tops(signature_passed.values());
-        let batch_chain = batch_chain(signature_passed.values());
-        let floors = title_floors(signature_passed.values());
-        let mut title_chains = TitleChainCache::new();
         let mut removed = Vec::new();
         for (operation_id, operation) in &signature_passed {
             let authority = &resolved_authorities[&operation.unsigned.id_body.author_account_id];
-            if let Some(reason) = removed_device_refusal(
-                self.app.store(),
-                &removal_state,
-                &batch_tops,
-                &batch_titles,
-                &batch_chain,
-                &floors,
-                &mut title_chains,
-                authority,
-                operation,
-            )? {
+            if let Some(reason) =
+                removed_device_refusal(&removal_state, &batch_tops, authority, operation)?
+            {
                 removed.push((*operation_id, reason));
             }
         }
-        let removed = released_by_builders(&signature_passed, &resolved_authorities, removed);
         for (operation_id, reason) in removed {
             let operation = signature_passed
                 .remove(&operation_id)
@@ -2046,16 +1799,7 @@ impl ScopedRoomUseCases {
                 ?reason,
                 "scoped admission: refusing an operation of a removed device"
             );
-            // GOV-03: a governance record refused only as signed after the removal is not
-            // remembered: a builder arriving later asks for it again and releases it then.
-            let releasable = matches!(
-                reason,
-                ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
-            ) && operation.unsigned.id_body.scope.kind
-                != RoomScopeKind::WRITER_LANE;
-            if !releasable {
-                refused_removed.push(operation);
-            }
+            refused_removed.push(operation);
             report.rejected.push(ScopedAdmissionRejection {
                 operation_id,
                 reason,
@@ -2167,9 +1911,7 @@ impl ScopedRoomUseCases {
         // the whole buffer.
         let governance_moved = !stored_governance.is_empty() || !governance_changed.is_empty();
         let mut waiting = content;
-        if device_past_fixes(&stored_governance).next().is_some()
-            || !title_tops(&stored_governance).is_empty()
-        {
+        if device_past_fixes(&stored_governance).next().is_some() {
             self.refuse_unfixed_content(
                 room_id,
                 &resolved_authorities,
@@ -3180,8 +2922,6 @@ impl ScopedRoomUseCases {
         origins: &mut BTreeMap<RoomOperationId, AccountId>,
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let store = self.app.store();
-        let floors = title_floors(entries.iter().map(|entry| &entry.operation));
-        let mut title_chains = TitleChainCache::new();
         let mut woken = Vec::new();
         for entry in entries {
             let operation_id = entry.operation.unsigned.operation_id;
@@ -3208,18 +2948,8 @@ impl ScopedRoomUseCases {
                 },
             };
             let state = governance::state(&self.app, room_id)?;
-            if removed_device_refusal(
-                self.app.store(),
-                &state,
-                &BTreeSet::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &floors,
-                &mut title_chains,
-                &authority,
-                &entry.operation,
-            )?
-            .is_some()
+            if removed_device_refusal(&state, &BTreeSet::new(), &authority, &entry.operation)?
+                .is_some()
             {
                 continue;
             }
