@@ -1647,6 +1647,7 @@ impl AccountHost {
 
     /// [`Self::remove_inactive_slot_checked`] that keeps the data Start fresh moved aside: a
     /// slot with such folders is refused with `account_remove_has_old_data`.
+    #[cfg(test)]
     pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
         self.remove_inactive_slot_checked(slot, false).await
     }
