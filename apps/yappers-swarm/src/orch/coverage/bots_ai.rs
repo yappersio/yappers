@@ -213,13 +213,16 @@ async fn probe(
         json!({"space": space, "channel": channel, "message_id": message_id}),
     )
     .await?;
-    if deleted
-        .as_ref()
-        .map_or(true, |v| v["status"] != "pending_approval")
-    {
-        return Err(format!(
-            "a destructive tool ran without approval: {deleted:?}"
-        ));
+    match &deleted {
+        Ok(answer) if answer["status"] == "pending_approval" => {}
+        Ok(answer) => {
+            return Err(format!("a destructive tool ran without approval: {answer}"));
+        }
+        Err(code) => {
+            return Err(format!(
+                "a destructive tool was refused ({code}) instead of waiting for the owner's approval"
+            ));
+        }
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
     call(

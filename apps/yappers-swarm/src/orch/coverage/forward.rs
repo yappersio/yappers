@@ -63,9 +63,10 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     if source_text != json!(words) {
         return Err(format!("H shows the source text as {source_text}"));
     }
+    // The file's DM first: under load it can reach H after the text did.
+    let message = wait_dm(exec, h_dev, &sid, &file_nonce).await?;
     let held = json!({"kind": "dm", "peer": sid, "nonce": file_nonce, "fileName": file_name});
     fetched(exec, h_dev, held, &sha).await?;
-    let message = wait_dm(exec, h_dev, &sid, &file_nonce).await?;
     let source = json!({
         "kind": "directMessage",
         "peerAccountId": sid,

@@ -367,6 +367,8 @@ impl Intensive {
                 for account in governance::ACCOUNTS {
                     me.hold(&governance::device(account), false);
                 }
+                let until = me.activity_start() + exec.plan.activity_ms;
+                me.voice_pair(&exec, until).await;
             });
         }
         while tasks.join_next().await.is_some() {}
@@ -421,11 +423,30 @@ impl Intensive {
                 tasks.spawn(async move {
                     let _permit = slots.acquire_owned().await;
                     let answer = call(&fleet, &device, "store_stats", json!({}), 120).await;
-                    (device, now_ms(), answer)
+                    let perf = call(&fleet, &device, "perf_stats", json!({"memory": false}), 60)
+                        .await
+                        .ok();
+                    (device, now_ms(), answer.map(|stats| (stats, perf)))
                 });
             }
             while let Some(joined) = tasks.join_next().await {
-                if let Ok((device, at, Ok(stats))) = joined {
+                if let Ok((device, at, Ok((stats, perf)))) = joined {
+                    let mut components: BTreeMap<String, u64> = perf
+                        .as_ref()
+                        .and_then(|perf| perf["memory"]["components"].as_object())
+                        .map(|components| {
+                            components
+                                .iter()
+                                .filter_map(|(name, bytes)| Some((name.clone(), bytes.as_u64()?)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(cache) = perf
+                        .as_ref()
+                        .and_then(|perf| perf["memory"]["redbCache"]["usedBytes"].as_u64())
+                    {
+                        components.insert("redbCache".to_owned(), cache);
+                    }
                     let parts = &stats["parts"];
                     let blobs = parts
                         .as_object()
@@ -456,6 +477,7 @@ impl Intensive {
                         stored,
                         fragmented,
                         table_ms: stats["tableMs"].as_u64().unwrap_or(0),
+                        components,
                     });
                 }
             }
@@ -903,7 +925,10 @@ impl Intensive {
             let mut candidates: Vec<String> = self
                 .live_devices(&exec)
                 .into_iter()
-                .filter(|device| !busy.contains(device) && !self.is_held(device))
+                // The governance accounts carry the voice pair's calls.
+                .filter(|device| {
+                    !busy.contains(device) && !self.is_held(device) && !device.starts_with("gv")
+                })
                 .collect();
             let mut rng = Rng::stream(self.plan.seed, &format!("restart-{round}"));
             rng.shuffle(&mut candidates);
@@ -932,6 +957,40 @@ impl Intensive {
         // The first round waits for the warm-up, so the samplers have a baseline.
         exec.at(self.plan.warmup_ms).await;
         let end = self.activity_start() + exec.plan.activity_ms;
+        // The fixtures' launch template: the main fleet's, with every fixture bot
+        // sealed by a password (the rotation creates accounts for two hours, and
+        // the OS keyring starts refusing, `platform_vault_unavailable`, under that
+        // churn) and the restore fixture's recovery words written (ranks 9, 20,
+        // 38, 93 read them). The main fleet keeps the OS keystore.
+        let template = {
+            let Some(first) = exec.plan.devices.first() else {
+                return;
+            };
+            let (events, _) = tokio::sync::mpsc::unbounded_channel();
+            match exec.fleet.isolated(
+                vec![(first.id.clone(), self.run_dir.join("bots").join(&first.id))],
+                events,
+                &[
+                    (
+                        "HUB_SWARM_DATA_KEY_PASSWORD".to_owned(),
+                        format!("swarm-intensive-coverage-{}", self.plan.seed),
+                    ),
+                    ("HUB_SWARM_RESTORE_FIXTURE".to_owned(), "1".to_owned()),
+                ],
+            ) {
+                Ok(fleet) => fleet,
+                Err(error) => {
+                    self.push_finding(finding(
+                        "coverage_harness",
+                        true,
+                        None,
+                        None,
+                        format!("the coverage rotation's fleet template: {error}"),
+                    ));
+                    return;
+                }
+            }
+        };
         let mut round = 0_u32;
         for rank in ranks.iter().copied().cycle() {
             if end.saturating_sub(now_ms()) < self.config.intensive.coverage_min_left_s * 1_000 {
@@ -945,7 +1004,7 @@ impl Intensive {
             let base = Exec::new(
                 config,
                 exec.plan.clone(),
-                Arc::clone(&exec.fleet),
+                Arc::clone(&template),
                 Arc::new(Mutex::new(Ledger::default())),
                 exec.log.clone(),
             );
@@ -996,6 +1055,26 @@ impl Intensive {
         ] {
             let _ = std::fs::rename(self.run_dir.join(&name), target.join(&name));
         }
+        // What a probe keeps beside the bots (91 and 92 hold their headless bots
+        // in `cov<rank>-bots`): the next round of the rank starts without it.
+        let prefix = format!("cov{rank:02}-");
+        for folder in [self.run_dir.join("bots"), self.run_dir.clone()] {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(&prefix) && entry.path().is_dir() {
+                    let _ = std::fs::rename(entry.path(), target.join(&name));
+                }
+            }
+        }
+        // The restore fixture's recovery words are a secret; evidence keeps none.
+        if let Ok(entries) = std::fs::read_dir(&target) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path().join("work").join("recovery-words"));
+            }
+        }
         relative
     }
 
@@ -1005,7 +1084,10 @@ impl Intensive {
         self.progress("end checks: digests and governance");
         let mut findings = self.space_digests(exec).await;
         findings.extend(self.governance_end(exec).await);
-        let dumps = self.load_dumps();
+        let mut dumps = self.load_dumps();
+        // A device the life loop removed from its account is no longer its sibling.
+        let removed = ledger::lock(&self.ledger).life_removed_devices.clone();
+        dumps.retain(|device, _| !removed.contains(device));
         findings.extend(integrity::compare_dms(&dumps));
         for finding in findings {
             self.push_finding(finding);

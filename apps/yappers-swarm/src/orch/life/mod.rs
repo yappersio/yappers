@@ -279,7 +279,26 @@ impl Life {
                 .or_else(|| result.as_ref().ok().and_then(std::clone::Clone::clone)),
             at,
         );
-        if let Some(finding) = finding {
+        if let Some(mut finding) = finding {
+            // Which action, by whom, on which device and when: where to look.
+            if finding.device.is_none() {
+                finding.device.clone_from(&action.device);
+            }
+            if finding.account.is_none() {
+                finding.account = Some(action.actor.clone());
+            }
+            finding.item.get_or_insert_with(|| action.id.clone());
+            finding.detail = format!(
+                "{} (action {} at {} s into the window{})",
+                finding.detail,
+                action.id,
+                action.at_ms / 1_000,
+                if action.space.is_empty() {
+                    String::new()
+                } else {
+                    format!(", in {}", action.space)
+                }
+            );
             ledger.findings.push(finding);
         }
     }
@@ -2109,6 +2128,10 @@ impl Life {
     fn mark_left(&self, space: &str, account: &str) {
         let mut ledger = self.lock();
         let at = now_ms();
+        // As on a removal: a member who leaves gives up its role.
+        if let Some(roles) = ledger.roles.get_mut(space) {
+            roles.remove(account);
+        }
         if let Some(space) = ledger.spaces.get_mut(space) {
             if let Some(member) = space.members.get_mut(account) {
                 member.left_at = Some(at);
@@ -2729,6 +2752,12 @@ impl Life {
             member.removed_at = Some(at);
             member.removal_kind = Some(action.kind.clone());
         }
+        // A role belongs to the membership it was assigned in: a removed member
+        // comes back without it (2026-12-05: a00, promoted in s6, kicked and
+        // rejoined, was still expected to hold its role).
+        if let Some(roles) = ledger.roles.get_mut(&action.space) {
+            roles.remove(&action.peer);
+        }
         ledger.removals.push(RemovalRecord {
             id: action.id.clone(),
             space: action.space.clone(),
@@ -3242,12 +3271,30 @@ impl Life {
                 pre_join_visible: join.pre_join_visible,
                 expected_history: join.history.clone(),
             };
-            findings.extend(oracle::check_link_join(
-                &join.account,
-                &join.space,
-                expected_space.as_deref(),
-                &observation,
-            ));
+            // A join the app refused because the device had no network (a link
+            // flap or outage of the intensive run) is the network's, not the
+            // product's: reported, soft.
+            let offline = join.outcome.contains("network_unavailable")
+                || join
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("network_unavailable"));
+            findings.extend(
+                oracle::check_link_join(
+                    &join.account,
+                    &join.space,
+                    expected_space.as_deref(),
+                    &observation,
+                )
+                .into_iter()
+                .map(|mut finding| {
+                    if offline {
+                        finding.hard = false;
+                        finding.category = "life_link_join_offline".to_owned();
+                    }
+                    finding
+                }),
+            );
         }
         let spaces: Vec<String> = self.lock().spaces.keys().cloned().collect();
         for space in &spaces {
@@ -3889,6 +3936,18 @@ fn classify_life_result(
                 ("ok".to_owned(), None)
             }
         }
+        // The app answered that the device had no network (a link flap or an
+        // outage the intensive run made): what a person sees and retries later.
+        Err(detail) if detail.contains("network_unavailable") => (
+            "skipped".to_owned(),
+            Some(soft(
+                "life_action_offline",
+                None,
+                None,
+                None,
+                format!("{kind} was refused while the device had no network: {detail}"),
+            )),
+        ),
         Err(detail) if required => (
             "skipped".to_owned(),
             Some(hard(
@@ -4029,6 +4088,20 @@ mod tests {
         let finding = finding.expect("a failed DM must be reported");
         assert_eq!(finding.category, "life_action_failed");
         assert!(finding.hard);
+    }
+
+    #[test]
+    fn a_refusal_for_no_network_is_soft_even_for_a_required_probe() {
+        // 2026-12-05 two-hour run: a16's join during a link flap answered
+        // scoped_network_unavailable.
+        for required in [false, true] {
+            let result = Err("scoped_network_unavailable".to_owned());
+            let (outcome, finding) = classify_life_result("join_from_message", required, &result);
+            assert_eq!(outcome, "skipped");
+            let finding = finding.expect("reported");
+            assert_eq!(finding.category, "life_action_offline");
+            assert!(!finding.hard);
+        }
     }
 
     #[test]

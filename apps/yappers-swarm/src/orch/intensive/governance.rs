@@ -79,6 +79,10 @@ pub struct GovRecord {
     pub joiner_synced_at: Option<u64>,
     pub final_digests: Vec<(String, Option<String>)>,
     pub error: Option<String>,
+    /// The voice pair's channel, its call segments and what failed in them.
+    pub voice_channel: Option<String>,
+    pub voice_segments: u32,
+    pub voice_errors: Vec<String>,
 }
 
 impl Intensive {
@@ -125,6 +129,9 @@ impl Intensive {
             .ok_or("create_space named no spaceId")?
             .to_owned();
         record.space_id = Some(space.clone());
+        record.voice_channel = created["voiceChannels"][0]["channelId"]
+            .as_str()
+            .map(str::to_owned);
         for member in [&stays, &away] {
             self.join(fleet, &owner, member, &space).await?;
         }
@@ -203,6 +210,67 @@ impl Intensive {
             .map_err(|error| format!("{late}, joined after the checkpoint: {error}"))?;
         record.joiner_synced_at = Some(now_ms());
         Ok(())
+    }
+
+    /// After the checkpoint steps: `gv0` and `gv1` talk in the Space's voice
+    /// channel (the synthetic voice backend speaks for both) in four-minute
+    /// calls, one after another, until `until_ms`. Every call that ends leaves a
+    /// `media: link report` on both sides, so each wave has voice links to judge
+    /// (the life loop's few calls rarely overlap).
+    pub(super) async fn voice_pair(self: &Arc<Self>, exec: &Arc<Exec>, until_ms: u64) {
+        let (space, channel) = {
+            let records = self.records();
+            let Some(record) = records.governance.as_ref() else {
+                return;
+            };
+            if record.error.is_some() {
+                return;
+            }
+            let (Some(space), Some(channel)) =
+                (record.space_id.clone(), record.voice_channel.clone())
+            else {
+                return;
+            };
+            (space, channel)
+        };
+        let devices = [device(ACCOUNTS[0]), device(ACCOUNTS[1])];
+        let fleet = &exec.fleet;
+        let mut errors = Vec::new();
+        for device in &devices {
+            if let Err(error) = call(fleet, device, "voice_speaker", json!({"on": true}), 30).await
+            {
+                errors.push(format!("{device} voice_speaker: {error}"));
+            }
+        }
+        let mut segments = 0_u32;
+        while now_ms() + 60_000 < until_ms {
+            for device in &devices {
+                if let Err(error) = call(
+                    fleet,
+                    device,
+                    "voice_join",
+                    json!({"spaceId": space, "channelId": channel}),
+                    60,
+                )
+                .await
+                {
+                    errors.push(format!("{device} voice_join: {error}"));
+                }
+            }
+            let stay = 240_000_u64.min(until_ms.saturating_sub(now_ms() + 30_000));
+            sleep(stay).await;
+            for device in &devices {
+                if let Err(error) = call(fleet, device, "voice_leave", json!({}), 60).await {
+                    errors.push(format!("{device} voice_leave: {error}"));
+                }
+            }
+            segments += 1;
+            sleep(5_000).await;
+        }
+        if let Some(record) = self.records().governance.as_mut() {
+            record.voice_segments = segments;
+            record.voice_errors = errors;
+        }
     }
 
     async fn join(

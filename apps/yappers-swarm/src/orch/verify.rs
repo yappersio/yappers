@@ -1110,9 +1110,12 @@ pub fn verify(
                     } else {
                         None
                     };
+                    let removed = ledger.life && ledger.life_removed_devices.contains(device);
                     let (category, hard) = match (unheld, life_ended) {
                         (true, _) => ("file_unheld_after_author_left", false),
                         (false, Some(category)) => (category, false),
+                        // A removed device is no longer the account's: it fetches nothing.
+                        (false, None) if removed => ("file_on_removed_device", false),
                         (false, None) => ("file_fetch_failed", true),
                     };
                     result.find(
@@ -1245,9 +1248,16 @@ fn judge_dm(
                 result.visible.push((item.nonce.clone(), device.to_owned()));
             }
             let Some(shown) = shown else {
+                // A device the life loop removed from its account gets nothing
+                // sent after the removal, by design.
+                let removed = ledger.life && ledger.life_removed_devices.contains(device);
                 result.find(
-                    "dm_missing",
-                    true,
+                    if removed {
+                        "dm_missing_on_removed_device"
+                    } else {
+                        "dm_missing"
+                    },
+                    !removed,
                     device,
                     account,
                     Some(item),
