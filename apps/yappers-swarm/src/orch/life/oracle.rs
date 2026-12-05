@@ -23,14 +23,12 @@ pub fn history_allows(history: &str, member: &MemberState, sent_at: u64, group: 
     if member.current() {
         return full || in_window;
     }
+    // A former member held what its history granted while it was in: with a
+    // full history that is everything sent before it went, older messages
+    // included (an `all_retained` join backfills them).
     let left = member.left_at.into_iter().chain(member.removed_at).max();
     let before_leave = left.is_none_or(|left| sent_at <= left);
-    before_leave
-        && (if full {
-            joined_at <= sent_at
-        } else {
-            in_window
-        })
+    before_leave && (full || in_window)
 }
 
 /// Whether a contacts list holds a pending or accepted request from `peer`.
@@ -254,7 +252,11 @@ pub fn check_link_join(
             format!("{account} joined {actual} through {space}'s link; expected {expected}"),
         ));
     }
-    if let Some(visible) = observation.pre_join_visible {
+    // A join the owner rejected (or that otherwise did not happen) grants no
+    // history, so what the would-be member saw before it is not judged.
+    if observation.joined
+        && let Some(visible) = observation.pre_join_visible
+    {
         // Both history policies grant a message sent minutes before the
         // join: `from_grant` is the product's last-seven-days window, and
         // `all_retained` grants everything.
@@ -689,6 +691,40 @@ mod tests {
         assert!(contact_lists_request(&contacts, "peer-b"));
         assert!(contact_lists_request(&contacts, "peer-c"));
         assert!(!contact_lists_request(&contacts, "peer-d"));
+    }
+
+    #[test]
+    fn a_rejected_join_is_not_judged_on_the_history_it_never_got() {
+        // smoke 2026-12-04 (seed 7): a06's approval link to s1 was rejected; the
+        // message before it was rightly absent on a06.
+        let rejected = check_link_join(
+            "a06",
+            "s1",
+            Some("space-1"),
+            &LinkJoinObservation {
+                link_found: true,
+                joined: false,
+                expect_joined: false,
+                pre_join_nonce: Some("594d7115911b".to_owned()),
+                pre_join_visible: Some(false),
+                expected_history: "all_retained".to_owned(),
+                ..LinkJoinObservation::default()
+            },
+        );
+        assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
+    #[test]
+    fn a_former_member_with_full_history_may_hold_messages_older_than_its_join() {
+        // smoke 2026-12-04 (seed 7): a07 joined the all-retained s1 after a01's
+        // message, was backfilled with it, then left; holding it is no leak.
+        let former = MemberState {
+            joined_at: Some(1_000),
+            left_at: Some(5_000),
+            ..MemberState::default()
+        };
+        assert!(history_allows("all_retained", &former, 500, false));
+        assert!(!history_allows("all_retained", &former, 6_000, false));
     }
 
     #[test]

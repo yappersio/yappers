@@ -1100,13 +1100,24 @@ pub fn verify(
                     let unheld = departed
                         .as_ref()
                         .is_some_and(|(_, holders)| holders.is_empty());
+                    // Life mode ends what a DM file needs by design: the life
+                    // loop removed the sending device (the only holder until
+                    // someone fetches), or the two accounts are no longer
+                    // friends at the end (a block, an unfriend), and the app
+                    // fetches DM files from contacts only.
+                    let life_ended = if item.space.is_none() && ledger.life {
+                        life_dm_file_ended(ledger, item)
+                    } else {
+                        None
+                    };
+                    let (category, hard) = match (unheld, life_ended) {
+                        (true, _) => ("file_unheld_after_author_left", false),
+                        (false, Some(category)) => (category, false),
+                        (false, None) => ("file_fetch_failed", true),
+                    };
                     result.find(
-                        if unheld {
-                            "file_unheld_after_author_left"
-                        } else {
-                            "file_fetch_failed"
-                        },
-                        !unheld,
+                        category,
+                        hard,
                         device,
                         &account,
                         Some(item),
@@ -1121,6 +1132,26 @@ pub fn verify(
         }
     }
     result
+}
+
+/// Why a life run legitimately cannot fetch a DM file at the end, if it cannot:
+/// the sending device was removed from its account, or the two accounts are
+/// not friends any more.
+fn life_dm_file_ended(ledger: &Ledger, item: &ItemRecord) -> Option<&'static str> {
+    if item
+        .device
+        .as_ref()
+        .is_some_and(|device| ledger.life_removed_devices.contains(device))
+    {
+        return Some("file_unheld_after_sender_device_removed");
+    }
+    let to = item.to.as_deref()?;
+    let to_id = ledger.account_id(to)?;
+    let friends = ledger
+        .life_friends
+        .get(&item.from)
+        .is_some_and(|friends| friends.contains(&to_id));
+    (!friends).then_some("file_after_friendship_ended")
 }
 
 /// Item nonce -> where a device's view shows it among its conversations, as
@@ -2472,5 +2503,60 @@ mod latest_reaction_tests {
             assert!(uncertain.is_empty());
             assert_eq!(shown.contains_key("x"), present);
         }
+    }
+}
+
+#[cfg(test)]
+mod life_dm_file_tests {
+    use super::*;
+    use crate::orch::ledger::AccountRecord;
+
+    fn ledger() -> Ledger {
+        let mut ledger = Ledger {
+            life: true,
+            ..Ledger::default()
+        };
+        for (plan, id) in [("a00", "id-a00"), ("a08", "id-a08")] {
+            ledger.accounts.insert(
+                plan.to_owned(),
+                AccountRecord {
+                    account_id: Some(id.to_owned()),
+                    ..AccountRecord::default()
+                },
+            );
+        }
+        ledger
+    }
+
+    fn dm(from: &str, device: &str, to: &str) -> ItemRecord {
+        ItemRecord {
+            from: from.to_owned(),
+            device: Some(device.to_owned()),
+            to: Some(to.to_owned()),
+            ..ItemRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_removed_sender_device_or_an_ended_friendship_ends_a_dm_file_by_design() {
+        // smoke 2026-12-04 (seed 7): dm0003 from a00-d2, which the life loop removed;
+        // dm0013 from a08 to a00 after a08 blocked and unblocked a00 (no longer friends).
+        let mut ledger = ledger();
+        ledger.life_removed_devices.insert("a00-d2".to_owned());
+        assert_eq!(
+            life_dm_file_ended(&ledger, &dm("a00", "a00-d2", "a08")),
+            Some("file_unheld_after_sender_device_removed")
+        );
+        assert_eq!(
+            life_dm_file_ended(&ledger, &dm("a08", "a08-d1", "a00")),
+            Some("file_after_friendship_ended")
+        );
+        ledger
+            .life_friends
+            .insert("a08".to_owned(), BTreeSet::from(["id-a00".to_owned()]));
+        assert_eq!(
+            life_dm_file_ended(&ledger, &dm("a08", "a08-d1", "a00")),
+            None
+        );
     }
 }
