@@ -93,10 +93,10 @@
   --profile-banner-radius: 0;
 }
 
-/* The popover's top padding is for a card without a cover: a cover runs up through it to the
- * surface's top edge (the surface's own radius and overflow clip its corners), so no empty strip
- * shows above the picture and the close button sits on the cover. */
-.person-profile-popover > [data-scope="person-card"][data-part="root"]
+/* Threshold (the terminal look) has square, unpadded covers: there the popover's top padding is
+ * for a card without a cover, and a cover runs up through it to the surface's top edge, so no
+ * empty strip shows above the picture. Other looks keep their padded covers. */
+.hub-exp-terminal .person-profile-popover > [data-scope="person-card"][data-part="root"]
   > .hub-scope-profile-banner.hub-part-root:first-child {
   margin-block-start: calc(var(--hub-space-3) * -1);
 }
