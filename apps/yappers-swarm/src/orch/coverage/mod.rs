@@ -262,12 +262,15 @@ async fn poll(
     args: Value,
     matches: impl Fn(&Value) -> bool,
 ) -> Result<Value, String> {
+    // Rank 18: a signup that failed while both stores were down retries after about a minute
+    // on the real network (2026-12-05: both stores up at 14:16:20, signed up at 14:17:19).
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
                 [
                     9
+                    | 18
                     | 20
                     | 22
                     | 31

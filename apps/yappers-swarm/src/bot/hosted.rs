@@ -71,9 +71,25 @@ async fn open(bot: &Bot, args: &Value) -> CmdResult {
             directory.display().to_string(),
         ));
     }
+    // A password-sealed bot's folder (a multi-host run's remote bots): its data key and its
+    // account open with the password, as its own process opens them at start (`bot::main_entry`
+    // and `bot::run`). Without it the store does not open and the account stays locked.
+    let password = std::env::var(crate::store_stamp::DATA_KEY_PASSWORD_ENV).ok();
+    if let Some(password) = password.as_deref()
+        && hub_store::data_key::read_data_key_record(&directory).is_some()
+    {
+        let password = hub_crypto::VaultPassword::new(password.to_owned());
+        hub_store::data_key::unlock_or_create_with_password(&directory, &password)
+            .map_err(|error| CmdError::new("hosted_open_failed", format!("data key: {error}")))?;
+    }
     let state = swarm_hooks::open(directory.clone(), None)
         .await
         .map_err(|error| CmdError::new("hosted_open_failed", error))?;
+    if let Some(password) = password {
+        swarm_hooks::coverage::unlock_with_password(&state, password)
+            .await
+            .map_err(|error| CmdError::new("hosted_unlock_failed", error))?;
+    }
     swarm_hooks::network_start(&state).await;
     let snapshot = to_json(&state.snapshot()?)?;
     bot.hosted

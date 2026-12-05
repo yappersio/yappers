@@ -265,6 +265,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         }
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
+        "keystore_probe" => keystore_probe().await,
         "start_pairing" => start_pairing(bot).await,
         "show_pairing_code" => {
             let snapshot = to_json(&swarm_hooks::show_pairing_code(&bot.state).await?)?;
@@ -1429,6 +1430,40 @@ async fn update_profile_with_retry(bot: &Bot, display_name: &str) -> Result<(), 
 async fn set_profile(bot: &Bot, a: &Args<'_>) -> CmdResult {
     update_profile_with_retry(bot, &a.str("displayName")?).await?;
     Ok(json!({}))
+}
+
+/// Multi-host preflight: seals a throwaway device record with this machine's OS keystore, the
+/// way a joining device's pairing and a restore store their keys, and deletes it again. A
+/// password-sealed bot creates accounts without the keystore, but a device that joins by
+/// pairing or comes back through a restore always uses it: a macOS login keychain that is
+/// locked in the ssh session refuses with "User interaction is not allowed", and the pairing
+/// then ends as "words rejected" on the approver's side.
+async fn keystore_probe() -> CmdResult {
+    let mut entropy = hub_crypto::OsEntropy;
+    let mut account = [0_u8; 32];
+    hub_crypto::EntropySource::fill(&mut entropy, &mut account)
+        .map_err(|error| CmdError::new("keystore_probe", format!("{error:?}")))?;
+    let device = hub_crypto::DeviceKeyBundle::generate(1, &mut entropy)
+        .map_err(|error| CmdError::new("keystore_probe", format!("{error:?}")))?;
+    let endpoint = hub_crypto::IrohEndpointSecret::generate(&mut entropy)
+        .map_err(|error| CmdError::new("keystore_probe", format!("{error:?}")))?;
+    let prepared = hub_crypto::VaultRecord::prepare_device_platform_user_async(
+        hub_core::ids::AccountId::from_bytes(account),
+        &device,
+        &endpoint,
+        &mut entropy,
+    )
+    .await
+    .map_err(|error| CmdError::new("keystore_unavailable", format!("{error:?}")))?;
+    let published = prepared
+        .publish()
+        .await
+        .map_err(|error| CmdError::new("keystore_unavailable", format!("{error:?}")))?;
+    published
+        .discard()
+        .await
+        .map_err(|error| CmdError::new("keystore_unavailable", format!("{error:?}")))?;
+    Ok(json!({ "keystore": "ok" }))
 }
 
 async fn start_pairing(bot: &Arc<Bot>) -> CmdResult {
