@@ -1509,6 +1509,141 @@ async fn a_low_camera_viewer_relays_low_frames_and_never_main() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_camera_viewer_fed_by_a_relay_that_leaves_takes_the_freed_publisher_place() {
+    // The publisher's upload has one low place; the first viewer takes it
+    // and relays; the second is placed under it. When the relay leaves the
+    // call, its child gets the publisher's place within a few seconds and
+    // its picture goes on, never stranded.
+    let publisher = Node::new(0, relay(300_000));
+    let relayer = Node::new(1, relay(WIDE_UPLOAD));
+    let child = Node::new(2, relay(WIDE_UPLOAD));
+    let everyone = [&publisher, &relayer, &child];
+    mesh(&everyone);
+    let share = publisher
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let _events = share.events;
+    let mut relayer_watch = relayer.watch_track(&publisher, TrackKind::CAMERA).await;
+    assert!(matches!(
+        next_event(&mut relayer_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    relayer.end_to(&publisher).deliver(camera_subscribe(1));
+    catching_up(&mut relayer_watch).await;
+    push_camera_frames(&publisher, 1, 0, 60, 0x22, |sequence| {
+        sequence.is_multiple_of(15)
+    })
+    .await;
+    sleep(Duration::from_secs(3)).await;
+
+    let mut child_watch = child.watch_track(&publisher, TrackKind::CAMERA).await;
+    assert!(matches!(
+        next_event(&mut child_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    until_state(&publisher, |state| {
+        state.live.get(&TrackKind::CAMERA).is_some_and(|live| {
+            live.viewers
+                .iter()
+                .any(|viewer| viewer.peer == child.peer && viewer.parent == Some(relayer.peer))
+        })
+    })
+    .await;
+
+    leave(&relayer, &everyone);
+    let left = Instant::now();
+    until_state(&publisher, |state| {
+        state.live.get(&TrackKind::CAMERA).is_some_and(|live| {
+            live.viewers.len() == 1
+                && live
+                    .viewers
+                    .iter()
+                    .any(|viewer| viewer.peer == child.peer && viewer.parent.is_none())
+        })
+    })
+    .await;
+    assert!(
+        left.elapsed() <= Duration::from_secs(3),
+        "re-placed after {:?}",
+        left.elapsed()
+    );
+    let mut resumed = None;
+    tokio::join!(
+        push_camera_frames(&publisher, 1, 100, 30, 0x22, |sequence| sequence == 100),
+        async {
+            resumed = Some(next_frame(&mut child_watch).await);
+        }
+    );
+    assert_eq!(
+        resumed.expect("the child's picture goes on").payload,
+        vec![0x22; 1_000]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_camera_viewer_past_the_main_capacity_is_served_low_not_refused() {
+    // The upload carries one 720p main lane (80% of 2 Mbit/s over 1.25
+    // Mbit/s) and nothing more at main: the second viewer asking for main
+    // is served the low encoding by the publisher itself, never refused as
+    // full.
+    let publisher = Node::new(0, relay(2_000_000));
+    let viewers: Vec<Node> = (1..=2).map(|index| Node::new(index, no_relay())).collect();
+    for viewer in &viewers {
+        connect(&publisher, viewer);
+    }
+    let share = publisher
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let _events = share.events;
+    // Tall tiles keep the main encoding at 720p.
+    let tall = WatchAsk {
+        max_height: 720,
+        ..WatchAsk::MAIN
+    };
+    let mut first = viewers[0]
+        .watch_track_asking(&publisher, TrackKind::CAMERA, tall)
+        .await;
+    assert!(matches!(next_event(&mut first).await, ViewerEvent::Info(_)));
+    let mut second = viewers[1]
+        .watch_track_asking(&publisher, TrackKind::CAMERA, tall)
+        .await;
+    assert!(matches!(
+        next_event(&mut second).await,
+        ViewerEvent::Info(_)
+    ));
+    until_state(&publisher, |state| {
+        state.live.get(&TrackKind::CAMERA).is_some_and(|live| {
+            live.viewers.len() == 2 && live.viewers.iter().all(|viewer| viewer.parent.is_none())
+        })
+    })
+    .await;
+    assert!(
+        publisher
+            .end_to(&viewers[1])
+            .sent_controls()
+            .iter()
+            .any(|control| matches!(
+                control,
+                StreamControl::Serving { serving, .. } if serving.encoding == Some(1)
+            )),
+        "the second viewer is served low"
+    );
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let mut low = None;
+    tokio::join!(
+        push_camera_frames(&publisher, 1, 0, 30, 0x22, |sequence| sequence == 0),
+        async {
+            low = Some(next_frame(&mut second).await);
+        }
+    );
+    assert_eq!(low.expect("a low frame").payload, vec![0x22; 1_000]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn eight_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewers: Vec<Node> = (1..=8)

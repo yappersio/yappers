@@ -284,7 +284,9 @@ async fn fast_local_writer_slowly_raises_utilized_admission_with_fresh_child_rec
         assert!(!window.backlog);
         estimate.record(window, Instant::now());
     }
-    assert_eq!(estimate.admission_bps(), 6_442_040);
+    // 20% steps every five utilized seconds: 4 -> 4.8 -> 5.76 -> 6.912
+    // Mbit/s, where 2.5 Mbit/s stops using 40% of it and growth stops.
+    assert_eq!(estimate.admission_bps(), 6_912_000);
     assert_eq!(
         estimate.budget().children(2_500_000, 0, false),
         2,

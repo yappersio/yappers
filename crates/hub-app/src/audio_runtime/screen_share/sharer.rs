@@ -12,6 +12,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::AccountId,
+    limits::STREAM_MAX_CHILDREN,
     video_media::{
         ChildAction, EncodingInfo, ReparentReason, StreamCapacity, StreamChild, StreamControl,
         StreamInfo, StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent,
@@ -313,19 +314,46 @@ fn publication_capacity(sharer: &Sharer, budget: UploadBudget, reserved: Reserve
     if sharer.is_camera() && !sharer.settings.stream.low {
         return root_capacity(sharer.main_bitrate_bps(), budget, reserved);
     }
-    let bitrate = if sharer.is_camera() {
-        CAMERA_LOW_BITRATE_BPS
-    } else {
-        sharer.rate.bitrate_bps()
-    };
-    let main = u64::try_from(sharer.main_viewers()).unwrap_or(u64::MAX);
+    if sharer.is_camera() {
+        return camera_capacity(
+            sharer.main_bitrate_bps(),
+            sharer.main_viewers(),
+            budget,
+            reserved,
+        );
+    }
+    root_capacity(sharer.rate.bitrate_bps(), budget, reserved)
+}
+
+/// The publisher's places for a camera with a low encoding: one for each of
+/// its `main_viewers`, whose lanes are paid first, and the low places the
+/// rest of the upload carries -- at least one. The main viewers are the
+/// sharer's own children too, so they hold places of their own and are never
+/// counted against the low ones a second time. The low encoding is the cheap
+/// option: a viewer the upload cannot take at main is served low by the
+/// publisher, never refused while a low place is free.
+fn camera_capacity(
+    main_bitrate_bps: u32,
+    main_viewers: usize,
+    budget: UploadBudget,
+    reserved: Reserved,
+) -> Capacity {
+    let main = u64::try_from(main_viewers).unwrap_or(u64::MAX);
     let reserved = Reserved {
         upload_bps: reserved
             .upload_bps
-            .saturating_add(u64::from(sharer.main_bitrate_bps()).saturating_mul(main)),
+            .saturating_add(u64::from(main_bitrate_bps).saturating_mul(main)),
         voice_relay_bps: reserved.voice_relay_bps,
     };
-    root_capacity(bitrate, budget, reserved)
+    let low = root_capacity(CAMERA_LOW_BITRATE_BPS, budget, reserved).children;
+    let children = u8::try_from(main)
+        .unwrap_or(STREAM_MAX_CHILDREN)
+        .saturating_add(low)
+        .min(STREAM_MAX_CHILDREN);
+    Capacity {
+        children,
+        relayed: children,
+    }
 }
 
 /// What the publisher's upload carries before its own children: the video it
@@ -848,22 +876,19 @@ impl ShareHub {
         }
     }
 
-    /// How many `main` camera viewers the upload carries now.
+    /// How many `main` camera viewers the upload carries now. None at all
+    /// when it carries no main lane: a camera with a low encoding then serves
+    /// low, which [`camera_capacity`] always has a place for.
     fn camera_main_capacity(&self, track: TrackKind) -> usize {
         let Some(sharer) = self.published.get(&track) else {
             return 0;
         };
         let reserved = self.root_reserved();
-        usize::from(
-            self.upload
-                .budget()
-                .children(
-                    u64::from(sharer.main_bitrate_bps()),
-                    reserved.upload_bps,
-                    false,
-                )
-                .max(1),
-        )
+        usize::from(self.upload.budget().children(
+            u64::from(sharer.main_bitrate_bps()),
+            reserved.upload_bps,
+            false,
+        ))
     }
 
     /// A watch of `track` from `from`. One no node has a place for yet waits
@@ -1040,6 +1065,10 @@ impl ShareHub {
                 sharer.paused.insert(viewer);
                 sharer.tree.set_paused(viewer, true);
             }
+            // A camera's places follow its main viewers: the one admitted
+            // now counts before it is placed.
+            let capacity = publication_capacity(sharer, budget, reserved);
+            sharer.tree.set_root(capacity);
             loop {
                 if let Some(placement) = sharer.tree.place(viewer) {
                     return Some(placement);
@@ -2010,5 +2039,89 @@ fn link_reading(stats: VoiceLinkStats) -> LinkReading {
         congestion_window_bytes: stats.congestion_window_bytes,
         lost_packets: stats.lost_packets,
         sent_bytes: stats.sent_bytes,
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use tokio::time::Instant;
+
+    use super::{Capacity, Reserved, camera_capacity, root_capacity};
+    use crate::audio_runtime::screen_share::upload_estimate::{UploadBudget, UploadEstimate};
+
+    const TEN_MBPS: u64 = 10_000_000;
+    const CAMERA_MAIN: u32 = 2_500_000;
+    const NOTHING: Reserved = Reserved {
+        upload_bps: 0,
+        voice_relay_bps: 0,
+    };
+
+    fn budget(upload_bps: u64) -> UploadBudget {
+        UploadEstimate::new(upload_bps, Instant::now()).budget()
+    }
+
+    /// How `viewers` asking for a camera's main encoding are served on
+    /// `upload_bps`, the way admission does it: main while the upload carries
+    /// another main lane (MD-02), else low while a low place is free; the
+    /// rest wait. Returns (main, low, waiting).
+    fn serve_camera(upload_bps: u64, viewers: usize) -> (usize, usize, usize) {
+        let budget = budget(upload_bps);
+        let main_slots = usize::from(budget.children(u64::from(CAMERA_MAIN), 0, false));
+        let (mut main, mut low, mut waiting) = (0, 0, 0);
+        for _ in 0..viewers {
+            let asks_main = main < main_slots;
+            let capacity =
+                camera_capacity(CAMERA_MAIN, main + usize::from(asks_main), budget, NOTHING);
+            if usize::from(capacity.children) > main + low {
+                if asks_main {
+                    main += 1;
+                } else {
+                    low += 1;
+                }
+            } else {
+                waiting += 1;
+            }
+        }
+        (main, low, waiting)
+    }
+
+    #[test]
+    fn a_ten_mbps_upload_serves_one_two_and_five_camera_viewers_without_refusing_any() {
+        // 80% of 10 Mbit/s carries three 2.5 Mbit/s main lanes; everyone
+        // past them is served the low encoding, never refused.
+        assert_eq!(serve_camera(TEN_MBPS, 1), (1, 0, 0));
+        assert_eq!(serve_camera(TEN_MBPS, 2), (2, 0, 0));
+        assert_eq!(serve_camera(TEN_MBPS, 5), (3, 2, 0));
+    }
+
+    #[test]
+    fn a_ten_mbps_upload_feeds_a_screens_viewers_directly_at_its_bitrate() {
+        let budget = budget(TEN_MBPS);
+        // 1080p30 motion starts at half its 4.5 Mbit/s target.
+        assert_eq!(root_capacity(2_250_000, budget, NOTHING).children, 3);
+        assert_eq!(root_capacity(1_000_000, budget, NOTHING).children, 8);
+    }
+
+    #[test]
+    fn a_camera_always_has_a_low_place_beside_its_main_viewers() {
+        // An upload lowered far below one main lane by a congestion still
+        // serves the low encoding: the main viewer holds its own place.
+        let starved = budget(500_000);
+        assert_eq!(
+            camera_capacity(CAMERA_MAIN, 1, starved, NOTHING),
+            Capacity {
+                children: 2,
+                relayed: 2
+            }
+        );
+        // With no main lane carried at all, everyone starts on low.
+        assert_eq!(serve_camera(500_000, 2), (0, 2, 0));
+        // The main viewer is not counted against the low places again: 80%
+        // of 4 Mbit/s less one main lane leaves 0.7 Mbit/s, four low places,
+        // beside the main viewer's own.
+        assert_eq!(
+            camera_capacity(CAMERA_MAIN, 1, budget(4_000_000), NOTHING).children,
+            5
+        );
     }
 }
