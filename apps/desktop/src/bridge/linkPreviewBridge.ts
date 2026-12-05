@@ -3,8 +3,8 @@ import { BridgeValidationError } from "./commandErrors";
 // `src-tauri/src/link_preview_commands.rs`, whose DTO lives in `state/join_preview.rs`. The
 // link preview of a message (the Signal model) is built once by the SENDER, through the mailbox
 // servers and never the site, and embedded in the message: a reader fetches nothing for a link.
-// `linkPreviewPrepare` asks the host to build the preview of a link being typed so the send finds
-// it ready; the message DTOs carry the result as `linkPreview` (`LinkPreview` in
+// The host builds it while the message is sent and never before, so no command asks for a preview
+// of a draft; the message DTOs carry the result as `linkPreview` (`LinkPreview` in
 // `scopedMessageDto.ts`).
 //
 // A join preview never rejects for what the link is. Every verdict is a status:
@@ -194,13 +194,4 @@ export async function linkPreviewsGet(): Promise<LinkPreviewsSetting> {
 
 export async function linkPreviewsSet(enabled: boolean): Promise<LinkPreviewsSetting> {
   return parseLinkPreviewsSetting(await invoke<unknown>("link_previews_set", { enabled }));
-}
-
-/**
- * Asks the host to build the preview of a link being typed, so the send finds it ready. It never
- * rejects for what the link is; a caller ignores the result and the errors.
- */
-export async function linkPreviewPrepare(url: string): Promise<void> {
-  if (typeof url !== "string" || url.length === 0) throw new BridgeValidationError("url is invalid");
-  await invoke<unknown>("link_preview_prepare", { url });
 }

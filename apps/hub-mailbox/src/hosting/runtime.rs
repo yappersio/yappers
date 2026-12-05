@@ -11,7 +11,7 @@ use crate::{
     mailbox::{PushAdapterError, PushDispatchTurn},
 };
 use hub_core::link_preview::{LinkPreviewRequest, LinkPreviewResponse};
-use hub_link_preview::{FetchError, PreviewConfig, PreviewService};
+use hub_link_preview::{FetchError, PreviewConfig, PreviewService, Requester};
 use hub_mailbox_store::{Store, StoreError};
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HandshakeAdmissionPolicy,
@@ -366,11 +366,12 @@ impl Drop for HostedService {
     }
 }
 
-/// Answers the link preview protocol from one shared service, keyed by the requester's
-/// endpoint id, for endpoints that authenticated a mailbox session here in the last day only
-/// (which the mailbox handler names, whatever their allocation's standing): any other endpoint
-/// is answered busy, so the service is no open fetch proxy for every iroh node. Nothing about a
-/// request is logged.
+/// Answers the link preview protocol from one shared service, for endpoints that authenticated
+/// a mailbox session here in the last day only (which the mailbox handler names, with the
+/// allocation each proved): any other endpoint is answered busy, so the service is no open fetch
+/// proxy for every iroh node. A requester is keyed by that allocation, never by its free endpoint
+/// id, and an established one keeps the reserved half of the shared limits (MBX-03). Nothing
+/// about a request is logged.
 #[derive(Debug)]
 struct LinkPreviews {
     service: Arc<PreviewService>,
@@ -384,10 +385,14 @@ impl LinkPreviewProvider for LinkPreviews {
         request: LinkPreviewRequest,
     ) -> LinkPreviewResponse {
         let node = peer.endpoint_id().into_bytes();
-        if !self.authenticated.contains(&node) {
+        let Some(who) = self.authenticated.get(&node) else {
             return self.service.answer_busy(&request);
-        }
-        self.service.preview(node, &request).await
+        };
+        let requester = Requester {
+            key: who.account,
+            established: who.established,
+        };
+        self.service.preview_for(requester, &request).await
     }
 }
 

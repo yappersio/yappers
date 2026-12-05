@@ -1116,18 +1116,23 @@ async function outboundLines(file) {
   }
 }
 
-await check("LNK-01", "previews off asks nothing; on, the log sees the preview service asked", async () => {
+await check("LNK-01", "previews off asks nothing; on, only the send asks the preview service", async () => {
   const f = await fixture();
   const logFile = path.join(f.clients[0].runtimeDir, "outbound.jsonl");
   const A = await f.start("a", { extraEnv: { HUB_E2E_OUTBOUND_LOG: logFile } });
+  const B = await f.start("b");
   await createAccount(A, "Alice");
+  const bob = await createAccount(B, "Bob");
+  await friend(A, B);
   await invoke(A, "link_previews_set", { enabled: false });
-  await invoke(A, "link_preview_prepare", { url: "https://catalogue.example/page" });
+  await sendDm(A, bob.account.accountId, "see https://catalogue.example/page#frag");
   assert.deepEqual(await outboundLines(logFile), [], "previews off still asked for a preview");
   await invoke(A, "link_previews_set", { enabled: true });
-  await invoke(A, "link_preview_prepare", { url: "https://catalogue.example/page" });
+  await sendDm(A, bob.account.accountId, "see https://catalogue.example/page#frag");
   await wait(async () => (await outboundLines(logFile)).length === 1, "the positive control did not log");
-  return "off: 0 lines; on: 1 ask of the preview service";
+  const [line] = await outboundLines(logFile);
+  assert.ok(!line.includes("frag"), "the fragment left the device");
+  return "off: 0 lines; on: 1 ask of the preview service, without the fragment";
 });
 
 await check("LNK-04", "a reader never asks for the sender's link", async () => {

@@ -337,9 +337,109 @@ pub fn url_in_text(text: &str, url: &str) -> bool {
     })
 }
 
+/// Query parameter names (lowercase) that carry a secret or a one-time grant.
+const PRIVATE_QUERY_NAMES: &[&str] = &[
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "code",
+    "otp",
+    "key",
+    "apikey",
+    "api_key",
+    "sig",
+    "signature",
+    "x-amz-signature",
+    "x-goog-signature",
+    "auth",
+    "password",
+    "pass",
+    "secret",
+    "session",
+    "sessionid",
+    "ticket",
+    "magic",
+    "invite",
+    "reset",
+    "confirm",
+    "verify",
+];
+
+/// Path segment prefixes (lowercase) of one-time or account action links.
+const PRIVATE_PATH_PREFIXES: &[&str] = &[
+    "reset",
+    "password",
+    "verify",
+    "confirm",
+    "unsubscribe",
+    "magic",
+    "login",
+    "signin",
+    "sign-in",
+    "activate",
+    "invite",
+    "oauth",
+    "callback",
+];
+
+/// Whether `url` is one a sender never asks a preview service about (RT-1). The service
+/// fetches whatever it is asked, so a link whose address is itself a secret must not leave
+/// the device before it is sent, and not at all for these: this app's own share and invite
+/// links (a friend code, a Space code or a lookup code, usually in the fragment) and one-time
+/// or token links (a password reset, a magic sign-in, a signed download).
+#[must_use]
+pub fn is_private_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if ["yappers:", "yapjoin1", "yapinvite1"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (before_fragment, _) = rest.split_once('#').unwrap_or((rest, ""));
+    let (location, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    let (authority, path) = location.split_once('/').unwrap_or((location, ""));
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    let host = host.trim_end_matches('.');
+    if ["yapp.contact", "yappers.io"]
+        .iter()
+        .any(|own| host == *own || host.ends_with(&format!(".{own}")))
+    {
+        return true;
+    }
+    if query.split('&').any(|pair| {
+        let name = pair.split('=').next().unwrap_or_default();
+        PRIVATE_QUERY_NAMES.contains(&name)
+    }) {
+        return true;
+    }
+    path.split('/').any(|segment| {
+        PRIVATE_PATH_PREFIXES
+            .iter()
+            .any(|prefix| segment.starts_with(prefix))
+    })
+}
+
+/// The part of `url` a preview service is asked about: the url without its fragment. A
+/// fragment never reaches a server in a browser, so it never leaves the device here either.
+#[must_use]
+pub fn preview_request_url(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(before, _)| before)
+}
+
 /// The first link of `text` a sender previews: the first whitespace-separated word that is a
-/// valid preview url once closing punctuation is trimmed. A word in angle brackets asks for no
-/// preview, as it asks for no embed.
+/// valid preview url once closing punctuation is trimmed and is not a private link
+/// ([`is_private_link`]). A word in angle brackets asks for no preview, as it asks for no embed.
 #[must_use]
 pub fn first_previewable_url(text: &str) -> Option<&str> {
     text.split(char::is_whitespace).find_map(|word| {
@@ -363,7 +463,7 @@ pub fn first_previewable_url(text: &str) -> Option<&str> {
             }
             candidate = rest;
         }
-        preview_url_is_valid(candidate).then_some(candidate)
+        (preview_url_is_valid(candidate) && !is_private_link(candidate)).then_some(candidate)
     })
 }
 

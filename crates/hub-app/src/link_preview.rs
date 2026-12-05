@@ -16,7 +16,8 @@ use hub_core::{
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     link_preview::{
         LINK_PREVIEW_THUMBNAIL_BYTES, LinkPreview, LinkPreviewOutcome, LinkPreviewRequest,
-        LinkPreviewResponse, PreviewAttachment, preview_url_is_valid,
+        LinkPreviewResponse, PreviewAttachment, is_private_link, preview_request_url,
+        preview_url_is_valid,
     },
     wire::WireVersion,
 };
@@ -91,7 +92,7 @@ pub async fn fetch_outgoing_link_preview(
     hosts: &[PreviewHost],
     url: &str,
 ) -> Option<OutgoingLinkPreview> {
-    if !preview_url_is_valid(url) {
+    if !preview_url_is_valid(url) || is_private_link(url) {
         return None;
     }
     let mut request_id = [0_u8; 16];
@@ -99,7 +100,8 @@ pub async fn fetch_outgoing_link_preview(
     let request = LinkPreviewRequest {
         version: WireVersion::new(),
         request_id,
-        url: BoundedString::new(url.to_owned()).ok()?,
+        // The fragment never leaves the device; the card still names the link as written.
+        url: BoundedString::new(preview_request_url(url).to_owned()).ok()?,
         ext: OpaqueExtensions::default(),
     };
     for host in hosts.iter().take(PREVIEW_HOST_TRIES) {

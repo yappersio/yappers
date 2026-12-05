@@ -1,6 +1,6 @@
 // Link previews for the preview backend (test round 1, wave 4): the Space join preview
-// (`scoped_preview_join`, T7/T8), the composer's `link_preview_prepare` (a no-op here) and the
-// opener plugin (`plugin:opener|open_url`, T6). No network is touched.
+// (`scoped_preview_join`, T7/T8) and the opener plugin (`plugin:opener|open_url`, T6). No network
+// is touched.
 //
 // A link's fate is read from a marker in its text, so a fixture message picks the state it wants
 // its card to show: `OPEN` (the default), `MEMBER` (the local account is in the Space), `EXPIRED`,
@@ -87,11 +87,6 @@ export function linkPreviewHandlers(context) {
       if (context.world?.networkStarting) throw { code: "scoped_network_unavailable" };
       const answer = joinPreview(args.linkOrCode, args.userAsked === true);
       return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
-    },
-
-    // The composer asks for a link's preview as it types; the preview builds none.
-    link_preview_prepare() {
-      return null;
     },
 
     // The preview plays a Windows desktop: YouTube plays in its embedded player, never in a window

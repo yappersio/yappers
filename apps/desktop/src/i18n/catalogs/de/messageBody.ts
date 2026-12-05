@@ -110,7 +110,7 @@ export const messageBodyMessages = {
     groupTitle: "Linkvorschauen",
     groupDescription: "Vorschauen für Links, die du sendest und erhältst.",
     previews: "Linkvorschauen verwenden",
-    previewsDescription: "Links, die du sendest, bekommen eine Vorschau, die über Yappers-Server erstellt wird: Die Seite sieht den Server, nie deine Adresse. Wer die Nachricht liest, kontaktiert die Seite nie. Du siehst auch die Vorschauen, die andere senden.",
+    previewsDescription: "Links, die du sendest, bekommen eine Vorschau, die über Yappers-Server erstellt wird: Die Seite sieht den Server, nie deine Adresse. Der Server sieht den Link, wenn du ihn sendest. Wer die Nachricht liest, kontaktiert die Seite nie. Du siehst auch die Vorschauen, die andere senden.",
     previewsPrivate: "Im privaten Modus werden keine Vorschauen für deine Links erstellt. Die von anderen siehst du weiterhin.",
     previewsUnavailable: "Linkvorschau-Einstellungen konnten nicht gelesen werden.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("de", code),

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./linkPreviewBridge";
-import { linkPreviewPrepare, scopedPreviewJoin } from "./linkPreviewBridge";
+import { scopedPreviewJoin } from "./linkPreviewBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -124,12 +124,6 @@ describe("the Space join preview", () => {
 });
 
 describe("the sender-built link preview", () => {
-  it("asks the host to prepare the link being typed, with nothing else", async () => {
-    vi.mocked(invoke).mockResolvedValue(null);
-    await expect(linkPreviewPrepare("https://example.com/a")).resolves.toBeUndefined();
-    expect(invoke).toHaveBeenCalledWith("link_preview_prepare", { url: "https://example.com/a" });
-  });
-
   it("no longer exports the receiver-side fetches", () => {
     for (const name of ["fetchLinkImage", "fetchLinkMetadata", "fetchLinkMedia"]) {
       expect(name in bridge).toBe(false);

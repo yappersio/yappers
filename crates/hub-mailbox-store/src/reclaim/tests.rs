@@ -102,6 +102,19 @@ fn fill_control(f: &Fixture) {
         .into_outcome();
 }
 
+/// Pretends other allocations fill the inbox body budget past the pressure line.
+fn fill_bodies(f: &Fixture) {
+    let budget = crate::fair::Budget::Bodies.total(f.store.config());
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let mut global = counters::global(tx)?;
+            global.resident_body_bytes = budget / 10 * 9;
+            counters::put_global(tx, &global)
+        })
+        .unwrap()
+        .into_outcome();
+}
+
 #[test]
 fn a_never_established_allocation_is_reclaimed_after_21_idle_days() {
     let f = Fixture::new(2);
@@ -172,12 +185,13 @@ fn a_returning_established_user_keeps_everything() {
 /// Review 2026-11-30: pressure-driven deletion takes young and unestablished
 /// data first. Under pressure a young allocation whose devices have been away
 /// for 3 days loses its copies (it stays installed with its grants), while an
-/// established user idle just as long keeps every copy.
+/// established user idle just as long keeps every copy. Only inbox body
+/// pressure deletes copies (MBX-01).
 #[test]
 fn under_pressure_young_data_goes_first_and_established_data_stays() {
     let young = Fixture::new(1);
     submit(&young, &copy_request(&young, 81, Wake::NONE));
-    fill_control(&young);
+    fill_bodies(&young);
     maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS - 1), 32);
     assert_eq!(resident_items(&young), 1, "not idle long enough");
     maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS), 64);
@@ -187,7 +201,7 @@ fn under_pressure_young_data_goes_first_and_established_data_stays() {
     let honest = Fixture::new(1);
     honest.establish();
     submit(&honest, &copy_request(&honest, 81, Wake::NONE));
-    fill_control(&honest);
+    fill_bodies(&honest);
     maintain(&honest, days_later(&honest, PRESSURE_IDLE_DAYS + 10), 64);
     assert_eq!(
         resident_items(&honest),
@@ -351,5 +365,153 @@ fn a_real_user_who_writes_on_distinct_days_stays() {
             .is_established(idle.allocation, days_later(&idle, 39))
             .unwrap(),
         "a sign-in-only allocation never ages into standing"
+    );
+}
+
+/// MBX-16: a user is reclaimed after three idle weeks, comes back with the same certificate,
+/// and the replay fence of a copy from before then expires. Expiry must keep running.
+#[test]
+fn an_old_fence_of_a_returning_user_does_not_stop_expiry() {
+    use hub_core::{
+        mailbox::{ops::FrameKind, requests::ControlMutation},
+        wire::Ed25519Signature,
+    };
+    let f = Fixture::new(1);
+    submit(&f, &copy_request(&f, 81, Wake::NONE)); // not_after: 29 days from now
+    let gone = days_later(&f, UNESTABLISHED_IDLE_DAYS + 1);
+    maintain(&f, gone, 256);
+    assert!(
+        !installed(&f),
+        "reclaimed; its copy's replay fence stays until it expires"
+    );
+
+    // The same seed enrolls again (orphans.rs `readmit_locked`).
+    let context = f.context(0, 90);
+    let mut install = ControlMutation {
+        roster: CanonicalBytes::from_value(&f.roster).unwrap(),
+        actor_slot: f.slots[0],
+        activation: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    install.signature = f.slot_keys[0]
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::ALLOCATE.code(),
+            &install.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    f.store
+        .allocate(&context, &install, gone)
+        .unwrap()
+        .into_outcome();
+    assert!(installed(&f));
+
+    // The old fence comes due.
+    let later = days_later(&f, 31);
+    for _ in 0..64 {
+        let swept = f.store.sweep_expired(later);
+        assert!(
+            swept.is_ok(),
+            "expiry must keep running for every other allocation: {:?}",
+            swept.err().map(|error| error.code())
+        );
+    }
+    assert_eq!(f.store.read(counters::global).unwrap().terminal_entries, 0);
+}
+
+/// MBX-14: fifty friends are added, deliver once and are removed. Their rate and usage rows
+/// must go with them, and a full reclaim of the allocation leaves nothing behind.
+#[test]
+fn rows_of_revoked_grants_are_deleted() {
+    use crate::{
+        AckDisposition,
+        put::tests::{ack, copy_request_via},
+    };
+    let f = Fixture::new(1);
+    let orphan_rows = |f: &Fixture| {
+        f.store
+            .read(|tx| {
+                Ok(
+                    tables::scan_prefix(tx, schema::RATES, &[0, 1], None, 4096, 1 << 20)?.len()
+                        + tables::scan_prefix(tx, schema::USAGE, &[1], None, 4096, 1 << 20)?.len(),
+                )
+            })
+            .unwrap()
+    };
+    let before = orphan_rows(&f);
+    for (round, tag) in (100..150_u8).enumerate() {
+        // Each grant batch has its own request id (a reused one is an exact retry), and
+        // revisions only rise (a revoke raises the allocation's grant floor).
+        let revision = u32::try_from(round).unwrap() * 2 + 1;
+        let grant = f.set_grant(tag, tag, revision, GrantState::ACTIVE);
+        submit(&f, &copy_request_via(&f, tag, Wake::NONE, grant));
+        ack(&f, 0, tag, AckDisposition::STORED);
+        f.set_grant(tag, tag + 60, revision + 1, GrantState::REVOKED);
+    }
+    let after = orphan_rows(&f);
+    assert_eq!(
+        after,
+        before,
+        "{} rows are left for 50 removed friends",
+        after - before
+    );
+    revoke_friend(&f);
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 256);
+    assert!(!installed(&f));
+    assert_eq!(
+        orphan_rows(&f),
+        0,
+        "nothing of a reclaimed allocation may be left"
+    );
+}
+
+/// Pretends ~205 fresh Sybil allocations hold 56 MiB of records each.
+fn fill_records(f: &Fixture) {
+    let budget = crate::fair::Budget::Records.total(f.store.config());
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let mut global = counters::global(tx)?;
+            global.record_bytes = budget / 10 * 9;
+            counters::put_global(tx, &global)
+        })
+        .unwrap()
+        .into_outcome();
+}
+
+/// MBX-01: strangers who fill the record budget must neither refuse an honest new user's
+/// first record nor delete its waiting mail (record pressure is not body pressure).
+#[test]
+fn strangers_record_pressure_keeps_a_new_users_first_record_and_waiting_mail() {
+    let honest = Fixture::new(1);
+    submit(&honest, &copy_request(&honest, 81, Wake::NONE));
+    fill_records(&honest);
+    let first = crate::records::fixtures::publication(
+        &honest,
+        hub_core::mailbox::records::RecordKind::RECOVERY,
+        1,
+        1,
+        None,
+        &[vec![1; 49]],
+    )
+    .into_iter()
+    .next()
+    .unwrap();
+    let published = honest
+        .store
+        .record_put(
+            honest.clock,
+            &honest.actors[0],
+            &honest.context(0, 40),
+            &first,
+        )
+        .map(|commit| commit.into_outcome());
+    maintain(&honest, days_later(&honest, PRESSURE_IDLE_DAYS), 64);
+    let kept = resident_items(&honest);
+    assert!(
+        published.is_ok() && kept == 1,
+        "first record refused: {:?}; waiting copies left: {kept} of 1",
+        published.err().map(|error| error.code())
     );
 }

@@ -24,6 +24,19 @@ impl Class {
     pub(super) const fn stranger(self) -> bool {
         matches!(self, Self::Public | Self::Invitation | Self::Signup)
     }
+    /// MBX-02: the lanes of this class unauthenticated mutations may hold at once. Control
+    /// (sign-in, ACKs, grant batches) keeps half for signed-in sessions and plain sign-in reads;
+    /// Ordinary keeps its last quarter for them. Stranger classes are unauthenticated by nature
+    /// and bounded per source, endpoint and allocation instead.
+    const fn unauthenticated_cap(self, limits: &policy::Limits) -> usize {
+        match self {
+            Self::Control => limits.control / 2,
+            Self::Ordinary => limits.ordinary - limits.ordinary / 4,
+            Self::Public => limits.public,
+            Self::Invitation => limits.invitation,
+            Self::Signup => limits.signup,
+        }
+    }
     const fn cap(self, limits: &policy::Limits) -> usize {
         match self {
             Self::Ordinary => limits.ordinary,
@@ -51,11 +64,17 @@ struct Counts {
     invitation: usize,
     signup: usize,
     ordinary: usize,
+    /// Unauthenticated mutations holding a Control or Ordinary lane (MBX-02).
+    unauthenticated_control: usize,
+    unauthenticated_ordinary: usize,
     sources: BTreeMap<hub_net::SourceAddress, usize>,
     endpoints: BTreeMap<[u8; 32], usize>,
     stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
     allocations: BTreeMap<AllocationId, usize>,
     unauthenticated: BTreeMap<AllocationId, usize>,
+    /// Unsigned frames that only name an allocation (sign-in, roster, signup), per named
+    /// allocation: counted apart from its own sessions, friends and strangers (MBX-02).
+    claimed: BTreeMap<AllocationId, usize>,
     strangers: BTreeMap<AllocationId, usize>,
     grants: BTreeMap<(GrantKind, GrantId), usize>,
     /// This minute's unauthenticated operations per direct source, kept in
@@ -104,6 +123,16 @@ impl Counts {
         true
     }
 
+    /// The unauthenticated mutations holding `class`, for the classes that keep lanes for
+    /// signed-in sessions.
+    fn unauthenticated_count(&mut self, class: Class) -> Option<&mut usize> {
+        match class {
+            Class::Control => Some(&mut self.unauthenticated_control),
+            Class::Ordinary => Some(&mut self.unauthenticated_ordinary),
+            Class::Public | Class::Invitation | Class::Signup => None,
+        }
+    }
+
     fn count(&mut self, class: Class) -> &mut usize {
         match class {
             Class::Control => &mut self.control,
@@ -150,18 +179,22 @@ impl Admission {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 .to_be_bytes(),
         );
-        self.acquire_from(source, endpoint, class, authenticated)
+        self.acquire_from(source, endpoint, class, authenticated, true)
     }
 
     /// Unauthenticated operations also count against their remote
     /// `endpoint`, relayed or direct: one client never holds more than
-    /// `MAX_ENDPOINT_OPERATIONS` of the stranger lanes.
+    /// `MAX_ENDPOINT_OPERATIONS` of the stranger lanes. An unauthenticated mutation (not a
+    /// `read`) takes at most [`Class::unauthenticated_cap`] of its class, checked here, before it
+    /// holds a lane, so unsigned frames that fail their signature only in the writer never hold
+    /// every lane a signed-in session needs (MBX-02).
     pub(super) fn acquire_from(
         &self,
         source: Source,
         endpoint: [u8; 32],
         class: Class,
         authenticated: bool,
+        read: bool,
     ) -> Result<Lease, StoreError> {
         let mut counts = self.0.lock().map_err(|_| StoreError::Poisoned)?;
         let cap = class.cap(&counts.limits);
@@ -171,6 +204,15 @@ impl Admission {
             return Err(StoreError::RetryLater);
         }
         let stranger = class.stranger() && direct;
+        let unauthenticated_cap = class.unauthenticated_cap(&counts.limits);
+        let unauthenticated_write = !authenticated && !read;
+        if unauthenticated_write
+            && counts
+                .unauthenticated_count(class)
+                .is_some_and(|held| *held >= unauthenticated_cap)
+        {
+            return Err(StoreError::RetryLater);
+        }
         if counts.total >= counts.limits.operations
             || *counts.count(class) >= cap
             || (counted
@@ -194,14 +236,23 @@ impl Admission {
         if !authenticated {
             *counts.endpoints.entry(endpoint).or_default() += 1;
         }
+        let unauthenticated_lane = unauthenticated_write
+            && counts
+                .unauthenticated_count(class)
+                .map(|held| *held += 1)
+                .is_some();
         Ok(Lease {
             admission: self.clone(),
             source,
             endpoint: (!authenticated).then_some(endpoint),
             counted,
             unauthenticated: !authenticated,
+            unauthenticated_lane,
+            read,
             class,
             allocation: None,
+            claimed: false,
+            bound: false,
             grant: None,
         })
     }
@@ -215,8 +266,15 @@ pub(crate) struct Lease {
     /// The remote endpoint an unauthenticated lease counts against.
     endpoint: Option<[u8; 32]>,
     unauthenticated: bool,
+    /// Counted in its class's unauthenticated lanes.
+    unauthenticated_lane: bool,
+    read: bool,
     pub(super) class: Class,
     pub(super) allocation: Option<AllocationId>,
+    /// `allocation` is only named by an unsigned frame, not proven (counted in `claimed`).
+    claimed: bool,
+    /// `allocation` is charged to that allocation's own places.
+    bound: bool,
     grant: Option<(GrantKind, GrantId)>,
 }
 impl Lease {
@@ -236,18 +294,41 @@ impl Lease {
     }
     #[cfg(test)]
     pub(super) fn bind(self, allocation: Option<AllocationId>) -> Result<Self, StoreError> {
-        self.bind_with(allocation, true)
+        self.bind_with(allocation, true, false)
     }
 
     /// Binds the lease to its allocation. MB-2: the last quarter of the
     /// ordinary and control lanes is reserved for established allocations
     /// (`hub_mailbox_store` standing), so a fleet of fresh accounts holding
     /// every lane never locks an established user out of reading or writing.
+    ///
+    /// MBX-02: an allocation that an unsigned frame only names (`claimed`: a sign-in, roster or
+    /// signup frame before its signature is checked) is not charged to that allocation's own
+    /// slots, so anyone who knows an allocation id cannot pin it and refuse its friends. A claimed
+    /// read (a plain sign-in) is quick and charged nowhere; a claimed mutation takes one of
+    /// [`policy::MAX_ALLOCATION_CLAIMED`] places of its own. It never counts as established.
     pub(super) fn bind_with(
         mut self,
         allocation: Option<AllocationId>,
         established: bool,
+        claimed: bool,
     ) -> Result<Self, StoreError> {
+        if let Some(allocation) = allocation
+            && claimed
+        {
+            if !self.read {
+                let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
+                if counts.claimed.get(&allocation).copied().unwrap_or(0)
+                    >= policy::MAX_ALLOCATION_CLAIMED
+                {
+                    return Err(StoreError::RetryLater);
+                }
+                *counts.claimed.entry(allocation).or_default() += 1;
+                self.claimed = true;
+            }
+            self.allocation = Some(allocation);
+            return Ok(self);
+        }
         if let Some(allocation) = allocation {
             let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
             let cap = self.class.cap(&counts.limits);
@@ -277,6 +358,7 @@ impl Lease {
                 *counts.strangers.entry(allocation).or_default() += 1;
             }
             self.allocation = Some(allocation);
+            self.bound = true;
         }
         Ok(self)
     }
@@ -287,6 +369,11 @@ impl Drop for Lease {
             counts.total = counts.total.saturating_sub(1);
             let class = counts.count(self.class);
             *class = class.saturating_sub(1);
+            if self.unauthenticated_lane
+                && let Some(held) = counts.unauthenticated_count(self.class)
+            {
+                *held = held.saturating_sub(1);
+            }
             if self.class.stranger() && self.source != Source::Relayed {
                 counts.stranger_classes.remove(&(self.source, self.class));
             }
@@ -301,9 +388,15 @@ impl Drop for Lease {
                     counts.sources.remove(&self.source);
                 }
             }
+            let allocation = self.allocation.take();
+            if self.claimed
+                && let Some(id) = allocation
+            {
+                decrement(&mut counts.claimed, &id);
+            }
             release_namespace(
                 &mut counts,
-                self.allocation.take(),
+                allocation.filter(|_| self.bound),
                 self.grant.take(),
                 self.class,
                 self.unauthenticated,

@@ -13,22 +13,40 @@ pub(super) struct Scope {
     pub(super) allocation: Option<AllocationId>,
     pub(super) grant: Option<(GrantKind, hub_core::mailbox::ids::GrantId)>,
     pub(super) copy_id: Option<[u8; 32]>,
+    /// `allocation` is only named by an unsigned frame (a sign-in, roster or signup frame from
+    /// anyone but that allocation's own session), not proven before the store checks it.
+    pub(super) claimed: bool,
 }
 
 impl Operation {
     pub(super) fn scope(&self, store: &Store, actor: Option<&Actor>) -> Result<Scope, StoreError> {
         let mut grant = None;
         let mut copy_id = None;
+        let mut claimed = false;
         let allocation = match self {
-            Self::Describe(body) => body
-                .signup
-                .as_ref()
-                .map(|bytes| bytes.decode().map(|signup| signup.allocation))
-                .transpose()?,
-            Self::Auth(body) => Some(body.allocation),
-            Self::Allocate(body) | Self::SlotSet(body) => Some(body.roster.decode()?.allocation),
-            Self::Reset(body) => Some(body.roster.decode()?.allocation),
-            Self::Plan(body) => Some(body.roster.decode()?.allocation),
+            Self::Describe(body) => {
+                claimed = true;
+                body.signup
+                    .as_ref()
+                    .map(|bytes| bytes.decode().map(|signup| signup.allocation))
+                    .transpose()?
+            }
+            Self::Auth(body) => {
+                claimed = true;
+                Some(body.allocation)
+            }
+            Self::Allocate(body) | Self::SlotSet(body) => {
+                claimed = true;
+                Some(body.roster.decode()?.allocation)
+            }
+            Self::Reset(body) => {
+                claimed = true;
+                Some(body.roster.decode()?.allocation)
+            }
+            Self::Plan(body) => {
+                claimed = true;
+                Some(body.roster.decode()?.allocation)
+            }
             Self::Put(body) => {
                 let header = body.copy.decode()?.header.decode()?;
                 if !header.grant_id.is_zero() {
@@ -63,6 +81,7 @@ impl Operation {
                 .request_allocation(body.copy.decode()?.header.decode()?.grant_id.into_bytes())?,
             Self::Challenge(body) => {
                 if body.purpose == WorkPurpose::SIGNUP {
+                    claimed = true;
                     Some(AllocationId::from_bytes(body.subject))
                 } else {
                     store.request_allocation(body.entry_id)?
@@ -70,10 +89,13 @@ impl Operation {
             }
             _ => actor.map(Actor::allocation),
         };
+        // A frame naming the session's own allocation is proven by the session.
+        let claimed = claimed && allocation.is_some() && allocation != actor.map(Actor::allocation);
         Ok(Scope {
             allocation,
             grant: grant.filter(|(_, id)| !id.is_zero()),
             copy_id,
+            claimed,
         })
     }
 

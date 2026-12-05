@@ -110,6 +110,7 @@ impl Scheduler {
             input.context.remote_endpoint,
             input.operation.class(),
             input.actor.is_some(),
+            is_read(&input.operation),
         ) {
             Ok(lease) => lease,
             Err(error) => {
@@ -130,14 +131,15 @@ impl Scheduler {
             if let Some(copy_id) = scope.copy_id {
                 input.observation = input.observation.with_copy(copy_id);
             }
+            // A merely named allocation lends its standing to nobody (MBX-02).
             let established = match scope.allocation {
-                Some(allocation) => shared.established(allocation)?,
-                None => false,
+                Some(allocation) if !scope.claimed => shared.established(allocation)?,
+                _ => false,
             };
             Ok::<_, StoreError>((
                 input,
                 lease
-                    .bind_with(scope.allocation, established)
+                    .bind_with(scope.allocation, established, scope.claimed)
                     .inspect_err(|error| {
                         if matches!(error, StoreError::Poisoned) {
                             shared.stop_poisoned();

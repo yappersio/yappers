@@ -208,6 +208,7 @@ impl Store {
                         removals.push((
                             key,
                             schema::grant_order_key(access.allocation, update.kind, update.id),
+                            update.id,
                         ));
                     }
                     results.push(CanonicalBytes::from_value(&GrantResult {
@@ -273,9 +274,12 @@ impl Store {
                 tables::put(tx, schema::GRANTS, &change.key, &change.row)?;
                 tables::raw_put(tx, schema::GRANT_ORDER, &change.order, &[])?;
             }
-            for (key, order) in removals {
-                tables::delete(tx, schema::GRANTS, &key)?;
-                tables::delete(tx, schema::GRANT_ORDER, &order)?;
+            for (key, order, _) in &removals {
+                tables::delete(tx, schema::GRANTS, key)?;
+                tables::delete(tx, schema::GRANT_ORDER, order)?;
+            }
+            for (_, _, id) in removals {
+                forget_scope_tx(tx, id)?;
             }
             if !forgotten.is_empty() {
                 let slots = roster
@@ -424,3 +428,29 @@ mod digest_tests;
 mod floor_tests;
 #[cfg(test)]
 mod gc_tests;
+
+/// MBX-14: once no grant of any kind holds `id`, its writer and wake rate rows go, and its
+/// usage row goes as soon as no copy written through it is left (the last release, `data.rs`,
+/// calls this again). Nothing of a removed grant outlives it.
+pub(crate) fn forget_scope_tx(
+    tx: &WriteTransaction,
+    id: hub_core::mailbox::ids::GrantId,
+) -> Result<()> {
+    for kind in [GrantKind::WRITE, GrantKind::AUTHORITY_READ, GrantKind::WAKE] {
+        if tables::raw_get(tx, schema::GRANTS, &schema::grant_key(kind, id))?.is_some() {
+            return Ok(());
+        }
+    }
+    crate::rate::forget_scope(tx, crate::quota::Scope::Grant(id))?;
+    let key = crate::quota::Scope::Grant(id).key();
+    if tables::get::<hub_core::mailbox::storage_types::data_rows::UsageRow>(
+        tx,
+        schema::USAGE,
+        &key,
+    )?
+    .is_some_and(|usage| usage.items == 0 && usage.bytes == 0)
+    {
+        tables::delete(tx, schema::USAGE, &key)?;
+    }
+    Ok(())
+}
