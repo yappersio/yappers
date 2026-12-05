@@ -886,7 +886,11 @@ impl<'app> MessageHistoryUseCases<'app> {
             version: WireVersion::new(),
             target,
             emojis: BoundedVec::new(emojis)?,
-            revision: held.map_or(1, |held| held.revision.saturating_add(1)),
+            revision: held.map_or(1, |held| {
+                held.revision
+                    .saturating_add(1)
+                    .min(hub_core::direct_message::MAX_REACTION_REVISION)
+            }),
             ext: Default::default(),
         };
         let payload = encode_canonical_body(&body)?;

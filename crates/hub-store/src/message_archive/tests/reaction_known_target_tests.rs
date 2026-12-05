@@ -2542,3 +2542,45 @@ fn local_floor(store: &Store, account: AccountId, peer: AccountId, through: u64)
         .unwrap();
     write.commit().unwrap();
 }
+
+/// REL-9: a reaction pinned at `u64::MAX` (a copied own row) would outrank every later own
+/// toggle, which signs `saturating_add(1)` and ranks as older. A revision past the bound is
+/// refused at preparation instead, and the bound itself still leaves room for the next one.
+#[test]
+fn a_reaction_revision_past_the_bound_is_refused_at_preparation() {
+    let (_dir, store, device, account, peer, target) = fixture();
+    let body = |revision| DirectMessageReaction {
+        version: WireVersion::new(),
+        target,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision,
+        ext: Default::default(),
+    };
+    let prepare = |body: &DirectMessageReaction, marker: u8| {
+        prepare_reaction(
+            &store,
+            &device,
+            ReactionChange {
+                account,
+                peer,
+                reactor: account,
+                delivery: DeliveryId::from_bytes([marker; 16]),
+                reacted_at_ms: 1_000,
+                body,
+            },
+            10_000,
+            &mut TestEntropy(marker),
+        )
+    };
+    assert!(
+        matches!(
+            prepare(&body(u64::MAX), 40),
+            Err(MessageArchiveStoreError::InvalidPlaintext)
+        ),
+        "a reaction past the revision bound must be refused"
+    );
+    let at_bound = prepare(&body(hub_core::direct_message::MAX_REACTION_REVISION), 41).unwrap();
+    assert_eq!(apply(&store, &at_bound), ReactionOutcome::Applied);
+}

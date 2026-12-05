@@ -935,6 +935,13 @@ pub const DIRECT_MESSAGE_REACTION_BYTES: usize = 1
     + MAX_DM_REACTION_EMOJI * (1 + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES)
     + 10;
 
+/// REL-9: the highest reaction revision a receiver takes. One above it is refused, so a set
+/// pinned at `u64::MAX` never outranks the reactor's next honest set by saturation.
+///
+/// bound: counter -- a reaction revision's width: one above the reactor's last set, so 2^32
+/// changes of one reactor's set on one DM are far past any real use.
+pub const MAX_REACTION_REVISION: u64 = 1 << 32;
+
 /// D1-01: one reactor's complete reaction set on one DM, a latest-state record. A newer record
 /// replaces the older one whole, by (`revision`, the record's delivery id); a withdrawal is a set
 /// without that emoji, so a device that missed records converges on the newest it receives.
@@ -953,7 +960,7 @@ impl DirectMessageReaction {
         if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
             return Err(DirectMessageReactionError::InvalidTarget);
         }
-        if self.revision == 0 {
+        if self.revision == 0 || self.revision > MAX_REACTION_REVISION {
             return Err(DirectMessageReactionError::InvalidRevision);
         }
         validate_reaction_set(&self.emojis)
@@ -1009,7 +1016,7 @@ pub enum DirectMessageReactionError {
     InvalidEmoji,
     #[error("direct message reaction set is not in ascending order without repeats")]
     UnorderedSet,
-    #[error("direct message reaction revision is zero")]
+    #[error("direct message reaction revision is zero or past its bound")]
     InvalidRevision,
 }
 

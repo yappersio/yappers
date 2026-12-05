@@ -570,6 +570,7 @@ impl DmHistoryReaction {
             || self.target == self.reaction_delivery_id
             || self.reacted_at_ms == 0
             || self.revision == 0
+            || self.revision > crate::direct_message::MAX_REACTION_REVISION
             || crate::direct_message::validate_reaction_set(&self.emojis).is_err()
         {
             return Err(DmHistoryShapeError::InvalidEntry);
