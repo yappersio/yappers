@@ -204,6 +204,7 @@ export type PairingFailure =
   | "device_limit"
   | "words_mismatch"
   | "words_rejected"
+  | "keystore_unavailable"
   | "words_timed_out"
   | "invitation_ended"
   | "invitation_expired"

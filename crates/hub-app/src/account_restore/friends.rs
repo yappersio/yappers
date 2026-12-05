@@ -752,11 +752,18 @@ pub(crate) fn revoke_departed_holders(app: &crate::HubApp, local: AccountId) -> 
 /// no grant issued before the restore -- a removed friend's included -- opens any locator it
 /// seals later, and every friend is owed a grant of the new epoch.
 pub(crate) fn continue_after_words_restore(app: &crate::HubApp, read: Option<u32>) {
+    let _ = app
+        .store()
+        .raise_restore_seal_generation(epoch_after(read.unwrap_or(0)));
+}
+
+/// The first seal generation of the epoch after `generation`'s: where a words restore that
+/// read `generation` continues ([`continue_after_words_restore`]).
+pub(crate) fn epoch_after(generation: u32) -> u32 {
     use hub_core::restore_locator::{RESTORE_SEAL_GENERATIONS, restore_seal_epoch};
-    let next = restore_seal_epoch(read.unwrap_or(0))
+    restore_seal_epoch(generation)
         .saturating_add(1)
-        .saturating_mul(RESTORE_SEAL_GENERATIONS);
-    let _ = app.store().raise_restore_seal_generation(next);
+        .saturating_mul(RESTORE_SEAL_GENERATIONS)
 }
 
 /// Whether `peer` is an accepted, unblocked contact of `local`.
@@ -1262,6 +1269,21 @@ impl FriendRecoveryDiscovery {
             // to at once, without the root, and publishes it then.
             let mut parked_at: Option<tokio::time::Instant> = None;
             let mut republish_parked = |app: &crate::HubApp| {
+                // Cross-machine rank 20/38: while this device's restore backup search is
+                // open, its locator is the record under the key; a parked record would end it
+                // for every friend ("no restore running") and raise its seal past the grants
+                // they hold.
+                if app
+                    .store()
+                    .local_identity()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|identity| {
+                        identity.account_id() == local && app.restore_backup_search_open(identity)
+                    })
+                {
+                    return;
+                }
                 if let Some(secrets) = parking.as_ref()
                     && matches!(app.store().restore_parked_packet(), Ok(None))
                     && let Ok(generation) = app.store().restore_seal_generation()

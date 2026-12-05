@@ -234,6 +234,8 @@ export const onboardingMessages = {
       case "invitation_expired":
       case "invitation_unreachable":
         return "L'association s'est arrêtée";
+      case "keystore_unavailable":
+        return "Cet appareil ne peut pas garder ses clés";
       case "interrupted":
         return "L'association a été interrompue";
       case "sync_refused":

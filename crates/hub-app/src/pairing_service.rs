@@ -86,6 +86,8 @@ pub enum PairingComparisonEndReason {
     LocalMismatch,
     PeerRejected,
     TimedOut,
+    /// This device's keystore refused to keep its new keys (none, or locked).
+    KeystoreUnavailable,
 }
 
 enum ComparisonState {
@@ -748,9 +750,26 @@ where
         peer: AuthenticatedTransportPeer,
         request: PairingAuthorizationRequest,
     ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
+        let session_id = request.session_id;
         PairingConfirmationService::authorization_proposal(self, peer, &request)
             .await
-            .map_err(rejected("authorization proposal"))
+            .map_err(|error| match error {
+                // Cross-machine swarm: a keystore that refuses the new device's keys is no
+                // rejection of the words; both sides are told what it is.
+                PairingConfirmationServiceError::Vault(_)
+                | PairingConfirmationServiceError::VaultAccess(_) => {
+                    tracing::warn!(
+                        ?error,
+                        "pairing: this device's keystore did not keep its new keys"
+                    );
+                    self.end_comparison(
+                        session_id,
+                        PairingComparisonEndReason::KeystoreUnavailable,
+                    );
+                    PairingServiceError::KeystoreUnavailable
+                }
+                error => rejected("authorization proposal")(error),
+            })
     }
 
     fn device_limit_reached(&self, peer: AuthenticatedTransportPeer) {

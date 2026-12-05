@@ -103,6 +103,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingWordsRejected => "pairing_words_rejected",
             DesktopStateError::PairingWordsTimedOut => "pairing_words_timed_out",
             DesktopStateError::PairingCodeUsed => "pairing_code_used",
+            DesktopStateError::PairingJoinerKeystore => "pairing_joiner_keystore_unavailable",
             DesktopStateError::PairingCodeForNewDevice => "pairing_code_for_new_device",
             DesktopStateError::PairingCodeForExistingDevice => "pairing_code_for_existing_device",
             DesktopStateError::PairingDeviceLimit => "pairing_device_limit",

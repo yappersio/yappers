@@ -129,6 +129,10 @@ pub(crate) struct AccountRestoreState {
     service: Mutex<Option<AccountRestoreServiceOwner>>,
     /// #32: the trusted-friend backup search after Ready.
     pub(crate) search: backup_search::SearchState,
+    /// Cross-machine rank 20/38: the restore locator this restore last sealed, so the search
+    /// after Ready continues it (same nonce, the friends' seal generation) for a friend that
+    /// read the words phase's locator and answers after Ready.
+    pub(crate) locator: Mutex<Option<backup_search::RestoreLocatorSeal>>,
     /// #179: the person chose "Start empty".
     pub(crate) start_empty: StartEmpty,
     /// REC-11: proven friends the restore met, for the backup search to re-link.

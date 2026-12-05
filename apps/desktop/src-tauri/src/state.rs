@@ -1155,6 +1155,8 @@ pub enum DesktopStateError {
     /// The pairing code was consumed by an earlier approval on this device. The joiner
     /// finishes through pairing recovery; the code is never accepted twice.
     PairingCodeUsed,
+    /// The new device's keystore refused to keep its keys (none, or locked).
+    PairingJoinerKeystore,
     /// #79: a `hubjoin:` code was given to the device that should show one.
     PairingCodeForNewDevice,
     /// #79: a `hubpair:` code was given to the device that should join with one.
@@ -4400,6 +4402,15 @@ impl DesktopState {
                     error,
                 )) if matches!(*error, hub_app::PairingApprovalError::CodeAlreadyUsed) => {
                     DesktopStateError::PairingCodeUsed
+                }
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Approval(
+                    error,
+                )) if matches!(
+                    *error,
+                    hub_app::PairingApprovalError::JoinerKeystoreUnavailable
+                ) =>
+                {
+                    DesktopStateError::PairingJoinerKeystore
                 }
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
                     error,

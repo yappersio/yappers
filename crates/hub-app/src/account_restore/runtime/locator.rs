@@ -10,7 +10,9 @@ use super::*;
 
 /// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`, sealed at
 /// the generation the record under the locator key names (the owner's parked record, or this
-/// restore's own earlier locator; 0 when no relay holds one), never below `floor`. RT-2: a
+/// restore's own earlier locator; 0 when no relay holds one), or at the one `choose` picks from
+/// it (the search after Ready: [`crate::account_restore::backup_search::search_seal_generation`]).
+/// RT-2: a
 /// read that fails publishes nothing (the caller tries again later), so a relay error or a
 /// timeout never seals at a generation every older grant opens. `gate`, the restore's own
 /// hint admission, is set to the generation before the locator goes out. Returns the time its
@@ -26,12 +28,11 @@ pub(in crate::account_restore) async fn publish_locator(
     (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
     nonce: [u8; 32],
     lifetime_ms: u64,
-    floor: Option<u32>,
+    choose: Option<&(dyn Fn(u32) -> u32 + Sync)>,
     gate: Option<&std::sync::atomic::AtomicU32>,
 ) -> Option<(tokio::time::Instant, u32)> {
-    let generation = current_generation(registry, secrets)
-        .await?
-        .max(floor.unwrap_or(0));
+    let read = current_generation(registry, secrets).await?;
+    let generation = choose.map_or(read, |choose| choose(read));
     if let Some(gate) = gate {
         gate.store(generation, std::sync::atomic::Ordering::SeqCst);
     }

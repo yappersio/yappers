@@ -231,6 +231,8 @@ export const onboardingMessages = {
       case "invitation_expired":
       case "invitation_unreachable":
         return "Pareamento interrompido";
+      case "keystore_unavailable":
+        return "Este dispositivo não consegue guardar suas chaves";
       case "interrupted":
         return "O pareamento foi interrompido";
       case "sync_refused":

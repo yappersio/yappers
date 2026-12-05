@@ -708,31 +708,107 @@ pub(crate) struct RestoreBackupSearch {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// The restore locator a restore last sealed: whose, under which nonce, at which seal
+/// generation. Kept in memory: the words phase sets it, the search after Ready continues it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreLocatorSeal {
+    pub(crate) account: AccountId,
+    pub(crate) nonce: [u8; 32],
+    pub(crate) generation: u32,
+}
+
+impl HubApp {
+    /// The locator this process's restore of `account` last sealed, if any.
+    pub(crate) fn restore_locator_seal(&self, account: AccountId) -> Option<RestoreLocatorSeal> {
+        (*self
+            .account_restore
+            .locator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+        .filter(|seal| seal.account == account)
+    }
+
+    /// Records that the restore locator of `seal.account` went out under `seal`.
+    pub(crate) fn remember_restore_locator_seal(&self, seal: RestoreLocatorSeal) {
+        *self
+            .account_restore
+            .locator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(seal);
+    }
+}
+
+/// The seal generation the search after Ready publishes at. `held` is the generation the
+/// friends' grants open (the one the record under the locator key names, never below what this
+/// restore already sealed at); `store` is the account's own generation. A words restore moves
+/// the store to the first generation of the next epoch (RT-2 fix 5) for its later grants, but
+/// the friends still hold grants of `held` until those reach them -- and a words-only restore
+/// learns its friends only from the backup they hold. So while the store sits exactly where the
+/// restore moved it, the search keeps sealing for the friends' grants; once a revocation moved
+/// the store on, it seals there, and a removed friend's grant opens nothing.
+pub(crate) fn search_seal_generation(held: u32, store: u32) -> u32 {
+    if store == friends::epoch_after(held) {
+        held
+    } else {
+        held.max(store)
+    }
+}
+
 /// The rendezvous handler the network's router serves, and what the search then runs on.
 pub(crate) struct PreparedRestoreBackupSearch {
     handler: friends::RendezvousHandler,
     candidates: mpsc::Receiver<(IrohEndpointAddr, AccountId)>,
     secrets: Arc<RestoreRendezvousSecrets>,
     nonce: [u8; 32],
+    /// The seal generation this restore's locator already went out at; the search never
+    /// seals below it.
+    floor: u32,
 }
 
 impl PreparedRestoreBackupSearch {
+    /// A search under a fresh nonce that continues no earlier locator.
+    #[cfg(test)]
     pub(crate) fn new(
         identity: LocalIdentity,
         secrets: Arc<RestoreRendezvousSecrets>,
     ) -> Option<Self> {
-        let mut nonce = [0; 32];
-        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut nonce).ok()?;
+        Self::continuing(identity, secrets, None)
+    }
+
+    /// The search continuing `sealed`, the locator this restore already published (the words
+    /// phase's, or this search's before a network restart): it answers under the same nonce,
+    /// so a friend that read that locator and answers after Ready is taken (cross-machine rank
+    /// 20/38), and admits hints at its generation from the start.
+    pub(crate) fn continuing(
+        identity: LocalIdentity,
+        secrets: Arc<RestoreRendezvousSecrets>,
+        sealed: Option<RestoreLocatorSeal>,
+    ) -> Option<Self> {
+        let sealed = sealed.filter(|sealed| sealed.account == identity.account_id());
+        let nonce = match sealed {
+            Some(sealed) => sealed.nonce,
+            None => {
+                let mut nonce = [0; 32];
+                hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut nonce).ok()?;
+                nonce
+            }
+        };
         let (handler, candidates) = friends::RendezvousHandler::new(
             nonce,
             identity.iroh_endpoint_id(),
             Arc::clone(&secrets),
         );
+        if let Some(sealed) = sealed {
+            handler
+                .seal_gate()
+                .store(sealed.generation, std::sync::atomic::Ordering::SeqCst);
+        }
         Some(Self {
             handler,
             candidates,
             secrets,
             nonce,
+            floor: sealed.map_or(0, |sealed| sealed.generation),
         })
     }
 
@@ -767,8 +843,8 @@ impl PreparedRestoreBackupSearch {
                 mode,
                 identity,
                 device,
+                seal: self.floor,
                 prepared: self,
-                seal: 0,
             },
             cancel.clone(),
         ));
@@ -808,9 +884,13 @@ struct Search {
 }
 
 impl Search {
-    /// Publishes the locator; when it stops being live.
-    async fn publish(&mut self) -> Option<Instant> {
+    /// Publishes the locator; when it stops being live. Nothing goes out while the account's
+    /// own seal generation does not read (RT-2: never a guess).
+    async fn publish(&mut self, app: &Weak<HubApp>) -> Option<Instant> {
         let registry = self.registry.as_ref()?;
+        let store = app.upgrade()?.store().restore_seal_generation().ok()?;
+        let floor = self.seal;
+        let choose = move |read: u32| search_seal_generation(read.max(floor), store);
         let (until, generation) = super::runtime::publish_locator(
             registry.as_ref(),
             &self.prepared.secrets,
@@ -818,17 +898,24 @@ impl Search {
             (self.identity.account_id(), self.identity.iroh_endpoint_id()),
             self.prepared.nonce,
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
-            Some(self.seal),
+            Some(&choose),
             Some(self.prepared.handler.seal_gate()),
         )
         .await?;
         self.seal = generation;
+        if let Some(app) = app.upgrade() {
+            app.remember_restore_locator_seal(RestoreLocatorSeal {
+                account: self.identity.account_id(),
+                nonce: self.prepared.nonce,
+                generation,
+            });
+        }
         Some(until)
     }
 
     /// Publishes the locator; when to publish it next.
-    async fn renew(&mut self) -> Instant {
-        let next = match self.publish().await {
+    async fn renew(&mut self, app: &Weak<HubApp>) -> Instant {
+        let next = match self.publish(app).await {
             Some(_) => friends::lookup_delay(RENEW_EVERY, &mut hub_crypto::OsEntropy),
             None => PUBLISH_RETRY,
         };
@@ -1356,7 +1443,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     if or_cancel(&cancel, reachable).await.is_none() {
         return;
     }
-    let Some(mut renew_at) = or_cancel(&cancel, search.renew()).await else {
+    let Some(mut renew_at) = or_cancel(&cancel, search.renew(&app)).await else {
         return;
     };
     let mut retrieves = JoinSet::new();
@@ -1443,7 +1530,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 break;
             }
             () = tokio::time::sleep_until(renew_at) => {
-                let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
+                let Some(next) = or_cancel(&cancel, search.renew(&app)).await else { break };
                 renew_at = next;
             }
             () = async {
@@ -1453,7 +1540,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 }
             } => {
                 ask_friends_at.get_or_insert(Instant::now());
-                let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
+                let Some(next) = or_cancel(&cancel, search.renew(&app)).await else { break };
                 renew_at = next;
             }
             // RT-2 (fix 3): the person kept holders that answered as friends: re-link them.

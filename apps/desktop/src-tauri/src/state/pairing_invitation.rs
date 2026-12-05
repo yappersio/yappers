@@ -407,6 +407,7 @@ pub(crate) fn invitation_failure_code(error: &DesktopStateError) -> &'static str
     match error {
         DesktopStateError::PairingNetworkNotReady => "pairing_network_not_ready",
         DesktopStateError::PairingCodeUsed => "pairing_code_used",
+        DesktopStateError::PairingJoinerKeystore => "pairing_joiner_keystore_unavailable",
         DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
         DesktopStateError::PairingCodeExpired => "pairing_code_expired",
         DesktopStateError::PairingDeviceUnreachable => "pairing_device_unreachable",

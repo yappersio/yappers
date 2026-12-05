@@ -79,6 +79,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
     // RT-2 (fix 5): whatever the network says, this account's later grants and locators are
     // of a new seal epoch no grant issued before the restore opens.
     crate::account_restore::friends::continue_after_words_restore(app, None);
+    // An earlier attempt's locator is not this one's.
+    *app.account_restore
+        .locator
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
     let endpoint = hub_net::EndpointConfig::new(
         crate::local_device::iroh_secret(keys.device.iroh_endpoint_secret()),
         mode,
@@ -250,6 +255,15 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         crate::account_restore::friends::continue_after_words_restore(
                             app,
                             Some(generation),
+                        );
+                        // Cross-machine rank 20/38: a friend that read this locator may
+                        // answer after Ready; the search then continues it.
+                        app.remember_restore_locator_seal(
+                            crate::account_restore::backup_search::RestoreLocatorSeal {
+                                account: status.account_id,
+                                nonce,
+                                generation,
+                            },
                         );
                     }
                     listen_until = published.map(|(until, _)| until);
