@@ -77,7 +77,7 @@ impl Observer {
             .map_err(|error| format!("--observer-dir slot: {error}"))?;
         let slot_dir = slots.slot_dir(&slot);
         Ok(Self {
-            root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+            root: std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()),
             slot,
             slot_dir,
         })

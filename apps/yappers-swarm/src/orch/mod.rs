@@ -1017,14 +1017,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
                     procs::set_data_dir_override(observer::DEVICE, observer.slot_dir.clone());
                     all_devices.push(observer::DEVICE.to_owned());
                     pins.insert(observer::DEVICE.to_owned(), local);
-                    if config.network.pkarr == "local" && args.pkarr.as_deref() != Some("public") {
+                    if config.network.pkarr == "local" {
                         println!(
-                            "observer: warning: the run's own pkarr relay is on loopback; the app                              finds the bots only through the public one: add --pkarr public"
+                            "observer: warning: the run's own pkarr relay is on loopback; add \
+                             --pkarr public so the app finds the bots"
                         );
                     }
                     if config.network.mailbox == "local" {
                         println!(
-                            "observer: warning: --mailbox local dies with the run; the app's                              account keeps working peer to peer but its mailbox will be gone"
+                            "observer: warning: --mailbox local dies with the run; the account \
+                             keeps working peer to peer, without its mailbox"
                         );
                     }
                     Some(observer)
@@ -1575,7 +1577,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     let ledger: SharedLedger = Arc::new(Mutex::new(Ledger {
         started_at: started,
-        allow_outside_accounts: args.share_links.is_some() || args.friend_code.is_some(),
+        allow_outside_accounts: args.share_links.is_some()
+            || args.friend_code.is_some()
+            || args.observer_dir.is_some(),
         ..Ledger::default()
     }));
     ledger::spawn_recorder(Arc::clone(&ledger), events, log.clone());
