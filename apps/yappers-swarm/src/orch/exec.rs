@@ -870,6 +870,13 @@ impl Exec {
 
     // -- Accounts and pairing ----------------------------------------------
 
+    /// Creates every account at once, then pairs the second devices in a
+    /// wave of their own. An account create and a pairing's identity staging
+    /// both write the OS keystore, which on one swarm host is one Secret
+    /// Service for every bot: pairing while the other accounts are still
+    /// being created queued a joiner's staging behind them past the
+    /// approver's 15 s read, failing the pairing (busy-Space swarm,
+    /// 2026-12-05), which no single person's device ever meets.
     pub async fn accounts(self: &Arc<Self>) {
         self.progress("creating accounts and pairing devices");
         let mut tasks = tokio::task::JoinSet::new();
@@ -878,7 +885,21 @@ impl Exec {
                 continue;
             }
             let exec = Arc::clone(self);
-            tasks.spawn(async move { exec.account_setup(&account).await });
+            tasks.spawn(async move {
+                let created = exec.create_account_of(&account).await;
+                (account, created)
+            });
+        }
+        let mut created = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((account, Some(account_id))) = joined {
+                created.push((account, account_id));
+            }
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for (account, account_id) in created {
+            let exec = Arc::clone(self);
+            tasks.spawn(async move { exec.pair_devices(&account, account_id.as_deref()).await });
         }
         while tasks.join_next().await.is_some() {}
         let ready = ledger::lock(&self.ledger)
@@ -893,6 +914,15 @@ impl Exec {
     }
 
     pub(super) async fn account_setup(&self, account: &PlanAccount) {
+        if let Some(account_id) = self.create_account_of(account).await {
+            self.pair_devices(account, account_id.as_deref()).await;
+        }
+    }
+
+    /// Creates `account` on its first device and records it; answers its
+    /// account id (`Some(None)` when the answer named none), `None` when the
+    /// create failed.
+    async fn create_account_of(&self, account: &PlanAccount) -> Option<Option<String>> {
         let primary = &account.devices[0];
         let created = self
             .act(Act {
@@ -907,27 +937,28 @@ impl Exec {
                 retry: Retry::Never,
             })
             .await;
-        let Ok(created) = created else {
-            return;
-        };
+        let created = created.ok()?;
         let account_id = created.answer.result["accountId"]
             .as_str()
             .map(str::to_owned);
-        {
-            let mut ledger = ledger::lock(&self.ledger);
-            if let Some(record) = ledger.accounts.get_mut(&account.id) {
-                record.account_id.clone_from(&account_id);
-                record.created_at = Some(created.answer.finished_ms);
-            }
-            if let Some(record) = ledger.devices.get_mut(primary) {
-                record.device_id = created.answer.result["deviceId"]
-                    .as_str()
-                    .map(str::to_owned);
-            }
+        let mut ledger = ledger::lock(&self.ledger);
+        if let Some(record) = ledger.accounts.get_mut(&account.id) {
+            record.account_id.clone_from(&account_id);
+            record.created_at = Some(created.answer.finished_ms);
         }
+        if let Some(record) = ledger.devices.get_mut(primary) {
+            record.device_id = created.answer.result["deviceId"]
+                .as_str()
+                .map(str::to_owned);
+        }
+        Some(account_id)
+    }
+
+    /// Pairs `account`'s other devices to its first one, one at a time.
+    async fn pair_devices(&self, account: &PlanAccount, account_id: Option<&str>) {
+        let primary = &account.devices[0];
         for joiner in &account.devices[1..] {
-            self.pair(account, primary, joiner, account_id.as_deref())
-                .await;
+            self.pair(account, primary, joiner, account_id).await;
         }
         if account.devices.len() > 1 {
             let expected = ledger::lock(&self.ledger).device_ids_of(&account.id);
@@ -958,6 +989,13 @@ impl Exec {
         for attempt in 0..3 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
+                // A failed attempt can leave the joiner's staged identity to
+                // resume or discard; a fresh start is refused until then
+                // (`pairing_recovery_required`). Settle it as a person would.
+                if let Some(ready) = self.settle_failed_pairing(joiner, pairing_timeout).await {
+                    self.paired(account, joiner, started_at, account_id, &ready);
+                    return;
+                }
             }
             let code = self
                 .act(Act {
@@ -1026,26 +1064,13 @@ impl Exec {
                 .await;
             match ready {
                 Ok(done) => {
-                    let joined = done.answer.result["accountId"].as_str();
-                    if joined != account_id {
-                        error = Some(format!(
-                            "paired into another account: {joined:?} != {account_id:?}"
-                        ));
-                    } else {
-                        error = None;
-                    }
-                    let mut ledger = ledger::lock(&self.ledger);
-                    if let Some(record) = ledger.devices.get_mut(joiner) {
-                        record.device_id =
-                            done.answer.result["deviceId"].as_str().map(str::to_owned);
-                    }
-                    ledger.pairings.push(PairingRecord {
-                        account: account.id.clone(),
-                        device: joiner.to_owned(),
+                    self.paired(
+                        account,
+                        joiner,
                         started_at,
-                        ready_at: Some(done.answer.finished_ms),
-                        error: error.clone(),
-                    });
+                        account_id,
+                        &(done.answer.result, done.answer.finished_ms),
+                    );
                     return;
                 }
                 Err(failed) => error = Some(failed.error.code()),
@@ -1058,6 +1083,89 @@ impl Exec {
             ready_at: None,
             error,
         });
+    }
+
+    /// Records `joiner` ready in `account` (`ready`: its `info` and when it
+    /// answered), or the account it paired into instead.
+    fn paired(
+        &self,
+        account: &PlanAccount,
+        joiner: &str,
+        started_at: u64,
+        account_id: Option<&str>,
+        (info, finished_ms): &(Value, u64),
+    ) {
+        let joined = info["accountId"].as_str();
+        let error = (joined != account_id)
+            .then(|| format!("paired into another account: {joined:?} != {account_id:?}"));
+        let mut ledger = ledger::lock(&self.ledger);
+        if let Some(record) = ledger.devices.get_mut(joiner) {
+            record.device_id = info["deviceId"].as_str().map(str::to_owned);
+        }
+        ledger.pairings.push(PairingRecord {
+            account: account.id.clone(),
+            device: joiner.to_owned(),
+            started_at,
+            ready_at: Some(*finished_ms),
+            error,
+        });
+    }
+
+    /// After a failed pairing attempt: resumes a pairing the joiner left to
+    /// resume (its approval may have authorized it before failing) and
+    /// answers its ready `info` and when, or cancels what is left -- one that
+    /// would not resume, or one left to discard -- so a fresh start is taken.
+    /// The product's own resume and return-to-setup actions, as the fault
+    /// runner's `finish_pairing` uses them.
+    async fn settle_failed_pairing(&self, joiner: &str, wait: Duration) -> Option<(Value, u64)> {
+        let slot = self.fleet.slot(joiner)?;
+        let call = |cmd: &'static str, args: Value, timeout: Duration| {
+            let slot = slot.clone();
+            async move { self.fleet.call(&slot, cmd, args, timeout).await }
+        };
+        let info = call("info", json!({}), self.command_timeout()).await.ok()?;
+        if info.result["accountReady"] == true {
+            return Some((info.result, info.finished_ms));
+        }
+        let pairing = &info.result["pairing"];
+        let state = pairing["state"].as_str().unwrap_or_default().to_owned();
+        let session = pairing["session_id"]
+            .as_str()
+            .or_else(|| pairing["sessionId"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if session.is_empty() {
+            return None;
+        }
+        if state == "recovery" {
+            let resumed = call(
+                "pairing_resume",
+                json!({ "sessionId": session }),
+                self.command_timeout(),
+            )
+            .await;
+            if resumed.is_ok() {
+                let ready = call(
+                    "wait_ready",
+                    json!({ "timeoutMs": wait.as_millis() as u64 }),
+                    wait + Duration::from_secs(10),
+                )
+                .await;
+                if let Ok(ready) = ready {
+                    return Some((ready.result, ready.finished_ms));
+                }
+            }
+        } else if !matches!(state.as_str(), "discard_required" | "failed" | "cancelling") {
+            return None;
+        }
+        let _ = call(
+            "pairing_cancel",
+            json!({ "sessionId": session }),
+            self.command_timeout(),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        None
     }
 
     // -- Friends -------------------------------------------------------------
