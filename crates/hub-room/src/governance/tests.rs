@@ -13730,6 +13730,17 @@ fn a_prune_spares_the_owner_and_admins_by_the_purge_role_order() {
     expected.sort_unstable();
     assert_eq!(spared(by_admin), expected);
     assert!(spared(by_owner).is_empty());
+    // The purge preview's rule for a prune signed now gives each effective prune's verdict.
+    for (prune, pruner) in [(by_moderator, MEMBER), (by_admin, THIRD), (by_owner, OWNER)] {
+        let held = spared(prune);
+        for author in [OWNER, MEMBER, THIRD, FOURTH] {
+            assert_eq!(
+                governance.prune_spares(pruner, author),
+                held.contains(&author),
+                "{pruner:?} pruning {author:?}"
+            );
+        }
+    }
     let create = RoomOperationId::from_bytes([0xc1; 32]);
     let moderation = governance.moderation();
     let covering = |author| {

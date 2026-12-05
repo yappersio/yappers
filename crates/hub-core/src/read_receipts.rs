@@ -22,6 +22,9 @@ extensions! {
         /// and every choice of the same revision dated later than this one. A replaced choice
         /// never wins again ([`choose`], [`replaced_by_next`]).
         4 => supersedes: BoundedVec<OperationId, MAX_SUPERSEDES>,
+        /// H22: the revoked writer's choice this record re-signs before the writer retires.
+        /// The copy and its original are one choice ([`choose`]).
+        6 => adopts: OperationId,
     }
 }
 
@@ -59,6 +62,8 @@ pub struct Choice<Id> {
     pub created_at_ms: u64,
     pub operation_id: Id,
     pub supersedes: Vec<Id>,
+    /// The original this choice is a retirement adoption's copy of.
+    pub adopts: Option<Id>,
     pub enabled: bool,
 }
 
@@ -75,10 +80,22 @@ pub fn choose<Id: Ord + Copy>(choices: &[Choice<Id>]) -> (Option<Choice<Id>>, u6
         .iter()
         .filter(|choice| choice.revision <= MAX_REVISION)
         .collect();
-    let replaced: std::collections::BTreeSet<Id> = counting
+    let named: std::collections::BTreeSet<Id> = counting
         .iter()
         .flat_map(|choice| choice.supersedes.iter().copied())
         .collect();
+    // H22 (review): a retirement adoption's copy names its original (`adopts`). The two are one
+    // choice: the copy stands for it, and naming either replaces both, so a choice made without
+    // the copy still replaces it.
+    let mut replaced = named.clone();
+    for choice in &counting {
+        if let Some(original) = choice.adopts {
+            replaced.insert(original);
+            if named.contains(&original) {
+                replaced.insert(choice.operation_id);
+            }
+        }
+    }
     let rank = |choice: &Choice<Id>| (choice.revision, choice.created_at_ms, choice.operation_id);
     let chosen = counting
         .iter()
@@ -151,6 +168,7 @@ mod tests {
             created_at_ms,
             operation_id: id,
             supersedes: Vec::new(),
+            adopts: None,
             enabled,
         }
     }
@@ -235,5 +253,41 @@ mod tests {
         assert_eq!(z.supersedes, vec![2, 8]);
         let (chosen, _) = choose(&[pinned, z]);
         assert_eq!(chosen.map(|c| c.operation_id), Some(3));
+    }
+
+    /// H22 (review): a retirement adoption's copy names its original. It stands for the original,
+    /// and is replaced whenever its original is and the other way round, so a later choice made
+    /// by a device that never held the copy still wins, even over a choice pinned at the bound
+    /// decades ahead. A choice that only looks like a copy (same body, one millisecond apart) is
+    /// not one.
+    #[test]
+    fn a_choice_replacing_the_original_replaces_its_adopted_copy() {
+        let far = 4_000_000_000_000;
+        let original = choice(8, MAX_REVISION, far, false);
+        let copy = Choice {
+            adopts: Some(8),
+            ..choice(9, MAX_REVISION, far, false)
+        };
+        let (chosen, _) = choose(&[original.clone(), copy.clone()]);
+        assert_eq!(chosen.map(|c| c.operation_id), Some(9), "the copy stands");
+        let look_alike = choice(7, MAX_REVISION, far + 1, false);
+        let later = Choice {
+            supersedes: vec![8],
+            ..choice(2, MAX_REVISION, 20, true)
+        };
+        let (chosen, _) = choose(&[original.clone(), look_alike, later]);
+        assert_eq!(
+            chosen.map(|c| c.operation_id),
+            Some(7),
+            "no guess links a look-alike to the original"
+        );
+        for named in [8, 9] {
+            let later = Choice {
+                supersedes: vec![named],
+                ..choice(2, MAX_REVISION, 20, true)
+            };
+            let (chosen, _) = choose(&[original.clone(), copy.clone(), later]);
+            assert_eq!(chosen.map(|c| c.operation_id), Some(2), "named {named}");
+        }
     }
 }

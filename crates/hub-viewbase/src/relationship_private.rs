@@ -55,14 +55,6 @@ pub struct AcceptedPrivateRelationshipPolicy {
     pub source_policy_parent_id: Option<OperationId>,
 }
 
-/// A structurally admitted RETIRE, kept outside the contact policy DAG.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrivateRelationshipRetirement {
-    pub operation_id: OperationId,
-    pub peer_account: AccountId,
-    pub relationship_parents: Vec<RelationshipEventId>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivateRelationshipPolicyBufferReason {
     MissingOperationParent { operation_id: OperationId },
@@ -102,7 +94,6 @@ pub struct PrivateRelationshipPolicyReduction {
     local_account: AccountId,
     peer_account: AccountId,
     accepted: Vec<AcceptedPrivateRelationshipPolicy>,
-    retirements: Vec<PrivateRelationshipRetirement>,
     buffered: Vec<BufferedPrivateRelationshipPolicy>,
     rejected: Vec<RejectedPrivateRelationshipPolicy>,
     unscoped_rejected: Vec<RejectedPrivateRelationshipPolicy>,
@@ -123,11 +114,6 @@ impl PrivateRelationshipPolicyReduction {
     #[must_use]
     pub fn accepted(&self) -> &[AcceptedPrivateRelationshipPolicy] {
         &self.accepted
-    }
-
-    #[must_use]
-    pub fn retirements(&self) -> &[PrivateRelationshipRetirement] {
-        &self.retirements
     }
 
     #[must_use]
@@ -339,6 +325,33 @@ pub fn blocked_policy_peers(
         .collect()
 }
 
+/// L11: the incarnations of the pair with `peer_account` that `local_account`'s RETIREs among
+/// `source_operations` retire: the union of the incarnations each names. A RETIRE counts as its
+/// author signed it -- whatever the pair holds, held or pruned, and whatever its parents' state
+/// here -- so every holder of the same operations reads the same set, and a RETIRE whose
+/// records are already deleted still names them.
+#[must_use]
+pub fn retired_incarnations(
+    local_account: AccountId,
+    peer_account: AccountId,
+    source_operations: &[&AcceptedSourceOperation],
+) -> BTreeSet<RelationshipEventId> {
+    source_operations
+        .iter()
+        .filter_map(
+            |accepted| match decode_candidate(local_account, accepted.operation()) {
+                Some(Ok(Candidate {
+                    body: PolicyBody::Retire(body),
+                    initial_rejection: None,
+                    ..
+                })) if body.peer_account == peer_account => Some(body),
+                _ => None,
+            },
+        )
+        .flat_map(|body| body.incarnations().to_vec())
+        .collect()
+}
+
 /// VB-5: `local_account`'s private relationship policies among `source_operations`, each decoded
 /// once and grouped by the peer it concerns, so an account view reduces each pair over its own
 /// policies instead of scanning every operation once per pair. A policy that concerns no pair
@@ -415,23 +428,6 @@ pub fn reduce_private_relationship_policies(
             )
         })
         .collect();
-    let retirements = statuses
-        .iter()
-        .filter_map(|(operation_id, status)| {
-            if *status != Status::Accepted || !target_operations.contains(operation_id) {
-                return None;
-            }
-            let candidate = &candidates[operation_id];
-            let PolicyBody::Retire(body) = &candidate.body else {
-                return None;
-            };
-            Some(PrivateRelationshipRetirement {
-                operation_id: *operation_id,
-                peer_account: body.peer_account,
-                relationship_parents: candidate.relationship_parents.clone(),
-            })
-        })
-        .collect();
     let buffered = statuses
         .iter()
         .filter_map(|(operation_id, status)| match status {
@@ -469,7 +465,6 @@ pub fn reduce_private_relationship_policies(
         local_account: input.local_account,
         peer_account: input.peer_account,
         accepted,
-        retirements,
         buffered,
         rejected,
         unscoped_rejected: collection.unscoped_rejections,

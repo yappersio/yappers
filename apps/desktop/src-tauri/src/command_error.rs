@@ -126,6 +126,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::FriendRequestNotSynced => "friend_request_not_synced",
             DesktopStateError::FriendLimitReached => "friend_limit_reached",
+            DesktopStateError::FriendAlreadyFriends => "friend_already_friends",
             DesktopStateError::FriendRouteUnavailable => "friend_route_unavailable",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",

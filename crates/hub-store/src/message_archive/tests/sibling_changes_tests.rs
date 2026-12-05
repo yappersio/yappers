@@ -735,8 +735,10 @@ fn copied_peer_items_written_during_a_block_are_never_shown() {
         target: delivery(71),
         reaction_delivery_id: delivery(91),
         reactor: peer,
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         reacted_at_ms: DURING,
         ext: Default::default(),
     };

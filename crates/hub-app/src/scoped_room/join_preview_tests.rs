@@ -768,7 +768,7 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     let network = MemoryNetwork::new();
     let dialer = network.dialer(endpoint_id_of(0x62));
     let cache = ScopedJoinPreviewCache::default();
-    // `bind` cached the root; forget only this code so the preview pays again.
+    // Forget only this code's cached roots, so the counts below are the preview's.
     hub_crypto::forget_record_root_for_test(&code);
     let before = hub_crypto::record_root_computations_for_test(&code);
     let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
@@ -1074,5 +1074,50 @@ async fn a_join_link_code_ends_when_its_link_is_revoked() {
             .space_codes(room_id, now + 50)
             .expect("read the codes")
             .is_empty()
+    );
+}
+
+/// Review (join preview, MAJOR): an attacker spraying fresh IPv6 /64s from one /56 never
+/// starves an honest asker. Its /64s are one source (keyed by `SourceAddress::wide`, the /48),
+/// so it is the busiest and gives up its own reads; and among equally busy sources the one
+/// waiting longest gives way, never the newest read.
+#[test]
+fn a_spray_of_fresh_sources_never_ends_an_honest_read() {
+    fn start(
+        waiting: &mut Vec<(IrohEndpointId, SourceAddress)>,
+        peer: IrohEndpointId,
+        source: SourceAddress,
+    ) -> Option<(IrohEndpointId, SourceAddress)> {
+        let ended = read_to_end(waiting, peer, source).map(|index| waiting.remove(index));
+        waiting.push((peer, source));
+        ended
+    }
+    let sprayed = |n: u16| {
+        let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x77, n, 0, 0, 0, 1);
+        SourceAddress::of(Some(ip.into())).wide()
+    };
+    let honest = SourceAddress::of(Some([198, 51, 100, 9].into())).wide();
+    let honest_peer = endpoint_id_of(0xee);
+    let mut waiting = vec![(honest_peer, honest)];
+    for n in 0..(4 * PREVIEW_READS) {
+        let peer = endpoint_id_of((n % 200) as u8);
+        if let Some(ended) = start(&mut waiting, peer, sprayed(n as u16)) {
+            assert_ne!(ended.0, honest_peer, "round {n}: the honest read was ended");
+        }
+    }
+    assert!(waiting.iter().any(|read| read.0 == honest_peer));
+
+    // Equally busy sources: the one waiting longest gives way.
+    let mut waiting: Vec<_> = (0..PREVIEW_READS)
+        .map(|n| (endpoint_id_of(n as u8), numbered_source(n)))
+        .collect();
+    let oldest = waiting[0];
+    assert_eq!(
+        start(
+            &mut waiting,
+            endpoint_id_of(0xf1),
+            numbered_source(PREVIEW_READS)
+        ),
+        Some(oldest)
     );
 }

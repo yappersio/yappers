@@ -259,9 +259,11 @@ fn every_entry() -> Vec<DmHistoryEntry> {
                 target: DeliveryId::from_bytes([0x33; 16]),
                 reaction_delivery_id: DeliveryId::from_bytes([0x55; 16]),
                 reactor: peer(),
-                emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned())
-                    .unwrap(),
-                present: true,
+                emojis: hub_core::direct_message::DirectMessageReactionSet::new(vec![
+                    hub_core::channel_reaction::ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
+                ])
+                .unwrap(),
+                revision: 1,
                 reacted_at_ms: 1000,
                 ext: Default::default(),
             }),
@@ -427,7 +429,7 @@ fn every_body_and_entry_kind_round_trips() {
         let record = entry.decode().unwrap();
         if let DecodedDmHistoryEntry::Reaction(reaction) = &record {
             let golden = hex(&format!(
-                "{}{}{}04f09f918d01e807",
+                "{}{}{}0104f09f918d01e807",
                 "33".repeat(16),
                 "55".repeat(16),
                 "22".repeat(32)
@@ -438,7 +440,7 @@ fn every_body_and_entry_kind_round_trips() {
             assert_eq!(
                 postcard::to_allocvec(&entry).unwrap(),
                 hex(&format!(
-                    "07{}0648{}{}{}04f09f918d01e807",
+                    "07{}0649{}{}{}0104f09f918d01e807",
                     "22".repeat(32),
                     "33".repeat(16),
                     "55".repeat(16),
@@ -453,8 +455,13 @@ fn every_body_and_entry_kind_round_trips() {
             invalid.target = DeliveryId::from_bytes([0; 16]);
             assert!(encode_canonical_body(&invalid).is_err());
             invalid = reaction.clone();
-            invalid.emoji =
-                hub_core::channel_reaction::ChannelReactionEmoji::new("👍👍".to_owned()).unwrap();
+            invalid.emojis = hub_core::direct_message::DirectMessageReactionSet::new(vec![
+                hub_core::channel_reaction::ChannelReactionEmoji::new("👍👍".to_owned()).unwrap(),
+            ])
+            .unwrap();
+            assert!(encode_canonical_body(&invalid).is_err());
+            invalid = reaction.clone();
+            invalid.revision = 0;
             assert!(encode_canonical_body(&invalid).is_err());
             invalid = reaction.clone();
             invalid.reactor = AccountId::from_bytes([0; 32]);

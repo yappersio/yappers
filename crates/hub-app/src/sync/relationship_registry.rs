@@ -363,7 +363,12 @@ impl HubApp {
             None => RelationshipDocument::new(body.clone())?,
         };
         let stored = candidate.records()?;
-        candidate.apply_records(records)?;
+        // L11: an old backup's records of an incarnation retired since are no change: they
+        // neither return nor leave the pair parked, carried in every later backup.
+        let records = store
+            .relationships()
+            .without_retired(local, peer, records)?;
+        candidate.apply_records(&records)?;
         candidate.restart_pending_inbound()?;
         let records = candidate.records()?;
         if records == stored {
@@ -472,22 +477,12 @@ fn record_lane(record: &RelationshipDocumentRecord) -> Option<RelationshipLaneSe
         let event =
             decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice()).ok()?;
         let body = &event.unsigned.id_body;
-        Some(RelationshipLaneSelector {
-            event_account: body.account_id,
-            peer_account: body.peer_account,
-            device_id: body.author_device_id,
-            device_generation: body.author_device_generation,
-        })
+        Some(RelationshipLaneSelector::of_body(body))
     } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
         let opening =
             decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice()).ok()?;
         let head = &opening.lane_head;
-        Some(RelationshipLaneSelector {
-            event_account: head.account_id,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        })
+        Some(RelationshipLaneSelector::of_head(head))
     } else {
         None
     }
@@ -559,7 +554,11 @@ mod tests {
             accepted_event_id: accepted,
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             peer_account: peer,

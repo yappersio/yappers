@@ -11,9 +11,9 @@ use hub_core::{
 
 use crate::relationship_lane::{RelationshipLaneReduction, RelationshipLaneSelector};
 
-/// bound: history-pending:unowned -- L2 after M19: one head per lane, and lanes of removed device
-/// generations stay frozen in the pair for life (only the selector bound frees them); no
-/// lane removes frozen lanes yet.
+/// bound: live -- the lanes of one direction of a pair: its live device generations (32) and the
+/// frozen lanes a live request pins; other frozen lanes are pruned whole (ADR 0065), and a
+/// retired pair gains no lane.
 pub const MAX_RELATIONSHIP_DIRECTION_CANDIDATE_LANES: usize = 512;
 
 #[derive(Clone)]
@@ -199,12 +199,7 @@ pub fn reduce_relationship_direction(
         if (node.event_account, node.peer_account) != (input.event_account, input.peer_account) {
             return Err(RelationshipDirectionReduceError::WrongLaneDirection);
         }
-        let selector = RelationshipLaneSelector {
-            event_account: node.event_account,
-            peer_account: node.peer_account,
-            device_id: node.author_device_id,
-            device_generation: node.author_device_generation,
-        };
+        let selector = node.lane_selector();
         if lanes.get(&selector).is_some_and(|lane| lane.overflowed()) {
             continue;
         }
@@ -263,6 +258,7 @@ pub fn reduce_relationship_direction(
                 peer_account: input.peer_account,
                 device_id: selector.device_id,
                 device_generation: selector.device_generation,
+                incarnation: selector.incarnation,
                 lane_seq: head_event.unsigned.id_body.lane_seq,
                 event_id: head_id,
             };
@@ -272,14 +268,7 @@ pub fn reduce_relationship_direction(
         }
     }
     accepted.sort_by_key(|item| item.event.unsigned.event_id);
-    heads.sort_by_key(|head| {
-        (
-            head.event_account,
-            head.peer_account,
-            head.device_id,
-            head.device_generation,
-        )
-    });
+    heads.sort_by_key(TrustedRelationshipLaneHead::lane_key);
 
     Ok(RelationshipDirectionReduction {
         event_account: input.event_account,
@@ -469,12 +458,7 @@ mod tests {
         let device_id = DeviceId::from_bytes([marker; 32]);
         let event = event(account, peer, device_id, marker);
         RelationshipLaneReduction::from_test(
-            RelationshipLaneSelector {
-                event_account: account,
-                peer_account: peer,
-                device_id,
-                device_generation: 1,
-            },
+            RelationshipLaneSelector::of(&event),
             accepted.then_some(event).into_iter().collect(),
             vec![GovernanceOpId::from_bytes([9; 32])],
             usize::from(selector_evidence_present),
@@ -496,7 +480,11 @@ mod tests {
             accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: account,
             peer_account: peer,

@@ -48,6 +48,7 @@ fn head(index: u32) -> RelationshipLaneHead {
         account_id: account(1),
         device_id: device(index),
         device_generation: 1,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: account(2),
         lane_seq: index % 64 + 1,
         event_id: event_id(index),
@@ -67,7 +68,11 @@ fn relationship_event(
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -226,6 +231,7 @@ fn duplicate_key_and_invalid_key_or_head_selectors_fail_closed() {
         account_id: account(1),
         device_id: device(1),
         device_generation: 0,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: account(2),
     };
     assert_eq!(
@@ -366,10 +372,11 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
         leaf_bitmap: proof.leaf_bitmap,
         siblings: SparseMerkleSiblings::new(reversed_siblings).unwrap(),
     };
-    assert_eq!(
+    // Reversed siblings never verify: refused as malformed, or as a path to another root.
+    assert!(matches!(
         verify_relationship_lane_opening(map.root(), key(target), Some(value(target)), &reversed),
-        Err(RelationshipSmtError::InvalidSiblingShape)
-    );
+        Err(RelationshipSmtError::InvalidSiblingShape) | Ok(false)
+    ));
 }
 
 #[test]
@@ -396,6 +403,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
         account_id: account(1),
         device_id: device(500),
         device_generation: 3,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: account(2),
         lane_seq: 2,
         event_id: second.unsigned.event_id,
@@ -485,6 +493,7 @@ fn head_for_event(event: &SignedRelationshipEvent) -> RelationshipLaneHead {
         account_id: body.account_id,
         device_id: body.author_device_id,
         device_generation: body.author_device_generation,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: body.peer_account,
         lane_seq: body.lane_seq,
         event_id: event.unsigned.event_id,
@@ -506,7 +515,11 @@ fn lane_head_validates_exact_event() {
     let event_body: RelationshipEventBody =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
@@ -538,6 +551,7 @@ fn lane_head_validates_exact_event() {
         account_id: owner,
         device_id: author,
         device_generation: 3,
+        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         peer_account: peer,
         lane_seq: 1,
         event_id: exact_event_id,

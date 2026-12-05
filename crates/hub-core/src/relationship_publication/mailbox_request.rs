@@ -22,6 +22,18 @@ pub fn derive_relationship_mailbox_request_id(
         &unsigned,
     )))
 }
+/// L11: the incarnation of the request node `node_id` signed as `request`: the one its renewal
+/// claims, or the node itself on a root node.
+#[must_use]
+pub fn relationship_request_incarnation(
+    request: &RequestPlain,
+    node_id: RelationshipEventId,
+) -> RelationshipEventId {
+    request
+        .ext
+        .incarnation
+        .map_or(node_id, RelationshipEventId::from_bytes)
+}
 impl RelationshipDocumentRecord {
     /// Builds the exact signed R record only when its provenance anchor exists.
     /// The caller must complete the signature/latest membership checks before

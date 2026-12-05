@@ -72,12 +72,7 @@ impl Returning {
                 if head.event_account != owner || head.peer_account != peer {
                     continue;
                 }
-                let selector = hub_viewbase::RelationshipLaneSelector {
-                    event_account: head.event_account,
-                    peer_account: head.peer_account,
-                    device_id: head.device_id,
-                    device_generation: head.device_generation,
-                };
+                let selector = hub_viewbase::RelationshipLaneSelector::of_trusted_head(head);
                 let Ok(Some(lane)) = app.store().relationships().load_lane(owner, selector) else {
                     continue;
                 };

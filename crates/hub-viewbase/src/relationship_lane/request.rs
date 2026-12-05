@@ -15,7 +15,9 @@ use hub_core::{
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::FriendRequestId,
     mailbox::request::RequestPlain,
-    relationship_publication::derive_relationship_mailbox_request_id,
+    relationship_publication::{
+        derive_relationship_mailbox_request_id, relationship_request_incarnation,
+    },
     view::RelationshipEventProvenance,
     wire::WireVersion,
 };
@@ -114,12 +116,7 @@ pub fn reduce_relationship_request(
     let result = validate(&input);
     match result {
         Ok(accepted) => {
-            let selector = RelationshipLaneSelector {
-                event_account: accepted.event_account,
-                peer_account: accepted.peer_account,
-                device_id: accepted.author_device_id,
-                device_generation: accepted.author_device_generation,
-            };
+            let selector = accepted.lane_selector();
             let generation = input
                 .governance
                 .and_then(|governance| find_generation(governance, selector));
@@ -180,11 +177,14 @@ fn validate(
     }
     let verified = verify_live_request_signature(request, request.recipient)
         .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
+    let event_id = derive_relationship_mailbox_request_id(request).map_err(canonical_failure)?;
+    let incarnation = relationship_request_incarnation(request, event_id);
     let selector = RelationshipLaneSelector {
         event_account: request.sender,
         peer_account: request.recipient,
         device_id: verified.device_id,
         device_generation: verified.device_generation,
+        incarnation,
     };
     let governance = input.governance.ok_or(RelationshipRequestStatus::Buffered(
         RelationshipLaneBufferReason::GovernanceUnavailable,
@@ -259,7 +259,6 @@ fn validate(
             RelationshipLaneBufferReason::GovernanceUnavailable,
         ));
     }
-    let event_id = derive_relationship_mailbox_request_id(request).map_err(canonical_failure)?;
     let provenance = RelationshipEventProvenance {
         version: WireVersion::new(),
         event_id,
@@ -286,6 +285,7 @@ fn validate(
         provenance,
         created_at_ms: request.created_at,
         supersedes: request.ext.supersedes.map(RelationshipEventId::from_bytes),
+        incarnation,
     })
 }
 fn canonical_failure(error: CanonicalWireError) -> RelationshipRequestStatus {

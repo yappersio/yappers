@@ -1,19 +1,14 @@
-use std::collections::BTreeMap;
-
 use hub_core::{
-    account_view::{AccountDocumentFrontier, AccountEvidenceFrontier, AccountViewCheckpoint},
-    bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
-    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    bounded::BoundedBytes,
+    codec::encode_canonical_body,
     governance::{
         DomainOperationPayload, GovernanceRefs, OperationIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id,
     },
     ids::{
-        AccountId, DocumentId, FriendRequestId, IrohEndpointId, OperationId,
-        PeerGovernanceEvidenceSetHash, RelationshipEventId, ScopeId,
+        AccountId, DocumentId, FriendRequestId, IrohEndpointId, OperationId, RelationshipEventId,
+        ScopeId,
     },
-    peer_governance::PeerGovernanceFrontier,
     relationship::{
         RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRemoved,
         RelationshipEventIdBody, RelationshipEventUnsigned, SignedRelationshipEvent,
@@ -22,25 +17,20 @@ use hub_core::{
     relationship_policy::{
         ContactBlocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
-        RequestIgnored,
     },
     wire::{
-        ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
-        WireVersion,
+        DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_viewbase::{
-    AccountReducerInput, CompleteGovernance, DocumentCatalog, ManifestCatalog,
-    PrivateRelationshipPolicyBufferReason, PrivateRelationshipPolicyInput,
+    CompleteGovernance, ManifestCatalog, PrivateRelationshipPolicyInput,
     PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyRejectionReason,
     RelationshipDirectionInput, RelationshipDirectionReduction, RelationshipLaneInput,
-    RelationshipLaneSelector, RelationshipPairInput, RelationshipPairReduction,
-    RelationshipRetirementVerdict, SourceReduction, build_account_view,
-    prepare_account_view_checkpoint, project_account_relationship, reduce_account,
-    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, reduce_source_generation, retirement_verdict,
-    validate_complete_governance,
+    RelationshipLaneSelector, RelationshipPairInput, RelationshipPairReduction, SourceReduction,
+    project_account_relationship, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    reduce_source_generation, validate_complete_governance,
 };
 
 struct Entropy(u8);
@@ -182,11 +172,13 @@ impl Actor {
             seq,
             previous,
             PrivateRelationshipPolicyCode::RETIRE,
-            encode_canonical_body(&RelationshipRetired {
-                version: WireVersion::new(),
-                peer_account: peer,
-                ext: Default::default(),
-            })
+            encode_canonical_body(
+                &RelationshipRetired::new(
+                    peer,
+                    [hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32])],
+                )
+                .unwrap(),
+            )
             .unwrap(),
             vec![],
             heads,
@@ -216,7 +208,11 @@ impl Actor {
     ) -> Event {
         parents.sort_unstable();
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: self.account,
             peer_account: peer,
@@ -285,7 +281,7 @@ fn policies(
 }
 
 fn heads(pair: &RelationshipPairReduction) -> Vec<RelationshipEventId> {
-    pair.retirement_frontier()
+    pair.next_retirement(true).1
 }
 
 fn unknown_kind() -> PrivateRelationshipPolicyCode {
@@ -328,10 +324,6 @@ fn friendship(local: &Actor, peer: &Actor) -> (Event, Event, Event) {
     (request, accepted, removed)
 }
 
-#[path = "relationship_retirement/checkpoint.rs"]
-mod checkpoint;
-#[path = "relationship_retirement/lifecycle.rs"]
-mod lifecycle;
 #[path = "relationship_retirement/policy.rs"]
 mod policy;
 #[path = "relationship_retirement/requests.rs"]

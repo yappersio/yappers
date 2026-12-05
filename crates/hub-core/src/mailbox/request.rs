@@ -165,12 +165,21 @@ crate::codec::extensions! {
         3 => mailbox: RequestMailbox,
         /// Live author route for first contact without mailbox credentials.
         5 => direct_card: BoundedBytes<2048>,
-        /// The newest request node of the same sender (a relationship request node id) the
-        /// author device held when it signed this one. The node it names, and every node that
-        /// one names in turn, is superseded: it is never pending again and an acceptance of it
-        /// does not count. Concurrent nodes name none of each other and both stay live. Critical:
-        /// it changes the consent verdict.
+        /// What the author device held newest of the same sender's earlier request when it
+        /// signed this one (rule 2.1). A request node: this one renews it -- one logical request,
+        /// so an acceptance of either counts, a closure of either closes both, and only the newest
+        /// is pending (a lagging sibling or a resend never voids a friendship). A closure
+        /// (withdrawal, or removal of an acceptance) that ended that request: this one starts a
+        /// new request after it. Concurrent nodes name none of each other and both stay live.
+        /// Critical: it changes the consent verdict.
         7 => supersedes: [u8; 32],
+        /// L11: on a renewal (`supersedes` names a request node), the incarnation of the node it
+        /// renews: the id of the fresh request node at the root of its chain. Absent on a root
+        /// node, which is its own incarnation, so each node has one encoding. The claim is taken
+        /// as signed and never checked against the renewed node, held or pruned, so pruned and
+        /// unpruned holders agree; a wrong claim harms only its author. Critical: the node's
+        /// lanes and its retirement are keyed by it.
+        9 => incarnation: [u8; 32],
     }
 }
 mailbox_body! {
@@ -228,6 +237,16 @@ fn validate_request_plain(value: &RequestPlain) -> Result<(), CanonicalShapeErro
     }
     if value.request_id == [0; 16] {
         return Err(CanonicalShapeError::new("zero request identity"));
+    }
+    if value
+        .ext
+        .incarnation
+        .is_some_and(|incarnation| incarnation == [0; 32])
+        || (value.ext.incarnation.is_some() && value.ext.supersedes.is_none())
+    {
+        return Err(CanonicalShapeError::new(
+            "an incarnation is named by a renewal only",
+        ));
     }
     std::str::from_utf8(value.name.as_slice())
         .map_err(|_| CanonicalShapeError::new("invalid name UTF-8"))?;

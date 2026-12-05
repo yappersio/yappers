@@ -30,7 +30,11 @@ fn lane_event(
         requested_event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: from,
         peer_account: to,

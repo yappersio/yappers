@@ -171,6 +171,10 @@ pub fn compose_request(
         certificate,
         &stores,
     )?;
+    let link = store
+        .relationships()
+        .request_chain_link(account, draft.recipient)
+        .map_err(hub_store::mailbox::MailboxError::from)?;
     Ok(device.sign_mailbox_request(RequestPlain {
         request_id: draft.request_id,
         sender: account,
@@ -189,10 +193,8 @@ pub fn compose_request(
                 ext: Default::default(),
             }),
             author_manifest_id: Some(anchor.into_bytes()),
-            supersedes: store
-                .relationships()
-                .newest_own_request_node(account, draft.recipient)
-                .map_err(hub_store::mailbox::MailboxError::from)?,
+            supersedes: link.supersedes,
+            incarnation: link.incarnation,
             ..Default::default()
         },
     })?)

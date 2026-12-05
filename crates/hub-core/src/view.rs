@@ -63,6 +63,8 @@ pub struct TrustedRelationshipLaneHead {
     pub peer_account: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
+    /// L11: the lane's relationship incarnation; each incarnation has its own lanes.
+    pub incarnation: RelationshipEventId,
     pub lane_seq: u32,
     pub event_id: RelationshipEventId,
 }
@@ -135,7 +137,22 @@ impl SpaceDirectoryView {
     }
 }
 
+/// The lane a trusted head is the head of: event account, peer, device, generation, incarnation.
+pub type TrustedRelationshipLaneKey = (AccountId, AccountId, DeviceId, u32, RelationshipEventId);
+
 impl TrustedRelationshipLaneHead {
+    /// The lane this head is the head of, the order heads are kept in.
+    #[must_use]
+    pub fn lane_key(&self) -> TrustedRelationshipLaneKey {
+        (
+            self.event_account,
+            self.peer_account,
+            self.device_id,
+            self.device_generation,
+            self.incarnation,
+        )
+    }
+
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.event_account == self.peer_account
             || self.device_generation == 0

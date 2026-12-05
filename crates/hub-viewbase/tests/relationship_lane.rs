@@ -546,6 +546,7 @@ impl Fixture {
             peer_account: self.peer,
             device_id: self.device.device_id(),
             device_generation: 1,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         }
     }
 
@@ -594,7 +595,11 @@ impl Fixture {
             accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             peer_account: peer,
@@ -641,6 +646,7 @@ impl Fixture {
             account_id: self.root.account_id(),
             device_id: self.device.device_id(),
             device_generation: 1,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: self.peer,
             lane_seq: event.unsigned.id_body.lane_seq,
             event_id: id(event),
@@ -821,8 +827,15 @@ impl Fixture {
         openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
     ) -> Result<RelationshipLaneReduction, RelationshipLaneReduceError> {
+        // L11: an answer's lane is its incarnation's; the fixture's own events use the default.
+        let selector = RelationshipLaneSelector {
+            incarnation: events.first().map_or(self.selector().incarnation, |event| {
+                event.unsigned.id_body.incarnation()
+            }),
+            ..self.selector()
+        };
         reduce_relationship_lane(RelationshipLaneInput {
-            selector: self.selector(),
+            selector,
             governance,
             events,
             freeze_openings: openings,

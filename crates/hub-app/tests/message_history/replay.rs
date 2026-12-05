@@ -12,8 +12,10 @@ async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutat
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target: hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80),
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     let packet = encrypt_packet(
@@ -94,8 +96,10 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
     let body = DirectMessageReaction {
         version: WireVersion::new(),
         target: hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 80),
-        emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
-        present: true,
+        emojis: vec![ChannelReactionEmoji::new("👍".to_owned()).unwrap()]
+            .try_into()
+            .unwrap(),
+        revision: 1,
         ext: Default::default(),
     };
     let payload = encode_canonical_body(&body).unwrap();

@@ -605,6 +605,7 @@ fn friend_control_outbound_error(error: &FriendControlOutboundError) -> DesktopS
             AcceptFriendRequestError::PendingRequestUnavailable => {
                 DesktopStateError::FriendRequestNotSynced
             }
+            AcceptFriendRequestError::AlreadyFriends => DesktopStateError::FriendAlreadyFriends,
             _ => DesktopStateError::FriendControl,
         },
         _ => DesktopStateError::FriendControl,
@@ -796,6 +797,17 @@ mod publication_error_tests {
         assert!(matches!(
             friend_control_error(&limit),
             DesktopStateError::FriendLimitReached
+        ));
+
+        let already = DesktopFriendNetworkError::Friend(
+            FriendControlOutboundError::Authoring(Box::new(
+                AcceptFriendRequestError::AlreadyFriends,
+            ))
+            .into(),
+        );
+        assert!(matches!(
+            friend_control_error(&already),
+            DesktopStateError::FriendAlreadyFriends
         ));
 
         let generic = DesktopFriendNetworkError::Friend(

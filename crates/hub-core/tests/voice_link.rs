@@ -740,7 +740,7 @@ fn voice_link_receiver_reports_and_heartbeats_keep_their_bounds() {
             ..report()
         },
         VoiceLinkReceiverReport {
-            queue_depth_frames: 9,
+            queue_depth_frames: hub_core::limits::AUDIO_JITTER_BUFFER_FRAMES + 1,
             ..report()
         },
         VoiceLinkReceiverReport {
@@ -748,11 +748,11 @@ fn voice_link_receiver_reports_and_heartbeats_keep_their_bounds() {
             ..report()
         },
         VoiceLinkReceiverReport {
-            bitrate_hint_bps: 15_999,
+            bitrate_hint_bps: hub_core::limits::AUDIO_MIN_BITRATE_BPS - 1,
             ..report()
         },
         VoiceLinkReceiverReport {
-            bitrate_hint_bps: 48_001,
+            bitrate_hint_bps: hub_core::limits::AUDIO_MAX_BITRATE_BPS + 1,
             ..report()
         },
     ];

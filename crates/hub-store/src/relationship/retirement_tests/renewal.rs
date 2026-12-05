@@ -183,7 +183,6 @@ fn forgetting_many_stranger_pairs_keeps_the_audit_invariant() {
             usage.materialized_document_count,
             baseline.materialized_document_count
         );
-        assert_eq!(usage.retired_peer_reservation_count, 0);
     }
 }
 
@@ -255,7 +254,6 @@ fn a_strangers_own_lane_event_never_escapes_being_forgotten() {
         usage.peer_reservation_count,
         baseline.peer_reservation_count
     );
-    assert_eq!(usage.retired_peer_reservation_count, 0);
     assert_eq!(
         usage.event_count, baseline.event_count,
         "no lane event stays"
@@ -335,5 +333,56 @@ fn forgetting_a_stranger_drops_its_orphaned_epoch_reductions() {
         reductions(&store),
         before,
         "no reduction of the stranger's lane stays, orphaned or not"
+    );
+}
+
+/// REL-3: a pair that holds only a stranger's own lane event and no request of it (a decision
+/// that slipped in with nothing asked) holds nothing of this account's either, so it is a
+/// stranger's pair and is forgotten whole like any other.
+#[test]
+fn a_strangers_lane_event_with_no_request_is_forgotten_whole() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let baseline = store.relationships().usage(f.peer).unwrap();
+    f.publish_staged_relationship(&store, 7);
+    // The account view's commit closes the published marker's gate in the app; here the test
+    // closes it, so the pair holds no publication in flight.
+    store
+        .relationships()
+        .publication_gate_for_test(f.peer, f.account(), false)
+        .unwrap();
+    assert_eq!(
+        store
+            .relationships()
+            .usage(f.peer)
+            .unwrap()
+            .peer_reservation_count,
+        baseline.peer_reservation_count + 1
+    );
+    assert!(
+        store
+            .relationships()
+            .is_stranger_pair(f.peer, f.account())
+            .unwrap()
+    );
+    assert!(
+        store
+            .relationships()
+            .forget_stranger_pair(f.peer, f.account())
+            .unwrap(),
+        "a pair with no request and nothing of this account's is forgotten"
+    );
+    let usage = store.relationships().usage(f.peer).unwrap();
+    assert_eq!(
+        usage.peer_reservation_count,
+        baseline.peer_reservation_count
+    );
+    assert_eq!(usage.event_count, baseline.event_count);
+    assert!(
+        store
+            .documents()
+            .get_relationship(&descriptor(f.peer, f.account()).unwrap())
+            .unwrap()
+            .is_none()
     );
 }

@@ -2,18 +2,16 @@
 
 use hub_core::{
     account_view::{
-        AccountDocumentFrontier, AccountEvidenceFrontier, AccountGovernanceHeads,
-        AccountPeerGovernanceFrontiers, AccountViewCheckpoint, AccountViewIdBody,
-        AccountViewPeerRow, AccountViewRetirementFrontier, AccountViewSnapshot,
+        AccountEvidenceFrontier, AccountGovernanceHeads, AccountPeerGovernanceFrontiers,
+        AccountViewCheckpoint, AccountViewIdBody, AccountViewSnapshot,
         TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::{BoundedBytes, BoundedVec},
-    document::SyncDocumentDescriptor,
     governance::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, ManifestId, OperationId},
+    ids::{AccountId, IrohEndpointId, ManifestId},
     view::{ContactView, SpaceDirectoryViews},
     wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
@@ -497,97 +495,6 @@ fn an_older_publication_patch_does_not_leave_a_stale_row_current() {
     );
     assert!(view.peer(changed.account).is_some());
     assert_eq!(view.contacts().count(), 1);
-}
-
-/// A retired pair keeps its row and document but takes no live slot and no catalog entry: an
-/// account full of retired pairs can still add a friend.
-fn retired_peer_row(account: AccountId, index: u32) -> AccountViewPeerRow {
-    let mut peer_bytes = [0_u8; 32];
-    peer_bytes[..4].copy_from_slice(&index.to_be_bytes());
-    peer_bytes[4] = 0xA5;
-    let peer = AccountId::from_bytes(peer_bytes);
-    let descriptor = hub_core::document::RelationshipDocumentIdBody {
-        version: WireVersion::new(),
-        owner_account: account,
-        peer_account: peer,
-        generation: 1,
-    };
-    let sync = SyncDocumentDescriptor::relationship(descriptor);
-    let document_id = sync.derive_document_id().unwrap();
-    let mut retired_bytes = [0_u8; 32];
-    retired_bytes[..4].copy_from_slice(&index.to_be_bytes());
-    retired_bytes[4] = 0x5A;
-    let mut row = AccountViewPeerRow {
-        version: WireVersion::new(),
-        account_id: account,
-        peer_account: peer,
-        contact: None,
-        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
-        document: Some(AccountDocumentFrontier {
-            document_id,
-            descriptor: sync,
-            revision: 1,
-            heads: BoundedVec::new(Vec::new()).unwrap(),
-        }),
-        peer_governance: None,
-        retired: Some(OperationId::from_bytes(retired_bytes)),
-        retirement_frontier: AccountViewRetirementFrontier::new(Vec::new()).unwrap(),
-        pending_inbound: false,
-        policy_digest: hub_core::account_view::empty_peer_policy_digest(),
-        row_hash: [0; 32],
-    };
-    row.row_hash = row.derive_row_hash();
-    row
-}
-
-#[test]
-fn retired_pairs_do_not_fill_the_live_catalog_or_friend_slots() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let identity = Identity::new(1);
-    identity.install(&store);
-    identity.publish_checkpoint(&store);
-    let mut peers = BTreeMap::new();
-    for index in 0..hub_core::device_catalog::MAX_CATALOG_PEERS as u32 {
-        let row = retired_peer_row(identity.account, index);
-        peers.insert(row.peer_account, row);
-    }
-    let write = store.database().begin_write().unwrap();
-    let previous = rows::read_state_in_write(&write, identity.account)
-        .unwrap()
-        .unwrap();
-    let header = rows::read_header(&store.database().begin_read().unwrap(), identity.account)
-        .unwrap()
-        .unwrap();
-    let state = rows::state_for_rows(
-        identity.account,
-        previous.view_revision.saturating_add(1),
-        previous.account_touch,
-        previous.dirty_sequence,
-        &header,
-        &peers,
-    );
-    rows::apply_row_set_in_write(&write, &header, &peers, &state).unwrap();
-    write.commit().unwrap();
-
-    let view = store
-        .account_views()
-        .current_view(identity.account)
-        .unwrap()
-        .unwrap();
-    let checkpoint = view.materialize_checkpoint().unwrap();
-    let (validated, receipt) = store
-        .account_views()
-        .validated_view_for_checkpoint(checkpoint)
-        .unwrap();
-    store
-        .relationships()
-        .prepare_growth_admission_for_current(
-            &receipt,
-            &validated,
-            AccountId::from_bytes([0xEE; 32]),
-        )
-        .expect("retired pairs take no live slot and no catalog entry");
 }
 
 /// MEDIUM: the request-outbox writer rechecks the header, so an account-wide touch between the

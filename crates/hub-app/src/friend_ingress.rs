@@ -296,10 +296,13 @@ impl FriendRequestIngress {
         }
     }
 
-    /// A blocked account cannot open a new relationship. Existing reservations retain
-    /// their store admission rules. Until CF2 retirement reclaims reservations, a full pending
-    /// window refuses new reservations instead of burning the lifetime peer budget. Requests
-    /// arrive on their own path (`live_request.rs`, the mailbox), never here.
+    /// A decision opens a new relationship here only toward a peer this account's synced state
+    /// already lists as pending or accepted (its own request, a sibling's request synced here)
+    /// and never from a blocked account. Existing reservations retain their store admission
+    /// rules. A decision from anyone else -- a stranger with no request behind it, or a
+    /// sibling's request not synced yet -- is acknowledged and kept nowhere (REL-3): it is not
+    /// this account's own growth, and the sibling's pair reaches this device through account
+    /// sync. Requests arrive on their own path (`live_request.rs`, the mailbox), never here.
     fn admits_new_relationship(
         &self,
         local_account: hub_core::ids::AccountId,
@@ -310,30 +313,27 @@ impl FriendRequestIngress {
             .account_block(local_account, peer_account)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?
             .is_some();
+        if blocked {
+            return Ok(NewRelationshipAdmission::Refuse);
+        }
         let (view, _) = self
             .app
             .friend_view(local_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
-        if !blocked
-            && contacts
-                .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-                .ok()
-                .is_some_and(|index| {
-                    matches!(
-                        contacts[index].state,
-                        hub_core::wire::ContactState::PENDING
-                            | hub_core::wire::ContactState::ACCEPTED
-                    )
-                })
-        {
-            return Ok(NewRelationshipAdmission::Admit);
-        }
-        let window_full = view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS;
-        Ok(if blocked || window_full {
-            NewRelationshipAdmission::Refuse
-        } else {
+        let own = contacts
+            .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+            .ok()
+            .is_some_and(|index| {
+                matches!(
+                    contacts[index].state,
+                    hub_core::wire::ContactState::PENDING | hub_core::wire::ContactState::ACCEPTED
+                )
+            });
+        Ok(if own {
             NewRelationshipAdmission::Admit
+        } else {
+            NewRelationshipAdmission::Refuse
         })
     }
 
@@ -1015,12 +1015,7 @@ fn reduce_proof(
         .ok_or(FriendIngressError::InvalidRelationshipProof)?;
     let body = &target.unsigned.id_body;
     let reduction = reduce_relationship_lane(RelationshipLaneInput {
-        selector: RelationshipLaneSelector {
-            event_account: body.account_id,
-            peer_account: body.peer_account,
-            device_id: body.author_device_id,
-            device_generation: body.author_device_generation,
-        },
+        selector: RelationshipLaneSelector::of_body(body),
         governance,
         events,
         freeze_openings: openings,

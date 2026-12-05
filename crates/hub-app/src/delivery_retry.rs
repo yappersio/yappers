@@ -1377,7 +1377,7 @@ impl<'app> DeliveryRetry<'app> {
                                 | hub_core::wire::ContactState::IGNORED
                         )
                     });
-                if !live && !view.retirements().contains_key(&peer_account) {
+                if !live {
                     self.app
                         .friend_private_decisions()
                         .retire_ended_best_effort(local_device, peer_account, now_ms);

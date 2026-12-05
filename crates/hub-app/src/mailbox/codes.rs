@@ -9,8 +9,8 @@ use hub_core::{
     wire::Ed25519PublicKey,
 };
 use hub_crypto::{
-    CodeSubject, EntropySource, PermanentCode, ShortCode, ShortCodePublisher, ShortCodeSecret,
-    ShortTicket, ShortTicketKind,
+    CodeSubject, EntropySource, PermanentCode, ShortCodePublisher, ShortCodeRecords,
+    ShortCodeSecret, ShortTicket, ShortTicketKind,
 };
 #[cfg(test)]
 mod tests;
@@ -198,7 +198,7 @@ pub fn open_permanent(
 }
 /// Uses the retained short-code cryptography with the current friend's exact one-day expiration policy.
 pub fn seal_short(
-    code: &ShortCode,
+    code: &ShortCodeRecords,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     discovery: &FriendDiscovery,
@@ -222,7 +222,7 @@ pub fn seal_short(
 /// Resolves current discovery with the 24-hour friend lifetime.
 pub fn open_short(
     local: AccountId,
-    code: &ShortCode,
+    code: &ShortCodeRecords,
     chunks: &[Vec<u8>],
     now: u64,
     pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,

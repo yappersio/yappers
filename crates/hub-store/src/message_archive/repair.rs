@@ -1037,15 +1037,9 @@ fn subject_held(
             peer_account_id,
             target,
             reactor,
-            index,
         } => {
-            let key = super::reactions::log_subject_key(
-                account_id,
-                peer_account_id,
-                target,
-                reactor,
-                index,
-            );
+            let key =
+                super::reactions::log_subject_key(account_id, peer_account_id, target, reactor);
             let table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
             if let Some(value) = table.get(key.as_slice())? {
                 if let Ok(subject) = super::reactions::structural_subject(&key, value.value()) {

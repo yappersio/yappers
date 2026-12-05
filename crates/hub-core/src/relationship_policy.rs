@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        UnknownPart, decode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
+        decode_canonical_body, private,
     },
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     limits::{
         PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, RELATIONSHIP_CAUSAL_PARENTS,
-        RELATIONSHIP_POLICY_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
+        RELATIONSHIP_POLICY_PAYLOAD_BYTES, RELATIONSHIP_RETIRED_INCARNATIONS,
+        SMALL_EXTENSION_BYTES,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -66,19 +67,66 @@ pub struct RequestExpired {
     pub ext: crate::codec::OpaqueExtensions,
 }
 
-/// Retirement names the current heads of both directions in the enclosing
-/// policy's relationship parents. The body carries no second head vector.
+/// L11: the relationship incarnations one RETIRE retires.
+pub type RetiredIncarnations = BoundedVec<RelationshipEventId, RELATIONSHIP_RETIRED_INCARNATIONS>;
+
+crate::codec::extensions! {
+    /// L11: the RETIRE extension fields this build knows.
+    pub struct RelationshipRetiredExtensions {
+        /// The incarnations this RETIRE retires, strictly sorted, at least one. Required and
+        /// critical (odd): the account's retired set is their union, which drops and deletes
+        /// every record of them on every holder.
+        1 => incarnations: RetiredIncarnations,
+    }
+}
+
+/// Retirement names the current heads of the incarnations it retires, in both directions, in
+/// the enclosing policy's relationship parents. The body carries no second head vector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipRetired {
     pub version: WireVersion,
     pub peer_account: AccountId,
-    pub ext: OpaqueExtensions,
+    pub ext: RelationshipRetiredExtensions,
 }
 
 impl RelationshipRetired {
+    /// A RETIRE of `incarnations` (sorted and deduplicated here) of the pair with `peer_account`.
+    pub fn new(
+        peer_account: AccountId,
+        incarnations: impl IntoIterator<Item = RelationshipEventId>,
+    ) -> Result<Self, crate::bounded::LimitError> {
+        let incarnations: std::collections::BTreeSet<_> = incarnations.into_iter().collect();
+        Ok(Self {
+            version: WireVersion::new(),
+            peer_account,
+            ext: RelationshipRetiredExtensions {
+                incarnations: Some(BoundedVec::new(incarnations.into_iter().collect())?),
+                ..RelationshipRetiredExtensions::default()
+            },
+        })
+    }
+
+    /// The incarnations this RETIRE retires; empty only on an invalid body.
+    #[must_use]
+    pub fn incarnations(&self) -> &[RelationshipEventId] {
+        self.ext
+            .incarnations
+            .as_ref()
+            .map_or(&[][..], BoundedVec::as_slice)
+    }
+
     pub fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
         if self.peer_account.as_bytes() == &[0; 32] {
             return Err(RelationshipPolicyError::ZeroPeerAccount);
+        }
+        let incarnations = self.incarnations();
+        if incarnations.is_empty()
+            || !strictly_sorted(incarnations)
+            || incarnations
+                .iter()
+                .any(|incarnation| incarnation.as_bytes() == &[0; 32])
+        {
+            return Err(RelationshipPolicyError::InvalidRetiredIncarnations);
         }
         Ok(())
     }
@@ -170,6 +218,8 @@ pub enum RelationshipPolicyError {
     InvalidRetirementParents,
     #[error("retirement peer account must be nonzero")]
     ZeroPeerAccount,
+    #[error("retirement must name one or more sorted, unique, nonzero incarnations")]
+    InvalidRetiredIncarnations,
     #[error("private relationship parents must be strictly sorted and unique")]
     ParentsNotSortedUnique,
     #[error("private relationship policy body does not match its kind")]
@@ -215,7 +265,7 @@ impl CanonicalBody for RelationshipRetired {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RelationshipRetired::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("retirement peer account must be nonzero"))
+            .map_err(|_| CanonicalShapeError::new("invalid relationship-retired-v1"))
     }
 }
 canonical_body!(

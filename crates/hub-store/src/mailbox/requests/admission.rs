@@ -161,10 +161,16 @@ impl MailboxRepository<'_> {
             prepared.event.peer,
             Some(prepared.authority),
         )?;
+        // L11: a request node of a retired incarnation is dropped and acknowledged as a blocked
+        // peer's is.
         let result = if crate::account_blocks::is_blocked_in_write(
             &tx,
             prepared.event.account,
             prepared.event.peer,
+        )? || crate::relationship::retired_set::request_is_retired_in_write(
+            &tx,
+            prepared.event.account,
+            &prepared.request,
         )? {
             IncomingRequestCommit::Blocked
         } else {

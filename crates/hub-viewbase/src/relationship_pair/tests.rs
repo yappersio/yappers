@@ -1,9 +1,9 @@
 //! Pure pair projection fixtures use request nodes and signed lane decisions as distinct inputs.
 use super::*;
 use crate::relationship_test_support::{
-    TestEvent, accepted, accepted_after, account, direction, event_id, numbered_request,
-    removal_of, removed, request_id, requested, requested_at, requested_superseding, unknown_kind,
-    withdrawn,
+    TestEvent, accepted, accepted_after, account, direction, event_id, incarnation_of,
+    numbered_request, removal_of, removed, request_id, requested, requested_at,
+    requested_superseding, unknown_kind, withdrawn,
 };
 
 /// VB-2: 1,500 open requests whose acceptances are chained (each names the previous one)
@@ -390,7 +390,13 @@ fn a_lane_closing_event_links_its_epochs_without_effect() {
     let peer = account(2);
     let request = requested(peer, local, 1);
     let acceptance = accepted(local, peer, &request, 2);
-    let closing = lane_closing_after(local, peer, event_id(&acceptance), 3);
+    let closing = lane_closing_after(
+        local,
+        peer,
+        event_id(&acceptance),
+        incarnation_of(&acceptance),
+        3,
+    );
     let removal = in_next_epoch(removed(local, peer, &acceptance, 4), &closing);
     let result = reduce(
         local,
@@ -407,8 +413,14 @@ fn a_lane_closing_event_links_its_epochs_without_effect() {
     assert!(result.accepted_event(event_id(&closing)).is_none());
     assert!(result.buffered().is_empty() && result.rejected().is_empty());
 
-    let gap_closing = lane_closing_after(local, peer, RelationshipEventId::from_bytes([77; 32]), 5);
     let second = requested(peer, local, 6);
+    let gap_closing = lane_closing_after(
+        local,
+        peer,
+        RelationshipEventId::from_bytes([77; 32]),
+        incarnation_of(&second),
+        5,
+    );
     let second_acceptance = in_next_epoch(accepted(local, peer, &second, 7), &gap_closing);
     let after_gap = reduce(
         local,
@@ -424,6 +436,7 @@ fn lane_closing_after(
     author: AccountId,
     peer: AccountId,
     previous: RelationshipEventId,
+    incarnation: RelationshipEventId,
     marker: u8,
 ) -> TestEvent {
     use hub_core::{
@@ -437,7 +450,7 @@ fn lane_closing_after(
         wire::{Ed25519Signature, RelationshipEventKind},
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(incarnation, 0, None),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -484,21 +497,21 @@ fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
     parents.push(closing);
     parents.sort_unstable();
     body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
-    body.ext = RelationshipEventIdExtensions::at(1, Some(closing));
+    body.ext = RelationshipEventIdExtensions::at(body.incarnation(), 1, Some(closing));
     event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
     TestEvent::Lane(event)
 }
 
 /// Rule 2.1 (causal supersession), test 1: a request signed while its device's clock ran
 /// years ahead, then withdrawn, never blocks a later request from a correct clock: the later
-/// node names it, and nothing compares clocks.
+/// node names the withdrawal, and nothing compares clocks.
 #[test]
 fn a_far_future_request_never_blocks_a_later_one_from_a_correct_clock() {
     let local = account(1);
     let peer = account(2);
     let years_ahead = requested_at(local, peer, 1, 10 * 365 * 24 * 60 * 60 * 1000);
     let withdrawal = withdrawn(local, peer, &years_ahead, 2);
-    let later = requested_superseding(local, peer, 3, 5_000, &years_ahead);
+    let later = requested_superseding(local, peer, 3, 5_000, &withdrawal);
     let pending = reduce(
         local,
         peer,
@@ -531,8 +544,8 @@ fn a_sibling_race_leaves_both_requests_live() {
     let peer = account(2);
     let first = requested(local, peer, 1);
     let withdrawal = withdrawn(local, peer, &first, 2);
-    let left = requested_superseding(local, peer, 3, 30, &first);
-    let right = requested_superseding(local, peer, 4, 31, &first);
+    let left = requested_superseding(local, peer, 3, 30, &withdrawal);
+    let right = requested_superseding(local, peer, 4, 31, &withdrawal);
     for chosen in [&left, &right] {
         let acceptance = accepted(peer, local, chosen, 5);
         let result = reduce(
@@ -556,31 +569,175 @@ fn a_sibling_race_leaves_both_requests_live() {
     }
 }
 
-/// Rule 2.1: a superseded request is closed, transitively: an acceptance of a node a later
-/// node names, directly or through another node, does not count (replay safety once its own
-/// closure is pruned).
+/// Rule 2.1 (renewal), review MAJOR 1: friends via a request, then a lagging sibling (or a
+/// resend) makes a new request naming the old node, never having seen the acceptance. The new
+/// node renews the old request: they stay friends, in either input order.
 #[test]
-fn an_acceptance_of_a_superseded_request_does_not_count() {
+fn a_renewal_by_a_lagging_sibling_never_voids_a_friendship() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let acceptance = accepted(peer, local, &first, 2);
+    let lagging = requested_superseding(local, peer, 3, 30, &first);
+    let again = requested_superseding(local, peer, 4, 40, &lagging);
+    for nodes in [
+        vec![first.clone(), lagging.clone()],
+        vec![lagging.clone(), first.clone(), again.clone()],
+    ] {
+        let result = reduce(
+            local,
+            peer,
+            direction(local, peer, nodes),
+            direction(peer, local, vec![acceptance.clone()]),
+        );
+        let contact = result.contact().unwrap();
+        assert_eq!(contact.state, ContactState::ACCEPTED);
+        assert_eq!(
+            contact.accepted.as_ref().unwrap().event_id,
+            event_id(&acceptance)
+        );
+        assert!(result.rejected_event(event_id(&acceptance)).is_none());
+    }
+    // The renewal is not a second request: unfriending ends them all.
+    let removal = removed(peer, local, &acceptance, 5);
+    let ended = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![first, lagging]),
+        direction(peer, local, vec![acceptance, removal]),
+    );
+    assert!(ended.contact().is_none());
+}
+
+/// Rule 2.1 (renewal): a closure of any node of a renewed request closes all of them, so a
+/// withdrawal can never be dodged by accepting an older node it did not see; only the newest
+/// node of an open renewed request is pending.
+#[test]
+fn a_closure_of_a_renewed_request_closes_every_node_of_it() {
     let local = account(1);
     let peer = account(2);
     let oldest = requested(local, peer, 1);
     let middle = requested_superseding(local, peer, 2, 20, &oldest);
     let newest = requested_superseding(local, peer, 3, 30, &middle);
+    let nodes = vec![oldest.clone(), middle.clone(), newest.clone()];
+    let pending = reduce(
+        local,
+        peer,
+        direction(local, peer, nodes.clone()),
+        direction(peer, local, vec![]),
+    );
+    let contact = pending.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&newest)));
+    let withdrawal = withdrawn(local, peer, &newest, 4);
     for replayed in [&oldest, &middle] {
-        let acceptance = accepted(peer, local, replayed, 4);
+        let acceptance = accepted(peer, local, replayed, 5);
+        let mut held = nodes.clone();
+        held.push(withdrawal.clone());
         let result = reduce(
             local,
             peer,
-            direction(
-                local,
-                peer,
-                vec![oldest.clone(), middle.clone(), newest.clone()],
-            ),
+            direction(local, peer, held),
             direction(peer, local, vec![acceptance.clone()]),
         );
-        let contact = result.contact().unwrap();
-        assert_eq!(contact.state, ContactState::PENDING);
-        assert_eq!(contact.request_id, Some(request_id(&newest)));
+        assert!(result.contact().is_none());
         assert!(result.rejected_event(event_id(&acceptance)).is_some());
     }
+}
+
+/// Rule 2.1 (new request): a node naming the closure that ended the earlier request starts a
+/// new one; the old request stays closed, and the new one is pending and can be accepted.
+#[test]
+fn a_new_request_naming_a_closure_starts_anew() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let withdrawal = withdrawn(local, peer, &first, 2);
+    let second = requested_superseding(local, peer, 3, 30, &withdrawal);
+    let replay = accepted(peer, local, &first, 4);
+    let result = reduce(
+        local,
+        peer,
+        direction(
+            local,
+            peer,
+            vec![first.clone(), withdrawal.clone(), second.clone()],
+        ),
+        direction(peer, local, vec![replay.clone()]),
+    );
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&second)));
+    assert!(result.rejected_event(event_id(&replay)).is_some());
+    let acceptance = accepted(peer, local, &second, 5);
+    let friends = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![first, withdrawal, second]),
+        direction(peer, local, vec![replay, acceptance]),
+    );
+    assert_eq!(friends.contact().unwrap().state, ContactState::ACCEPTED);
+}
+
+/// REL-1/REL-2: a lane event re-signed under another incarnation claim, as a hostile client
+/// signs it.
+fn claiming(event: TestEvent, incarnation: RelationshipEventId) -> TestEvent {
+    let TestEvent::Lane(mut event) = event else {
+        unreachable!("a lane event")
+    };
+    event.unsigned.id_body.ext.incarnation = Some(incarnation);
+    event.unsigned.event_id =
+        hub_core::relationship::derive_relationship_event_id(&event.unsigned.id_body).unwrap();
+    TestEvent::Lane(event)
+}
+
+/// REL-1 (hostile review): an acceptance claiming another incarnation than the request it
+/// answers is no answer to it, so the honest side never continues the false claim in its
+/// removal and a RETIRE of the pair can never leave the request behind as consent.
+#[test]
+fn an_acceptance_claiming_another_incarnation_answers_nothing() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(local, peer, 1);
+    let acceptance = claiming(
+        accepted(peer, local, &request, 2),
+        RelationshipEventId::from_bytes([0x2d; 32]),
+    );
+    let reduced = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![request]),
+        direction(peer, local, vec![acceptance]),
+    );
+    assert!(
+        reduced
+            .contact()
+            .is_none_or(|contact| contact.state != ContactState::ACCEPTED),
+        "a removed peer must not become a friend on an answer to another incarnation"
+    );
+}
+
+/// REL-2 (hostile review): the RETIRE of a whole pair names every incarnation the pair holds,
+/// not only its frontier's, so a stranger's request covered by a withdrawal under another
+/// incarnation claim goes with it instead of coming back as a new request.
+#[test]
+fn a_whole_pair_retirement_names_every_held_incarnation() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let withdrawal = claiming(
+        withdrawn(peer, local, &request, 2),
+        RelationshipEventId::from_bytes([0x2d; 32]),
+    );
+    let ended = reduce(
+        local,
+        peer,
+        direction(local, peer, Vec::new()),
+        direction(peer, local, vec![request.clone(), withdrawal]),
+    );
+    let (retired, _) = ended.next_retirement(true);
+    assert!(
+        retired.contains(&event_id(&request)),
+        "the request of a withdrawn stranger goes with its withdrawal: {retired:?}"
+    );
 }

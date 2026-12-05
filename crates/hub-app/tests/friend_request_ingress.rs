@@ -1945,7 +1945,7 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
         assert!(
             !app.store()
                 .relationships()
-                .peer_is_retired(receiver_account, sender_account)
+                .pair_is_retired(receiver_account, sender_account)
                 .unwrap()
         );
     };

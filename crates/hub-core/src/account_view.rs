@@ -12,14 +12,11 @@ use crate::{
     document::SyncDocumentDescriptor,
     domains::IdentifierDomain,
     governance::{ScopeIdBody, derive_scope_id},
-    ids::{
-        AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId, OperationId,
-        RelationshipEventId,
-    },
+    ids::{AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId, RelationshipEventId},
     limits::{
         ACCOUNT_DOCUMENT_FRONTIERS_, ACCOUNT_EVIDENCE_FRONTIER_BYTES,
         ACCOUNT_VIEW_CHECKPOINT_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, GOVERNANCE_HEADS_PARENTS,
-        MAX_RELATIONSHIP_ROWS, MAX_RETAINED_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS,
+        MAX_RELATIONSHIP_ROWS, TRUSTED_RELATIONSHIP_LANE_HEADS,
     },
     manifest::DeviceManifest,
     peer_governance::PeerGovernanceFrontier,
@@ -37,7 +34,7 @@ pub type AccountGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PA
 pub type AccountDocumentFrontiers =
     BoundedVec<AccountDocumentFrontier, ACCOUNT_DOCUMENT_FRONTIERS_>;
 pub type AccountPeerGovernanceFrontiers =
-    BoundedVec<PeerGovernanceFrontier, { crate::limits::MAX_RETAINED_RELATIONSHIP_PEERS }>;
+    BoundedVec<PeerGovernanceFrontier, { crate::limits::MAX_RELATIONSHIP_ROWS }>;
 
 /// One device-local account-view row (WF-28): stored and reduced on this device, never sent as a
 /// wire body. The applied account checkpoint leaves the device only as the `AccountStateExport`
@@ -114,7 +111,7 @@ pub struct AccountViewHeader {
 pub type AccountViewRetirementFrontier = BoundedVec<RelationshipEventId, 32>;
 
 /// One peer's half of a per-peer account view (P-2): its contact, lane heads, relationship
-/// document frontier, peer-governance frontier, retirement and policy identity.
+/// document frontier, peer-governance frontier, retirement frontier and policy identity.
 ///
 /// Device-local and never a wire body. `row_hash` covers every other field, and the state row's
 /// `peers_acc` sums the row hashes so a cold fold load can check the set it read.
@@ -127,8 +124,10 @@ pub struct AccountViewPeerRow {
     pub relationship_heads: TrustedRelationshipLaneHeads,
     pub document: Option<AccountDocumentFrontier>,
     pub peer_governance: Option<PeerGovernanceFrontier>,
-    pub retired: Option<OperationId>,
+    /// The relationship parents of the pair's next RETIRE.
     pub retirement_frontier: AccountViewRetirementFrontier,
+    /// L11: the incarnations the pair's next RETIRE retires; empty when nothing is to retire.
+    pub retirement_incarnations: AccountViewRetirementFrontier,
     pub pending_inbound: bool,
     pub policy_digest: [u8; 32],
     pub row_hash: [u8; 32],
@@ -144,8 +143,8 @@ struct AccountViewPeerRowBody {
     relationship_heads: TrustedRelationshipLaneHeads,
     document: Option<AccountDocumentFrontier>,
     peer_governance: Option<PeerGovernanceFrontier>,
-    retired: Option<OperationId>,
     retirement_frontier: AccountViewRetirementFrontier,
+    retirement_incarnations: AccountViewRetirementFrontier,
     pending_inbound: bool,
     policy_digest: [u8; 32],
 }
@@ -161,8 +160,8 @@ impl AccountViewPeerRow {
             relationship_heads: self.relationship_heads.clone(),
             document: self.document.clone(),
             peer_governance: self.peer_governance.clone(),
-            retired: self.retired,
             retirement_frontier: self.retirement_frontier.clone(),
+            retirement_incarnations: self.retirement_incarnations.clone(),
             pending_inbound: self.pending_inbound,
             policy_digest: self.policy_digest,
         }
@@ -180,9 +179,6 @@ impl AccountViewPeerRow {
     /// Whether this row is a live friend slot as [`AccountViewIdBody`] counts it.
     #[must_use]
     pub fn is_live_friend_slot(&self) -> bool {
-        if self.retired.is_some() {
-            return false;
-        }
         self.contact.as_ref().is_some_and(|contact| {
             contact.state == ContactState::ACCEPTED
                 || contact.state == ContactState::PENDING
@@ -625,7 +621,11 @@ impl AccountViewPeerRow {
         {
             return Err(AccountViewError::AccountMismatch);
         }
-        if !strictly_sorted(self.retirement_frontier.as_slice()) {
+        if !strictly_sorted(self.retirement_frontier.as_slice())
+            || !strictly_sorted(self.retirement_incarnations.as_slice())
+            || self.retirement_incarnations.as_slice().len()
+                > crate::limits::RELATIONSHIP_RETIRED_INCARNATIONS
+        {
             return Err(AccountViewError::RelationshipHeadsNotSortedUnique);
         }
         if self.row_hash != self.derive_row_hash() {
@@ -643,7 +643,7 @@ impl AccountViewState {
         if self.contact_count > rows
             || self.live_friend_slots > rows
             || self.pending_inbound_count > rows
-            || self.peer_count > u32::try_from(MAX_RETAINED_RELATIONSHIP_PEERS).unwrap_or(u32::MAX)
+            || self.peer_count > u32::try_from(MAX_RELATIONSHIP_ROWS).unwrap_or(u32::MAX)
             || self.lane_head_count
                 > u32::try_from(TRUSTED_RELATIONSHIP_LANE_HEADS).unwrap_or(u32::MAX)
         {
@@ -682,13 +682,8 @@ fn validate_source_heads(heads: &TrustedSourceHeads) -> Result<(), AccountViewEr
 
 fn relationship_selector(
     head: &TrustedRelationshipLaneHead,
-) -> (AccountId, AccountId, crate::ids::DeviceId, u32) {
-    (
-        head.event_account,
-        head.peer_account,
-        head.device_id,
-        head.device_generation,
-    )
+) -> crate::view::TrustedRelationshipLaneKey {
+    head.lane_key()
 }
 
 fn strictly_sorted<T: Ord>(values: &[T]) -> bool {

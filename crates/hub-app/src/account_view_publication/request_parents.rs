@@ -332,6 +332,9 @@ impl<'a> PairRequestEvidence<'a> {
             &self.manifests,
             &peers,
             descriptor,
+            store
+                .relationships()
+                .evicted_inbound_request(descriptor.owner_account, descriptor.peer_account)?,
         )?;
         let lanes = reduce_relationship_lanes(
             local,

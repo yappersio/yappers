@@ -1135,17 +1135,68 @@ fn poll_change_after_the_end_gives_one_tally_in_any_arrival_order() {
     assert_eq!(end_first, ([0; 10], 0, 0b10));
 }
 
-/// M7 (opus-branch-polls): after a smaller definition drops a vote it no
-/// longer fits, the voter's next change recounts instead of subtracting
-/// bits that were never counted.
+/// The poll `target` of `peer` after `options` were defined at 20_000 and this account voted
+/// `choices` at 30_000, with `later` (a second definition of the same message, signed at
+/// 15_000) admitted last; returns the second definition's outcome.
+#[allow(clippy::too_many_arguments)]
+fn redefine_after_a_vote(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    options: &[&str],
+    choices: u16,
+    later: &[&str],
+) -> ChangeOutcome {
+    admit_poll(
+        store,
+        device,
+        account,
+        peer,
+        LocalMessageDirection::Incoming,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        152,
+        20_000,
+        &definition(target, "Q", options, false, None),
+    );
+    assert_eq!(
+        admit_poll(
+            store,
+            device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+            153,
+            30_000,
+            &vote(target, choices),
+        ),
+        ChangeOutcome::Applied
+    );
+    admit_poll(
+        store,
+        device,
+        account,
+        peer,
+        LocalMessageDirection::Incoming,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        154,
+        15_000,
+        &definition(target, "Q", later, false, None),
+    )
+}
+
+/// REL-7: a poll's author cannot swap its options under the other side's vote with a second,
+/// earlier-signed definition of the same message: the first definition held stands.
 #[test]
-fn poll_change_after_a_smaller_definition_does_not_underflow() {
+fn a_second_definition_never_swaps_the_options_under_a_vote() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    let device = test_device(22);
-    let account = test_account(43);
-    let peer = test_account(44);
-    let delivery = [151; 16];
+    let device = test_device(23);
+    let account = test_account(45);
+    let peer = test_account(46);
+    let delivery = [161; 16];
     let target = bound_id_with_salt(peer, delivery);
     insert_poll_message(
         &store,
@@ -1154,60 +1205,74 @@ fn poll_change_after_a_smaller_definition_does_not_underflow() {
         peer,
         LocalMessageDirection::Incoming,
         delivery,
-        "Shrink",
+        "Q",
     );
-    admit_poll(
+    assert_eq!(
+        redefine_after_a_vote(
+            &store,
+            &device,
+            account,
+            peer,
+            target,
+            &["Yes", "No"],
+            0b10,
+            &["No", "Yes"],
+        ),
+        ChangeOutcome::Dropped
+    );
+    let held = store
+        .message_archive()
+        .poll_definition(account, peer, target)
+        .unwrap()
+        .unwrap();
+    let options: Vec<_> = held
+        .options()
+        .as_slice()
+        .iter()
+        .map(|option| option.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        options,
+        ["Yes", "No"],
+        "the vote keeps the options it was cast on"
+    );
+    assert_tally_matches_votes(&store, account, peer, target);
+}
+
+/// MEDIA-L4: a smaller second definition never leaves a held vote that no longer fits, so the
+/// archive still passes its audit.
+#[test]
+fn a_smaller_second_definition_leaves_the_archive_passing_its_audit() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(24);
+    let account = test_account(47);
+    let peer = test_account(48);
+    let delivery = [171; 16];
+    let target = bound_id_with_salt(peer, delivery);
+    insert_poll_message(
         &store,
         &device,
         account,
         peer,
         LocalMessageDirection::Incoming,
-        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
-        152,
-        20_000,
-        &definition(target, "Shrink", &["One", "Two", "Three"], false, None),
+        delivery,
+        "Q",
     );
     assert_eq!(
-        admit_poll(
+        redefine_after_a_vote(
             &store,
             &device,
             account,
             peer,
-            LocalMessageDirection::Outgoing,
-            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
-            153,
-            30_000,
-            &vote(target, 0b100),
+            target,
+            &["One", "Two", "Three"],
+            0b100,
+            &["One", "Two"],
         ),
-        ChangeOutcome::Applied
+        ChangeOutcome::Dropped
     );
-    assert_eq!(
-        admit_poll(
-            &store,
-            &device,
-            account,
-            peer,
-            LocalMessageDirection::Incoming,
-            DIRECT_MESSAGE_POLL_CONTENT_TYPE,
-            154,
-            15_000,
-            &definition(target, "Shrink", &["One", "Two"], false, None),
-        ),
-        ChangeOutcome::Applied
-    );
-    assert_eq!(
-        admit_poll(
-            &store,
-            &device,
-            account,
-            peer,
-            LocalMessageDirection::Outgoing,
-            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
-            155,
-            40_000,
-            &vote(target, 0b01),
-        ),
-        ChangeOutcome::Applied
-    );
+    crate::message_archive::audit(&store.database())
+        .expect("a peer's smaller definition must not leave the archive failing its audit");
     assert_tally_matches_votes(&store, account, peer, target);
 }

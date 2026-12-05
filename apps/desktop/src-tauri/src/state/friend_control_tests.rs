@@ -154,7 +154,7 @@ pub(super) async fn assert_ignored_listed(state: &DesktopState, peer: &str, requ
             .app
             .store()
             .relationships()
-            .peer_is_retired(identity.account_id(), peer)
+            .pair_is_retired(identity.account_id(), peer)
             .unwrap()
     );
     assert_contact_state(state, "ignored");

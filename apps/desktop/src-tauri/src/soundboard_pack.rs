@@ -191,7 +191,11 @@ mod tests {
     fn soundboard_shipped_clips_all_decode() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         let clips = load_clips(Some(&assets));
-        assert_eq!(clips.len(), DEFAULT_SOUNDS.len(), "every default clip ships and decodes");
+        assert_eq!(
+            clips.len(),
+            DEFAULT_SOUNDS.len(),
+            "every default clip ships and decodes"
+        );
         for clip in clips.values() {
             assert!(clip.duration_ms() <= 3_000);
         }

@@ -64,9 +64,6 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::ViewDocument(_) => {
             "relationship audit Automerge validation check failed"
         }
-        RelationshipStoreError::RetiredStorageQuota => {
-            "retired relationship storage is full; compaction is not available"
-        }
         RelationshipStoreError::SnapshotSizeQuota => {
             "relationship snapshot growth exceeds the encoded admission budget"
         }
@@ -153,13 +150,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         .checked_add(request_table.len()?)
         .is_none_or(|count| count > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY)
         || index_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
-        || reservation_table.len()?
-            > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
-                + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
+        || reservation_table.len()? > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
         || reduction_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
-        || usage_table.len()?
-            > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
-                + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
+        || usage_table.len()? > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
     {
         return Err(RelationshipStoreError::Corrupt(
             "relationship directory row quota exceeded",
@@ -181,12 +174,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         let (local_account, event_id) = keys::decode_event_key(key.value())?;
         let event = decode_event(local_account, event_id, value.value())?;
         let body = &event.unsigned.id_body;
-        let selector = RelationshipLaneSelector {
-            event_account: body.account_id,
-            peer_account: body.peer_account,
-            device_id: body.author_device_id,
-            device_generation: body.author_device_generation,
-        };
+        let selector = RelationshipLaneSelector::of_body(body);
         let (_, document_id) = relationship_document(local_account, selector)?;
         event_documents.insert((local_account, document_id));
         if document_events
@@ -376,32 +364,15 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         add_expected_reservation_usage(usage)?;
     }
     let reservation_keys = reservations.keys().copied().collect::<BTreeSet<_>>();
-    let mut retired_counts = BTreeMap::<AccountId, u64>::new();
-    for ((account, _), reservation) in &reservations {
-        if reservation.is_retired() {
-            *retired_counts.entry(*account).or_default() += 1;
-        }
-    }
-    let directory_retired: u64 = retired_counts.values().sum();
-    for (account, usage) in &account_usage {
-        let retired = retired_counts.get(account).copied().unwrap_or(0);
-        if retired > super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
-            || super::retirement::retired_count_in_read(&read, *account)? != retired
-            || u64::from(usage.peer_reservation_count)
-                .checked_sub(retired)
-                .is_none_or(|live| live > MAX_RELATIONSHIP_PEERS_PER_ACCOUNT)
-        {
+    for usage in account_usage.values() {
+        if u64::from(usage.peer_reservation_count) > MAX_RELATIONSHIP_PEERS_PER_ACCOUNT {
             return Err(RelationshipStoreError::Corrupt(
-                "relationship live/retired counts mismatch",
+                "relationship reservation count exceeds its bound",
             ));
         }
     }
-    super::retirement::audit_metadata(&read, &reservations, directory_retired)?;
-    if directory_retired > super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
-        || (reservation_keys.len() as u64)
-            .checked_sub(directory_retired)
-            .is_none_or(|live| live > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY)
-    {
+    super::retirement::audit_metadata(&read)?;
+    if reservation_keys.len() as u64 > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY {
         return Err(RelationshipStoreError::Corrupt(
             "relationship reservation quota exceeded",
         ));

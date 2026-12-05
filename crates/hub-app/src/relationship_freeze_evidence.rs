@@ -790,12 +790,7 @@ fn decode_lane_records(
 
 fn selector(opening: &RelationshipLaneFreezeOpening) -> RelationshipLaneSelector {
     let head = &opening.lane_head;
-    RelationshipLaneSelector {
-        event_account: head.account_id,
-        peer_account: head.peer_account,
-        device_id: head.device_id,
-        device_generation: head.device_generation,
-    }
+    RelationshipLaneSelector::of_head(head)
 }
 
 #[cfg(test)]
@@ -814,6 +809,7 @@ mod tests {
             account_id: AccountId::from_bytes([1; 32]),
             device_id: DeviceId::from_bytes([2; 32]),
             device_generation: 1,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             peer_account: AccountId::from_bytes([3; 32]),
             lane_seq: 1,
             event_id: RelationshipEventId::from_bytes([4; 32]),

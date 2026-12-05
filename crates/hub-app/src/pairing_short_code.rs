@@ -26,7 +26,10 @@ use hub_crypto::{
 use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry};
 use zeroize::Zeroizing;
 
-use crate::{ShortCodeUseError, short_codes::publish_chunks};
+use crate::{
+    ShortCodeUseError,
+    short_codes::{OwedShortDays, publish_short_days, short_records_today},
+};
 
 /// How many pairing short-code lookups one process makes in [`LOOKUP_WINDOW`].
 pub const PAIRING_SHORT_CODE_LOOKUPS: usize = 5;
@@ -139,33 +142,38 @@ impl PublishedPairingShortCode {
     /// Writes the code's retirement, so a lookup finds nothing from now on (single use). A
     /// failed write is harmless: the long code it stood for is single use and expires anyway.
     pub async fn retire(&self) {
-        let sealed = seal_short_ticket(
+        let (secret, publisher, expires_at_ms) =
+            (self.secret, self.publisher.clone(), self.expires_at_ms);
+        // In the background already: every record day is written here.
+        let owed = OwedShortDays::default();
+        let result = publish_short_days(
+            self.registry.as_ref(),
+            &owed,
             &self.code,
-            &self.secret,
-            &self.publisher,
-            CodeSubject::None,
-            &ShortTicket {
-                kind: ShortTicketKind::Retired,
-                ticket: RETIRED_TICKET,
-                label: None,
-                expires_at_ms: Some(self.expires_at_ms),
-                friend_request_work_bits: 0,
-            },
-            &mut OsEntropy,
-        );
-        let result = match sealed {
-            Ok(chunks) => {
-                publish_chunks(
-                    self.registry.as_ref(),
-                    |index| self.code.record_seed(index),
-                    &chunks,
+            hub_core::time::unix_now_ms_saturating(),
+            expires_at_ms,
+            move |records| {
+                seal_short_ticket(
+                    records,
+                    &secret,
+                    &publisher,
+                    CodeSubject::None,
+                    &ShortTicket {
+                        kind: ShortTicketKind::Retired,
+                        ticket: RETIRED_TICKET,
+                        label: None,
+                        expires_at_ms: Some(expires_at_ms),
+                        friend_request_work_bits: 0,
+                    },
+                    &mut OsEntropy,
                 )
-                .await
-            }
-            Err(error) => Err(error.into()),
-        };
+            },
+        )
+        .await;
         if let Err(error) = result {
             tracing::debug!(%error, "pairing short code: the retirement was not written");
+        } else if !owed.publish(self.registry.as_ref()).await {
+            tracing::debug!("pairing short code: a retirement record day was not written");
         }
     }
 
@@ -200,22 +208,36 @@ pub async fn publish_pairing_short_code(
     .await
     .map_err(|_| PairingShortCodeError::Code(ShortCodeUseError::BindingUnavailable))?
     .map_err(|error| PairingShortCodeError::Code(error.into()))?;
-    let chunks = seal_short_ticket(
+    let (sealer, text) = (publisher.clone(), pairing_code.as_bytes().to_vec());
+    let owed = OwedShortDays::default();
+    publish_short_days(
+        registry.as_ref(),
+        &owed,
         &code,
-        &secret,
-        &publisher,
-        CodeSubject::None,
-        &ShortTicket {
-            kind: ShortTicketKind::Pairing,
-            ticket: pairing_code.as_bytes(),
-            label: None,
-            expires_at_ms: Some(expires_at_ms),
-            friend_request_work_bits: 0,
+        hub_core::time::unix_now_ms_saturating(),
+        expires_at_ms,
+        move |records| {
+            seal_short_ticket(
+                records,
+                &secret,
+                &sealer,
+                CodeSubject::None,
+                &ShortTicket {
+                    kind: ShortTicketKind::Pairing,
+                    ticket: &text,
+                    label: None,
+                    expires_at_ms: Some(expires_at_ms),
+                    friend_request_work_bits: 0,
+                },
+                &mut OsEntropy,
+            )
         },
-        &mut entropy,
     )
-    .map_err(|error| PairingShortCodeError::Code(error.into()))?;
-    publish_chunks(registry.as_ref(), |index| code.record_seed(index), &chunks).await?;
+    .await?;
+    // Today's records resolve already; the other record days go out without keeping the
+    // caller waiting (REL-19). A pairing code lives minutes, so nothing outlives a restart.
+    let background = Arc::clone(&registry);
+    tokio::spawn(async move { owed.publish(background.as_ref()).await });
     Ok(PublishedPairingShortCode {
         code,
         secret,
@@ -238,13 +260,11 @@ pub async fn resolve_pairing_short_code(
         return Err(PairingShortCodeError::Malformed);
     }
     budget.spend(Instant::now())?;
-    let text = Zeroizing::new(input.trim().to_owned());
-    let code = tokio::task::spawn_blocking(move || ShortCode::parse(&text))
-        .await
-        .map_err(|_| PairingShortCodeError::Code(ShortCodeUseError::BindingUnavailable))?
+    let code = ShortCode::parse(input.trim())
         .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
+    let records = short_records_today(code, now_ms).await?;
     let opened = registry
-        .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
+        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
         .await
         .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
     if opened.kind != ShortTicketKind::Pairing || opened.subject != CodeSubject::None {
@@ -422,24 +442,32 @@ mod tests {
         let expires = now_ms() + 300_000;
         let code =
             ShortCode::bind(&publisher.public_key(), &secret, expires, CodeSubject::None).unwrap();
-        let chunks = seal_short_ticket(
+        let sealer = publisher.clone();
+        publish_short_days(
+            registry.as_ref(),
+            &OwedShortDays::default(),
             &code,
-            &secret,
-            &publisher,
-            CodeSubject::None,
-            &ShortTicket {
-                kind: ShortTicketKind::SpaceJoin,
-                ticket: b"space",
-                label: None,
-                expires_at_ms: Some(expires),
-                friend_request_work_bits: 0,
+            now_ms(),
+            expires,
+            move |records| {
+                seal_short_ticket(
+                    records,
+                    &secret,
+                    &sealer,
+                    CodeSubject::None,
+                    &ShortTicket {
+                        kind: ShortTicketKind::SpaceJoin,
+                        ticket: b"space",
+                        label: None,
+                        expires_at_ms: Some(expires),
+                        friend_request_work_bits: 0,
+                    },
+                    &mut OsEntropy,
+                )
             },
-            &mut entropy,
         )
+        .await
         .unwrap();
-        publish_chunks(registry.as_ref(), |index| code.record_seed(index), &chunks)
-            .await
-            .unwrap();
         assert_eq!(
             resolve_pairing_short_code(
                 registry.as_ref(),

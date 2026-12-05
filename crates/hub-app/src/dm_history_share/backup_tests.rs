@@ -82,7 +82,10 @@ fn write_history(device: &TestDevice, peer: AccountId) {
 
 /// What `device` shows of its conversation with `peer`: each DM's marker id, text, whether
 /// edited, and its reaction count, oldest first.
-fn shown(device: &TestDevice, peer: AccountId) -> Vec<(hub_core::ids::DeliveryId, String, bool, usize)> {
+fn shown(
+    device: &TestDevice,
+    peer: AccountId,
+) -> Vec<(hub_core::ids::DeliveryId, String, bool, usize)> {
     let page = device
         .app
         .message_history()
@@ -106,7 +109,11 @@ fn shown(device: &TestDevice, peer: AccountId) -> Vec<(hub_core::ids::DeliveryId
 
 /// Exports `old`'s file with history parts of at most `part_row_bytes` rows, restores it on
 /// `restored` (the same account's other device, empty), and returns the file's parts.
-async fn round_trip(old: &TestDevice, restored: &TestDevice, part_row_bytes: usize) -> Vec<Vec<u8>> {
+async fn round_trip(
+    old: &TestDevice,
+    restored: &TestDevice,
+    part_row_bytes: usize,
+) -> Vec<Vec<u8>> {
     let old_root = root(old);
     let pending = old
         .app
@@ -173,7 +180,10 @@ async fn a_backup_file_round_trip_brings_dms_edits_deletes_and_reactions_back() 
 
     assert_eq!(parts.len(), 1, "a small history is one part");
     let after = shown(&restored, friend.account);
-    assert_eq!(after, before, "the restored device shows the same conversation");
+    assert_eq!(
+        after, before,
+        "the restored device shows the same conversation"
+    );
     let edited = hub_store::dm_id_fixtures::bound_id(old.account, EDITED);
     assert!(after.iter().any(|(id, text, was_edited, reactions)| {
         *id == edited && text == "edited share message" && *was_edited && *reactions == 2
@@ -194,8 +204,16 @@ async fn an_over_cap_history_splits_into_parts_that_restore_in_order_and_buddies
     // A part's ceiling of a few rows stands in for 16 MiB of history.
     let parts = round_trip(&old, &restored, 512).await;
 
-    assert!(parts.len() > 2, "the history split into {} parts", parts.len());
-    assert!(parts.iter().all(|part| part.len() <= MAX_ACCOUNT_BACKUP_BYTES));
+    assert!(
+        parts.len() > 2,
+        "the history split into {} parts",
+        parts.len()
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|part| part.len() <= MAX_ACCOUNT_BACKUP_BYTES)
+    );
     assert_eq!(
         shown(&restored, friend.account),
         before,
@@ -228,7 +246,9 @@ async fn an_over_cap_history_splits_into_parts_that_restore_in_order_and_buddies
             .payload_schema,
         ACCOUNT_STATE_EXPORT_SCHEMA
     );
-    old.app.keep_own_backup_for_buddies(buddy_copy, now_ms()).unwrap();
+    old.app
+        .keep_own_backup_for_buddies(buddy_copy, now_ms())
+        .unwrap();
     let (_, held) = old
         .app
         .store()
@@ -288,12 +308,28 @@ async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_back
             .unwrap()
             .days
     };
-    assert_eq!(days(covered.account), 4, "from a day before the backup ends");
-    assert_eq!(days(uncovered.account), 0, "all of a conversation the backup lacked");
+    assert_eq!(
+        days(covered.account),
+        4,
+        "from a day before the backup ends"
+    );
+    assert_eq!(
+        days(uncovered.account),
+        0,
+        "all of a conversation the backup lacked"
+    );
 
     // Later passes never ask again, whatever else the restore notes.
-    assert_eq!(app.ask_restored_friends_for_history(&restored.device, now + 1).asked, 0);
+    assert_eq!(
+        app.ask_restored_friends_for_history(&restored.device, now + 1)
+            .asked,
+        0
+    );
     app.note_restored_history(Default::default());
-    assert_eq!(app.ask_restored_friends_for_history(&restored.device, now + 2).asked, 0);
+    assert_eq!(
+        app.ask_restored_friends_for_history(&restored.device, now + 2)
+            .asked,
+        0
+    );
     assert_eq!(history_requests(&restored).len(), 2);
 }

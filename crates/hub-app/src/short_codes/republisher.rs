@@ -98,6 +98,11 @@ pub fn spawn_short_code_republisher(
                         break false;
                     }
                     () = app.friend_request_window_changed() => break false,
+                    // REL-19: a short code published for someone waiting wrote today's record
+                    // day only; the other days it owes go out now, off that caller's path.
+                    () = app.short_code_state().owed.ready() => {
+                        app.short_code_state().owed.publish(registry.as_ref()).await;
+                    }
                     // #10: an answered request frees the window, so the level may fall; with no
                     // work asked, only a request (signalled above) can change it.
                     received = invalidations.recv(),
@@ -209,6 +214,9 @@ pub(super) async fn republish_pass(
             }
         }
     }
+    // The record days this pass's short codes owe after today's (REL-19), and any an earlier
+    // write left owed.
+    app.short_code_state().owed.publish(registry).await;
     pass
 }
 

@@ -2117,6 +2117,7 @@ mod tests {
                 peer_account: local,
                 device_id: peer_fixture.current_device.device_id(),
                 device_generation: peer_fixture.current_device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
             governance: &governance,
             events: std::slice::from_ref(&event),
@@ -2234,7 +2235,11 @@ mod tests {
             accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: peer.account,
             peer_account: local,

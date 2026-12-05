@@ -480,8 +480,10 @@ pub(super) fn archive_edit_and_reactions(
                         } else {
                             requester
                         },
-                        emoji: ChannelReactionEmoji::new(emoji.to_owned()).unwrap(),
-                        present: true,
+                        emojis: vec![ChannelReactionEmoji::new(emoji.to_owned()).unwrap()]
+                            .try_into()
+                            .unwrap(),
+                        revision: 1,
                         reacted_at_ms: created_at_ms + 2 + u64::try_from(index).unwrap(),
                         ext: Default::default(),
                     },

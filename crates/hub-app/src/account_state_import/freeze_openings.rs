@@ -338,6 +338,7 @@ fn lane_head<'a>(
         device_id: body.author_device_id,
         device_generation: body.author_device_generation,
         peer_account: body.peer_account,
+        incarnation: body.incarnation(),
         lane_seq: body.lane_seq,
         event_id: head.unsigned.event_id,
     })

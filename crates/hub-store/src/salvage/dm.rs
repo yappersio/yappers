@@ -947,8 +947,8 @@ fn reaction_entry(
         target: reaction.target(),
         reaction_delivery_id: reaction.delivery_id(),
         reactor: reaction.reactor(),
-        emoji: opened.emoji,
-        present: opened.present,
+        emojis: opened.emojis,
+        revision: opened.revision,
         reacted_at_ms: reaction.reacted_at_ms(),
         ext: Default::default(),
     }))

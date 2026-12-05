@@ -1,4 +1,4 @@
-﻿#![allow(dead_code)]
+#![allow(dead_code)]
 use super::store_api as hub_store;
 use super::*;
 
@@ -272,6 +272,7 @@ impl Fixture {
             peer_account: self.peer,
             device_id: self.device.device_id(),
             device_generation: 1,
+            incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
         }
     }
 
@@ -299,7 +300,11 @@ impl Fixture {
             accepted_event_id: RelationshipEventId::from_bytes([marker; 32]),
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: self.account(),
             peer_account: self.peer,
@@ -341,7 +346,11 @@ impl Fixture {
             requested_event_id: request.unsigned.event_id,
         };
         let id_body = RelationshipEventIdBody {
-            ext: Default::default(),
+            ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+                0,
+                None,
+            ),
             version: WireVersion::new(),
             account_id: self.peer,
             peer_account: self.account(),
@@ -379,6 +388,7 @@ impl Fixture {
                 peer_account: self.account(),
                 device_id: self.peer_device.device_id(),
                 device_generation: self.peer_device.generation(),
+                incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
             },
             governance: &governance,
             events: std::slice::from_ref(event),

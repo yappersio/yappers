@@ -164,12 +164,14 @@ fn short_friend_lookup_expiry_is_one_day_and_uses_existing_bound_sealing() {
     let secret = [22; 16];
     let now = 1000;
     let expiry = now + FRIEND_LOOKUP_LIFETIME_MS;
-    let code = ShortCode::bind(
+    let code = hub_crypto::ShortCode::bind(
         &publisher.public_key(),
         &secret,
         expiry,
         CodeSubject::Account(f.local.account()),
     )
+    .unwrap()
+    .records(hub_crypto::short_code_record_day(now))
     .unwrap();
     let chunks = seal_short(
         &code,

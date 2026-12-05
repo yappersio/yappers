@@ -1,25 +1,14 @@
-//! CF2-lite: flags and local arrival order, without removing any signed evidence.
-use super::{RelationshipRepository, RelationshipStoreError, keys, repository, reservation};
+//! L11 retirement: a RETIRE folds the incarnations it names into the account's retired set
+//! (`retired_set`), which deletes their records and, once no live incarnation remains, the
+//! pair; and the arrival order and eviction of others' unanswered requests.
+use super::{RelationshipRepository, RelationshipStoreError};
 use crate::{UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas, schema};
-use hub_core::{
-    ids::{AccountId, DocumentId, OperationId},
-    wire::WireVersion,
-};
+use hub_core::ids::{AccountId, OperationId, RelationshipEventId};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use redb::{ReadableDatabase, ReadableTable};
 
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane
-/// deletes ex-friends' rows once every own device acknowledged them.
-pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
-/// bound: history-pending:retired-peers -- L11: every removed, ignored or blocked peer stays
-/// retired for life (strangers can drive it); the retired-peers lane
-/// deletes ex-friends' rows once every own device acknowledged them.
-pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
-    hub_core::limits::MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 const MAX_INBOUND_PAGE: usize = 128;
-const DIRECTORY_KEY: &[u8] = b"";
 fn order_allocator_key(account: AccountId) -> [u8; 33] {
     let mut key = [0; 33];
     key[..32].copy_from_slice(account.as_bytes());
@@ -27,23 +16,25 @@ fn order_allocator_key(account: AccountId) -> [u8; 33] {
     key
 }
 
+/// A RETIRE this device authored, checked against the account evidence it was prepared from:
+/// its source append folds the incarnations it names in the same write.
 #[derive(Clone, Debug)]
 pub struct PreparedRelationshipRetirement {
-    authored: bool,
     local_account: AccountId,
     peer_account: AccountId,
-    document_id: DocumentId,
-    retire_operation: Option<OperationId>,
+    retire_operation: OperationId,
+    incarnations: Vec<RelationshipEventId>,
     evidence: PreparedAccountEvidenceCas,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelationshipRetirementOutcome {
+    /// The retired set grew; the retired incarnations' records are deleted (the pair too, when
+    /// no live incarnation remains).
     Applied,
+    /// Every named incarnation was already retired.
     AlreadyRetired,
-    Reactivated,
-    Unchanged,
-    NotReserved,
+    /// A publication of the pair is in flight or its messages wait: retire later.
     NotRetirable,
 }
 
@@ -61,172 +52,15 @@ pub struct RelationshipInboundOrderPage {
 
 fn decode_count(bytes: &[u8]) -> Result<u64, RelationshipStoreError> {
     Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| {
-        RelationshipStoreError::Corrupt("retirement count is invalid")
+        RelationshipStoreError::Corrupt("inbound order counter is invalid")
     })?))
-}
-pub(super) fn retired_count_in_read(
-    read: &redb::ReadTransaction,
-    account: AccountId,
-) -> Result<u64, RelationshipStoreError> {
-    read.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
-        .get(account.as_bytes().as_slice())?
-        .map(|row| decode_count(row.value()))
-        .transpose()
-        .map(|v| v.unwrap_or(0))
-}
-pub(super) fn retired_counts_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-) -> Result<(u64, u64), RelationshipStoreError> {
-    let table = write.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
-    let local = table
-        .get(account.as_bytes().as_slice())?
-        .map(|row| decode_count(row.value()))
-        .transpose()?
-        .unwrap_or(0);
-    let directory = table
-        .get(DIRECTORY_KEY)?
-        .map(|row| decode_count(row.value()))
-        .transpose()?
-        .unwrap_or(0);
-    Ok((local, directory))
 }
 
 impl RelationshipRepository<'_> {
-    /// Captures retained peer retirements from bounded reservation metadata, without document bodies.
-    pub fn retired_peers(
-        &self,
-        account: AccountId,
-    ) -> Result<Vec<AccountId>, RelationshipStoreError> {
-        let read = self.store.database().begin_read()?;
-        Ok(reservation::account_snapshot_in_read(&read, account)?
-            .into_iter()
-            .filter(|row| row.retired)
-            .map(|row| row.descriptor.peer_account)
-            .collect())
-    }
-
-    pub fn peer_is_retired(
-        &self,
-        local: AccountId,
-        peer: AccountId,
-    ) -> Result<bool, RelationshipStoreError> {
-        let document = hub_core::document::derive_relationship_document_id(
-            &hub_core::document::RelationshipDocumentIdBody {
-                version: WireVersion::new(),
-                owner_account: local,
-                peer_account: peer,
-                generation: 1,
-            },
-        )
-        .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
-        let read = self.store.database().begin_read()?;
-        Ok(read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-            .get(keys::reservation_key(local, document).as_slice())?
-            .map(|row| reservation::decode(row.value()))
-            .transpose()?
-            .is_some_and(|row| row.is_retired()))
-    }
-    pub fn prepare_retirement_batch(
-        &self,
-        candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
-        peers: &[AccountId],
-    ) -> Result<Vec<PreparedRelationshipRetirement>, RelationshipStoreError> {
-        if peers.len() > 64
-            || candidate.account_id() != validated.checkpoint().account_id
-            || candidate.publication().is_some()
-            || candidate.evidence_token() != validated.evidence_token()
-        {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        crate::account_view::validate_checkpoint_candidate_shape(validated.checkpoint(), candidate)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let rows = candidate
-            .reservations()
-            .iter()
-            .map(|row| (row.descriptor.peer_account, row))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let unique = peers
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>();
-        if unique.len() != peers.len() {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let reactivating = peers.iter().any(|peer| {
-            rows.get(peer).is_some_and(|row| row.retired)
-                && !validated.retirements().contains_key(peer)
-        });
-        if reactivating {
-            let checkpoint = validated.checkpoint();
-            if hub_core::codec::encode_canonical_body(&checkpoint.snapshot)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len()
-                >= hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES
-                || hub_core::codec::encode_canonical_body(&checkpoint.frontier).is_err()
-                || hub_core::codec::encode_canonical_body(checkpoint).is_err()
-            {
-                return Err(RelationshipStoreError::SnapshotSizeQuota);
-            }
-        }
-        let evidence = candidate
-            .prepared_account_cas()
-            .ok_or(RelationshipStoreError::RetirementCasConflict)?;
-        peers
-            .iter()
-            .map(|peer| {
-                let row = rows
-                    .get(peer)
-                    .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-                Ok(PreparedRelationshipRetirement {
-                    authored: false,
-                    local_account: candidate.account_id(),
-                    peer_account: *peer,
-                    document_id: row.document_id,
-                    retire_operation: validated.retirements().get(peer).copied(),
-                    evidence: evidence.clone(),
-                })
-            })
-            .collect()
-    }
-
-    pub fn apply_retirement_batch(
-        &self,
-        prepared: &[PreparedRelationshipRetirement],
-    ) -> Result<Vec<(AccountId, RelationshipRetirementOutcome)>, RelationshipStoreError> {
-        if prepared.len() > 64 {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let Some(first) = prepared.first() else {
-            return Ok(vec![]);
-        };
-        let mut seen = std::collections::BTreeSet::new();
-        if prepared.iter().any(|proof| {
-            proof.authored
-                || proof.local_account != first.local_account
-                || proof.evidence.digest() != first.evidence.digest()
-                || !seen.insert(proof.peer_account)
-        }) {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let write = crate::durable_write(&self.store.database())?;
-        crate::account_view::prepared_cas::check_in_write(&write, &first.evidence)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let outcomes = prepared
-            .iter()
-            .map(|proof| {
-                apply_retirement_in_write(&write, proof)
-                    .map(|outcome| (proof.peer_account, outcome))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        write.commit()?;
-        Ok(outcomes)
-    }
-    /// Prepare a local RETIRE before publishing its source operation. The
-    /// existing signed public heads and ended contact are checked here, and
-    /// source+document+flag commit together through the local-source method.
+    /// Prepares a RETIRE this device signs before its source append: it names exactly the
+    /// pair's next retirement as the validated view reduced it (every incarnation of an ended
+    /// pair, else its ended incarnations, with their frontier). The source append folds it in
+    /// the same write.
     pub fn prepare_authored_retirement(
         &self,
         candidate: &UntrustedAccountViewEvidence,
@@ -237,11 +71,14 @@ impl RelationshipRepository<'_> {
         use hub_core::{
             codec::decode_canonical_body,
             relationship_policy::{PrivateRelationshipPolicyPayload, RelationshipRetired},
-            wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode},
+            wire::{DeviceOperationKind, PrivateRelationshipPolicyCode},
         };
         let signed = operation;
         let local = validated.checkpoint().account_id;
-        if signed.unsigned.id_body.account_id != local
+        if candidate.account_id() != local
+            || candidate.publication().is_some()
+            || candidate.evidence_token() != validated.evidence_token()
+            || signed.unsigned.id_body.account_id != local
             || signed.unsigned.id_body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION
             || signed.unsigned.id_body.schema_version != 1
             || signed.unsigned.id_body.scope_id
@@ -252,6 +89,8 @@ impl RelationshipRepository<'_> {
         {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
+        crate::account_view::validate_checkpoint_candidate_shape(validated.checkpoint(), candidate)
+            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let policy: PrivateRelationshipPolicyPayload =
             decode_canonical_body(signed.unsigned.id_body.payload.as_slice())
                 .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
@@ -265,91 +104,18 @@ impl RelationshipRepository<'_> {
         if body.peer_account != peer {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        let checkpoint = validated.checkpoint();
-        let heads = validated
-            .retirement_frontier(peer)
-            .ok_or(RelationshipStoreError::RetirementCasConflict)?;
-        if heads != policy.relationship_parents.as_slice() {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let contact = checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|contact| contact.peer_account == peer);
-        let eligible = match contact {
-            None => true,
-            Some(contact) if contact.state == ContactState::IGNORED => true,
-            Some(contact) if contact.state == ContactState::BLOCKED => candidate
-                .sources()
-                .iter()
-                .flat_map(|chain| &chain.operations)
-                .filter(|op| Some(op.unsigned.operation_id) == contact.private_policy_operation_id)
-                .any(|op| {
-                    decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-                        op.unsigned.id_body.payload.as_slice(),
-                    )
-                    .is_ok_and(|body| {
-                        body.policy_kind == PrivateRelationshipPolicyCode::BLOCK
-                            && body.relationship_parents.is_empty()
-                    })
-                }),
-            Some(_) => false,
-        };
-        if !eligible {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let mut prepared = self.prepare_retirement(candidate, validated, peer)?;
-        prepared.retire_operation = Some(signed.unsigned.operation_id);
-        prepared.authored = true;
-        Ok(prepared)
-    }
-    /// The validated reducer is the only source of the retirement verdict.
-    /// Its token and the store-created revision proof bind the full current
-    /// public head set; no caller-supplied head list can authorize this write.
-    pub fn prepare_retirement(
-        &self,
-        candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
-        peer: AccountId,
-    ) -> Result<PreparedRelationshipRetirement, RelationshipStoreError> {
-        let local = validated.checkpoint().account_id;
-        if candidate.account_id() != local
-            || candidate.publication().is_some()
-            || candidate.evidence_token() != validated.evidence_token()
+        // The validated reducer is the only source of what a RETIRE may retire: the
+        // incarnations it names and their frontier are exactly the pair's next retirement.
+        if validated.retirement_incarnations(peer) != Some(body.incarnations())
+            || validated.retirement_frontier(peer) != Some(policy.relationship_parents.as_slice())
         {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        crate::account_view::validate_checkpoint_candidate_shape(validated.checkpoint(), candidate)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let reservation = candidate
-            .reservations()
-            .iter()
-            .find(|r| r.descriptor.peer_account == peer)
-            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        if reservation.retired && !validated.retirements().contains_key(&peer) {
-            // The reducer already includes the superseding public heads in
-            // this full trusted snapshot. Clearing only the durable flag adds
-            // no further serialized heads; reject before that flag changes.
-            let checkpoint = validated.checkpoint();
-            if hub_core::codec::encode_canonical_body(&checkpoint.snapshot)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len()
-                >= hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES
-                || hub_core::codec::encode_canonical_body(&checkpoint.frontier).is_err()
-                || hub_core::codec::encode_canonical_body(checkpoint).is_err()
-            {
-                return Err(RelationshipStoreError::SnapshotSizeQuota);
-            }
-        }
         Ok(PreparedRelationshipRetirement {
-            authored: false,
             local_account: local,
             peer_account: peer,
-            document_id: reservation.document_id,
-            retire_operation: validated.retirements().get(&peer).copied(),
+            retire_operation: signed.unsigned.operation_id,
+            incarnations: body.incarnations().to_vec(),
             evidence: candidate
                 .prepared_account_cas()
                 .ok_or(RelationshipStoreError::RetirementCasConflict)?
@@ -357,20 +123,6 @@ impl RelationshipRepository<'_> {
         })
     }
 
-    pub fn apply_retirement(
-        &self,
-        prepared: &PreparedRelationshipRetirement,
-    ) -> Result<RelationshipRetirementOutcome, RelationshipStoreError> {
-        if prepared.authored {
-            return Err(RelationshipStoreError::RetirementCasConflict);
-        }
-        let write = crate::durable_write(&self.store.database())?;
-        crate::account_view::prepared_cas::check_in_write(&write, &prepared.evidence)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let outcome = apply_retirement_in_write(&write, prepared)?;
-        write.commit()?;
-        Ok(outcome)
-    }
     /// Locally drops the newest inbound request of the source holding the most pending
     /// requests, never the only request of a source and never the excluded peer. No signed
     /// IGNORE or RETIRE is written: the row is forgotten here so the sender can retry later.
@@ -419,7 +171,7 @@ impl RelationshipRepository<'_> {
         let write = crate::durable_write(&self.store.database())?;
         let allocator_key = order_allocator_key(account);
         let mut next = write
-            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
             .get(allocator_key.as_slice())?
             .map(|row| decode_count(row.value()))
             .transpose()?
@@ -447,7 +199,7 @@ impl RelationshipRepository<'_> {
                 .insert(peer_key.as_slice(), source.as_slice())?;
         }
         write
-            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
             .insert(allocator_key.as_slice(), next.to_be_bytes().as_slice())?;
         write.commit()?;
         Ok(())
@@ -464,13 +216,13 @@ impl RelationshipRepository<'_> {
     ) -> Result<(), RelationshipStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         let descriptor = super::request_nodes::descriptor(account, peer)?;
-        let key = keys::reservation_key(account, descriptor.document_id);
+        let key = super::keys::reservation_key(account, descriptor.document_id);
         let bytes = write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .get(key.as_slice())?
             .map(|row| row.value().to_vec())
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        let mut row = reservation::decode(&bytes)?;
+        let mut row = super::reservation::decode(&bytes)?;
         if hold {
             row.increment_publication_gate()?;
         } else {
@@ -478,7 +230,7 @@ impl RelationshipRepository<'_> {
         }
         write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-            .insert(key.as_slice(), reservation::encode(&row)?.as_slice())?;
+            .insert(key.as_slice(), super::reservation::encode(&row)?.as_slice())?;
         write.commit()?;
         Ok(())
     }
@@ -509,14 +261,14 @@ impl RelationshipRepository<'_> {
         let old_sequence = &binding[..8];
         let allocator_key = order_allocator_key(account);
         let next = write
-            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
             .get(allocator_key.as_slice())?
             .map(|row| decode_count(row.value()))
             .transpose()?
             .unwrap_or(0)
             + 1;
         write
-            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
             .insert(allocator_key.as_slice(), next.to_be_bytes().as_slice())?;
         let mut old_key = account.as_bytes().to_vec();
         old_key.extend(old_sequence);
@@ -643,8 +395,7 @@ pub(crate) fn check_authored_in_write(
     prepared: &PreparedRelationshipRetirement,
     operation: &hub_core::governance::SignedOp,
 ) -> Result<(), RelationshipStoreError> {
-    if !prepared.authored
-        || prepared.retire_operation != Some(operation.unsigned.operation_id)
+    if prepared.retire_operation != operation.unsigned.operation_id
         || prepared.local_account != operation.unsigned.id_body.account_id
     {
         return Err(RelationshipStoreError::RetirementCasConflict);
@@ -653,66 +404,16 @@ pub(crate) fn check_authored_in_write(
         .map_err(|_| RelationshipStoreError::RetirementCasConflict)
 }
 
-pub(super) fn audit_metadata(
-    read: &redb::ReadTransaction,
-    reservations: &std::collections::BTreeMap<
-        (AccountId, DocumentId),
-        reservation::RelationshipPeerReservation,
-    >,
-    expected_directory: u64,
-) -> Result<(), RelationshipStoreError> {
-    let counts = read.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
-    let actual = counts
-        .get(DIRECTORY_KEY)?
-        .map(|r| decode_count(r.value()))
-        .transpose()?
-        .unwrap_or(0);
-    if actual != expected_directory {
-        return Err(RelationshipStoreError::Corrupt(
-            "retirement directory count mismatches",
-        ));
-    }
-    for row in counts.iter()? {
+pub(super) fn audit_metadata(read: &redb::ReadTransaction) -> Result<(), RelationshipStoreError> {
+    for row in read
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
+        .iter()?
+    {
         let (key, value) = row?;
         decode_count(value.value())?;
-        if !key.value().is_empty()
-            && key.value().len() != 32
-            && !(key.value().len() == 33 && key.value()[32] == 1)
-        {
+        if !(key.value().len() == 33 && key.value()[32] == 1) {
             return Err(RelationshipStoreError::Corrupt(
-                "retirement usage key invalid",
-            ));
-        }
-    }
-    let applied = read.open_table(schema::RELATIONSHIP_RETIREMENTS)?;
-    for row in applied.iter()? {
-        let (key, value) = row?;
-        let selector = keys::decode_reservation_key(key.value())?;
-        let record: (WireVersion, AccountId, OperationId, u64) =
-            postcard::from_bytes(value.value())
-                .map_err(|_| RelationshipStoreError::Corrupt("retirement record invalid"))?;
-        if record.0 != WireVersion::new()
-            || record.2.as_bytes() == &[0; 32]
-            || reservations
-                .get(&selector)
-                .is_none_or(|r| r.descriptor.peer_account != record.1)
-            || postcard::to_allocvec(&record)
-                .map_err(|_| RelationshipStoreError::Corrupt("retirement record invalid"))?
-                != value.value()
-        {
-            return Err(RelationshipStoreError::Corrupt(
-                "retirement record binding invalid",
-            ));
-        }
-    }
-    for (key, row) in reservations {
-        if row.is_retired()
-            && applied
-                .get(keys::reservation_key(key.0, key.1).as_slice())?
-                .is_none()
-        {
-            return Err(RelationshipStoreError::Corrupt(
-                "retired reservation has no application record",
+                "inbound order allocator key invalid",
             ));
         }
     }
@@ -781,16 +482,16 @@ pub(super) fn record_inbound_in_write(
     }
     let allocator_key = order_allocator_key(local);
     let last = write
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
         .get(allocator_key.as_slice())?
         .map(|row| decode_count(row.value()))
         .transpose()?
         .unwrap_or(0);
-    let sequence = last
-        .checked_add(1)
-        .ok_or(RelationshipStoreError::RetiredStorageQuota)?;
+    let sequence = last.checked_add(1).ok_or(RelationshipStoreError::Corrupt(
+        "inbound order sequence overflows",
+    ))?;
     write
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_ALLOCATOR)?
         .insert(allocator_key.as_slice(), sequence.to_be_bytes().as_slice())?;
     let mut key = local.as_bytes().to_vec();
     key.extend(sequence.to_be_bytes());
@@ -994,188 +695,39 @@ pub(super) fn remove_inbound_order_in_write(
         .remove(peer_key.as_slice())?;
     Ok(true)
 }
-fn write_application_in_write(
-    write: &redb::WriteTransaction,
-    prepared: &PreparedRelationshipRetirement,
-    key: &[u8],
-) -> Result<(), RelationshipStoreError> {
-    let operation = prepared
-        .retire_operation
-        .ok_or(RelationshipStoreError::RetirementCasConflict)?;
-    let bytes = postcard::to_allocvec(&(
-        WireVersion::new(),
-        prepared.peer_account,
-        operation,
-        prepared.evidence.revision(),
-    ))
-    .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-    write
-        .open_table(schema::RELATIONSHIP_RETIREMENTS)?
-        .insert(key, bytes.as_slice())?;
-    Ok(())
-}
-
+/// Folds an authored RETIRE in the write of its source append ([`super::retired_set`]): the
+/// retired set grows by the incarnations it names, their records go, and a pair left with no
+/// live incarnation is forgotten whole. A pair with a publication in flight or messages that
+/// still wait is not retired now.
 pub(crate) fn apply_retirement_in_write(
     write: &redb::WriteTransaction,
     prepared: &PreparedRelationshipRetirement,
 ) -> Result<RelationshipRetirementOutcome, RelationshipStoreError> {
-    let key = keys::reservation_key(prepared.local_account, prepared.document_id);
-    let row = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-        .get(key.as_slice())?
-        .map(|r| reservation::decode(r.value()))
-        .transpose()?;
-    let Some(mut row) = row else {
-        return Ok(RelationshipRetirementOutcome::NotReserved);
-    };
-    if row.descriptor.peer_account != prepared.peer_account
-        || row.local_account != prepared.local_account
-    {
-        return Err(RelationshipStoreError::RetirementCasConflict);
-    }
-    let retiring = prepared.retire_operation.is_some();
+    let (local, peer) = (prepared.local_account, prepared.peer_account);
     // Never-brick R3: a hold guards only in-flight publications (the gate count), so it never
-    // keeps a settled pair from retiring.
-    if retiring
-        && (row.publication_gate_count != 0
-            || crate::outbox::retirement_blocked_in_write(
-                write,
-                prepared.local_account,
-                prepared.peer_account,
-            )
+    // keeps a settled pair from retiring. An owed friend decision keeps the pair (its routes)
+    // only while the RETIRE would forget it whole; ended incarnations of a live pair retire
+    // beside the decisions of its live one.
+    if super::reservation::publication_gate_in_write(write, local, peer)? != 0
+        || (super::retired_set::leaves_pair_empty_in_write(
+            write,
+            local,
+            peer,
+            &prepared.incarnations,
+        )? && crate::outbox::retirement_blocked_in_write(write, local, peer)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?)
     {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
     }
-    if retiring {
-        crate::dm_history_share::remove_dm_history_share_contact_in_write(
-            write,
-            prepared.local_account,
-            prepared.peer_account,
-        )?;
-        crate::device_route::remove_retired_peer_routes_in_write(
-            write,
-            prepared.local_account,
-            prepared.peer_account,
-        )?;
-        // Never-brick A2: a request this device dropped for fair room ends with the pair; its
-        // marker never outlives it.
-        let mut evicted_key = prepared.local_account.as_bytes().to_vec();
-        evicted_key.extend(prepared.peer_account.as_bytes());
-        write
-            .open_table(schema::RELATIONSHIP_EVICTED_INBOUND)?
-            .remove(evicted_key.as_slice())?;
-    }
-    if row.is_retired() == retiring {
-        if retiring {
-            let removed = remove_inbound_order_in_write(
-                write,
-                prepared.local_account,
-                prepared.peer_account,
-            )?;
-            let old = write
-                .open_table(schema::RELATIONSHIP_RETIREMENTS)?
-                .get(key.as_slice())?
-                .map(|row| {
-                    postcard::from_bytes::<(WireVersion, AccountId, OperationId, u64)>(row.value())
-                })
-                .transpose()
-                .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-            let changed = old.is_none_or(|old| Some(old.2) != prepared.retire_operation);
-            if changed {
-                write_application_in_write(write, prepared, key.as_slice())?;
+    Ok(
+        match super::retired_set::retire_in_write(write, local, peer, &prepared.incarnations)? {
+            super::retired_set::RetiredIncarnationsOutcome::AlreadyRetired => {
+                RelationshipRetirementOutcome::AlreadyRetired
             }
-            if changed || removed {
-                crate::account_evidence::touch_peer_in_write(
-                    write,
-                    prepared.local_account,
-                    prepared.peer_account,
-                )?;
-                return Ok(RelationshipRetirementOutcome::Applied);
+            super::retired_set::RetiredIncarnationsOutcome::Retired
+            | super::retired_set::RetiredIncarnationsOutcome::Forgotten => {
+                RelationshipRetirementOutcome::Applied
             }
-        }
-        return Ok(if retiring {
-            RelationshipRetirementOutcome::AlreadyRetired
-        } else {
-            RelationshipRetirementOutcome::Unchanged
-        });
-    }
-    if row.publication_gate_count != 0 {
-        return Ok(RelationshipRetirementOutcome::NotRetirable);
-    }
-    row.release_settled_hold();
-    let (local, directory) = retired_counts_in_write(write, prepared.local_account)?;
-    let account_usage = repository::read_account_usage(write, prepared.local_account)?;
-    let directory_usage = repository::read_directory_usage(write)?;
-    let (next_local, next_directory) = if retiring {
-        if local >= MAX_RETIRED_RELATIONSHIP_PEERS as u64
-            || directory >= MAX_RETIRED_RELATIONSHIP_PEERS as u64
-        {
-            return Err(RelationshipStoreError::RetiredStorageQuota);
-        }
-        (local.checked_add(1), directory.checked_add(1))
-    } else {
-        if u64::from(account_usage.peer_reservation_count)
-            .checked_sub(local)
-            .ok_or(RelationshipStoreError::Corrupt(
-                "retired count exceeds reservations",
-            ))?
-            >= repository::MAX_RELATIONSHIP_PEERS_PER_ACCOUNT
-            || u64::from(directory_usage.peer_reservation_count)
-                .checked_sub(directory)
-                .ok_or(RelationshipStoreError::Corrupt(
-                    "directory retired count exceeds reservations",
-                ))?
-                >= repository::MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
-        {
-            return Err(RelationshipStoreError::PeerQuotaExceeded);
-        }
-        (local.checked_sub(1), directory.checked_sub(1))
-    };
-    let (next_local, next_directory) = (
-        next_local.ok_or(RelationshipStoreError::RetiredStorageQuota)?,
-        next_directory.ok_or(RelationshipStoreError::RetiredStorageQuota)?,
-    );
-    row.set_retired(retiring);
-    write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-        .insert(key.as_slice(), reservation::encode(&row)?.as_slice())?;
-    // The application record is metadata, not a substitute for retained
-    // signed source or lane records. Reactivation keeps the last RETIRE.
-    if let Some(operation) = prepared.retire_operation {
-        let bytes = postcard::to_allocvec(&(
-            WireVersion::new(),
-            prepared.peer_account,
-            operation,
-            prepared.evidence.revision(),
-        ))
-        .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        write
-            .open_table(schema::RELATIONSHIP_RETIREMENTS)?
-            .insert(key.as_slice(), bytes.as_slice())?;
-    }
-    if retiring {
-        remove_inbound_order_in_write(write, prepared.local_account, prepared.peer_account)?;
-    }
-    {
-        let mut counts = write.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
-        counts.insert(
-            prepared.local_account.as_bytes().as_slice(),
-            next_local.to_be_bytes().as_slice(),
-        )?;
-        counts.insert(DIRECTORY_KEY, next_directory.to_be_bytes().as_slice())?;
-    }
-    // Bulk usage and anti-replay pins stay unchanged. This touch invalidates
-    // any cached projection or action proof prepared before this flag.
-    crate::account_evidence::touch_peer_in_write(
-        write,
-        prepared.local_account,
-        prepared.peer_account,
-    )?;
-
-    Ok(if retiring {
-        RelationshipRetirementOutcome::Applied
-    } else {
-        RelationshipRetirementOutcome::Reactivated
-    })
+        },
+    )
 }

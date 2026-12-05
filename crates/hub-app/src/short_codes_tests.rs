@@ -192,8 +192,16 @@ async fn retry_fixture(
         .await
         .unwrap()
         .code;
+    // Nothing stays owed for the republisher under test (REL-19).
+    assert!(app.short_code_state().owed.publish(&registry.inner).await);
     registry.inner.clear();
     (dir, app, device, registry, code, link)
+}
+
+/// `code`'s record keys for the record day of [`NOW_MS`]: where a resolver on that day looks.
+fn today_keys(code: &ShortCode) -> hub_crypto::ShortCodeRecords {
+    code.records(hub_crypto::short_code_record_day(NOW_MS))
+        .unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,8 +262,15 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
     }
     registry.failures_left.store(0, Ordering::Release);
     tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
-    // The pass that succeeds writes the lookup code and its short code.
-    registry.wait_for_attempts(11).await;
+    // The pass that succeeds writes the lookup code and its short code, today's record day
+    // first and then the days it owes (REL-19).
+    let days = hub_crypto::short_code_publish_days(
+        super::republish_now_ms().unwrap(),
+        super::republish_now_ms().unwrap() + DAY_MS,
+    )
+    .count();
+    let settled = 10 + days;
+    registry.wait_for_attempts(settled).await;
     // The relay loses the record: the periodic pass reads it back and
     // publishes it again (a fresh ticket that reads back is left alone).
     registry.inner.clear();
@@ -264,9 +279,9 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
         periodic_due - tokio::time::Instant::now() - std::time::Duration::from_secs(1),
     )
     .await;
-    assert_eq!(registry.attempts.lock().unwrap().len(), 11);
+    assert_eq!(registry.attempts.lock().unwrap().len(), settled);
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    registry.wait_for_attempts(13).await;
+    registry.wait_for_attempts(settled + 2).await;
     cancel.cancel();
     task.await.unwrap();
 }
@@ -326,22 +341,31 @@ async fn a_failed_republish_retries_only_the_failed_code() {
     let cancel = tokio_util::sync::CancellationToken::new();
     let task =
         super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
-    // The failed lookup code's short code waits with it; the healthy code writes both forms.
-    registry.wait_for_attempts(3).await;
+    // The failed lookup code's short code waits with it; the healthy code writes both forms,
+    // its short code once per record day; the retry writes only the failed code and its short
+    // code.
+    let today = |code: &ShortCode| {
+        *code
+            .records(hub_crypto::short_code_record_day(now))
+            .unwrap()
+            .record_seed(0)
+    };
+    let healthy_short = ShortCode::parse(&healthy.short.unwrap().code).unwrap();
+    registry.wait_for_seed(today(&healthy_short), 1).await;
     tokio::time::advance(super::SHORT_CODE_RETRY_INITIAL).await;
-    registry.wait_for_attempts(5).await;
+    registry.wait_for_seed(*failed_code.record_seed(0), 2).await;
+    registry.wait_for_seed(today(&failed_short), 1).await;
+    let seeds = registry.seeds.lock().unwrap().clone();
+    let count = |seed: [u8; 32]| seeds.iter().filter(|seen| **seen == seed).count();
+    assert_eq!(seeds[0], *failed_code.record_seed(0));
+    assert_eq!(count(*failed_code.record_seed(0)), 2);
     assert_eq!(
-        *registry.seeds.lock().unwrap(),
-        vec![
-            *failed_code.record_seed(0),
-            *healthy.code.record_seed(0),
-            *ShortCode::parse(&healthy.short.unwrap().code)
-                .unwrap()
-                .record_seed(0),
-            *failed_code.record_seed(0),
-            *failed_short.record_seed(0),
-        ]
+        count(*healthy.code.record_seed(0)),
+        1,
+        "the healthy code is not retried"
     );
+    assert_eq!(count(today(&healthy_short)), 1);
+    assert_eq!(count(today(&failed_short)), 1);
     cancel.cancel();
     task.await.unwrap();
 }
@@ -370,7 +394,11 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
         .await
         .unwrap()
         .code;
-    let friend_seed = *friend.record_seed(0);
+    // The short friend code's record day of today is written first.
+    let friend_seed = *friend
+        .records(hub_crypto::short_code_record_day(now))
+        .unwrap()
+        .record_seed(0);
     let space_seed = *space.record_seed(0);
     // The relay lost the Space code's record: the first pass publishes it.
     registry.inner.clear();
@@ -658,6 +686,8 @@ async fn a_bot_add_code_resolves_only_as_a_bot_add_code() {
         assert_eq!(policy, BotAddPolicy::Public);
     }
 
+    // The record days owed after today's, as the republisher writes them (REL-19).
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
     let ends = NOW_MS + crate::BOT_ADD_CODE_LIFETIME_MS;
     assert_eq!(
         bob.app
@@ -699,7 +729,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
     let bob_ticket = ticket_binary(ShortTicketKind::FriendInvite, &bob_text).unwrap();
     let forge = |secret| {
         seal_short_ticket(
-            &code,
+            &today_keys(&code),
             &secret,
             &attacker,
             CodeSubject::Account(alice.account_id),
@@ -807,7 +837,7 @@ async fn a_publisher_seed_cannot_rebind_a_live_friend_or_space_code() {
     )
     .unwrap();
     let short_chunks = seal_short_ticket(
-        &short_code,
+        &today_keys(&short_code),
         &secret,
         &publisher,
         CodeSubject::Account(alice.account_id),
@@ -824,7 +854,7 @@ async fn a_publisher_seed_cannot_rebind_a_live_friend_or_space_code() {
     let short_registry = MemoryShortCodeRegistry::default();
     publish_chunks(
         &short_registry,
-        |index| short_code.record_seed(index),
+        |index| today_keys(&short_code).record_seed(index),
         &short_chunks,
     )
     .await
@@ -895,6 +925,8 @@ async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
         .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
+    // The record days owed after today's, as the republisher writes them (REL-19).
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
     let ends = NOW_MS + crate::FRIEND_CODE_LIFETIME_MS;
     assert_eq!(
         bob.app
@@ -1445,7 +1477,7 @@ async fn codes_fail_as_they_should() {
     .unwrap();
     let published_under = ShortCode::parse("4XH2K-9MQ7S").unwrap();
     let chunks = seal_short_ticket(
-        &sealed_under,
+        &today_keys(&sealed_under),
         &secret,
         &publisher,
         CodeSubject::None,
@@ -1461,7 +1493,7 @@ async fn codes_fail_as_they_should() {
     .unwrap();
     assert!(chunks.len() <= SHORT_CODE_MAX_CHUNKS);
     registry
-        .publish(&published_under.record_seed(0), &chunks[0])
+        .publish(&today_keys(&published_under).record_seed(0), &chunks[0])
         .await
         .unwrap();
     assert_eq!(
@@ -1962,11 +1994,12 @@ async fn time_a_fresh_friend_code(
     (shown, relay.taken().len())
 }
 
-/// Measured on the simulated relay: a fresh account's code (two records,
-/// one fewer than with its device route) shows one refill after the network
-/// came up when asked for at once, the address record having taken one of
-/// the two writes at once, and at once when the republisher readied it for
-/// five seconds first; a returning account's code, which the relay still
+/// Measured on the simulated relay: a fresh account's code (two records of
+/// today's record day, one fewer than with its device route; its other record
+/// days follow in the background) shows one refill after the network came up
+/// when asked for at once, the address record having taken one of the two
+/// writes at once, and at once when the republisher readied it for five
+/// seconds first; a returning account's code, which the relay still
 /// holds from an earlier run, shows at once and costs no write.
 #[tokio::test(start_paused = true)]
 async fn a_friend_code_shows_within_seconds_of_the_network_coming_up() {
@@ -2043,13 +2076,7 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
         .unwrap();
     let short_records = relay.taken().len() - permanent_records;
     assert!(short_records > 0);
-    for index in 0..short_records {
-        assert!(
-            relay
-                .holds(&short.record_seed(u8::try_from(index).unwrap()))
-                .is_some()
-        );
-    }
+    assert!(relay.holds(&today_keys(&short).record_seed(0)).is_some());
 
     // Asked again, and with a renewed device route: nothing to publish.
     let renewed = running_card(
@@ -2157,4 +2184,53 @@ async fn a_codes_chunks_publish_side_by_side() {
         super::publish_chunks(&registry, seed_of, &too_many).await,
         Err(ShortCodeUseError::TooLarge)
     ));
+}
+
+/// REL-19: a short friend code resolves as soon as its records of today are written; the
+/// other record days its ticket may be looked up on are owed, and written once the owed days
+/// are published (the republisher does at once, off the asker's path).
+#[tokio::test]
+async fn a_short_code_owes_its_other_record_days_until_they_are_written() {
+    let alice = local_account(ALICE_WORDS, "rel19-owed", 125).await;
+    let bob = local_account(BOB_WORDS, "rel19-owed-bob", 127).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let code = alice
+        .app
+        .short_codes()
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
+        .await
+        .unwrap();
+    assert!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.display(), NOW_MS)
+            .await
+            .is_ok(),
+        "today's records resolve at once"
+    );
+    let today = hub_crypto::short_code_record_day(NOW_MS);
+    let days: Vec<u32> =
+        hub_crypto::short_code_publish_days(NOW_MS, NOW_MS + super::FRIEND_CODE_LIFETIME_MS)
+            .collect();
+    assert!(days.len() > 1);
+    let held = |day: u32| {
+        let seed = code.records(day).unwrap().record_seed(0);
+        let registry = &registry;
+        async move { registry.resolve(&seed).await.unwrap().is_some() }
+    };
+    for day in days.iter().copied().filter(|day| *day != today) {
+        assert!(!held(day).await, "day {day} is owed, not written yet");
+    }
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
+    for day in days {
+        assert!(held(day).await, "day {day} is written");
+    }
+    assert!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.display(), NOW_MS + DAY_MS * 3 / 4)
+            .await
+            .is_ok(),
+        "a resolver on the next day, before the ticket expires, finds it"
+    );
 }

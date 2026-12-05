@@ -78,6 +78,8 @@ pub struct RelationshipLaneMapKeyBody {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub peer_account: AccountId,
+    /// L11: the lane's relationship incarnation; each incarnation has its own lanes.
+    pub incarnation: RelationshipEventId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +89,8 @@ pub struct RelationshipLaneHead {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub peer_account: AccountId,
+    /// L11: the lane's relationship incarnation; each incarnation has its own lanes.
+    pub incarnation: RelationshipEventId,
     pub lane_seq: u32,
     pub event_id: RelationshipEventId,
 }
@@ -136,6 +140,7 @@ impl RelationshipLaneHead {
             || body.peer_account != self.peer_account
             || body.author_device_id != self.device_id
             || body.author_device_generation != self.device_generation
+            || body.incarnation() != self.incarnation
             || body.lane_seq != self.lane_seq
             || event.unsigned.event_id != self.event_id
         {
@@ -152,6 +157,7 @@ impl RelationshipLaneHead {
             device_id: self.device_id,
             device_generation: self.device_generation,
             peer_account: self.peer_account,
+            incarnation: self.incarnation,
         }
     }
 }
@@ -224,6 +230,7 @@ impl FrozenRelationshipLaneProof {
                 || head.peer_account != target_body.peer_account
                 || head.device_id != target_body.author_device_id
                 || head.device_generation != target_body.author_device_generation
+                || head.incarnation != target_body.incarnation()
             {
                 return Err(RelationshipSmtError::OpeningSelectorMismatch);
             }

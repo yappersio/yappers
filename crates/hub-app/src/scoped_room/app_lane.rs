@@ -316,7 +316,7 @@ impl ScopedRoomUseCases {
     /// one marker per purge (keyed by its operation id), its window from the purge's `since_ms`
     /// to its signed time, so two purges of one author far apart never cover what lies between
     /// them. A new purge removes its author's updates signed within its window, once
-    /// (`WebxdcState::purge_author_updates`), and refuses them from then on; the marker of a
+    /// (`WebxdcStateRepository::follow_author_purges`), and refuses them from then on; the marker of a
     /// purge no longer effective (the owner voided it) is lifted. Either way the instance's log
     /// is queued again: after a void what the purge covered applies anew, and after a new purge
     /// the updates the author's share refused before are judged on the share the purge freed,
@@ -350,31 +350,34 @@ impl ScopedRoomUseCases {
         if webxdc.author_purges_follow(record.account, &record.instance, &fingerprint)? {
             return Ok(());
         }
-        let mut requeue = false;
+        let mut lifted = Vec::new();
         for (author, purge, _, _) in webxdc.author_purges(record.account, &record.instance)? {
             if wanted.remove(&(author, purge)).is_none() {
-                requeue |=
-                    webxdc.lift_author_purge(record.account, &record.instance, author, purge)?;
+                lifted.push((author, purge));
             }
         }
-        for ((author, purge), (since, cutoff)) in wanted {
-            webxdc.purge_author_updates(
-                key,
-                record.account,
-                &record.instance,
-                author,
-                purge,
-                since,
-                cutoff,
-            )?;
-            requeue = true;
+        let added: Vec<_> = wanted
+            .into_iter()
+            .map(|((author, purge), (since, cutoff))| (author, purge, since, cutoff))
+            .collect();
+        // Review: markers and the fingerprint they follow change in one write, and only an
+        // instance a purge touched is queued again.
+        let requeue = webxdc.follow_author_purges(
+            key,
+            record.account,
+            &record.instance,
+            &lifted,
+            &added,
+            fingerprint,
+        )?;
+        if !added.is_empty() {
             self.app
                 .publish_webxdc_update(record.account, &record.instance);
         }
         if requeue {
             index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
+            webxdc.author_purges_requeued(record.account, &record.instance, fingerprint)?;
         }
-        webxdc.mark_author_purges_followed(record.account, &record.instance, fingerprint)?;
         Ok(())
     }
 

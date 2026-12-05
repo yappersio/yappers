@@ -23,6 +23,11 @@ fn bound(seed: u8, expires_at_ms: u64) -> (ShortCodePublisher, ShortCodeSecret, 
     (publisher, secret, code)
 }
 
+/// `code`'s record keys for the day of [`NOW_MS`].
+fn day_keys(code: &ShortCode) -> ShortCodeRecords {
+    code.records(short_code_record_day(NOW_MS)).unwrap()
+}
+
 fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> ShortTicket<'_> {
     ShortTicket {
         kind,
@@ -34,21 +39,71 @@ fn ticket(kind: ShortTicketKind, bytes: &[u8], expires_at_ms: Option<u64>) -> Sh
 }
 
 /// The short code's memory-hard vectors, printed from the implementation:
-/// the root, record 7's signing seed and the seal key for `4XH2K-9MQ7R`.
+/// the root, record 7's signing seed and the seal key for `4XH2K-9MQ7R` on
+/// record day 20,833 (the day of [`NOW_MS`]).
 #[test]
 fn a_short_code_derives_its_record_keys_through_argon2id() {
-    let code = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    let code = ShortCode::parse("4XH2K-9MQ7R")
+        .unwrap()
+        .records(20_833)
+        .unwrap();
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.record_root[..]),
-        "665b9f4c76a795696925013d45d8a48b538815c0011269f42d4fdd701024302b"
+        "d1fff76a873565033e795db1178081076d3f0d1fcb46a5584e76c1c118ad9910"
     );
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.record_seed(7)[..]),
-        "4ca4197402a61444a41545d720f0d4fb8fc211439fe7b8854fa7a48310e54b00"
+        "ae52258f56fc81e361127f268deddf1396767348d89d772b4b45cdef3d8d23cb"
     );
     assert_eq!(
         data_encoding::HEXLOWER.encode(&code.seal_key()[..]),
-        "147cc5313fbcac68622a6bbc25dd4345bd19cbf228346f9534c5a35ced7ba5ea"
+        "3b21fd5d3f1f28443efe8fdac50a9071406d1fa327bedbf41c294da101fbd7d6"
+    );
+}
+
+/// REL-19, RT-10: a code's record root is salted with its record day, so one
+/// day's dictionary of roots opens no record of another day; a ticket is
+/// published under every day from the day before its publish through its
+/// expiry's day, so a resolver on any of them finds it with one root.
+#[test]
+fn a_short_code_has_other_record_keys_on_every_day() {
+    let code = ShortCode::parse("4XH2K-9MQ7R").unwrap();
+    let today = short_code_record_day(NOW_MS);
+    let (first, second) = (
+        code.records(today).unwrap(),
+        code.records(today + 1).unwrap(),
+    );
+    assert_ne!(*first.record_seed(0), *second.record_seed(0));
+    assert_ne!(*first.seal_key(), *second.seal_key());
+    assert_eq!(first.day(), today);
+    assert_eq!(
+        short_code_publish_days(NOW_MS, NOW_MS + 24 * HOUR_MS),
+        today - 1..=short_code_record_day(NOW_MS + 24 * HOUR_MS)
+    );
+    let week = NOW_MS + LOOKUP_TICKET_LIFETIME_MS + LOOKUP_TICKET_CLOCK_TOLERANCE_MS;
+    let days = short_code_publish_days(NOW_MS, week);
+    assert!(days.clone().count() <= SHORT_CODE_MAX_PUBLISH_DAYS as usize);
+    assert_eq!(*days.end(), short_code_record_day(week));
+    let (publisher, secret, code) = bound(9, NOW_MS + HOUR_MS);
+    let sealed = ticket(
+        ShortTicketKind::FriendInvite,
+        b"invite",
+        Some(NOW_MS + HOUR_MS),
+    );
+    let chunks = seal_short_ticket(
+        &code.records(today).unwrap(),
+        &secret,
+        &publisher,
+        SUBJECT,
+        &sealed,
+        &mut Fixed(3),
+    )
+    .unwrap();
+    assert!(open_short_ticket(&code.records(today).unwrap(), &chunks, NOW_MS).is_ok());
+    assert_eq!(
+        open_short_ticket(&code.records(today + 1).unwrap(), &chunks, NOW_MS),
+        Err(ShortCodeError::Unreadable),
+        "another day's keys open nothing"
     );
 }
 
@@ -82,9 +137,9 @@ fn parsing_normalizes_as_crockford_reads() {
     );
 }
 
-/// PM-3: the syntax check answers without the memory-hard record root, and
-/// a parsed code's root is kept for the next parse of the same text; another
-/// text pays once more. The codes are this test's own, so tests parsing other
+/// PM-3: the syntax check and the parse answer without the memory-hard
+/// record root, and a day's root is kept for the next ask of the same text and
+/// day; another day or text pays once more. The codes are this test's own, so tests parsing other
 /// codes in parallel do not move its counts.
 #[test]
 fn code_syntax_checks_without_the_record_root_and_parses_are_cached() {
@@ -99,20 +154,23 @@ fn code_syntax_checks_without_the_record_root_and_parses_are_cached() {
     for bad in ["", "7K2P-9QXM", "4XH2K9MQ7U", "4XH2K_9MQ7R"] {
         assert!(!ShortCode::is_code_text(bad), "{bad}");
     }
+    let first = ShortCode::parse(CODE).unwrap();
     assert_eq!(
         record_root_computations_for_test(CODE),
         before,
-        "the syntax check computes no record root"
+        "the syntax check and the parse compute no record root"
     );
-    let first = ShortCode::parse(CODE).unwrap();
+    first.records(7).unwrap();
     assert_eq!(record_root_computations_for_test(CODE), before + 1);
-    assert_eq!(ShortCode::parse("7m3qd k8vnt").unwrap(), first);
+    ShortCode::parse("7m3qd k8vnt").unwrap().records(7).unwrap();
     assert_eq!(
         record_root_computations_for_test(CODE),
         before + 1,
-        "the same normalized text reuses its root"
+        "the same normalized text and day reuse their root"
     );
-    ShortCode::parse(OTHER).unwrap();
+    first.records(8).unwrap();
+    assert_eq!(record_root_computations_for_test(CODE), before + 2);
+    ShortCode::parse(OTHER).unwrap().records(7).unwrap();
     assert_eq!(record_root_computations_for_test(OTHER), other_before + 1);
 }
 
@@ -186,7 +244,7 @@ fn a_code_binds_its_subject_and_refuses_a_rebind() {
     };
     assert_eq!(
         seal_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &publisher,
             CodeSubject::Account(attacker),
@@ -196,7 +254,7 @@ fn a_code_binds_its_subject_and_refuses_a_rebind() {
         Err(ShortCodeError::Unbound)
     );
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         CodeSubject::Account(victim),
@@ -205,7 +263,9 @@ fn a_code_binds_its_subject_and_refuses_a_rebind() {
     )
     .unwrap();
     assert_eq!(
-        open_short_ticket(&code, &chunks, NOW_MS).unwrap().subject,
+        open_short_ticket(&day_keys(&code), &chunks, NOW_MS)
+            .unwrap()
+            .subject,
         CodeSubject::Account(victim)
     );
 
@@ -268,11 +328,18 @@ fn a_short_ticket_opens_with_its_label_until_it_expires() {
             Some(expires),
         )
     };
-    let chunks =
-        seal_short_ticket(&code, &secret, &publisher, SUBJECT, &sealed, &mut Fixed(7)).unwrap();
+    let chunks = seal_short_ticket(
+        &day_keys(&code),
+        &secret,
+        &publisher,
+        SUBJECT,
+        &sealed,
+        &mut Fixed(7),
+    )
+    .unwrap();
     assert_eq!(chunks.len(), 1);
     assert_eq!(
-        open_short_ticket(&code, &chunks, NOW_MS).unwrap(),
+        open_short_ticket(&day_keys(&code), &chunks, NOW_MS).unwrap(),
         OpenedShortTicket {
             kind: ShortTicketKind::FriendInvite,
             ticket: b"friend-invite".to_vec(),
@@ -283,10 +350,10 @@ fn a_short_ticket_opens_with_its_label_until_it_expires() {
         }
     );
     assert_eq!(
-        open_short_ticket(&code, &chunks, expires),
+        open_short_ticket(&day_keys(&code), &chunks, expires),
         Err(ShortCodeError::Expired)
     );
-    assert!(open_short_ticket(&code, &chunks, expires - 1).is_ok());
+    assert!(open_short_ticket(&day_keys(&code), &chunks, expires - 1).is_ok());
 }
 
 /// R-FRIEND-1 / P-CR01: whoever knows a code can derive its record keys and
@@ -301,7 +368,7 @@ fn a_ticket_sealed_under_a_known_code_by_another_key_is_refused() {
     for attacker_secret in [secret, [0x42; 16]] {
         assert_eq!(
             seal_short_ticket(
-                &code,
+                &day_keys(&code),
                 &attacker_secret,
                 &attacker,
                 SUBJECT,
@@ -321,7 +388,7 @@ fn a_short_code_always_expires_and_never_too_late() {
     let (publisher, secret, code) = bound(13, far);
     assert_eq!(
         seal_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &publisher,
             SUBJECT,
@@ -331,7 +398,7 @@ fn a_short_code_always_expires_and_never_too_late() {
         Err(ShortCodeError::Malformed)
     );
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -340,10 +407,10 @@ fn a_short_code_always_expires_and_never_too_late() {
     )
     .unwrap();
     assert_eq!(
-        open_short_ticket(&code, &chunks, NOW_MS),
+        open_short_ticket(&day_keys(&code), &chunks, NOW_MS),
         Err(ShortCodeError::Unbound)
     );
-    assert!(open_short_ticket(&code, &chunks, far - SHORT_CODE_MAX_LIFETIME_MS).is_ok());
+    assert!(open_short_ticket(&day_keys(&code), &chunks, far - SHORT_CODE_MAX_LIFETIME_MS).is_ok());
 }
 
 #[test]
@@ -352,7 +419,7 @@ fn a_long_ticket_spans_chunks_that_must_all_fit_together() {
     let (publisher, secret, code) = bound(17, expires);
     let bytes: Vec<u8> = (0..2_000_u32).map(|index| index as u8).collect();
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -368,29 +435,31 @@ fn a_long_ticket_spans_chunks_that_must_all_fit_together() {
     );
     assert_eq!(short_ticket_chunk_count(&chunks[0]), Ok(4));
     assert_eq!(
-        open_short_ticket(&code, &chunks, NOW_MS).unwrap().ticket,
+        open_short_ticket(&day_keys(&code), &chunks, NOW_MS)
+            .unwrap()
+            .ticket,
         bytes
     );
 
     let mut swapped = chunks.clone();
     swapped.swap(1, 2);
     assert_eq!(
-        open_short_ticket(&code, &swapped, NOW_MS),
+        open_short_ticket(&day_keys(&code), &swapped, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
     assert_eq!(
-        open_short_ticket(&code, &chunks[..3], NOW_MS),
+        open_short_ticket(&day_keys(&code), &chunks[..3], NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
     let mut tampered = chunks.clone();
     tampered[2][100] ^= 1;
     assert_eq!(
-        open_short_ticket(&code, &tampered, NOW_MS),
+        open_short_ticket(&day_keys(&code), &tampered, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
     let other = ShortCode::parse("4XH2K-9MQ7R").unwrap();
     assert_eq!(
-        open_short_ticket(&other, &chunks, NOW_MS),
+        open_short_ticket(&day_keys(&other), &chunks, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
 }
@@ -402,7 +471,7 @@ fn oversize_tickets_and_bad_labels_are_refused() {
     let oversize = vec![0_u8; SHORT_CODE_MAX_TICKET_BYTES + 1];
     assert_eq!(
         seal_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &publisher,
             SUBJECT,
@@ -414,7 +483,7 @@ fn oversize_tickets_and_bad_labels_are_refused() {
     let largest = vec![0_u8; SHORT_CODE_MAX_TICKET_BYTES];
     let longest_label = "n".repeat(SHORT_CODE_LABEL_BYTES);
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -426,12 +495,12 @@ fn oversize_tickets_and_bad_labels_are_refused() {
     )
     .unwrap();
     assert_eq!(chunks.len(), SHORT_CODE_MAX_CHUNKS);
-    assert!(open_short_ticket(&code, &chunks, NOW_MS).is_ok());
+    assert!(open_short_ticket(&day_keys(&code), &chunks, NOW_MS).is_ok());
     let too_long = "n".repeat(SHORT_CODE_LABEL_BYTES + 1);
     for label in [too_long.as_str(), "line\nbreak"] {
         assert_eq!(
             seal_short_ticket(
-                &code,
+                &day_keys(&code),
                 &secret,
                 &publisher,
                 SUBJECT,
@@ -537,7 +606,7 @@ fn a_lookup_code_round_trips_and_opens_only_its_publishers_ticket() {
     // A short code's sealed ticket never opens as a lookup one.
     let short = ShortCode::bind(&publisher.public_key(), &secret, 5, SUBJECT).unwrap();
     let short_chunks = seal_short_ticket(
-        &short,
+        &day_keys(&short),
         &secret,
         &publisher,
         SUBJECT,
@@ -776,7 +845,7 @@ fn a_ticket_difficulty_is_signed_and_bounded() {
         ..ticket(ShortTicketKind::FriendInvite, b"invite", Some(expires))
     };
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -785,14 +854,14 @@ fn a_ticket_difficulty_is_signed_and_bounded() {
     )
     .unwrap();
     assert_eq!(
-        open_short_ticket(&code, &chunks, NOW_MS)
+        open_short_ticket(&day_keys(&code), &chunks, NOW_MS)
             .unwrap()
             .friend_request_work_bits,
         9
     );
     assert_eq!(
         seal_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &publisher,
             SUBJECT,
@@ -846,7 +915,7 @@ fn a_ticket_from_a_newer_app_is_unsupported() {
     let expires = NOW_MS + 24 * HOUR_MS;
     let (publisher, secret, code) = bound(41, expires);
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -862,29 +931,35 @@ fn a_ticket_from_a_newer_app_is_unsupported() {
         let mut nonce = [0_u8; NONCE_BYTES];
         nonce.copy_from_slice(&sealed[..NONCE_BYTES]);
         let aad = aad(CodeForm::Short, total);
-        let mut plaintext =
-            open_payload(&code.seal_key(), &nonce, &sealed[NONCE_BYTES..], &aad).unwrap();
+        let mut plaintext = open_payload(
+            &day_keys(&code).seal_key(),
+            &nonce,
+            &sealed[NONCE_BYTES..],
+            &aad,
+        )
+        .unwrap();
         edit(&mut plaintext);
-        let ciphertext = seal_payload(&code.seal_key(), &nonce, &plaintext, &aad).unwrap();
+        let ciphertext =
+            seal_payload(&day_keys(&code).seal_key(), &nonce, &plaintext, &aad).unwrap();
         let mut chunk = vec![total];
         chunk.extend_from_slice(&nonce);
         chunk.extend_from_slice(&ciphertext);
         vec![chunk]
     };
-    assert!(open_short_ticket(&code, &resealed(&|_| {}), NOW_MS).is_ok());
+    assert!(open_short_ticket(&day_keys(&code), &resealed(&|_| {}), NOW_MS).is_ok());
     let newer_version = resealed(&|plaintext| plaintext[0] = BODY_VERSION + 1);
     assert_eq!(
-        open_short_ticket(&code, &newer_version, NOW_MS),
+        open_short_ticket(&day_keys(&code), &newer_version, NOW_MS),
         Err(ShortCodeError::Unsupported)
     );
     let older_version = resealed(&|plaintext| plaintext[0] = BODY_VERSION - 1);
     assert_eq!(
-        open_short_ticket(&code, &older_version, NOW_MS),
+        open_short_ticket(&day_keys(&code), &older_version, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
     let newer_kind = resealed(&|plaintext| plaintext[1] = 0x7f);
     assert_eq!(
-        open_short_ticket(&code, &newer_kind, NOW_MS),
+        open_short_ticket(&day_keys(&code), &newer_kind, NOW_MS),
         Err(ShortCodeError::Unsupported)
     );
     // No label, so the empty region's single zero byte follows the header: a region holding the
@@ -894,14 +969,14 @@ fn a_ticket_from_a_newer_app_is_unsupported() {
         plaintext.splice(HEADER_BYTES..=HEADER_BYTES, [3, 3, 1, 9]);
     });
     assert_eq!(
-        open_short_ticket(&code, &critical, NOW_MS),
+        open_short_ticket(&day_keys(&code), &critical, NOW_MS),
         Err(ShortCodeError::Unsupported)
     );
     let broken = resealed(&|plaintext| {
         plaintext.splice(HEADER_BYTES..=HEADER_BYTES, [3, 3, 5, 9]);
     });
     assert_eq!(
-        open_short_ticket(&code, &broken, NOW_MS),
+        open_short_ticket(&day_keys(&code), &broken, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
 }
@@ -915,7 +990,7 @@ fn a_pairing_short_code_round_trips_expires_and_retires() {
     let (publisher, secret, code) = bound(41, expires);
     let text = format!("hubpair:{}", "ybndrfg8".repeat(57));
     let chunks = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -923,15 +998,15 @@ fn a_pairing_short_code_round_trips_expires_and_retires() {
         &mut Fixed(43),
     )
     .unwrap();
-    let opened = open_short_ticket(&code, &chunks, NOW_MS).unwrap();
+    let opened = open_short_ticket(&day_keys(&code), &chunks, NOW_MS).unwrap();
     assert_eq!(opened.kind, ShortTicketKind::Pairing);
     assert_eq!(opened.ticket, text.as_bytes());
     assert_eq!(
-        open_short_ticket(&code, &chunks, expires),
+        open_short_ticket(&day_keys(&code), &chunks, expires),
         Err(ShortCodeError::Expired)
     );
     let retired = seal_short_ticket(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         SUBJECT,
@@ -940,13 +1015,15 @@ fn a_pairing_short_code_round_trips_expires_and_retires() {
     )
     .unwrap();
     assert_eq!(
-        open_short_ticket(&code, &retired, NOW_MS).unwrap().kind,
+        open_short_ticket(&day_keys(&code), &retired, NOW_MS)
+            .unwrap()
+            .kind,
         ShortTicketKind::Retired
     );
     let other = ShortCodePublisher::generate(&mut Fixed(45)).unwrap();
     assert_eq!(
         seal_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &other,
             SUBJECT,
@@ -972,7 +1049,7 @@ fn a_space_short_code_outlives_its_ticket_until_its_own_end() {
         for sealed_at in [NOW_MS, NOW_MS + 21 * DAY_MS] {
             let expiry = sealed_at + LOOKUP_TICKET_LIFETIME_MS;
             let chunks = seal_space_short_ticket(
-                &code,
+                &day_keys(&code),
                 &secret,
                 &publisher,
                 ROOM,
@@ -982,18 +1059,18 @@ fn a_space_short_code_outlives_its_ticket_until_its_own_end() {
                 &mut Fixed(1),
             )
             .unwrap();
-            let opened = open_short_ticket(&code, &chunks, sealed_at + HOUR_MS).unwrap();
+            let opened = open_short_ticket(&day_keys(&code), &chunks, sealed_at + HOUR_MS).unwrap();
             assert_eq!(opened.kind, ShortTicketKind::SpaceJoin);
             assert_eq!(opened.subject, CodeSubject::Room(ROOM));
             assert_eq!(
-                open_short_ticket(&code, &chunks, expiry.min(month)),
+                open_short_ticket(&day_keys(&code), &chunks, expiry.min(month)),
                 Err(ShortCodeError::Expired)
             );
         }
         // The ticket may not outlive the lookup window.
         assert_eq!(
             seal_space_short_ticket(
-                &code,
+                &day_keys(&code),
                 &secret,
                 &publisher,
                 ROOM,
@@ -1012,7 +1089,7 @@ fn a_space_short_code_outlives_its_ticket_until_its_own_end() {
         let holder = ShortCodePublisher::generate(&mut Fixed(93)).unwrap();
         assert_eq!(
             seal_space_short_ticket(
-                &code,
+                &day_keys(&code),
                 &secret,
                 &holder,
                 ROOM,
@@ -1031,7 +1108,7 @@ fn a_space_short_code_outlives_its_ticket_until_its_own_end() {
     assert_ne!(month_code, never_code);
     assert_eq!(
         seal_space_short_ticket(
-            &month_code,
+            &day_keys(&month_code),
             &secret,
             &publisher,
             ROOM,
@@ -1053,7 +1130,7 @@ fn a_space_short_code_end_is_for_spaces_only_and_retires() {
     let friend = ShortCode::bind(&publisher.public_key(), &secret, 0, SUBJECT).unwrap();
     let chunks = seal(
         CodeForm::Short,
-        &friend.seal_key(),
+        &day_keys(&friend).seal_key(),
         &secret,
         &publisher,
         SUBJECT,
@@ -1067,14 +1144,14 @@ fn a_space_short_code_end_is_for_spaces_only_and_retires() {
     )
     .unwrap();
     assert_eq!(
-        open_short_ticket(&friend, &chunks, NOW_MS),
+        open_short_ticket(&day_keys(&friend), &chunks, NOW_MS),
         Err(ShortCodeError::Unbound)
     );
     // Some(0) is not an end: never is `None`.
     let code = ShortCode::bind_space(&publisher.public_key(), &secret, None, ROOM).unwrap();
     assert_eq!(
         seal_space_short_ticket(
-            &code,
+            &day_keys(&code),
             &secret,
             &publisher,
             ROOM,
@@ -1086,7 +1163,7 @@ fn a_space_short_code_end_is_for_spaces_only_and_retires() {
         Err(ShortCodeError::Malformed)
     );
     let retired = seal_space_short_retirement(
-        &code,
+        &day_keys(&code),
         &secret,
         &publisher,
         ROOM,
@@ -1095,6 +1172,6 @@ fn a_space_short_code_end_is_for_spaces_only_and_retires() {
         &mut Fixed(2),
     )
     .unwrap();
-    let opened = open_short_ticket(&code, &retired, NOW_MS).unwrap();
+    let opened = open_short_ticket(&day_keys(&code), &retired, NOW_MS).unwrap();
     assert_eq!(opened.kind, ShortTicketKind::Retired);
 }

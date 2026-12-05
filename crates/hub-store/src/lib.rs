@@ -356,10 +356,9 @@ pub use message_archive::{
     ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
     AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
     DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES,
-    MAX_DM_POLL_VOTES, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE,
-    MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
-    MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
-    MessageArchiveStoreError, MessageArchiveUsage, OwedPollDefinition,
+    MAX_DM_POLL_VOTES, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
+    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
+    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage, OwedPollDefinition,
     PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
 };
 pub use mirror_bookkeeping::{
@@ -459,8 +458,8 @@ pub use relationship::{
     RelationshipHubCardReceiveOutcome, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
     RelationshipLaneSnapshot, RelationshipPublicationPage, RelationshipPublicationPageRecord,
     RelationshipRepository, RelationshipRetirementOutcome, RelationshipStagingDisposition,
-    RelationshipStoreError, RelationshipUsageSnapshot, StagedRelationshipPublication,
-    SyncedRelationshipCommit,
+    RelationshipStoreError, RelationshipUsageSnapshot, RequestChainLink,
+    RetiredIncarnationsOutcome, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;

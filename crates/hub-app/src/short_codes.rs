@@ -87,7 +87,11 @@
 //! to its own end (`hub_crypto::ShortCode::bind_space`), and is republished
 //! on the same passes and the same reseal window as its lookup code, so a
 //! code that lives until revoked costs no more writes per week than one that
-//! lives a week. Rotating it ([`ShortCodes::rotate_space_short_code`]) retires
+//! lives a week. Every short code's ticket is written once per record day it
+//! may be looked up on (REL-19: the record root is salted with the day, so a
+//! dictionary of roots serves one day only): today's at once, so the code
+//! resolves when it is handed out, and the other days owed to the republisher
+//! (`publish_short_days`, `OwedShortDays`). Rotating it ([`ShortCodes::rotate_space_short_code`]) retires
 //! the old one and makes a new one of the same lifetime; revoking or
 //! forgetting the Space code retires both.
 //! Failed passes retry after one second, backing off to one minute. A code
@@ -131,8 +135,9 @@ use hub_crypto::data_at_rest::SealedFiles;
 use hub_crypto::{
     CodeSubject, DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode,
     SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
-    SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
-    ShortTicketKind, generate_code_secret, seal_permanent_ticket, seal_short_ticket,
+    SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodeError, ShortCodePublisher, ShortCodeRecords,
+    ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret, seal_permanent_ticket,
+    seal_short_ticket, short_code_publish_days, short_code_record_day,
 };
 use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry, publish_all};
 use tokio::time::Instant;
@@ -152,8 +157,8 @@ mod lifecycle;
 pub use error::ShortCodeUseError;
 use lifecycle::{
     Lifecycle, MAX_PENDING_RETIREMENTS, PERMANENT_HELD_FOR_MS, RetiredCode, Retirement,
-    parse_short_off_workers, publish_retirement, publish_space_short, queue_retirements,
-    space_retirements, space_ticket_expiry,
+    parse_short, publish_retirement, publish_space_short, queue_retirements, space_retirements,
+    space_ticket_expiry,
 };
 mod payload;
 use payload::{discovery_invite, invite_body_error, ticket_binary, ticket_text};
@@ -434,8 +439,7 @@ struct KeptSpaceShort {
 
 impl KeptSpaceShort {
     /// A new short code of `publisher` for `room_id`, living `lifetime` from
-    /// `now_ms`; its memory-hard binding runs off the async workers (and
-    /// leaves the record root in the process cache for the publish after).
+    /// `now_ms`; its memory-hard binding runs off the async workers.
     async fn new(
         publisher: &ShortCodePublisher,
         room_id: RoomId,
@@ -460,9 +464,9 @@ impl KeptSpaceShort {
         })
     }
 
-    /// The code itself, its record root computed off the async workers.
-    async fn code(&self) -> Result<ShortCode, ShortCodeUseError> {
-        parse_short_off_workers(self.chars).await
+    /// The code itself.
+    fn code(&self) -> Result<ShortCode, ShortCodeUseError> {
+        parse_short(self.chars)
     }
 
     fn is_live(&self, now_ms: u64) -> bool {
@@ -605,6 +609,8 @@ pub(crate) struct ShortCodeState {
     departed: Mutex<std::collections::BTreeSet<RoomId>>,
     /// Retirements, forgotten Space codes and sealed tickets (`lifecycle`).
     lifecycle: Lifecycle,
+    /// The short codes' record days still to be written after today's.
+    pub(crate) owed: OwedShortDays,
 }
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
@@ -853,7 +859,14 @@ impl<'app> ShortCodes<'app> {
             .into_iter()
             .chain(retired_member)
         {
-            if let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+            if let Err(error) = publish_retirement(
+                registry,
+                &self.app.short_code_state().owed,
+                &publisher,
+                &retired,
+                ticket_now,
+            )
+            .await
             {
                 tracing::warn!(?error, "short codes: a rotated code was not retired yet");
                 self.update(|book| queue_retirements(book, [retired]))?;
@@ -1354,19 +1367,29 @@ impl<'app> ShortCodes<'app> {
                 else {
                     return Ok(false);
                 };
-                let ticket = ShortTicket {
+                let sealed = OwnedShortTicket::of(&ShortTicket {
                     expires_at_ms: Some(short.expires_at_ms),
                     ..ticket
-                };
-                let chunks = seal_short_ticket(
+                });
+                let (secret, publisher) = (short.secret, publisher.clone());
+                publish_short_days(
+                    registry,
+                    &self.app.short_code_state().owed,
                     &short.code,
-                    &short.secret,
-                    publisher,
-                    subject,
-                    &ticket,
-                    &mut OsEntropy,
-                )?;
-                publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
+                    self.ticket_now(now_ms),
+                    short.expires_at_ms,
+                    move |records| {
+                        seal_short_ticket(
+                            records,
+                            &secret,
+                            &publisher,
+                            subject,
+                            &sealed.ticket(),
+                            &mut OsEntropy,
+                        )
+                    },
+                )
+                .await?;
             }
             FriendCodeForm::Permanent => {
                 let (Some(code), Some(secret)) =
@@ -1764,7 +1787,15 @@ impl<'app> ShortCodes<'app> {
         let short = KeptSpaceShort::new(&publisher, kept.room_id, lifetime, now_ms).await?;
         let ticket_now = self.ticket_now(now_ms);
         let lifecycle = &self.app.short_code_state().lifecycle;
-        let expiry = publish_space_short(registry, &publisher, &kept, &short, ticket_now).await?;
+        let expiry = publish_space_short(
+            registry,
+            &self.app.short_code_state().owed,
+            &publisher,
+            &kept,
+            &short,
+            ticket_now,
+        )
+        .await?;
         lifecycle.note_short_sealed(short.chars(), expiry);
         let mut rotated = None;
         let mut old = None;
@@ -1991,13 +2022,9 @@ impl<'app> ShortCodes<'app> {
                 .resolve_ticket(ShortCodeLookup::Permanent(&code), now_ms)
                 .await?
         } else {
-            // The memory-hard record root runs off the async workers.
-            let text = Zeroizing::new(input.to_owned());
-            let code = tokio::task::spawn_blocking(move || ShortCode::parse(&text))
-                .await
-                .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
+            let records = short_records_today(ShortCode::parse(input)?, now_ms).await?;
             registry
-                .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
+                .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
                 .await?
         };
         match opened.kind {
@@ -2429,19 +2456,29 @@ async fn publish_bot_add(
         friend_request_work_bits: 0,
     };
     if let Some(short) = bot_add.short.as_ref().filter(|short| short.is_live(now_ms)) {
-        let ticket = ShortTicket {
+        let sealed = OwnedShortTicket::of(&ShortTicket {
             expires_at_ms: Some(short.expires_at_ms),
             ..ticket
-        };
-        let chunks = seal_short_ticket(
+        });
+        let (secret, publisher) = (short.secret, publisher.clone());
+        publish_short_days(
+            registry,
+            &app.short_code_state().owed,
             &short.code,
-            &short.secret,
-            publisher,
-            subject,
-            &ticket,
-            &mut OsEntropy,
-        )?;
-        publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
+            now_ms,
+            short.expires_at_ms,
+            move |records| {
+                seal_short_ticket(
+                    records,
+                    &secret,
+                    &publisher,
+                    subject,
+                    &sealed.ticket(),
+                    &mut OsEntropy,
+                )
+            },
+        )
+        .await?;
     }
     if let Some(secret) = bot_add.permanent {
         let code = PermanentCode::bind(&publisher.public_key(), &secret, subject);
@@ -2506,6 +2543,162 @@ fn friend_subject(friend: &FriendCodes) -> Option<CodeSubject> {
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
 /// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
 /// (R3-A-01). The first failure ends the publish, as before.
+/// REL-19: publishes a short code's ticket under today's record root, so whoever asked gets
+/// a code that resolves at once, and owes `owed` the other record days of a ticket sealed as of
+/// `now_ms` that expires at `expires_at_ms` (`hub_crypto::short_code_publish_days`), which the
+/// republisher writes without keeping the caller waiting. `seal` seals the ticket under one
+/// day's keys; each day's memory-hard root and the seal run off the async workers.
+pub(crate) async fn publish_short_days(
+    registry: &dyn ShortCodeRegistry,
+    owed: &OwedShortDays,
+    code: &ShortCode,
+    now_ms: u64,
+    expires_at_ms: u64,
+    seal: impl Fn(&ShortCodeRecords) -> Result<Vec<Vec<u8>>, ShortCodeError> + Send + Sync + 'static,
+) -> Result<(), ShortCodeUseError> {
+    let seal: Arc<SealDay> = Arc::new(seal);
+    let today = short_code_record_day(now_ms);
+    publish_short_day(registry, code, today, &seal).await?;
+    owed.owe(OwedDays {
+        code: code.clone(),
+        days: short_code_publish_days(now_ms, expires_at_ms)
+            .filter(|day| *day != today)
+            .collect(),
+        seal,
+    });
+    Ok(())
+}
+
+/// Seals a short code's ticket under one record day's keys.
+type SealDay =
+    dyn Fn(&ShortCodeRecords) -> Result<Vec<Vec<u8>>, ShortCodeError> + Send + Sync + 'static;
+
+/// Writes `code`'s ticket, as `seal` seals it, under record day `day`'s keys.
+async fn publish_short_day(
+    registry: &dyn ShortCodeRegistry,
+    code: &ShortCode,
+    day: u32,
+    seal: &Arc<SealDay>,
+) -> Result<(), ShortCodeUseError> {
+    let (code, seal) = (code.clone(), Arc::clone(seal));
+    let (records, chunks) = tokio::task::spawn_blocking(move || {
+        let records = code.records(day)?;
+        let chunks = seal(&records)?;
+        Ok::<_, ShortCodeError>((records, chunks))
+    })
+    .await
+    .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
+    publish_chunks(registry, |index| records.record_seed(index), &chunks).await
+}
+
+/// One short code's record days still to be written, and how its ticket is sealed.
+struct OwedDays {
+    code: ShortCode,
+    days: Vec<u32>,
+    seal: Arc<SealDay>,
+}
+
+/// REL-19: the record days [`publish_short_days`] owes after today's, kept in memory until
+/// [`Self::publish`] writes them (the republisher does as soon as some are owed, and at the end
+/// of each pass). A day lost to a restart is written again by the next pass that republishes
+/// its code.
+#[derive(Default)]
+pub(crate) struct OwedShortDays {
+    jobs: Mutex<Vec<OwedDays>>,
+    ready: tokio::sync::Notify,
+}
+
+impl OwedShortDays {
+    fn owe(&self, job: OwedDays) {
+        if job.days.is_empty() {
+            return;
+        }
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(job);
+        self.ready.notify_one();
+    }
+
+    /// Waits until some record days are owed.
+    pub(crate) async fn ready(&self) {
+        self.ready.notified().await;
+    }
+
+    /// Writes every owed record day through `registry`; a code whose write fails keeps the days
+    /// it still owes. Returns whether all were written.
+    pub(crate) async fn publish(&self, registry: &dyn ShortCodeRegistry) -> bool {
+        let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut all = true;
+        for mut job in jobs {
+            while let Some(&day) = job.days.first() {
+                match publish_short_day(registry, &job.code, day, &job.seal).await {
+                    Ok(()) => {
+                        job.days.remove(0);
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "short codes: an owed record day was not written");
+                        all = false;
+                        break;
+                    }
+                }
+            }
+            if !job.days.is_empty() {
+                self.jobs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(job);
+            }
+        }
+        all
+    }
+}
+
+/// `code`'s record keys for the day of `now_ms`, what a lookup and a read-back use; the
+/// memory-hard root runs off the async workers.
+pub(crate) async fn short_records_today(
+    code: ShortCode,
+    now_ms: u64,
+) -> Result<ShortCodeRecords, ShortCodeUseError> {
+    tokio::task::spawn_blocking(move || code.records(short_code_record_day(now_ms)))
+        .await
+        .map_err(|_| ShortCodeUseError::BindingUnavailable)?
+        .map_err(ShortCodeUseError::from)
+}
+
+/// A [`ShortTicket`] held by value, so a seal that runs once per record day off the async
+/// workers can own it.
+#[derive(Clone)]
+pub(crate) struct OwnedShortTicket {
+    kind: ShortTicketKind,
+    ticket: Vec<u8>,
+    label: Option<String>,
+    expires_at_ms: Option<u64>,
+    friend_request_work_bits: u8,
+}
+
+impl OwnedShortTicket {
+    pub(crate) fn of(ticket: &ShortTicket<'_>) -> Self {
+        Self {
+            kind: ticket.kind,
+            ticket: ticket.ticket.to_vec(),
+            label: ticket.label.map(str::to_owned),
+            expires_at_ms: ticket.expires_at_ms,
+            friend_request_work_bits: ticket.friend_request_work_bits,
+        }
+    }
+
+    pub(crate) fn ticket(&self) -> ShortTicket<'_> {
+        ShortTicket {
+            kind: self.kind,
+            ticket: &self.ticket,
+            label: self.label.as_deref(),
+            expires_at_ms: self.expires_at_ms,
+            friend_request_work_bits: self.friend_request_work_bits,
+        }
+    }
+}
+
 pub(crate) async fn publish_chunks(
     registry: &dyn ShortCodeRegistry,
     seed_of: impl Fn(u8) -> Zeroizing<[u8; 32]>,

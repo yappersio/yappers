@@ -22,7 +22,7 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
         )
         .await
         .unwrap();
-    assert!(old.holds(&code.record_seed(1)).is_some());
+    assert!(old.holds(&today_keys(&code).record_seed(1)).is_some());
     name_profile(&alice, "After");
     let refreshed = alice
         .app
@@ -36,11 +36,11 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
         .unwrap();
     assert_eq!(refreshed, code);
     assert!(
-        new.holds(&code.record_seed(0))
+        new.holds(&today_keys(&code).record_seed(0))
             .unwrap()
-            .more_recent_than(&old.holds(&code.record_seed(0)).unwrap())
+            .more_recent_than(&old.holds(&today_keys(&code).record_seed(0)).unwrap())
     );
-    new.delay_read(&code.record_seed(1), RESOLVE_GRACE * 2);
+    new.delay_read(&today_keys(&code).record_seed(1), RESOLVE_GRACE * 2);
     for relay in [&old, &new] {
         assert!(
             bob.app
@@ -70,7 +70,7 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
         if invite.discovery().unwrap().account_id == alice.account_id && label == "After")
     );
     let deadline = hub_net::short_code_registry::SHORT_CODE_REGISTRY_TIMEOUT;
-    new.delay_read(&code.record_seed(1), deadline * 2);
+    new.delay_read(&today_keys(&code).record_seed(1), deadline * 2);
     let started = tokio::time::Instant::now();
     assert!(
         bob.app
@@ -80,11 +80,13 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
             .is_ok()
     );
     assert_eq!(started.elapsed(), deadline);
-    new.delay_read(&code.record_seed(1), std::time::Duration::ZERO);
+    new.delay_read(&today_keys(&code).record_seed(1), std::time::Duration::ZERO);
     assert!(
         matches!(bob.app.short_codes().resolve(&registry, &code.display(), NOW_MS).await,
         Ok(ResolvedShortCode::FriendInvite { display_name: Some(label), .. }) if label == "After")
     );
+    // The record days owed after today's, as the republisher writes them (REL-19).
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
     assert_eq!(
         bob.app
             .short_codes()
@@ -96,7 +98,7 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
     let left = SimulatedRelay::new(Health::Up);
     let right = SimulatedRelay::new(Health::Up);
     for index in 0..SHORT_CODE_MAX_CHUNKS {
-        if let Some(packet) = new.holds(&code.record_seed(index as u8)) {
+        if let Some(packet) = new.holds(&today_keys(&code).record_seed(index as u8)) {
             if index % 2 == 0 {
                 left.store(&packet);
             } else {

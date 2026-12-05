@@ -22,11 +22,19 @@ impl FriendRequestAuthoring<'_> {
         // older events, replaces the one pending to that friend.
         let resync_answer = draft.resync;
         let growth = self.prepare_growth(local_account, peer_account)?;
+        // L11: the event continues the incarnation of the node or acceptance it answers.
+        let incarnation = self
+            .app
+            .store()
+            .relationships()
+            .incarnation_of(local_account, peer_account, draft.causal_parent)?
+            .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
         let selector = RelationshipLaneSelector {
             event_account: local_account,
             peer_account,
             device_id: device.device_id(),
             device_generation: device.generation(),
+            incarnation,
         };
         let mut lane_events = self
             .app
@@ -55,6 +63,7 @@ impl FriendRequestAuthoring<'_> {
         causal_parents.dedup();
         let id_body = RelationshipEventIdBody {
             ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+                incarnation,
                 place.epoch,
                 place.opened_after,
             ),

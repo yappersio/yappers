@@ -1,4 +1,5 @@
 #[path = "support/forward_region.rs"]
+#[allow(unused_imports, unused_macros)] // The event region always holds its incarnation.
 mod forward_region;
 #[path = "support/region_growth.rs"]
 mod region_growth;
@@ -6,11 +7,24 @@ use region_growth::encode_canonical_body;
 
 #[test]
 fn relationship_region_is_forwarded_and_committed_to_the_event_id() {
-    forward_region::check!(
-        removed_event(account(1), account(2), device(3), manifest(4)).unsigned,
-        event_id,
-        derive_relationship_event_id
-    );
+    // The region always holds the event's incarnation (L11), so an unknown field is added
+    // beside it: an ignorable one is kept byte for byte and committed to the event id.
+    let mut value = removed_event(account(1), account(2), device(3), manifest(4)).unsigned;
+    let original_id = value.event_id;
+    // The region is its length (34), then field 3: the 32-byte incarnation.
+    let mut bytes = encode_canonical_body(&value.id_body).unwrap();
+    let at = bytes.len() - 35;
+    assert_eq!(bytes[at..at + 3], [34, 3, 32]);
+    bytes[at] = 34 + 3;
+    bytes.extend([4, 1, 7]);
+    value.id_body = decode_canonical_body(&bytes).unwrap();
+    let changed = derive_relationship_event_id(&value.id_body).unwrap();
+    assert_ne!(changed, original_id);
+    value.event_id = changed;
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = forward_region::decode_like(&value, &encoded).unwrap();
+    assert_eq!(decoded.event_id, changed);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
 }
 
 use hub_core::{
@@ -91,7 +105,11 @@ fn signed_event(
     event_body: RelationshipEventBody,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
@@ -440,7 +458,11 @@ fn an_unknown_odd_relationship_kind_needs_a_newer_app() {
     let first = removed_event(account(1), account(2), device(3), manifest(4));
     let selector = &first.unsigned.id_body;
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: selector.account_id,
         peer_account: selector.peer_account,
@@ -516,4 +538,64 @@ fn an_event_of_a_newer_even_kind_is_a_lane_link_with_an_opaque_body() {
     );
     assert!(RelationshipEventKind::from_code(1).is_none());
     assert!(postcard::from_bytes::<RelationshipEventKind>(&[1]).is_err());
+}
+
+/// Re-signs `event`'s id body with `incarnation` as its claimed incarnation (or none).
+fn with_incarnation(
+    event: &SignedRelationshipEvent,
+    incarnation: Option<RelationshipEventId>,
+) -> SignedRelationshipEvent {
+    let mut id_body = event.unsigned.id_body.clone();
+    id_body.ext.incarnation = incarnation;
+    SignedRelationshipEvent {
+        version: WireVersion::new(),
+        unsigned: RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body)
+                .unwrap_or(RelationshipEventId::from_bytes([0; 32])),
+            id_body,
+        },
+        device_signature: event.device_signature,
+    }
+}
+
+/// L11: every relationship event names its incarnation (extension field 3); one without it,
+/// or naming the all-zero id, is refused, and the field is part of the event id.
+#[test]
+fn every_relationship_event_names_its_incarnation() {
+    let event = removed_event(account(1), account(2), device(3), manifest(4));
+    assert_eq!(event.unsigned.id_body.validate_shape(), Ok(()));
+    let mut missing = event.unsigned.id_body.clone();
+    missing.ext.incarnation = None;
+    assert_eq!(
+        missing.validate_shape(),
+        Err(RelationshipShapeError::MissingIncarnation)
+    );
+    let mut zero = event.unsigned.id_body.clone();
+    zero.ext.incarnation = Some(RelationshipEventId::from_bytes([0; 32]));
+    assert_eq!(
+        zero.validate_shape(),
+        Err(RelationshipShapeError::MissingIncarnation)
+    );
+    let other = with_incarnation(&event, Some(event_id(9)));
+    assert_ne!(other.unsigned.event_id, event.unsigned.event_id);
+    assert_eq!(other.unsigned.id_body.incarnation(), event_id(9));
+    assert_eq!(other.validate_integrity(), Ok(()));
+}
+
+/// L11: an incarnation's lane is its own: a proof never mixes two incarnations of one device's
+/// lane, so a new incarnation's lane starts afresh instead of forking the old one.
+#[test]
+fn a_lane_proof_never_mixes_incarnations() {
+    let author_manifest = manifest(4);
+    let first = removed_event(account(1), account(2), device(3), author_manifest);
+    let second = accepted_event(&first, author_manifest);
+    let crossed = with_incarnation(&second, Some(event_id(9)));
+    let target = crossed.unsigned.event_id;
+    let mut events = vec![first, crossed];
+    events.sort_by_key(hub_core::relationship::event_sort_key);
+    assert_eq!(
+        proof(target, events).validate_shape(),
+        Err(RelationshipShapeError::MixedLaneSelector)
+    );
 }

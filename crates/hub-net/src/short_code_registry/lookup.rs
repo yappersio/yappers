@@ -9,14 +9,15 @@
 //! breaks a tie, so a packet dated in the future wins nothing unless it opens.
 use super::*;
 use hub_crypto::{
-    OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeError,
+    OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCodeError, ShortCodeRecords,
     ShortTicketKind, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
 };
 use zeroize::Zeroizing;
 
 /// The two existing lookup families keep their own keys and publisher binding.
 pub enum ShortCodeLookup<'a> {
-    Short(&'a ShortCode),
+    /// A short code's record keys for one record day (a resolver's: today's).
+    Short(&'a ShortCodeRecords),
     Permanent(&'a PermanentCode),
 }
 impl ShortCodeLookup<'_> {

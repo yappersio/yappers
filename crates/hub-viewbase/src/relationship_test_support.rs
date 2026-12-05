@@ -101,6 +101,7 @@ pub(crate) fn requested_at(
         ),
         created_at_ms,
         supersedes: None,
+        incarnation: id,
     })
 }
 
@@ -154,6 +155,7 @@ pub(crate) fn accepted_after(
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&selected).unwrap(),
         parents,
+        incarnation_of(request),
     )
 }
 
@@ -177,6 +179,7 @@ pub(crate) fn withdrawn(
         RelationshipEventKind::REQUEST_WITHDRAWN,
         encode_canonical_body(&selected).unwrap(),
         vec![event_id(request)],
+        incarnation_of(request),
     )
 }
 
@@ -289,6 +292,7 @@ fn removal_with_at(
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
         parents,
+        incarnation_of(target),
     )
 }
 
@@ -306,6 +310,7 @@ pub(crate) fn unknown_kind(
         RelationshipEventKind::from_code(6).unwrap(),
         vec![0xa5; 4],
         vec![event_id(parent)],
+        incarnation_of(parent),
     )
 }
 
@@ -316,8 +321,18 @@ fn event(
     kind: RelationshipEventKind,
     body: Vec<u8>,
     parents: Vec<RelationshipEventId>,
+    incarnation: RelationshipEventId,
 ) -> TestEvent {
-    event_at(author, peer, marker, u64::from(marker), kind, body, parents)
+    event_at(
+        author,
+        peer,
+        marker,
+        u64::from(marker),
+        kind,
+        body,
+        parents,
+        incarnation,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -329,9 +344,10 @@ fn event_at(
     kind: RelationshipEventKind,
     body: Vec<u8>,
     parents: Vec<RelationshipEventId>,
+    incarnation: RelationshipEventId,
 ) -> TestEvent {
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(incarnation, 0, None),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -366,6 +382,13 @@ pub(crate) fn request_id(event: &TestEvent) -> FriendRequestId {
             .unwrap()
             .request_id
         }
+    }
+}
+/// The incarnation `event` belongs to, which an answer to it continues (L11).
+pub(crate) fn incarnation_of(event: &TestEvent) -> RelationshipEventId {
+    match event {
+        TestEvent::Request(request) => request.incarnation,
+        TestEvent::Lane(event) => event.unsigned.id_body.incarnation(),
     }
 }
 pub(crate) fn event_id(event: &TestEvent) -> RelationshipEventId {

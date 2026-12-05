@@ -79,7 +79,8 @@ fn decision(
             RelationshipEventKind::CONTACT_ACCEPTED
         },
         event_body: BoundedBytes::new(event_body).unwrap(),
-        ext: Default::default(),
+        // L11: an answer continues the incarnation of the root node it answers.
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(requested, 0, None),
     };
     f.device
         .sign_relationship_event(RelationshipEventUnsigned {

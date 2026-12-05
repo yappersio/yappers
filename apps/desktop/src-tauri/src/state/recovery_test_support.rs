@@ -164,7 +164,11 @@ pub async fn stage_missing_peer_governance(
         accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
     };
     let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
+            hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
+            0,
+            None,
+        ),
         version: WireVersion::new(),
         account_id: sender.account_id(),
         peer_account: identity.account_id(),
@@ -209,12 +213,7 @@ pub async fn stage_missing_peer_governance(
         .seed_from_complete_governance(&sender.manifest, &sender_governance, &complete_governance)
         .unwrap();
     let lane = reduce_relationship_lane(RelationshipLaneInput {
-        selector: RelationshipLaneSelector {
-            event_account: sender.account_id(),
-            peer_account: identity.account_id(),
-            device_id: sender.device.device_id(),
-            device_generation: sender.device.generation(),
-        },
+        selector: RelationshipLaneSelector::of(&event),
         governance: &complete_governance,
         events: std::slice::from_ref(&event),
         freeze_openings: &[],

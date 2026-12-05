@@ -39,11 +39,14 @@ impl Resync {
         let first = decision(&receiver, &old, old_id, false);
         let mut new = old.clone();
         new.request_id = [marker; 16];
+        // The re-sync request and its acceptance come after the old ones.
+        new.created_at = old.created_at + 1;
         let new = sender.device.sign_mailbox_request(new).unwrap();
         let id = derive_relationship_mailbox_request_id(&new).unwrap();
+        // L11: the new request is a root of its own incarnation, so its acceptance starts that
+        // incarnation's own lane.
         let mut next = decision(&receiver, &new, id, false).unsigned;
-        next.id_body.lane_seq = 2;
-        next.id_body.previous_event_id = Some(first.unsigned.event_id);
+        next.id_body.created_at_ms += 1;
         next.event_id = derive_relationship_event_id(&next.id_body).unwrap();
         let next = receiver.device.sign_relationship_event(next).unwrap();
         Self {
@@ -82,9 +85,13 @@ impl Resync {
             nodes.reverse();
             events.reverse();
         }
-        let lane = self
-            .receiver
-            .reduce(&events, &[], &self.receiver.governance);
+        let lanes: Vec<_> = events
+            .iter()
+            .map(|event| {
+                self.receiver
+                    .reduce(std::slice::from_ref(event), &[], &self.receiver.governance)
+            })
+            .collect();
         let local = reduce_relationship_direction(RelationshipDirectionInput {
             event_account: self.new.sender,
             peer_account: self.new.recipient,
@@ -95,7 +102,7 @@ impl Resync {
         let peer = reduce_relationship_direction(RelationshipDirectionInput {
             event_account: self.new.recipient,
             peer_account: self.new.sender,
-            lanes: &[lane],
+            lanes: &lanes,
             requests: &[],
         })
         .unwrap();
@@ -119,18 +126,34 @@ fn words_only_resync_and_later_old_request_converge_to_the_latest_pair() {
     for marker in 91..99 {
         let case = Resync::new(marker);
         for include_old in [false, true] {
+            // L11: the old and the re-sync request are two live incarnations, each accepted in
+            // its own lane; every delivery order converges to the same contact.
+            let mut chosen = std::collections::BTreeSet::new();
             for reverse in [false, true] {
                 for flipped in [false, true] {
                     let pair =
                         case.pair(&case.sender.governance, &[], include_old, reverse, flipped);
                     assert_eq!(pair.contact().unwrap().state, ContactState::ACCEPTED);
-                    assert_eq!(
-                        pair.contact().unwrap().request_id,
-                        Some(FriendRequestId::from_bytes(case.new.request_id))
-                    );
-                    assert_eq!(
-                        pair.contact().unwrap().accepted.as_ref().unwrap().event_id,
-                        case.events[1].unsigned.event_id
+                    let contact = pair.contact().unwrap();
+                    chosen.insert((
+                        flipped,
+                        contact.request_id,
+                        contact.accepted.as_ref().unwrap().event_id,
+                    ));
+                    if !include_old {
+                        assert_eq!(
+                            contact.request_id,
+                            Some(FriendRequestId::from_bytes(case.new.request_id))
+                        );
+                        assert_eq!(
+                            contact.accepted.as_ref().unwrap().event_id,
+                            case.events[1].unsigned.event_id
+                        );
+                    }
+                    assert!(
+                        chosen.len() <= 2
+                            && chosen.iter().filter(|(side, ..)| *side == flipped).count() == 1,
+                        "every delivery order converges: {chosen:?}"
                     );
                     let policies =
                         reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
@@ -157,17 +180,14 @@ fn words_only_resync_and_later_old_request_converge_to_the_latest_pair() {
 fn forged_or_out_of_sequence_predecessor_cannot_authorize_resync() {
     for forged in [false, true] {
         let mut case = Resync::new(91);
+        // L11: the re-sync acceptance stands in its own incarnation's lane, so only its own
+        // signature and place in that lane can authorize it.
         if forged {
-            case.events[0].device_signature = Ed25519Signature::from_bytes([7; 64]);
+            case.events[1].device_signature = Ed25519Signature::from_bytes([7; 64]);
         } else {
-            let mut first = case.events[0].unsigned.clone();
-            first.id_body.lane_seq = 2;
-            first.id_body.previous_event_id = Some(RelationshipEventId::from_bytes([77; 32]));
-            first.event_id = derive_relationship_event_id(&first.id_body).unwrap();
-            case.events[0] = case.receiver.device.sign_relationship_event(first).unwrap();
             let mut next = case.events[1].unsigned.clone();
-            next.id_body.lane_seq = 3;
-            next.id_body.previous_event_id = Some(case.events[0].unsigned.event_id);
+            next.id_body.lane_seq = 2;
+            next.id_body.previous_event_id = Some(RelationshipEventId::from_bytes([77; 32]));
             next.event_id = derive_relationship_event_id(&next.id_body).unwrap();
             case.events[1] = case.receiver.device.sign_relationship_event(next).unwrap();
         }

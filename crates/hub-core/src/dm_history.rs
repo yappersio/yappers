@@ -87,11 +87,15 @@ const DM_HISTORY_EDIT_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
 /// One encoded [`DmHistoryDelete`]'s bound: target (16) + time (10) + the
 /// extension region.
 const DM_HISTORY_DELETE_ENTRY_BYTES: usize = DeliveryId::BYTE_LEN + 10 + SMALL_EXTENSION_BYTES;
+/// One encoded [`DmHistoryReaction`]'s bound: target and reaction delivery ids (16 + 16) +
+/// reactor (32) + the set (a one-byte count and the emoji with their one-byte lengths) + the
+/// revision and the reaction time (two u64 varints, 10 + 10) + the extension region.
 pub const DM_HISTORY_REACTION_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
     + AccountId::BYTE_LEN
     + 1
-    + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES
-    + 1
+    + crate::direct_message::MAX_DM_REACTION_EMOJI
+        * (1 + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES)
+    + 10
     + 10
     + SMALL_EXTENSION_BYTES;
 /// One encoded [`DmHistoryPin`]'s bound: target and pin delivery ids (16 +
@@ -552,8 +556,9 @@ pub struct DmHistoryReaction {
     pub target: DeliveryId,
     pub reaction_delivery_id: DeliveryId,
     pub reactor: AccountId,
-    pub emoji: crate::channel_reaction::ChannelReactionEmoji,
-    pub present: bool,
+    /// The reactor's whole set ([`crate::direct_message::DirectMessageReaction`]).
+    pub emojis: crate::direct_message::DirectMessageReactionSet,
+    pub revision: u64,
     pub reacted_at_ms: u64,
     pub ext: OpaqueExtensions,
 }
@@ -564,7 +569,9 @@ impl DmHistoryReaction {
             || all_zero(self.reactor.as_bytes())
             || self.target == self.reaction_delivery_id
             || self.reacted_at_ms == 0
-            || crate::channel_reaction::validate_reaction_emoji(self.emoji.as_str()).is_err()
+            || self.revision == 0
+            || self.revision > crate::direct_message::MAX_REACTION_REVISION
+            || crate::direct_message::validate_reaction_set(&self.emojis).is_err()
         {
             return Err(DmHistoryShapeError::InvalidEntry);
         }

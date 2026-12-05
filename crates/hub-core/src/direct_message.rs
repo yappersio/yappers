@@ -919,15 +919,40 @@ pub const DIRECT_MESSAGE_DELETE_CONTENT_TYPE: &str = "application/vnd.hub.direct
 /// Hyphenated deliberately: older readers park this type without a DM placeholder.
 pub const DIRECT_MESSAGE_REACTION_CONTENT_TYPE: &str =
     "application/vnd.hub.direct-message-reaction.v1";
-pub const DIRECT_MESSAGE_REACTION_BYTES: usize =
-    1 + DeliveryId::BYTE_LEN + 1 + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES + 1;
+/// The emoji one reactor may have on one DM at a time.
+///
+/// bound: object -- bounds one record, page, frame or call; nothing accumulates.
+pub const MAX_DM_REACTION_EMOJI: usize = 20;
+/// One reactor's whole emoji set on one DM: ascending byte order, no repeats.
+pub type DirectMessageReactionSet =
+    BoundedVec<crate::channel_reaction::ChannelReactionEmoji, MAX_DM_REACTION_EMOJI>;
+/// A reaction record's bound: version (1) + target (16) + the set (a one-byte count and
+/// [`MAX_DM_REACTION_EMOJI`] emoji with their one-byte lengths) + the revision (a u64 varint,
+/// 10).
+pub const DIRECT_MESSAGE_REACTION_BYTES: usize = 1
+    + DeliveryId::BYTE_LEN
+    + 1
+    + MAX_DM_REACTION_EMOJI * (1 + crate::channel_reaction::CHANNEL_REACTION_EMOJI_BYTES)
+    + 10;
 
+/// REL-9: the highest reaction revision a receiver takes. One above it is refused, so a set
+/// pinned at `u64::MAX` never outranks the reactor's next honest set by saturation.
+///
+/// bound: counter -- a reaction revision's width: one above the reactor's last set, so 2^32
+/// changes of one reactor's set on one DM are far past any real use.
+pub const MAX_REACTION_REVISION: u64 = 1 << 32;
+
+/// D1-01: one reactor's complete reaction set on one DM, a latest-state record. A newer record
+/// replaces the older one whole, by (`revision`, the record's delivery id); a withdrawal is a set
+/// without that emoji, so a device that missed records converges on the newest it receives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageReaction {
     pub version: WireVersion,
     pub target: DeliveryId,
-    pub emoji: crate::channel_reaction::ChannelReactionEmoji,
-    pub present: bool,
+    /// The reactor's whole set; empty when every reaction is withdrawn.
+    pub emojis: DirectMessageReactionSet,
+    /// One more than the highest revision of this reactor's set the signing device held.
+    pub revision: u64,
     pub ext: OpaqueExtensions,
 }
 impl DirectMessageReaction {
@@ -935,9 +960,38 @@ impl DirectMessageReaction {
         if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
             return Err(DirectMessageReactionError::InvalidTarget);
         }
-        crate::channel_reaction::validate_reaction_emoji(self.emoji.as_str())
-            .map_err(|_| DirectMessageReactionError::InvalidEmoji)
+        if self.revision == 0 || self.revision > MAX_REACTION_REVISION {
+            return Err(DirectMessageReactionError::InvalidRevision);
+        }
+        validate_reaction_set(&self.emojis)
     }
+
+    /// Whether `emoji` is in the set.
+    #[must_use]
+    pub fn contains(&self, emoji: &str) -> bool {
+        self.emojis
+            .as_slice()
+            .iter()
+            .any(|held| held.as_str() == emoji)
+    }
+}
+
+/// Checks a reaction set: every emoji valid, in ascending byte order without repeats.
+pub fn validate_reaction_set(
+    emojis: &DirectMessageReactionSet,
+) -> Result<(), DirectMessageReactionError> {
+    for emoji in emojis.as_slice() {
+        crate::channel_reaction::validate_reaction_emoji(emoji.as_str())
+            .map_err(|_| DirectMessageReactionError::InvalidEmoji)?;
+    }
+    if emojis
+        .as_slice()
+        .windows(2)
+        .any(|pair| matches!(pair, [first, second] if first.as_str() >= second.as_str()))
+    {
+        return Err(DirectMessageReactionError::UnorderedSet);
+    }
+    Ok(())
 }
 impl private::Sealed for DirectMessageReaction {}
 impl CanonicalBody for DirectMessageReaction {
@@ -960,6 +1014,10 @@ pub enum DirectMessageReactionError {
     InvalidTarget,
     #[error("direct message reaction emoji is invalid")]
     InvalidEmoji,
+    #[error("direct message reaction set is not in ascending order without repeats")]
+    UnorderedSet,
+    #[error("direct message reaction revision is zero or past its bound")]
+    InvalidRevision,
 }
 
 /// The friend-packet content type of a DM pin or unpin (#142). Hyphenated like

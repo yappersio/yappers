@@ -1370,19 +1370,6 @@ impl ConnectionInvalidation {
             if account.applied_changes == 0 {
                 continue;
             }
-            for peer in &account.relationship_peers {
-                if let Err(error) = crate::relationship_publication::reconcile_peer_retirement(
-                    app,
-                    *account_id,
-                    *peer,
-                ) {
-                    tracing::warn!(
-                        ?error,
-                        peer = ?peer,
-                        "account sync: a re-friended peer's retirement was not reconciled"
-                    );
-                }
-            }
             let rebuilt = match app.current_view(*account_id) {
                 Ok(rebuilt) => rebuilt,
                 Err(error) => {

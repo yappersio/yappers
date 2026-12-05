@@ -1,6 +1,6 @@
 //! R1/R2/NET-10: a stranger's unanswered request never keeps the user's capacity once it
 //! leaves the pending window. A pair that holds nothing of this account's -- only the peer's
-//! own requests and lane events (a withdrawal, a removal it sent) -- is forgotten whole when
+//! own requests and lane events (a withdrawal, a removal it sent), requests or not -- is forgotten whole when
 //! its request is evicted for a newcomer, expires or is withdrawn: document, request rows, the
 //! peer's lane events, reservation, arrival order and the usage they held go in one write, so
 //! no live or retired peer slot, document or evicted marker stays behind. The sender may ask again later. The peer's governance closure, no
@@ -35,7 +35,6 @@ pub(super) fn forget_in_write(
     // as all rows less this count).
     if reservation.descriptor != descriptor.id_body
         || !reservation.is_materialized()
-        || reservation.is_retired()
         || reservation.publication_gate_count != 0
     {
         return Ok(false);
@@ -58,19 +57,98 @@ pub(super) fn forget_in_write(
     let mut directory = repository::read_directory_usage(write)?;
     repository::release_usage(&mut account, &mut directory, nodes.count, nodes.bytes)?;
     repository::release_usage(&mut account, &mut directory, peer_lanes.0, peer_lanes.1)?;
+    forget_whole_in_write(
+        write,
+        local,
+        peer,
+        (&descriptor, &reservation_key),
+        (&mut account, &mut directory),
+        (document.metrics().change_count, snapshot.bytes.len()),
+    )?;
+    Ok(true)
+}
+
+/// L11: forgets `peer`'s pair under `local` whole when its document holds no record any more
+/// -- every incarnation it held is retired and its records deleted -- so a retired pair keeps
+/// no reservation, document, arrival order or peer authority, only its retired-set entries.
+/// Returns whether it did; a pair with a record left, a publication in flight or no
+/// document is left as it is.
+pub(super) fn forget_empty_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<bool, RelationshipStoreError> {
+    let descriptor = request_nodes::descriptor(local, peer)?;
+    let reservation_key = keys::reservation_key(local, descriptor.document_id);
+    let Some(reservation) = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(reservation_key.as_slice())?
+        .map(|value| reservation::decode(value.value()))
+        .transpose()?
+    else {
+        return Ok(false);
+    };
+    if reservation.descriptor != descriptor.id_body
+        || !reservation.is_materialized()
+        || reservation.publication_gate_count != 0
+    {
+        return Ok(false);
+    }
+    let Some(snapshot) = crate::documents::load_relationship_document_in_write(write, &descriptor)?
+    else {
+        return Ok(false);
+    };
+    let mut document = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
+    if !document.records()?.is_empty() {
+        return Ok(false);
+    }
+    crate::dm_history_share::remove_dm_history_share_contact_in_write(write, local, peer)?;
+    crate::device_route::remove_retired_peer_routes_in_write(write, local, peer)?;
+    let mut evicted_key = local.as_bytes().to_vec();
+    evicted_key.extend(peer.as_bytes());
+    write
+        .open_table(schema::RELATIONSHIP_EVICTED_INBOUND)?
+        .remove(evicted_key.as_slice())?;
+    let mut account = repository::read_account_usage(write, local)?;
+    let mut directory = repository::read_directory_usage(write)?;
+    forget_whole_in_write(
+        write,
+        local,
+        peer,
+        (&descriptor, &reservation_key),
+        (&mut account, &mut directory),
+        (document.metrics().change_count, snapshot.bytes.len()),
+    )?;
+    crate::account_evidence::touch_peer_in_write(write, local, peer)?;
+    Ok(true)
+}
+
+/// Removes the pair's document and reservation, releases their usage (the caller released its
+/// records' already), and forgets its arrival order and peer authority.
+fn forget_whole_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    (descriptor, reservation_key): (&crate::RelationshipDocumentDescriptor, &[u8; 64]),
+    (account, directory): (
+        &mut crate::repository_usage::RelationshipUsage,
+        &mut crate::repository_usage::RelationshipDirectoryUsage,
+    ),
+    (change_count, document_bytes): (usize, usize),
+) -> Result<(), RelationshipStoreError> {
     sync::apply_document_usage(
-        &mut account,
-        &mut directory,
-        document.metrics().change_count,
+        account,
+        directory,
+        change_count,
         0,
-        snapshot.bytes.len(),
+        document_bytes,
         0,
         false,
     )?;
-    repository::release_reservation(&mut account, &mut directory, true)?;
-    if !crate::documents::remove_relationship_document_in_transaction(write, &descriptor)? {
+    repository::release_reservation(account, directory, true)?;
+    if !crate::documents::remove_relationship_document_in_transaction(write, descriptor)? {
         return Err(RelationshipStoreError::Corrupt(
-            "stranger pair document vanished inside its write",
+            "pair document vanished inside its write",
         ));
     }
     write
@@ -79,24 +157,25 @@ pub(super) fn forget_in_write(
     retirement::forget_inbound_in_write(write, local, peer)?;
     crate::mailbox::control::forget_peer_authority_in_write(write, local, peer)
         .map_err(|_| RelationshipStoreError::Corrupt("stranger authority rows are invalid"))?;
-    repository::persist_peer_usage(write, &account, &directory, peer)?;
-    if account == crate::repository_usage::RelationshipUsage::zero(local) {
+    repository::persist_peer_usage(write, account, directory, peer)?;
+    if *account == crate::repository_usage::RelationshipUsage::zero(local) {
         // An account with no relationship rows keeps no usage row, as one that never had any.
         write
             .open_table(schema::RELATIONSHIP_USAGE)?
             .remove(local.as_bytes().as_slice())?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Whether `records` hold only the peer's own requests to this account and the peer's own
-/// lane events, at least one request among them: nothing of this account's.
+/// lane events, at least one record among them: nothing of this account's. A pair of the
+/// peer's lane events with no request (a decision that came with nothing asked, REL-3) is a
+/// stranger's too; a pair with no record at all is left to [`forget_empty_in_write`].
 fn holds_only_the_peers(
     records: &[hub_core::relationship_publication::RelationshipDocumentRecord],
     descriptor: &hub_core::document::RelationshipDocumentIdBody,
 ) -> bool {
     use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
-    let mut requests = 0;
     for record in records {
         if record.record_kind == Kind::MAILBOX_REQUEST {
             let Ok((request, _)) = hub_core::codec::decode_canonical_body_preserving_unknown::<
@@ -109,7 +188,6 @@ fn holds_only_the_peers(
             {
                 return false;
             }
-            requests += 1;
         } else if record.record_kind == Kind::RELATIONSHIP_EVENT {
             let Ok(event) = hub_core::codec::decode_canonical_body::<
                 hub_core::relationship::SignedRelationshipEvent,
@@ -123,7 +201,7 @@ fn holds_only_the_peers(
             return false;
         }
     }
-    requests > 0
+    !records.is_empty()
 }
 
 /// How many lane events this account authored toward `peer`: any makes the pair its own.
@@ -290,14 +368,7 @@ mod tests {
         let mut usage = super::repository::read_account_usage(&write, account).unwrap();
         let mut directory_usage = super::repository::read_directory_usage(&write).unwrap();
         assert!(matches!(
-            super::repository::apply_usage_delta(
-                &write,
-                &mut usage,
-                &mut directory_usage,
-                0,
-                0,
-                true,
-            ),
+            super::repository::apply_usage_delta(&mut usage, &mut directory_usage, 0, 0, true,),
             Err(super::RelationshipStoreError::PeerQuotaExceeded)
         ));
         drop(write);

@@ -1181,6 +1181,8 @@ pub enum DesktopStateError {
     FriendControl,
     FriendRequestNotSynced,
     FriendLimitReached,
+    /// Rule 2.1: the account is a friend already, so no new request is sent.
+    FriendAlreadyFriends,
     /// Test 0.0.1 #84: the friend's current device route could not be used, so the action
     /// did not reach them; their restored or changed device may still be syncing.
     FriendRouteUnavailable,

@@ -59,7 +59,6 @@ fn unknown_signed_policy_preserves_its_source_chain_and_known_descendant_in_all_
         assert_eq!(reduction, expected);
         assert_eq!(reduction.accepted().len(), 2);
         assert!(reduction.unscoped_rejected().is_empty());
-        assert!(reduction.retirements().is_empty());
         assert_eq!(
             reduction
                 .accepted()
@@ -102,7 +101,6 @@ fn retirement_is_never_a_contact_policy_parent() {
         vec![],
     );
     let reduction = policies(&local, &ended, &[block.clone(), retire]);
-    assert_eq!(reduction.retirements().len(), 1);
     assert!(reduction.accepted().is_empty());
     assert_eq!(
         reduction.rejected()[0].reason,
@@ -149,7 +147,6 @@ fn retirement_source_link_does_not_replace_the_previous_contact_policy_parent() 
     );
     let reduction = policies(&local, &ended, &[last.clone(), retire, first.clone()]);
     assert_eq!(reduction.accepted().len(), 2);
-    assert_eq!(reduction.retirements().len(), 1);
     assert_eq!(
         reduction
             .accepted()

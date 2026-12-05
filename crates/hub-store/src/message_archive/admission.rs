@@ -145,18 +145,12 @@ impl PreparedDirectMessage {
                     peer_account_id,
                     target,
                     reactor,
-                    index,
                 } = self.log_subject()?
                 else {
                     return Err(MessageArchiveStoreError::InvalidRecord);
                 };
-                let key = super::reactions::log_subject_key(
-                    account_id,
-                    peer_account_id,
-                    target,
-                    reactor,
-                    index,
-                );
+                let key =
+                    super::reactions::log_subject_key(account_id, peer_account_id, target, reactor);
                 let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_REACTIONS)?;
                 let raw = table
                     .get(key.as_slice())?

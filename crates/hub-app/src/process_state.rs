@@ -65,6 +65,7 @@ pub async fn forget_process_state(old: Option<&Arc<HubApp>>) -> Result<(), Proce
     crate::account_sync_runtime::forget_warn_state();
     crate::relationship_freeze_evidence::forget_process_state();
     hub_viewbase::forget_loaded_relationship_documents();
+    hub_viewbase::forget_verified_relationship_signatures();
     crate::account_view_publication::forget_decoded_relationship_records();
 
     let manifest = crate::manifest_refresh::manifest_refresh_process_state(old);

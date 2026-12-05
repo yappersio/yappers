@@ -253,13 +253,81 @@ fn a_friend_decision_waits_for_the_pairs_publication_gate() {
     assert_eq!(contact.state, ContactState::PENDING);
 }
 
+/// Every record `account` holds of its pair with `peer`, from the pair's stored document.
+fn held_records(
+    app: &HubApp,
+    account: AccountId,
+    peer: AccountId,
+) -> Vec<hub_core::relationship_publication::RelationshipDocumentRecord> {
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+        hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: peer,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    let Some(snapshot) = app
+        .store()
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+    else {
+        return Vec::new();
+    };
+    hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+        .unwrap()
+        .records()
+        .unwrap()
+}
+
+/// The incarnation of every lane event and request node `account` holds of its pair with
+/// `peer`, from the pair's stored document.
+fn held_incarnations(
+    app: &HubApp,
+    account: AccountId,
+    peer: AccountId,
+) -> std::collections::BTreeSet<hub_core::ids::RelationshipEventId> {
+    use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
+    held_records(app, account, peer)
+        .iter()
+        .filter_map(|record| {
+            if record.record_kind == Kind::RELATIONSHIP_EVENT {
+                hub_core::codec::decode_canonical_body::<
+                    hub_core::relationship::SignedRelationshipEvent,
+                >(record.value.as_slice())
+                .ok()
+                .map(|event| event.unsigned.id_body.incarnation())
+            } else if record.record_kind == Kind::MAILBOX_REQUEST {
+                let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                    hub_core::mailbox::request::RequestPlain,
+                >(record.value.as_slice())
+                .ok()?;
+                Some(
+                    hub_core::relationship_publication::relationship_request_incarnation(
+                        &request,
+                        record.event_id?,
+                    ),
+                )
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// L11 test 1 (one device): an ignored request removed from the list, and a friendship
+/// removed, are each retired and their pair deleted whole -- no reservation, document or
+/// events, only the retired incarnation in the retired set -- once the owned removal is no
+/// longer queued; a live friendship is never retired; asking the former friend again starts a
+/// fresh incarnation, whose lane starts at its first place, and the pair lives again.
 #[test]
-fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reactivates_it() {
+fn an_ended_pair_is_retired_and_deleted_whole_and_a_new_request_starts_a_fresh_incarnation() {
     let pending = AcceptedFixture::with_pending_request(true);
     let account = pending.local.account_id();
     let peer = pending.peer.account_id();
     let (view, _) = pending.app.action_projection(account).unwrap();
-    assert_eq!(view.pending_inbound_slots(), 1);
     let request = view
         .checkpoint()
         .snapshot
@@ -271,70 +339,51 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         .unwrap()
         .request_id
         .unwrap();
-    let before_ignore = pending.app.store().relationships().usage(account).unwrap();
-    let ignored = pending
+    let ignored_incarnations = held_incarnations(&pending.app, account, peer);
+    assert_eq!(
+        ignored_incarnations.len(),
+        1,
+        "one request, one incarnation"
+    );
+    pending
         .app
         .friend_private_decisions()
         .ignore(&pending.local.device(0), peer, request, 2_600)
         .unwrap();
     // Test 0.0.1 #62: an ignored request stays listed (no retirement) until it is removed.
-    let listed = pending.app.prepare_rebuilt_account_view(account).unwrap();
-    assert_eq!(listed.checkpoint.pending_inbound_slots(), 0);
-    assert!(!listed.checkpoint.retirements().contains_key(&peer));
+    assert!(
+        pending
+            .app
+            .store()
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty()
+    );
     pending
         .app
         .friend_private_decisions()
         .remove_ignored(&pending.local.device(0), peer, request, 2_650)
         .unwrap();
-    let after_ignore = pending.app.prepare_rebuilt_account_view(account).unwrap();
-    assert_eq!(after_ignore.checkpoint.pending_inbound_slots(), 0);
-    assert!(after_ignore.checkpoint.retirements().contains_key(&peer));
-    let usage = pending.app.store().relationships().usage(account).unwrap();
-    assert_eq!(usage.peer_reservation_count, 0);
+    let store = pending.app.store();
     assert_eq!(
-        usage.retained_peer_reservation_count,
-        before_ignore.retained_peer_reservation_count
-    );
-    assert_eq!(usage.event_count, before_ignore.event_count);
-    assert!(
-        after_ignore
-            .sources
-            .iter()
-            .flat_map(|source| source.accepted())
-            .any(|operation| operation.operation().unsigned.operation_id == ignored.operation_id)
-    );
-    // A source holding only one pending request is never evicted for a newcomer, and the
-    // local drop writes no signed IGNORE or RETIRE.
-    let replacement = AcceptedFixture::with_pending_request(true);
-    let replacement_account = replacement.local.account_id();
-    let replacement_peer = replacement.peer.account_id();
-    assert_eq!(
-        replacement
-            .app
-            .action_projection(replacement_account)
-            .unwrap()
-            .0
-            .pending_inbound_slots(),
-        1
-    );
-    assert!(
-        !replacement
-            .app
-            .friend_private_decisions()
-            .evict_newest_pending_for_incoming(AccountId::from_bytes([0xF4; 32]))
+        store
+            .relationships()
+            .retired_incarnations(account, peer)
             .unwrap(),
-        "the only request of a source stays"
+        ignored_incarnations
     );
-    let after = replacement
-        .app
-        .action_projection(replacement_account)
-        .unwrap()
-        .0;
-    assert_eq!(after.pending_inbound_slots(), 1);
     assert!(
-        !after.retirements().contains_key(&replacement_peer),
-        "no signed retirement was written"
+        store
+            .relationships()
+            .pair_is_retired(account, peer)
+            .unwrap()
     );
+    assert!(held_incarnations(&pending.app, account, peer).is_empty());
+    let usage = store.relationships().usage(account).unwrap();
+    assert_eq!(usage.peer_reservation_count, 0, "the pair keeps no row");
+    assert_eq!(usage.event_count, 0, "the pair keeps no event");
+    store.audit_relationships_for_tests().unwrap();
 
     let fixture = AcceptedFixture::new();
     let account = fixture.local.account_id();
@@ -353,34 +402,18 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         None,
         "a live friendship cannot be retired"
     );
-    assert!(matches!(
-        fixture
-            .app
-            .friend_private_decisions()
-            .retire_ended(&fixture.local.device(1), peer, 2_901),
-        Err(FriendPrivateDecisionError::LocalDeviceMismatch)
-    ));
     assert_eq!(
         fixture.app.store().relationships().usage(account).unwrap(),
         before
     );
+    let first = held_incarnations(&fixture.app, account, peer);
+    assert_eq!(first.len(), 1);
     let ended = fixture
         .app
         .friend_private_decisions()
         .remove_friend(&fixture.local.device(0), peer, 3_000)
         .unwrap();
     assert!(!ended.is_empty());
-    // A queued removal remains owed; private retirement cannot suppress it.
-    assert_eq!(
-        fixture
-            .app
-            .store()
-            .relationships()
-            .usage(account)
-            .unwrap()
-            .retired_peer_reservation_count,
-        0
-    );
     for removal in &ended {
         fixture
             .app
@@ -389,48 +422,36 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .cancel(removal.delivery.envelope.delivery_id, 3_010)
             .unwrap();
     }
-    let public = fixture.app.store().relationships().usage(account).unwrap();
-    let retired = fixture
+    fixture
         .app
         .friend_private_decisions()
         .retire_ended(&fixture.local.device(0), peer, 3_020)
         .unwrap()
-        .unwrap();
-    let prepared = fixture.app.prepare_rebuilt_account_view(account).unwrap();
-    assert_eq!(prepared.checkpoint.retirements().get(&peer), Some(&retired));
-    assert!(
-        !prepared
-            .checkpoint
-            .checkpoint()
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| contact.peer_account == peer)
-    );
-    let after = fixture.app.store().relationships().usage(account).unwrap();
+        .expect("the ended pair is retired");
+    let relationships = fixture.app.store().relationships();
     assert_eq!(
-        after.peer_reservation_count,
-        before.peer_reservation_count - 1
+        relationships.retired_incarnations(account, peer).unwrap(),
+        first
     );
-    assert_eq!(after.retired_peer_reservation_count, 1);
+    assert!(relationships.pair_is_retired(account, peer).unwrap());
+    let after = relationships.usage(account).unwrap();
     assert_eq!(
-        after.retained_peer_reservation_count,
-        public.retained_peer_reservation_count
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count
     );
-    assert_eq!(after.event_count, public.event_count);
     assert_eq!(
-        after.materialized_document_count,
-        public.materialized_document_count
+        after.event_count, 0,
+        "the retired incarnation's events are deleted"
     );
-    assert_eq!(after.record_count, public.record_count);
-    let stale = fixture
-        .app
-        .store()
-        .relationships()
-        .prepare_retirement(&prepared.evidence, &prepared.checkpoint, peer)
-        .unwrap();
+    assert_eq!(
+        after.materialized_document_count + 1,
+        before.materialized_document_count
+    );
+    fixture.app.store().audit_relationships_for_tests().unwrap();
+    // L11 test 8: the incremental view after the RETIRE equals a full rebuild from evidence.
+    assert_view_matches_rebuild(&fixture.app, account);
+
+    // Asking again starts a fresh incarnation: a root node, named by nothing retired.
     let authority = fixture.app.current_manifest_authority(account).unwrap();
     fixture
         .app
@@ -445,50 +466,297 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             &mut PatternEntropy(151),
         )
         .unwrap();
-    let current = fixture.app.prepare_rebuilt_account_view(account).unwrap();
-    assert!(!current.checkpoint.retirements().contains_key(&peer));
-    // The request itself lifts the derived retired flag, so the pair is listed again.
+    let second = held_incarnations(&fixture.app, account, peer);
+    assert_eq!(second.len(), 1);
     assert!(
-        !fixture
-            .app
-            .store()
-            .relationships()
-            .peer_is_retired(account, peer)
-            .unwrap()
+        second.is_disjoint(&first),
+        "a new request is a new incarnation"
     );
+    assert!(!relationships.pair_is_retired(account, peer).unwrap());
+    let current = fixture.app.prepare_rebuilt_account_view(account).unwrap();
+    let contact = current
+        .checkpoint
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .cloned()
+        .expect("the new request is the pair's contact");
+    assert_eq!(contact.state, ContactState::PENDING);
     assert_eq!(
+        relationships.retired_incarnations(account, peer).unwrap(),
+        first,
+        "the retired set only grows"
+    );
+    assert_view_matches_rebuild(&fixture.app, account);
+}
+
+/// L11 test 8: the published account view equals the oracle's full rebuild from evidence,
+/// bypassing the pair view cache, and the oracle did run.
+fn assert_view_matches_rebuild(app: &HubApp, account: AccountId) {
+    app.current_view(account).unwrap();
+    let _ = crate::account_view_publication::take_oracle_runs_for_test();
+    crate::account_view_publication::assert_rows_match_oracle(app.store(), account);
+    assert_eq!(
+        crate::account_view_publication::take_oracle_runs_for_test(),
+        1,
+        "the oracle compared the view"
+    );
+}
+
+/// L11 test 9: an old backup taken before the retirement brings the retired incarnation's
+/// records again; they are no change -- nothing returns, the pair stays retired and is not
+/// parked to ride in later backups -- and the view still equals a full rebuild.
+#[test]
+fn an_old_backups_records_of_a_retired_incarnation_never_return() {
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    fixture
+        .app
+        .install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
+    let ended = fixture
+        .app
+        .friend_private_decisions()
+        .remove_friend(&fixture.local.device(0), peer, 3_000)
+        .unwrap();
+    for removal in &ended {
         fixture
             .app
             .store()
-            .relationships()
-            .usage(account)
-            .unwrap()
-            .peer_reservation_count,
-        before.peer_reservation_count
-    );
-    assert!(matches!(
-        fixture.app.store().relationships().apply_retirement(&stale),
-        Err(hub_store::RelationshipStoreError::RetirementCasConflict)
-    ));
-    let source = fixture
+            .outbox()
+            .cancel(removal.delivery.envelope.delivery_id, 3_010)
+            .unwrap();
+    }
+    // The backup: the pair's records before the retirement.
+    let backup = held_records(&fixture.app, account, peer);
+    assert!(!backup.is_empty());
+    fixture
         .app
-        .store()
-        .local_sources()
-        .load_page(
-            SourceSelector {
-                account_id: account,
-                device_id: fixture.local.device(0).device_id(),
-                device_generation: fixture.local.device(0).generation(),
-            },
-            1,
-            64,
+        .friend_private_decisions()
+        .retire_ended(&fixture.local.device(0), peer, 3_020)
+        .unwrap()
+        .expect("the ended pair is retired");
+    let relationships = fixture.app.store().relationships();
+    let usage = relationships.usage(account).unwrap();
+    assert!(
+        !fixture
+            .app
+            .adopt_relationship_records(account, peer, &backup)
+            .unwrap(),
+        "the backup's retired records change nothing"
+    );
+    assert!(held_records(&fixture.app, account, peer).is_empty());
+    assert!(relationships.pair_is_retired(account, peer).unwrap());
+    assert_eq!(relationships.usage(account).unwrap(), usage);
+    fixture.app.store().audit_relationships_for_tests().unwrap();
+    assert_view_matches_rebuild(&fixture.app, account);
+}
+
+/// Signs, as the local account's second device, a RETIRE of every incarnation the pair holds
+/// and publishes it into the account core without applying it here: a sibling's RETIRE that
+/// reached this device with the account's sources.
+fn publish_sibling_retirement(fixture: &AcceptedFixture, created_at_ms: u64) -> OperationId {
+    let app = &fixture.app;
+    let local = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let device = fixture.local.device(1);
+    let prepared = app.prepare_rebuilt_account_view(local).unwrap();
+    let mut heads = prepared
+        .checkpoint
+        .retirement_frontier(peer)
+        .expect("the ended pair has a frontier")
+        .to_vec();
+    heads.sort_unstable();
+    let manifest = &prepared.checkpoint.checkpoint().snapshot.id_body.manifest;
+    let descriptor = AccountDocumentDescriptor::account_core(local).unwrap();
+    let selector = SourceSelector {
+        account_id: local,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+    };
+    let expected_head = app.store().local_sources().head(selector).unwrap();
+    let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        policy_kind: PrivateRelationshipPolicyCode::RETIRE,
+        operation_parents: PrivateOperationParents::new(Vec::new()).unwrap(),
+        relationship_parents: PrivateRelationshipParents::new(heads).unwrap(),
+        body: PrivateRelationshipPolicyBody::new(
+            encode_canonical_body(
+                &hub_core::relationship_policy::RelationshipRetired::new(
+                    peer,
+                    held_incarnations(app, local, peer),
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    };
+    let operation = super::sign_policy_operation(
+        &device,
+        manifest.manifest_id,
+        &descriptor,
+        expected_head,
+        &payload,
+        created_at_ms,
+    )
+    .unwrap();
+    app.local_documents()
+        .publish_at_governance_frontier(
+            &operation,
+            expected_head,
+            manifest.id_body.governance_heads.as_slice(),
+            descriptor,
+            DocumentActor::new(device.device_id(), device.generation()).unwrap(),
+            DocumentLimits::production(),
         )
         .unwrap();
+    operation.unsigned.operation_id
+}
+
+/// L11 tests 5 and 13: a sibling's RETIRE that arrives with the account's sources folds into
+/// this device's retired set on the next view refresh and deletes the pair here too; until it
+/// is folded the account core is not rotated over it (the checkpoint rule), and once folded
+/// the rule lets rotation go on.
+#[test]
+fn a_siblings_retirement_folds_here_and_holds_rotation_until_it_does() {
+    let fixture = AcceptedFixture::new();
+    let local = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    fixture
+        .app
+        .install_local_hub_card(&fixture.local.card(), 2_502)
+        .unwrap();
+    let incarnations = held_incarnations(&fixture.app, local, peer);
+    let ended = fixture
+        .app
+        .friend_private_decisions()
+        .remove_friend(&fixture.local.device(0), peer, 3_000)
+        .unwrap();
+    for removal in &ended {
+        fixture
+            .app
+            .store()
+            .outbox()
+            .cancel(removal.delivery.envelope.delivery_id, 3_010)
+            .unwrap();
+    }
+    publish_sibling_retirement(&fixture, 3_020);
+    let sources = fixture
+        .app
+        .prepare_rebuilt_account_view(local)
+        .unwrap()
+        .sources;
+    // Rebuilding the view above folds it already, so the rule is checked against a store
+    // that has not folded yet by reading the sources before any refresh would.
+    let folded = fixture
+        .app
+        .store()
+        .relationships()
+        .retired_incarnations(local, peer)
+        .unwrap();
+    if folded.is_empty() {
+        assert_eq!(
+            crate::account_checkpoint::unfolded_retirement(&fixture.app, local, &sources),
+            Some(peer),
+            "a checkpoint never covers an unfolded RETIRE"
+        );
+    }
+    fixture.app.current_view(local).unwrap();
+    let relationships = fixture.app.store().relationships();
+    assert_eq!(
+        relationships.retired_incarnations(local, peer).unwrap(),
+        incarnations
+    );
+    assert!(relationships.pair_is_retired(local, peer).unwrap());
+    assert!(held_incarnations(&fixture.app, local, peer).is_empty());
+    assert_eq!(contact_state(&fixture.app, local, peer), None);
+    assert_eq!(
+        crate::account_checkpoint::unfolded_retirement(&fixture.app, local, &sources),
+        None,
+        "a folded RETIRE no longer holds rotation"
+    );
+    assert_view_matches_rebuild(&fixture.app, local);
+    fixture.app.store().audit_relationships_for_tests().unwrap();
+}
+
+/// L11 test 11 (R4): block, ignore, unblock and expire are private policies keyed by peer, so
+/// deleting a retired pair never removes a block: once the ignored request's pair is retired
+/// and deleted, a block of the peer stands with no pair row -- read from the policy alone into
+/// the block index -- across a rebuild.
+#[test]
+fn a_block_stands_after_its_pair_is_retired_and_deleted() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let local = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let (view, _) = pending.app.action_projection(local).unwrap();
+    let request = view
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap()
+        .request_id
+        .unwrap();
+    let decisions = pending.app.friend_private_decisions();
+    decisions
+        .ignore(&pending.local.device(0), peer, request, 2_600)
+        .unwrap();
+    decisions
+        .remove_ignored(&pending.local.device(0), peer, request, 2_650)
+        .unwrap();
     assert!(
-        source
-            .operations
-            .iter()
-            .any(|operation| operation.unsigned.operation_id == retired)
+        pending
+            .app
+            .store()
+            .relationships()
+            .pair_is_retired(local, peer)
+            .unwrap()
+    );
+    decisions
+        .block(&pending.local.device(0), peer, 2_700)
+        .unwrap();
+    // An account blocked with no relationship row takes no contact entry, only its row of
+    // the block index (P-NO-CAPS D2), read from the policy alone.
+    assert!(
+        pending
+            .app
+            .store()
+            .account_block(local, peer)
+            .unwrap()
+            .is_some(),
+        "the block stands without the pair"
+    );
+    pending.app.rebuild_account_view(local).unwrap();
+    assert!(
+        pending
+            .app
+            .store()
+            .account_block(local, peer)
+            .unwrap()
+            .is_some()
+    );
+    assert_ne!(
+        contact_state(&pending.app, local, peer),
+        Some(ContactState::PENDING)
+    );
+    assert!(
+        pending
+            .app
+            .store()
+            .relationships()
+            .pair_is_retired(local, peer)
+            .unwrap(),
+        "a block revives no pair"
     );
 }
 
@@ -1295,7 +1563,14 @@ fn an_expired_stranger_request_leaves_no_trace() {
         1
     );
     let after = store.relationships().usage(account).unwrap();
-    assert_eq!(after.retired_peer_reservation_count, 0, "no retired slot");
+    assert!(
+        store
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty(),
+        "nothing retired"
+    );
     assert_eq!(
         after.peer_reservation_count + 1,
         before.peer_reservation_count,
@@ -1323,6 +1598,113 @@ fn an_expired_stranger_request_leaves_no_trace() {
             .0
             .pending_inbound_slots(),
         0
+    );
+    store.audit_relationships_for_tests().unwrap();
+}
+
+/// REL-2 (hostile review): a stranger that asks and withdraws its own request leaves an ended
+/// pair holding nothing of this account's. Retiring it is forgetting it: no RETIRE is signed
+/// into this account's source and the retired set does not grow, however often it repeats.
+#[test]
+fn a_withdrawn_strangers_pair_is_forgotten_never_retired() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::encode_canonical_body,
+        relationship::{
+            RelationshipCausalParents, RelationshipEventIdBody, RelationshipEventIdExtensions,
+            RelationshipEventUnsigned, RelationshipRequestWithdrawn, derive_relationship_event_id,
+        },
+        relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+        wire::RelationshipEventKind,
+    };
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let node = held_records(&pending.app, account, peer)
+        .into_iter()
+        .find(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+        .unwrap();
+    let node_id = node.event_id.unwrap();
+    let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+        hub_core::mailbox::request::RequestPlain,
+    >(node.value.as_slice())
+    .unwrap();
+    let device = pending.peer.device(0);
+    let selected = RelationshipRequestWithdrawn {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        request_id: hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+        peer_account: account,
+        requested_event_id: node_id,
+    };
+    let id_body = RelationshipEventIdBody {
+        ext: RelationshipEventIdExtensions::at(node_id, 0, None),
+        version: WireVersion::new(),
+        account_id: peer,
+        peer_account: account,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: pending.peer.proof.manifest.decode().unwrap().manifest_id,
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: RelationshipCausalParents::new(vec![node_id]).unwrap(),
+        created_at_ms: 2_100,
+        event_kind: RelationshipEventKind::REQUEST_WITHDRAWN,
+        event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+    };
+    let withdrawal = device
+        .sign_relationship_event(RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    assert!(
+        pending
+            .app
+            .adopt_relationship_records(
+                account,
+                peer,
+                &[RelationshipDocumentRecord::relationship_event(&withdrawal).unwrap()],
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        contact_state(&pending.app, account, peer),
+        None,
+        "the pair ended"
+    );
+    let selector = SourceSelector {
+        account_id: account,
+        device_id: pending.local.device(0).device_id(),
+        device_generation: pending.local.device(0).generation(),
+    };
+    let head = pending.app.store().local_sources().head(selector).unwrap();
+    assert_eq!(
+        pending
+            .app
+            .friend_private_decisions()
+            .forget_or_retire_ended(&pending.local.device(0), peer, 2_200)
+            .unwrap(),
+        None,
+        "a stranger's ended pair is forgotten, not retired"
+    );
+    let store = pending.app.store();
+    assert_eq!(
+        store.local_sources().head(selector).unwrap(),
+        head,
+        "nothing signed"
+    );
+    assert!(
+        store
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        held_records(&pending.app, account, peer).is_empty(),
+        "the pair is forgotten"
     );
     store.audit_relationships_for_tests().unwrap();
 }
@@ -1419,7 +1801,14 @@ fn a_stranger_request_synced_from_a_sibling_expires_here_too() {
         after.peer_reservation_count + 1,
         before.peer_reservation_count
     );
-    assert_eq!(after.retired_peer_reservation_count, 0);
+    assert!(
+        replica
+            .store()
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty()
+    );
     replica.store().audit_relationships_for_tests().unwrap();
 }
 
@@ -1548,13 +1937,12 @@ fn an_expiring_stranger_pair_under_a_gate_waits_for_the_next_sweep() {
             .unwrap(),
         0
     );
-    assert_eq!(
+    assert!(
         store
             .relationships()
-            .usage(account)
+            .retired_incarnations(account, peer)
             .unwrap()
-            .retired_peer_reservation_count,
-        0,
+            .is_empty(),
         "no ignore and retire was signed"
     );
     assert!(
@@ -1579,13 +1967,12 @@ fn an_expiring_stranger_pair_under_a_gate_waits_for_the_next_sweep() {
             .is_stranger_pair(account, peer)
             .unwrap()
     );
-    assert_eq!(
+    assert!(
         store
             .relationships()
-            .usage(account)
+            .retired_incarnations(account, peer)
             .unwrap()
-            .retired_peer_reservation_count,
-        0
+            .is_empty()
     );
 }
 
@@ -1617,7 +2004,13 @@ fn an_evicted_stranger_request_leaves_no_trace() {
         before.peer_reservation_count,
         "the evicted stranger keeps no live slot"
     );
-    assert_eq!(after.retired_peer_reservation_count, 0);
+    assert!(
+        store
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store
             .relationships()

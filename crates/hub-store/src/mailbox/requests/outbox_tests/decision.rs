@@ -70,11 +70,20 @@ fn queue_kind(
     let actual = f.store.governance().load_page(local, None, 128).unwrap();
     assert!(actual.next_operation_id.is_none());
     let governance = ValidatedGovernanceClosure::validate(local, actual.operations).unwrap();
+    // L11: the decision continues the incarnation of the node or acceptance it answers.
+    let incarnation = f
+        .store
+        .relationships()
+        .incarnation_of(local, peer, requested)
+        .unwrap()
+        // A root node this store does not hold is its own incarnation.
+        .unwrap_or(requested);
     let selector = RelationshipLaneSelector {
         event_account: local,
         peer_account: peer,
         device_id: f.local.device.device_id(),
         device_generation: f.local.device.generation(),
+        incarnation,
     };
     let mut events = f
         .store
@@ -123,7 +132,7 @@ fn queue_kind(
             RelationshipEventKind::CONTACT_ACCEPTED
         },
         event_body: BoundedBytes::new(event_body).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(incarnation, 0, None),
     };
     let event = f
         .local
@@ -135,6 +144,14 @@ fn queue_kind(
         })
         .unwrap();
     events.push(event.clone());
+    // The proof's shape takes the lane's events in (epoch, sequence) order; the store loads
+    // them by event id.
+    events.sort_by_key(|event| {
+        (
+            event.unsigned.id_body.lane_epoch(),
+            event.unsigned.id_body.lane_seq,
+        )
+    });
     let lane = reduce_relationship_lane(RelationshipLaneInput {
         selector,
         governance: governance.complete_governance(),

@@ -2,7 +2,9 @@
 //! one incrementally maintained tally and the author's early end.
 //!
 //! Ordering is a signed clock here, unlike Space poll states: a definition
-//! wins by `(created_at_ms, delivery)`, a vote by `(voted_at_ms, delivery)`
+//! never changes once held (REL-7: a different poll for the same message is
+//! refused; copies of the same poll keep the least `(created_at_ms, delivery)`),
+//! a vote wins by `(voted_at_ms, delivery)`
 //! and the earliest end wins. A vote uses its signed time as-is: an offline
 //! vote delivered late must still be judged against the poll's deadline. The
 //! newest vote is kept by order alone; the tally is recounted from the target's
@@ -629,22 +631,17 @@ pub(super) fn apply_stored_poll_definition_in_write(
             definition.target,
             value,
         )?;
+        // REL-7, MEDIA-L4: a poll's definition never changes once held. Another copy of the
+        // same poll (a resend, a sibling's copy) only settles which delivery is kept, by rank,
+        // so every device keeps the same row; a different poll for the same message is refused,
+        // so no vote is ever read against options it was not cast on.
+        if old.poll != definition.poll {
+            return Ok(PollOutcome::Invalid);
+        }
         if definition_rank(&old) <= definition_rank(definition) {
             return Ok(PollOutcome::Older);
         }
     }
-    let previous_options = current
-        .as_deref()
-        .map(|value| {
-            ArchivedPollDefinition::decode(
-                definition.account_id,
-                definition.peer_account_id,
-                definition.target,
-                value,
-            )
-            .map(|old| old.poll.options.len())
-        })
-        .transpose()?;
     write.open_table(schema::MESSAGE_ARCHIVE_POLLS)?.insert(
         target_key(
             definition.account_id,
@@ -654,14 +651,7 @@ pub(super) fn apply_stored_poll_definition_in_write(
         .as_slice(),
         definition.encode()?.as_slice(),
     )?;
-    if previous_options.is_some() {
-        recount_target_tally_in_write(
-            write,
-            definition.account_id,
-            definition.peer_account_id,
-            definition.target,
-        )?;
-    } else {
+    if current.is_none() {
         write_tally(
             write,
             &ArchivedPollTally {
