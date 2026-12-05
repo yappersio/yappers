@@ -121,6 +121,19 @@ export const callsMessages = {
   noticeAudioDeviceBack: "Seu dispositivo de áudio voltou.",
   noticeNoMicrophone: "Nenhum microfone encontrado. Você fica silenciado até conectar um.",
 
+  // The call's own notice while its audio devices do not run (`CallAudioNotice`).
+  audioNoticeLabel: "Áudio da chamada",
+  audioDownBusy: "Seu microfone e alto-falantes não iniciaram. Outro app pode estar usando.",
+  audioDownNotFound: "Nenhum microfone ou alto-falante encontrado. Conecte um ou escolha outro.",
+  audioDownPermission: "O Yappers não tem permissão para usar o microfone. Permita nas configurações de privacidade do sistema.",
+  audioDownFormat: "Seu dispositivo de áudio não abre num formato que o Yappers usa. Escolha outro.",
+  audioDownUnknown: "Seu microfone e alto-falantes não iniciaram.",
+  audioDownUnsupported: "A voz ainda não é compatível com este dispositivo.",
+  audioNoMicrophone: "Você ouve os outros, mas eles não ouvem você. Nenhum microfone encontrado.",
+  audioRetrying: "Tentando de novo…",
+  audioTryAgain: "Tentar de novo",
+  audioSettings: "Configurações de áudio",
+
   // The questions asked before one call ends another (`callArbiter.ts`).
   askLeaveAndCall: (channel: string, name: string) => `Sair de ${channel} e ligar para ${name}?`,
   askHangUpAndCall: (current: string, name: string) => `Desligar com ${current} e ligar para ${name}?`,

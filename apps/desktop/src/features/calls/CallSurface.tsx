@@ -10,6 +10,7 @@ import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
 import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
+import { CallAudioNotice } from "./CallAudioNotice";
 import { setCallLarge, useCallLarge } from "./callPresentation";
 import {
   CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_STRIP_TWO_ROW_MIN_PLACE, CALL_TILE_ASPECT, callGridFit,
@@ -73,6 +74,7 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   const standing = useCallMediaStage(model?.key ?? null, expanded, host);
   return model && <>
     {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
+    <CallAudioNotice model={model} />
     <div className="call-expansion" data-call-expansion="" data-expanded={open}
       data-size={large ? "large" : "strip"}
       data-picture={picture ? "" : undefined}

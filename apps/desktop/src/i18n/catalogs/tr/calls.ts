@@ -108,6 +108,19 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeAudioDeviceBack: "Ses cihazın geri geldi.",
   noticeNoMicrophone: "Mikrofon bulunamadı. Bir mikrofon takana kadar sesin kapalı kalır.",
 
+  // The call's own notice while its audio devices do not run (`CallAudioNotice`).
+  audioNoticeLabel: "Arama sesi",
+  audioDownBusy: "Mikrofonun ve hoparlörün açılamadı. Başka bir uygulama kullanıyor olabilir.",
+  audioDownNotFound: "Mikrofon ya da hoparlör bulunamadı. Birini tak ya da başkasını seç.",
+  audioDownPermission: "Yappers'ın mikrofonu kullanma izni yok. Sistemin gizlilik ayarlarından izin ver.",
+  audioDownFormat: "Ses cihazın Yappers'ın kullanabileceği bir biçimde açılmıyor. Başkasını seç.",
+  audioDownUnknown: "Mikrofonun ve hoparlörün açılamadı.",
+  audioDownUnsupported: "Bu cihazda ses henüz desteklenmiyor.",
+  audioNoMicrophone: "Diğerlerini duyuyorsun ama onlar seni duymuyor. Mikrofon bulunamadı.",
+  audioRetrying: "Tekrar deneniyor…",
+  audioTryAgain: "Tekrar dene",
+  audioSettings: "Ses ayarları",
+
   askLeaveAndCall: (channel: string, name: string) =>
     `${channel} kanalından çıkıp ${name} kişisi aransın mı?`,
   askHangUpAndCall: (current: string, name: string) =>

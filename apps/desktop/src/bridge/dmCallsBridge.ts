@@ -94,6 +94,7 @@ export const DM_CALL_MEDIA_ERRORS = [
   "device_unavailable",
   "permission_denied",
   "device_busy",
+  "unsupported_format",
   "audio_failed",
 ] as const;
 

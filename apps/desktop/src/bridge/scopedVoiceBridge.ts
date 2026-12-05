@@ -6,13 +6,15 @@ import { BridgeValidationError } from "./commandErrors";
 // sends.
 //
 // Joining a voice channel joins its presence and attaches media there, with
-// the selected devices opened on it; devices that do not open leave the
-// device joined without media, the reason in `mediaError`. Once media runs,
-// the backend keeps its devices open: a lost device or a changed system
-// default never ends the call or a screen share, and `deviceState` says how
-// the devices stand -- `ready`, `fallback` (the system default stands in for
-// a selected device that is missing) or `lost` (none open; the call goes on
-// silent while the backend tries again). Mute and deafen
+// the selected devices opened on it; on a desktop, devices that do not open
+// leave the media running while the backend tries them again, and only where
+// voice is unsupported (or on a phone) is the device left joined without
+// media; the reason is in `mediaError` either way. Once media runs, the
+// backend keeps its devices open: a lost device or a changed system default
+// never ends the call or a screen share, and `deviceState` says how the
+// devices stand -- `ready`, `fallback` (the system default stands in for a
+// selected device that is missing) or `lost` (none open, why in `mediaError`;
+// the call goes on silent while the backend tries again). Mute and deafen
 // go through presence, so the engine follows; push-to-talk is local and
 // never a mute. Refusals are the closed `ScopedErrorCode`s:
 // `scoped_invalid_input` for a malformed id, `scoped_rejected` for a channel
@@ -93,6 +95,7 @@ export const SCOPED_VOICE_MEDIA_ERRORS = [
   "device_unavailable",
   "permission_denied",
   "device_busy",
+  "unsupported_format",
   "audio_failed",
   "session_busy",
   "media_ended",
@@ -235,6 +238,7 @@ export const SCOPED_VOICE_MIC_TEST_ERRORS = [
   "device_unavailable",
   "permission_denied",
   "device_busy",
+  "unsupported_format",
   "audio_failed",
 ] as const;
 export type ScopedVoiceMicTestError = (typeof SCOPED_VOICE_MIC_TEST_ERRORS)[number];

@@ -37,6 +37,14 @@
     color:var(--hub-text-body);
     border-block-end:1px solid var(--hub-line-subtle);
   }
+  /* The call's audio notice (`CallAudioNotice`): the look's own warning notice on the room's
+   * edges, under the call's own row or under the strip over another page. */
+  .call-audio-notice {
+    flex:none;
+    margin-block:var(--hub-space-2);
+    margin-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
+  }
   .call-place-bar .call-strip-summary {
     min-block-size:var(--hub-control-md);
   }

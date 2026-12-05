@@ -3,6 +3,7 @@ import { StageNoticeSlot, useNavColumnCollapsed } from "../../app/shell/RegionSl
 import { useStageNotices } from "../../app/shell/StageFrame";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useVoiceWindowVisible } from "../workspaces/state/visibleVoiceWindows";
+import { CallAudioNotice } from "./CallAudioNotice";
 import { CallStrip } from "./CallStrip";
 import { callStripShown } from "./callStripPlacement";
 import { useCallStrip } from "./useCallStrip";
@@ -19,5 +20,7 @@ function DesktopCallStrip() {
   const shown = model !== null && callStripShown(pathname, model, navHidden, ownWindow);
   useScreenShareStartNotice(model);
   useStageNotices(shown);
-  return shown && model !== null && <StageNoticeSlot><CallStrip model={model} /></StageNoticeSlot>;
+  // Over other pages the strip carries the call's audio notice too (`CallAudioNotice`).
+  return shown && model !== null && <StageNoticeSlot><CallStrip model={model} />
+    <CallAudioNotice model={model} /></StageNoticeSlot>;
 }
