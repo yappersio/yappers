@@ -675,8 +675,10 @@ impl AccountProtocolServer {
             };
         }
         let restore_search = search_secrets.and_then(|secrets| {
-            crate::account_restore::backup_search::PreparedRestoreBackupSearch::new(
-                identity, secrets,
+            crate::account_restore::backup_search::PreparedRestoreBackupSearch::continuing(
+                identity,
+                secrets,
+                app.restore_locator_seal(identity.account_id()),
             )
         });
         if let Some(search) = restore_search.as_ref() {

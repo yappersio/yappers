@@ -2049,3 +2049,125 @@ async fn a_failed_recovery_context_still_issues_restore_grants() {
     );
     alice.app.close_root_action();
 }
+
+/// Cross-machine rank 20/38: a friend that read the words phase's locator but answers after
+/// Ready (its lookup took longer than the ~23 s words phase) reaches the search's handler. The
+/// search continues that locator under the same nonce, so the honest friend's hint is taken;
+/// a grant below the generation the locator was sealed at (a removed friend's) still is not.
+#[tokio::test]
+async fn the_search_after_ready_takes_a_hint_for_the_words_phase_locator() {
+    use crate::account_restore::backup_search::{PreparedRestoreBackupSearch, RestoreLocatorSeal};
+    let Friends { alice, .. } = friends().await;
+    let identity = alice.app.store().local_identity().unwrap().unwrap();
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let claimant = identity.iroh_endpoint_id();
+    let words_nonce = [0x51; 32];
+    let now = unix_now_ms_saturating();
+    let words_locator = locator(alice.account_id, words_nonce, claimant, now);
+    let friend = owner.grant_for_until(peer(9), now + 60_000, 1).unwrap();
+    let hint = holder_hint(&friend, &words_locator, endpoint_id(10), routes());
+
+    let fresh = PreparedRestoreBackupSearch::new(identity, Arc::clone(&owner)).unwrap();
+    assert_eq!(
+        fresh.handler().admit(&hint, endpoint_id(10), now),
+        Err("restore hint binding"),
+        "a search under a new nonce refuses the words phase's hint"
+    );
+
+    let sealed = RestoreLocatorSeal {
+        account: alice.account_id,
+        nonce: words_nonce,
+        generation: 1,
+    };
+    let continuing =
+        PreparedRestoreBackupSearch::continuing(identity, Arc::clone(&owner), Some(sealed))
+            .unwrap();
+    assert!(
+        continuing
+            .handler()
+            .admit(&hint, endpoint_id(10), now)
+            .is_ok(),
+        "the search continuing the words phase's locator takes its hint"
+    );
+    let removed = owner.grant_for_until(peer(8), now + 60_000, 0).unwrap();
+    let removed = holder_hint(&removed, &words_locator, endpoint_id(12), routes());
+    assert_eq!(
+        continuing.handler().admit(&removed, endpoint_id(12), now),
+        Err("restore hint proof"),
+        "a grant below the locator's seal is refused from the start"
+    );
+    // Another account's remembered locator is not continued.
+    let other = RestoreLocatorSeal {
+        account: peer(7),
+        ..sealed
+    };
+    let unrelated =
+        PreparedRestoreBackupSearch::continuing(identity, Arc::clone(&owner), Some(other)).unwrap();
+    assert_eq!(
+        unrelated.handler().admit(&hint, endpoint_id(10), now),
+        Err("restore hint binding")
+    );
+}
+
+/// Cross-machine rank 20/38: the search after Ready seals its locator where the friends'
+/// grants open it while the account sits where the words restore moved it (a words-only
+/// restore learns its friends only from the backup they hold, so no newer grant has reached
+/// them), and moves past it once a revocation moved the account on.
+#[tokio::test]
+async fn the_search_seals_for_the_friends_grants_until_a_revocation() {
+    use crate::account_restore::backup_search::search_seal_generation;
+    let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+    let claimant = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[0x6a; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let words = secrets(ALICE_WORDS);
+    let claimant_id = IrohEndpointId::from_bytes(*claimant.id().as_bytes());
+    let publish = |store: u32| {
+        let choose = move |read: u32| search_seal_generation(read, store);
+        let (registry, words, claimant) = (registry.as_ref(), &words, &claimant);
+        async move {
+            crate::account_restore::runtime::publish_locator(
+                registry,
+                words,
+                claimant,
+                (words.account_id(), claimant_id),
+                [7; 32],
+                RESTORE_LOCATOR_LIFETIME_MS,
+                Some(&choose),
+                None,
+            )
+            .await
+            .unwrap()
+            .1
+        }
+    };
+    // The words phase sealed at the friends' generation 2 and moved the account on.
+    let held = 2;
+    registry
+        .publish_packet(&words.sign_generation_packet(held, 1_000).unwrap())
+        .await
+        .unwrap();
+    let restored = epoch_after(held);
+    assert_eq!(publish(restored).await, held);
+    let friend = words
+        .grant_for_until(peer(9), unix_now_ms_saturating() + 60_000, held)
+        .unwrap();
+    assert!(
+        live_locator(Arc::clone(&registry), &friend)
+            .await
+            .unwrap()
+            .is_some(),
+        "the friend's grant opens the search's locator"
+    );
+    // A friend was removed after the restore: the account moved on, and so does the seal.
+    assert_eq!(publish(restored + 1).await, restored + 1);
+    assert!(
+        live_locator(Arc::clone(&registry), &friend).await.is_err(),
+        "a grant from before the revocation opens nothing"
+    );
+    claimant.close().await;
+}
