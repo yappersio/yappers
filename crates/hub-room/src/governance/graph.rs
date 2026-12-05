@@ -912,7 +912,7 @@ pub(super) struct Graph {
     /// the scale measurements.
     #[cfg(test)]
     pub(super) checkpoint_reaches_visits: std::sync::atomic::AtomicU64,
-    /// Every checkpoint digest replay (`of_record` initialised), for the
+    /// Every checkpoint digest recomputed (`checkpoint::verify`), for the
     /// scale measurements.
     #[cfg(test)]
     pub(super) digest_replays: std::sync::atomic::AtomicU64,
@@ -957,6 +957,15 @@ pub(super) struct Graph {
     pub(super) digest_extensions: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) digest_extended_records: std::sync::atomic::AtomicU64,
+    /// The records every digest replay from scratch inserted, for the GOV-07
+    /// cost measurement.
+    #[cfg(test)]
+    pub(super) digest_replayed_records: std::sync::atomic::AtomicU64,
+    /// How many records of checkpoint replay this graph may still run (ADR
+    /// 0068): every stored record adds
+    /// [`super::checkpoint::CHECKPOINT_REPLAY_CREDIT_PER_RECORD`], every
+    /// replay from scratch spends its covered records.
+    pub(super) replay_credit: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     /// Bumped whenever records leave or are renumbered. A cache keyed by the

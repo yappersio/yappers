@@ -595,6 +595,7 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) authoring_fresh_builds: u64,
     pub(crate) digest_extensions: u64,
     pub(crate) digest_extended_records: u64,
+    pub(crate) digest_replayed_records: u64,
 }
 
 /// Test-only frontier memory a finished evaluation keeps (N5).
@@ -957,6 +958,7 @@ impl GovernanceEvaluator {
             authoring_fresh_builds: self.graph.authoring_fresh_builds.load(Relaxed),
             digest_extensions: self.graph.digest_extensions.load(Relaxed),
             digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
+            digest_replayed_records: self.graph.digest_replayed_records.load(Relaxed),
         }
     }
 
@@ -1231,6 +1233,7 @@ impl GovernanceEvaluator {
         if added.is_empty() {
             return report;
         }
+        checkpoint::add_replay_credit(&self.graph, added.len());
         let checkpoint_added = added.iter().any(|node| {
             matches!(
                 self.graph.nodes[*node].action,
@@ -1300,6 +1303,18 @@ impl GovernanceEvaluator {
         #[cfg(test)]
         if forced_capped_inserts() {
             report.capped = report.capped.max(1);
+        }
+        // ADR 0068: no verdict reads a checkpoint's roots; recompute the ones
+        // this batch judged effective while the live state taken before it
+        // still answers, as far as the replay credit goes.
+        if checkpoint_added || !report.changed.is_empty() {
+            let judged: Vec<NodeId> = added
+                .iter()
+                .chain(&settled)
+                .copied()
+                .chain(report.changed.iter().filter_map(|id| self.graph.get(*id)))
+                .collect();
+            self.verify_judged_checkpoints(judged);
         }
         #[cfg(test)]
         let started = std::time::Instant::now();

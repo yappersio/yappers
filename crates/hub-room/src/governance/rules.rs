@@ -626,7 +626,6 @@ struct Named {
 struct SeenCheckpoints {
     not_latest: bool,
     own_base: (u64, u64),
-    effective_base: (u64, u64),
 }
 
 /// A named role assignment (with the named versions of its role) or Admin
@@ -8029,19 +8028,20 @@ impl<'a> Ctx<'a> {
     }
 
     /// A governance checkpoint (P-SPACE-CHECKPOINTS sections 2 and 3, a
-    /// channel's since slice SC5): its author stands as a member at it, and
-    /// reads the channel for a channel's -- a checkpoint is no new authority,
-    /// so it needs no bit --, the previous checkpoint it names is one of its
-    /// scope in its causal past and has effect, it is due -- at least
-    /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
-    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above the author's own
-    /// checkpoints in its causal past, or it is refused -- and its counts and
-    /// roots equal the recomputation at its causal frontier. Above another
-    /// member's effective checkpoint that it is not due above, it is stored
-    /// without effect instead. Only its author's own checkpoints can make it
-    /// `Reject`; another member's effective checkpoint can only make it
-    /// `NoEffect`. Every device holding its past reaches the same verdict, and
-    /// one lacking part of it keeps it waiting, as any record.
+    /// channel's since slice SC5; ADR 0068): its author stands as a member at
+    /// it, and reads the channel for a channel's -- a checkpoint is no new
+    /// authority, so it needs no bit --, the previous checkpoint it names is
+    /// one of its scope in its causal past and has effect, it is due -- at
+    /// least `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` of them lie above its author's
+    /// account's own checkpoints in its causal past, or it is refused --, it
+    /// does not skip or repeat one of its own account's, and its covered
+    /// chains and root equal its causal past's. Its state and stub roots are
+    /// not judged: each device that uses a checkpoint recomputes them first
+    /// ([`checkpoint::verify`]), so judging costs no replay, and another
+    /// member's checkpoint, whatever its roots, can neither refuse this one
+    /// nor take its effect. Every device holding its past reaches the same
+    /// verdict, and one lacking part of it keeps it waiting, as any record.
     fn governance_checkpoint(
         &self,
         node: NodeId,
@@ -8075,8 +8075,8 @@ impl<'a> Ctx<'a> {
         }
         // A checkpoint stored without effect still costs every device a
         // measurement of its past: it must lie a due number of records above
-        // the author's own checkpoints it had seen, so only real activity can
-        // buy one.
+        // its account's own checkpoints it had seen, so only real activity
+        // can buy one.
         let covered = checkpoint::coverage_of(self.graph, node, checkpoint);
         let seen = self.checkpoints_seen(node, checkpoint.previous, previous);
         if !checkpoint::due(&covered, seen.own_base) {
@@ -8097,11 +8097,6 @@ impl<'a> Ctx<'a> {
         if seen.not_latest {
             return Ok(no_effect(Reason::CheckpointNotLatest));
         }
-        // Another member's effective checkpoint can only stop this one from
-        // having effect, never from being stored.
-        if !checkpoint::due(&covered, seen.effective_base) {
-            return Ok(no_effect(Reason::CheckpointNotDue));
-        }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
         }
@@ -8116,28 +8111,19 @@ impl<'a> Ctx<'a> {
         if let Some(reason) = checkpoint::precheck(&covered, checkpoint) {
             return Ok(reject(reason));
         }
-        let digest = checkpoint::of_record(self.graph, node, self.now_ms);
-        Ok(if digest.matches(checkpoint) {
-            GovernanceVerdict::Effective
-        } else {
-            no_effect(Reason::CheckpointMismatch)
-        })
+        Ok(GovernanceVerdict::Effective)
     }
 
-    /// What the checkpoints in `node`'s own causal past say about it: whether
-    /// it names a `previous` older than the newest effective checkpoint it
-    /// had seen -- `None` while it had seen one -- or repeats another
-    /// checkpoint of its author naming the same previous (security review
-    /// 2026-11-12, verified-6 H3), the greatest coverage among the
-    /// checkpoints its author wrote, whatever their verdict, and the greatest
-    /// coverage among the effective checkpoints it had seen. A checkpoint is
-    /// due above the first to be stored and above the second to take effect:
-    /// only its own checkpoints can make it `Reject`, and another member's
-    /// effective checkpoint can only make it `NoEffect`. So one naming an old
-    /// or no previous can no longer make every device digest the same history
-    /// again, and another member's checkpoint without effect cannot stop an
-    /// honest one. This reads the verdicts of checkpoints in its own past
-    /// only.
+    /// What the checkpoints in `node`'s own causal past say about it (ADR
+    /// 0068): whether it repeats a checkpoint of its own account naming the
+    /// same previous (security review 2026-11-12, verified-6 H3), or names a
+    /// `previous` older than an effective checkpoint of its own account it
+    /// had seen -- `None` while it had seen one --, and the greatest coverage
+    /// among the checkpoints its account wrote, whatever their verdict, which
+    /// it must be due above. Another member's checkpoints say nothing: their
+    /// effect does not say their roots are right, so they can neither stop
+    /// nor delay an honest one. This reads the verdicts of checkpoints in its
+    /// own past only.
     fn checkpoints_seen(
         &self,
         node: NodeId,
@@ -8151,7 +8137,6 @@ impl<'a> Ctx<'a> {
         let mut seen = SeenCheckpoints {
             not_latest: false,
             own_base: (0, 0),
-            effective_base: (0, 0),
         };
         let mut past = Vec::new();
         // The checkpoints its own past holds, read by id from its kept
@@ -8176,23 +8161,23 @@ impl<'a> Ctx<'a> {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
             };
-            if other == node || !self.checkpoint_had_seen(node, other) {
+            if other == node
+                || self.record(other).author() != author
+                || !self.checkpoint_had_seen(node, other)
+            {
                 continue;
             }
-            let verdict = self.verdict(other);
             past.push(other);
-            if !verdict.is_admitted() {
+            let verdict = self.verdict(other);
+            if !verdict.is_admitted() || Some(other) == previous {
                 continue;
             }
-            if Some(other) == previous {
-                continue;
-            }
-            let repeated = self.record(other).author() == author && earlier.previous == previous_id;
+            let repeated = earlier.previous == previous_id;
             let newer = verdict.is_effective()
                 && previous.is_none_or(|previous| self.checkpoint_had_seen(other, previous));
             seen.not_latest |= repeated || newer;
         }
-        (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        seen.own_base = checkpoint::own_base(self.graph, past, author);
         #[cfg(test)]
         self.graph.checkpoints_seen_nanos.fetch_add(
             started.elapsed().as_nanos() as u64,
@@ -8251,30 +8236,29 @@ impl<'a> Ctx<'a> {
         let mut seen = SeenCheckpoints {
             not_latest: false,
             own_base: (0, 0),
-            effective_base: (0, 0),
         };
         let mut past = Vec::new();
         for other in self.subject(subject).iter().copied() {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
             };
-            if other == node || !self.dominates(node, subject, other) {
+            if other == node
+                || self.record(other).author() != author
+                || !self.dominates(node, subject, other)
+            {
                 continue;
             }
-            let verdict = self.verdict(other);
             past.push(other);
-            if !verdict.is_admitted() {
+            let verdict = self.verdict(other);
+            if !verdict.is_admitted() || Some(other) == previous {
                 continue;
             }
-            if Some(other) == previous {
-                continue;
-            }
-            let repeated = self.record(other).author() == author && earlier.previous == previous_id;
+            let repeated = earlier.previous == previous_id;
             let newer = verdict.is_effective()
                 && previous.is_none_or(|previous| self.dominates(other, subject, previous));
             seen.not_latest |= repeated || newer;
         }
-        (seen.own_base, seen.effective_base) = checkpoint::due_bases(self.graph, past, author);
+        seen.own_base = checkpoint::own_base(self.graph, past, author);
         seen
     }
 
@@ -9401,20 +9385,20 @@ fn override_subject(
 
 /// The comparable part of a checkpoint-past answer.
 #[cfg(test)]
-type CheckpointPast = Option<(bool, (u64, u64), (u64, u64))>;
+type CheckpointPast = Option<(bool, (u64, u64))>;
 
 /// Test-only access to the two checkpoint-past answers, for the equality
 /// test.
 #[cfg(test)]
 impl super::GovernanceEvaluator {
     /// The kept checkpoint-past answer for `operation_id`, as
-    /// `(not_latest, own_base, effective_base)`.
+    /// `(not_latest, own_base)`.
     pub(crate) fn checkpoint_seen_kept(&self, operation_id: RoomOperationId) -> CheckpointPast {
         self.checkpoint_seen_by(operation_id, false)
     }
 
     /// The pairwise checkpoint-past answer for `operation_id`, as
-    /// `(not_latest, own_base, effective_base)`.
+    /// `(not_latest, own_base)`.
     pub(crate) fn checkpoint_seen_pairwise(&self, operation_id: RoomOperationId) -> CheckpointPast {
         self.checkpoint_seen_by(operation_id, true)
     }
@@ -9433,7 +9417,7 @@ impl super::GovernanceEvaluator {
         } else {
             ctx.checkpoints_seen(node, checkpoint.previous, previous)
         };
-        Some((seen.not_latest, seen.own_base, seen.effective_base))
+        Some((seen.not_latest, seen.own_base))
     }
 
     /// Test-only: the layer a rule reads for `operation_id` and the channel

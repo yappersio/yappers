@@ -23,7 +23,8 @@
 //! past the record will have, as every device recomputes them.
 //!
 //! **Attestations.** A device that holds a checkpoint of another account with
-//! effect -- its own recomputation matched -- signs an attestation of it
+//! effect and recomputes the same roots -- a verdict says nothing about the
+//! roots, each user checks them (ADR 0068) -- signs an attestation of it
 //! ([`ScopedRoomUseCases::attest_checkpoint`]) and keeps it with up to
 //! `CHECKPOINT_ATTESTATIONS_KEPT` in all per checkpoint
 //! ([`ScopedRoomUseCases::keep_attestation`]). A session's opening sends the
@@ -215,8 +216,9 @@ impl ScopedRoomUseCases {
     }
 
     /// Signs and keeps this device's attestation of `checkpoint`, a
-    /// checkpoint of another account with effect here; `None` for any other
-    /// record, and for one this device attested already.
+    /// checkpoint of another account with effect here whose roots this
+    /// device recomputed and found equal; `None` for any other record, for
+    /// one not recomputed yet, and for one this device attested already.
     pub(super) fn attest_checkpoint(
         &self,
         device: &DeviceKeyBundle,
