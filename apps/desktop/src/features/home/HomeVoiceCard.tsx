@@ -1,3 +1,5 @@
+import { useOffline } from "../../app/shell/connectivityModel";
+import { voiceStatusKind } from "../scopedSpaces/voiceStatusModel";
 import { AudioLines, PhoneOff } from "lucide-react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
@@ -41,6 +43,9 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
   const text = messages.home;
   const navigate = useNavigate();
   const leaving = useScopedVoiceStore((state) => state.pending === "leave");
+  const offline = useOffline();
+  const callNotice = useScopedVoiceStore((state) => state.voice?.call.notice ?? null);
+  const lost = voiceStatusKind({ joining: false, offline, notice: callNotice, mediaError: null }) === "reconnecting";
   const speakers = useScopedVoiceStore((state) => state.speakers);
   const spaceList = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
@@ -97,7 +102,7 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
         <p id="home-voice-state" data-scope="home-voice" data-part="state" data-type="caption"
           className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-state"
         >
-          {messages.voice.connected}
+          {lost ? messages.voice.connectionLostReconnecting : messages.voice.connected}
         </p>
         <p data-scope="home-voice" data-part="place" data-type="author" data-user-text=""
           className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-place"

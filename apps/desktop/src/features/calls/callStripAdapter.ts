@@ -9,12 +9,14 @@ import { buildConversationRoute, buildSpaceChannelRoute } from "../../app/router
 import { dmCallDisplay, dmCallHeldStage } from "../messages/calls/dmCallModel";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { hangUpDmCall, toggleDmCallFlag } from "../messages/calls/dmCallActions";
+import { callConnectionLost } from "../scopedSpaces/voiceStatusModel";
 import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../scopedSpaces/scopedVoiceActions";
 
 export function callStripAdapter(
   owner: ReturnType<typeof activeCallOwner>, account: string, text: MessageCatalog,
+  offline = false,
 ) {
   if (!owner || owner.state.accountId !== account) return null;
   if (owner.kind === "scoped") {
@@ -26,9 +28,8 @@ export function callStripAdapter(
         ready: voice.mediaActive } as const,
       ready: voice.mediaActive, canShare: channel.canShare, busy: state.pending !== null,
       muted: channel.muted, deafened: channel.deafened, mediaError: voice.mediaError,
-      status: voice.mediaError ? text.voice.connectedNoAudio :
-        voice.call.notice === "reconnecting" || voice.call.notice === "links_down"
-          ? text.voice.linkReconnecting
+      status: offline || callConnectionLost(voice.call.notice) ? text.voice.connectionLostReconnecting
+        : voice.mediaError ? text.voice.connectedNoAudio
           : voice.mediaActive ? text.calls.inCall : text.calls.connecting,
       leaveLabel: text.voice.leaveShort,
       toggle: (flag: "mute" | "deafen") =>
@@ -48,7 +49,8 @@ export function callStripAdapter(
     // Either side of a DM may send video: the Camera key shows while ringing, disabled until ready.
     ready, canShare: true, busy: state.pending !== null,
     muted: state.state.muted, deafened: state.state.deafened, mediaError: state.state.mediaError,
-    status: { calling: text.calls.calling, ringing: text.calls.ringing,
+    status: offline && (display === "connected" || display === "connecting" || display === "no_audio")
+      ? text.voice.connectionLostReconnecting : { calling: text.calls.calling, ringing: text.calls.ringing,
       connecting: text.calls.connecting, connected: text.calls.inCall,
       no_audio: text.voice.connectedNoAudio }[display],
     leaveLabel: held === "calling" || held === "ringing"

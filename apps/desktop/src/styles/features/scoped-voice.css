@@ -366,6 +366,10 @@
   color: var(--hub-voice-panel-danger);
 }
 
+.hub-scope-voice-panel.hub-part-state[data-state="reconnecting"] {
+  color: var(--hub-voice-panel-fg-muted);
+}
+
 .hub-scope-voice-panel.hub-part-state[data-state="joining"] {
   color: var(--hub-voice-panel-fg-muted);
 }

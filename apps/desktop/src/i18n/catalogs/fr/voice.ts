@@ -46,6 +46,7 @@ export const voiceMessages = {
   deafened: "Son coupé",
   listening: "À l'écoute",
   linkConnecting: "Connexion\u2026",
+  connectionLostReconnecting: "Connexion perdue, reconnexion…",
   linkReconnecting: "Reconnexion\u2026",
   // A participant the local account blocked (plan slice S40): still in the channel, never played.
   blocked: "Bloqué",

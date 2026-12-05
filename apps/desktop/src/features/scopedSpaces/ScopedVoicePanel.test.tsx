@@ -1,3 +1,4 @@
+import { setOsOnline } from "../../app/shell/connectivityModel";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
@@ -161,7 +162,23 @@ describe("ScopedVoicePanel", () => {
       state: voice({ call: { forwarded: false, relayingFor: 0, notice: "links_down" } }),
     });
     expect(countRole(html, "alert")).toBe(1);
-    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain("Reconnecting\u2026");
+    expect(byRole(html, "status")?.attrs["data-state"]).toBe("reconnecting");
+    expect(html).toContain("Connection lost, reconnecting…");
+    expect(html).not.toContain("Voice connected");
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toBe("");
+  });
+
+  it("does not say Voice connected while the device is offline", () => {
+    setOsOnline(false);
+    try {
+      const html = render();
+      expect(byRole(html, "status")?.attrs["data-state"]).toBe("reconnecting");
+      expect(html).toContain("Connection lost, reconnecting…");
+      expect(html).not.toContain("Voice connected");
+    } finally {
+      setOsOnline(true);
+    }
+    expect(render()).toContain("Voice connected");
   });
 
   it("localizes the media error notice and the controls", () => {

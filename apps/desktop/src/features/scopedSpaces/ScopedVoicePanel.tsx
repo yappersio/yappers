@@ -1,3 +1,5 @@
+import { useOffline } from "../../app/shell/connectivityModel";
+import { voiceStatusKind } from "./voiceStatusModel";
 import { useActiveCallOwner } from "../calls/useCallMedia";
 import { CameraIconButton } from "../calls/CameraViews";
 import { CallStripPortal } from "../calls/CallStripPortal";
@@ -365,20 +367,28 @@ export function ScopedVoicePanel({
   const busy = pending !== null;
   // The system default found no microphone: Mute stays on, and says so.
   const noMicrophone = voice.deviceState === "no_microphone";
-  const state =
-    pending === "join" ? "joining" : voice.mediaError !== null ? "no_audio" : "connected";
+  const offline = useOffline();
+  const callNotice = useShownCallNotice(voice.call.notice);
+  const state = voiceStatusKind({
+    joining: pending === "join",
+    offline,
+    // The reconnect grace applies to the headline too: a blip stays "Voice connected".
+    notice: callNotice,
+    mediaError: voice.mediaError,
+  });
   const place =
     channelName !== null && spaceName !== null
       ? text.channelInSpace(channelName, spaceName)
       : (channelName ?? spaceName ?? text.panelLabel);
-  const callNotice = useShownCallNotice(voice.call.notice);
+  // The headline already says the connection is lost; the line keeps the other notices.
+  const shownNotice = state === "reconnecting" && callNotice !== "connection_lost" ? null : callNotice;
   const notice =
     errorCode !== null
       ? messages.scopedSpaces.errorMessage(errorCode)
       : voice.mediaError !== null
         ? text.mediaError(voice.mediaError)
-        : callNotice !== null
-          ? text.callNotice(callNotice)
+        : shownNotice !== null
+          ? text.callNotice(shownNotice)
           : voice.pushToTalk && globalShortcutStatus === "failed"
             ? text.globalShortcutFailed(pushToTalkKey)
             : null;
@@ -419,9 +429,11 @@ export function ScopedVoicePanel({
               <AudioLines aria-hidden="true" size={15} />
               {state === "joining"
                 ? text.joining
-                : state === "no_audio"
-                  ? text.connectedNoAudio
-                  : text.connected}
+                : state === "reconnecting"
+                  ? text.connectionLostReconnecting
+                  : state === "no_audio"
+                    ? text.connectedNoAudio
+                    : text.connected}
             </button>
           </p>
           <div

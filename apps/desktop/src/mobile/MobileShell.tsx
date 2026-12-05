@@ -44,6 +44,7 @@ import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
 import { PerfTourHost } from "../features/perfDiagnostics/PerfTourHost";
 import { DownloadsWindow } from "../features/downloads/DownloadsWindow";
 import { MobileSyncStatusLogo } from "./MobileSyncStatusLogo";
+import { ConnectivityNotice } from "../app/shell/ConnectivityNotice";
 import { RoutedPushBanner } from "./RoutedPushBanner";
 
 function createHosts(): RegionHosts {
@@ -326,6 +327,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
       {/* Phone headers keep their own slots: the Downloads window opens from the sync status only. */}
       <DownloadsWindow accountId={accountId} />
       <PerfTourHost accountId={accountId} />
+      <ConnectivityNotice />
     </MobileTabContext.Provider>
     </BuildingsProvider>
     </ScenePlacementContext.Provider>
