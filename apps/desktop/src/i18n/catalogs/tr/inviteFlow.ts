@@ -118,7 +118,6 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
 
   share: {
     policyLoading: "Bu Space'in katılım ayarı yükleniyor…",
-    preparing: "Davet kodu hazırlanıyor…",
     retry: "Tekrar dene",
     works: (remaining: Remaining, until: string): string => {
       switch (remaining.unit) {

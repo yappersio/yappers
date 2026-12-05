@@ -9,7 +9,8 @@ import {
 } from "../../bridge/shortCodesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
-import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import { CodeLoader } from "../../shared/network/CodeLoader";
+import { useCodeProgress } from "../../shared/network/useCodeProgress";
 import { showsNetworkLoader, waitsForNetwork } from "../../shared/network/networkPhase";
 import { currentNetworkPhase, useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -278,6 +279,7 @@ export function SpaceInviteCode({
   const [note, setNote] = useState<string | null>(null);
   const copy = useCopyAction(text.copied);
   const network = useNetworkPhase();
+  const [tries, setTries] = useState(0);
   const generationRef = useRef(0);
   const linkPromise = useRef<Promise<string | null> | null>(null);
 
@@ -374,20 +376,17 @@ export function SpaceInviteCode({
     return promise;
   }, [spaceId]);
 
-  if (
+  const waiting =
     state.phase === "loading" ||
     state.phase === "missing" ||
-    (state.phase === "failed" && showsNetworkLoader(network, state))
-  ) {
-    const connecting = network === "connecting";
+    (state.phase === "failed" && showsNetworkLoader(network, state));
+  const step = useCodeProgress(waiting, network, `${spaceId}:${tries}`);
+  if (waiting) {
     return (
       <div data-scope="invite-code" data-part="loading"
         className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-loading"
       >
-        <NetworkLoader
-          label={connecting ? messages.shortCodes.connecting : text.preparing}
-          caption={connecting ? messages.shortCodes.connecting : null}
-        />
+        <CodeLoader step={step} onRetry={() => { setTries((n) => n + 1); void create(); }} />
       </div>
     );
   }
