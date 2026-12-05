@@ -67,7 +67,8 @@ fn with_room_a_new_allocation_receives() {
 fn near_full_established_users_receive_and_new_ones_are_refused() {
     let f = small();
     others_hold(&f, 850);
-    put(&f, 81).expect("a new allocation's first message fits its floor");
+    // A new allocation's first message fits its floor.
+    put(&f, 81).unwrap();
     // Each copy holds one fence: it is refused once past its floor (or the
     // store-wide wall, whichever comes first), never let grow past either.
     let refused = (82..=u8::MAX).find(|id| put(&f, *id).is_err());

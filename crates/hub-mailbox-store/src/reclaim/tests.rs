@@ -411,10 +411,12 @@ fn an_old_fence_of_a_returning_user_does_not_stop_expiry() {
     // The old fence comes due.
     let later = days_later(&f, 31);
     for _ in 0..64 {
-        f.store
-            .sweep_expired(later)
-            .expect("expiry must keep running for every other allocation")
-            .into_outcome();
+        let swept = f.store.sweep_expired(later);
+        assert!(
+            swept.is_ok(),
+            "expiry must keep running for every other allocation: {:?}",
+            swept.err().map(|error| error.code())
+        );
     }
     assert_eq!(f.store.read(counters::global).unwrap().terminal_entries, 0);
 }

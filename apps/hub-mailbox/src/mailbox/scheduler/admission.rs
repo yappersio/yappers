@@ -389,10 +389,10 @@ impl Drop for Lease {
                 }
             }
             let allocation = self.allocation.take();
-            if self.claimed {
-                if let Some(id) = allocation {
-                    decrement(&mut counts.claimed, &id);
-                }
+            if self.claimed
+                && let Some(id) = allocation
+            {
+                decrement(&mut counts.claimed, &id);
             }
             release_namespace(
                 &mut counts,
