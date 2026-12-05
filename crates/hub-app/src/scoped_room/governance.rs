@@ -1106,7 +1106,6 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
     let mut inputs = Vec::with_capacity(rows.len());
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
-    let mut checkpoint_records = BTreeSet::new();
     let mut arrived_after_removal = BTreeSet::new();
     // One read transaction per scope, not one per record.
     let mut readers: BTreeMap<RoomScopeId, hub_store::RoomScopedDurableScopeReader> =
@@ -1163,16 +1162,6 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         {
             arrived_after_removal.insert(operation_id);
         }
-        if value
-            .get(STANDING_AT)
-            .is_some_and(|standing| *standing & !ARRIVED_AFTER_REMOVAL == 0)
-            && matches!(
-                action,
-                Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
-            )
-        {
-            checkpoint_records.insert(operation_id);
-        }
         let derives_frontier = action.is_ok_and(|action| {
             has_frontier(&action)
                 || matches!(
@@ -1196,10 +1185,9 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
     }
     let now_ms = admission_now_ms(app)?;
     let mut evaluator = GovernanceEvaluator::new(room_id, now_ms);
+    // ADR 0068: a checkpoint's digest is stored only once this device
+    // recomputed it; an effective checkpoint without one is not missing.
     let digests = stored_digests_checked(app, room_id, &mut mirror_complete)?;
-    if !checkpoint_records.iter().all(|id| digests.contains_key(id)) {
-        mirror_complete = false;
-    }
     evaluator.seed(frontiers, digests);
     let stubs = stored_stubs_checked(app, &scopes, &mut mirror_complete)?;
     evaluator.seed_stubs(stubs);
@@ -1549,8 +1537,8 @@ pub(super) fn checkpoint_due(
     })
 }
 
-/// `room_id`'s newest effective Space checkpoint and the state root this
-/// device recomputed for it.
+/// `room_id`'s newest effective Space checkpoint whose roots this device
+/// recomputed and found equal (ADR 0068), and its state root.
 pub(super) fn newest_checkpoint(
     app: &HubApp,
     room_id: RoomId,
@@ -1563,19 +1551,20 @@ pub(super) fn newest_checkpoint(
     })
 }
 
-/// The state root this device recomputed for `checkpoint`, a checkpoint of
-/// `room_id` with effect here; `None` for any other record.
+/// The state root of `checkpoint`, a checkpoint of `room_id` with effect
+/// here whose roots this device recomputed and found equal (ADR 0068): the
+/// recomputation runs now when it is cheap or the replay credit covers it.
+/// `None` for any other record, a root that differs, and one not recomputed
+/// yet.
 pub(super) fn verified_checkpoint(
     app: &HubApp,
     room_id: RoomId,
     checkpoint: RoomOperationId,
 ) -> Result<Option<[u8; 32]>, ScopedRoomError> {
     with(app, room_id, |governance| {
-        let evaluator = &governance.evaluator;
-        let effective = evaluator.verdict(checkpoint) == Some(&GovernanceVerdict::Effective);
-        Ok(evaluator
-            .checkpoint_digest(checkpoint)
-            .filter(|_| effective)
+        Ok(governance
+            .evaluator
+            .verified_checkpoint(checkpoint)
             .map(|digest| digest.state_root))
     })
 }

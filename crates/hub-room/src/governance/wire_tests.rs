@@ -1293,10 +1293,12 @@ fn a_checkpoint_committing_the_cumulative_stub_list_is_a_mismatch() {
         checkpoint_set_root(CheckpointList::Stubs, cumulative.iter().map(Vec::as_slice));
     let checkpoint = story.control(0, None, checkpoint_control(&second, Some(previous)));
     let evaluator = evaluate(&story.inputs());
+    // ADR 0068: the verdict reads no root; this device's check finds it wrong.
     assert_eq!(
         verdict(&evaluator, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
+        GovernanceVerdict::Effective
     );
+    assert_eq!(evaluator.verify_checkpoint(checkpoint), Some(false));
 }
 
 #[test]

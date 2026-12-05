@@ -286,39 +286,102 @@ fn unresolved_stub_walk(graph: &Graph, node: NodeId) -> Option<RoomOperationId> 
     judged_ids.into_iter().next()
 }
 
-/// The checkpoint record `node`'s digest: its causal past in its scope. The
-/// `now_ms` is the evaluator's clock, which only decides how long a digest
-/// evaluator kept for the next checkpoint may live.
-pub(super) fn of_record(graph: &Graph, node: NodeId, now_ms: u64) -> &CheckpointDigest {
-    graph.nodes[node].digest.get_or_init(|| {
-        #[cfg(test)]
+/// The checkpoint record `node`'s digest, recomputed from its causal past
+/// in its scope and kept with the record (ADR 0068): what a device checks a
+/// checkpoint's roots against before it uses it. No verdict reads it. `None`
+/// while the recomputation would need a replay the replay credit does not
+/// cover: the next use asks again. The `now_ms` is the evaluator's clock, which only decides
+/// how long a digest evaluator kept for the next checkpoint may live.
+pub(super) fn verify(graph: &Graph, node: NodeId, now_ms: u64) -> Option<&CheckpointDigest> {
+    let record = &graph.nodes[node];
+    if let Some(digest) = record.digest.get() {
+        return Some(digest);
+    }
+    // A nested replay judges no checkpoint digest, and a record that is not
+    // present has no causal past to recompute yet.
+    if graph.nested
+        || !record.is_present()
+        || !matches!(record.action, Action::GovernanceCheckpoint(_))
+    {
+        return None;
+    }
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let coverage = record
+        .coverage
+        .get()
+        .cloned()
+        .unwrap_or_else(|| measure_coverage_kept(graph, node));
+    let digest = digest_of_checkpoint(graph, node, &coverage, now_ms)?;
+    // The covered frontier, kept for the boundary rows a stored digest
+    // writes.
+    #[cfg(test)]
+    let frontier_started = std::time::Instant::now();
+    graph.checkpoint_frontier(node);
+    #[cfg(test)]
+    graph.digest_frontier_nanos.fetch_add(
+        frontier_started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        graph.digest_replays.fetch_add(1, Relaxed);
         graph
-            .digest_replays
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(test)]
-        let started = std::time::Instant::now();
-        #[cfg(test)]
-        let frontier_started = std::time::Instant::now();
-        graph.checkpoint_frontier(node);
-        #[cfg(test)]
-        graph.digest_frontier_nanos.fetch_add(
-            frontier_started.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        let record = &graph.nodes[node];
-        let coverage = record
-            .coverage
+            .digest_replay_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+    }
+    let _ = record.digest.set(digest);
+    record.digest.get()
+}
+
+/// Whether `node`, a checkpoint, commits to the roots this device
+/// recomputed for it: `None` while not recomputed (see [`verify`]).
+pub(super) fn verified(graph: &Graph, node: NodeId, now_ms: u64) -> Option<bool> {
+    let Action::GovernanceCheckpoint(checkpoint) = &graph.nodes[node].action else {
+        return Some(false);
+    };
+    Some(verify(graph, node, now_ms)?.matches(checkpoint))
+}
+
+/// Whether `node`'s digest is already recomputed here and its roots match:
+/// what the drafter and the newest checkpoint read, without recomputing.
+fn known_verified(graph: &Graph, node: NodeId) -> bool {
+    let record = &graph.nodes[node];
+    match &record.action {
+        Action::GovernanceCheckpoint(checkpoint) => record
+            .digest
             .get()
-            .cloned()
-            .unwrap_or_else(|| measure_coverage_kept(graph, node));
-        let digest = digest_of_checkpoint(graph, node, &coverage, now_ms);
-        #[cfg(test)]
-        graph.digest_replay_nanos.fetch_add(
-            started.elapsed().as_nanos() as u64,
+            .is_some_and(|digest| digest.matches(checkpoint)),
+        _ => false,
+    }
+}
+
+/// How many records of replay each stored record pays for (ADR 0068): every
+/// replay from scratch spends its covered records from a credit the stored
+/// records fill. All of them together then cost at most twice the history
+/// stored, however many checkpoints arrive.
+pub(super) const CHECKPOINT_REPLAY_CREDIT_PER_RECORD: u64 = 2;
+
+/// Adds the replay credit `stored` new records pay for.
+pub(super) fn add_replay_credit(graph: &Graph, stored: usize) {
+    graph.replay_credit.fetch_add(
+        CHECKPOINT_REPLAY_CREDIT_PER_RECORD.saturating_mul(stored as u64),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Spends `records` of replay credit: false, spending nothing, when less is
+/// left.
+fn take_replay_credit(graph: &Graph, records: u64) -> bool {
+    graph
+        .replay_credit
+        .fetch_update(
             std::sync::atomic::Ordering::Relaxed,
-        );
-        digest
-    })
+            std::sync::atomic::Ordering::Relaxed,
+            |credit| credit.checked_sub(records),
+        )
+        .is_ok()
 }
 
 /// Which checkpoint a digest written at some heads names as `previous`: the
@@ -760,9 +823,9 @@ fn incremental_coverage(graph: &Graph, node: NodeId) -> Option<(Coverage, BTreeS
 /// Builds `node`'s checkpoint frontier from the kept checkpoint's derived
 /// frontier and the delta: a maximum stays unless a delta record (or the
 /// kept checkpoint) names it as its previous operation, and every delta
-/// record is a maximum unless another delta names it so. Falls back to
-/// deriving the whole past when the kept frontier is trimmed or was restored,
-/// or the graph holds a stub.
+/// record is a maximum unless another delta names it so. A kept frontier
+/// not derived yet, or trimmed, is derived first; falls back to deriving the
+/// whole past when the kept frontier was restored, or the graph holds a stub.
 fn extend_checkpoint_frontier(
     graph: &Graph,
     node: NodeId,
@@ -772,10 +835,10 @@ fn extend_checkpoint_frontier(
     if graph.nodes[node].checkpoint_frontier.get().is_some() {
         return;
     }
-    let kept = graph.nodes[checkpoint]
-        .checkpoint_frontier
-        .get()
-        .filter(|_| !graph.nodes[checkpoint].restored_checkpoint_frontier)
+    // The kept checkpoint's own frontier, derived now if no check of its
+    // roots has derived it yet (ADR 0068: those run after the batch judges).
+    let kept = (!graph.nodes[checkpoint].restored_checkpoint_frontier)
+        .then(|| graph.checkpoint_frontier(checkpoint))
         .filter(|kept| kept.stubbed.is_empty() && kept.partial_of.is_none());
     let Some(kept) = kept else {
         let _ = graph.checkpoint_frontier(node);
@@ -940,29 +1003,23 @@ pub(super) fn precheck(
     }
 }
 
-/// The two record and byte coverage bases over `checkpoints`: the greatest
-/// over those whose author is `author`, whatever their verdict, and the
-/// greatest over those with effect. Only the first can make a checkpoint of
-/// `author` `Reject`; another member's effective checkpoint can only make it
-/// `NoEffect`, and one without effect raises neither.
-pub(super) fn due_bases(
+/// The record and byte coverage base over `checkpoints` that a checkpoint of
+/// `author`'s account must lie a due number above: the greatest over those
+/// its account wrote, whatever their verdict (ADR 0068). Another member's
+/// checkpoint raises no base: its effect says nothing about its roots.
+pub(super) fn own_base(
     graph: &Graph,
     checkpoints: impl IntoIterator<Item = NodeId>,
     author: AccountId,
-) -> ((u64, u64), (u64, u64)) {
+) -> (u64, u64) {
     let mut own = (0, 0);
-    let mut effective = (0, 0);
     for node in checkpoints {
-        let record = &graph.nodes[node];
-        let counts = covered_counts(graph, node);
-        if record.author() == author {
+        if graph.nodes[node].author() == author {
+            let counts = covered_counts(graph, node);
             own = (own.0.max(counts.0), own.1.max(counts.1));
         }
-        if record.verdict.is_effective() {
-            effective = (effective.0.max(counts.0), effective.1.max(counts.1));
-        }
     }
-    (own, effective)
+    own
 }
 
 /// How many records and bytes `node`'s own causal past covers, from its
@@ -994,6 +1051,9 @@ const CHECKPOINT_DIGEST_CACHE: usize = 16;
 pub(super) struct KeptDigest {
     pub(super) checkpoint: RoomOperationId,
     pub(super) scope: RoomScopeIdBody,
+    /// The covered chains' tops of the checkpoint it was built for: what a
+    /// checkpoint that had not seen it must cover at least to extend it.
+    pub(super) tops: BTreeMap<ChainRef, u64>,
     pub(super) evaluator: GovernanceEvaluator,
     /// The evaluator clock at its last digest; only decides when it is freed.
     pub(super) last_used_ms: u64,
@@ -1131,27 +1191,34 @@ fn graph_is_group(graph: &Graph) -> bool {
     })
 }
 
-/// A judged checkpoint's digest, extended from the evaluator its kept
-/// predecessor left when this checkpoint had seen it, else replayed from
-/// scratch and kept for its own successors.
+/// A checkpoint's digest from the cheapest source that has it: one already
+/// made for its covered root, the live state, the kept evaluator extended,
+/// else a replay from scratch, kept for its successors. Only the replay
+/// spends the replay credit, its covered records; `None`, before any work,
+/// when the credit does not cover it. Once a digest is made, the stub delta
+/// the record commits is kept too, with the unpruned set its successor's
+/// delta weighs.
 fn digest_of_checkpoint(
     graph: &Graph,
     node: NodeId,
     coverage: &Coverage,
     now_ms: u64,
-) -> CheckpointDigest {
+) -> Option<CheckpointDigest> {
     let previous = match &graph.nodes[node].action {
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous,
         _ => None,
     };
     let scope = graph.nodes[node].body().scope;
-    graph.nodes[node].stub_delta.get_or_init(|| {
-        let (entries, open) = stubs(graph, scope, graph_is_group(graph), coverage, previous);
-        let _ = graph.nodes[node].stub_open.set(open);
-        entries
-    });
+    let keep_stub_delta = || {
+        graph.nodes[node].stub_delta.get_or_init(|| {
+            let (entries, open) = stubs(graph, scope, graph_is_group(graph), coverage, previous);
+            let _ = graph.nodes[node].stub_open.set(open);
+            entries
+        });
+    };
     if let Some(digest) = cached_digest(graph, coverage, previous) {
-        return digest;
+        keep_stub_delta();
+        return Some(digest);
     }
     let roots: Vec<NodeId> = graph.nodes[node]
         .parents()
@@ -1169,32 +1236,43 @@ fn digest_of_checkpoint(
         previous,
         || covered_with_stubs(graph, &[node], false),
     ) {
+        keep_stub_delta();
         cache_digest(graph, coverage, previous, &digest);
-        return digest;
+        return Some(digest);
     }
     if let Some(digest) = extend_digest(graph, node, coverage, now_ms, previous) {
+        keep_stub_delta();
         cache_digest(graph, coverage, previous, &digest);
-        return digest;
+        return Some(digest);
     }
+    if !take_replay_credit(graph, coverage.records) {
+        return None;
+    }
+    keep_stub_delta();
     #[cfg(test)]
     graph
         .digest_fresh_builds
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (covered, covered_stubs) = covered_with_stubs(graph, &[node], false);
+    #[cfg(test)]
+    graph.digest_replayed_records.fetch_add(
+        (covered.len() as u64).saturating_add(covered_stubs.len() as u64),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let (evaluator, digest, report) =
         replay(graph, scope, &covered, &covered_stubs, coverage, previous);
     // A capped replay left records deferred: its state is not the checkpoint's
     // past, so do not keep it for a later extension.
     if report.capped == 0 {
-        keep_digest(graph, node, now_ms, evaluator);
+        keep_digest(graph, node, coverage, now_ms, evaluator);
     }
     cache_digest(graph, coverage, previous, &digest);
-    digest
+    Some(digest)
 }
 
-/// Extends the kept evaluator when the new checkpoint had seen the one it
-/// was built for and the scopes agree, inserting only the records it lacks;
-/// `None` when it must be replayed instead.
+/// Extends the kept evaluator when the new checkpoint covers all it holds
+/// and the scopes agree, inserting only the records it lacks; `None` when it
+/// must be replayed instead.
 fn extend_digest(
     graph: &Graph,
     node: NodeId,
@@ -1213,7 +1291,15 @@ fn extend_digest(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let kept = guard.as_deref_mut()?;
-    if kept.scope != scope || seen.binary_search(&kept.checkpoint).is_err() {
+    // The new checkpoint covers all the kept evaluator holds when it had seen
+    // the checkpoint that evaluator was built for, or when every chain the
+    // kept one covers is linear and covered here at least as high (ADR
+    // 0068): a concurrent checkpoint over a later frontier extends it too.
+    let contains = seen.binary_search(&kept.checkpoint).is_ok()
+        || kept.tops.iter().all(|(chain, top)| {
+            !graph.chain_forked(chain) && coverage.tops.get(chain).is_some_and(|own| own >= top)
+        });
+    if kept.scope != scope || !contains {
         return None;
     }
     let added = extension_records(graph, kept, node)?;
@@ -1256,6 +1342,7 @@ fn extend_digest(
         return None;
     }
     kept.checkpoint = graph.nodes[node].id();
+    kept.tops.clone_from(&coverage.tops);
     kept.last_used_ms = now_ms;
     let digest = digest_of_evaluator(graph, &mut kept.evaluator, scope, coverage, previous);
     #[cfg(test)]
@@ -1406,7 +1493,13 @@ fn governance_input(graph: &Graph, node: NodeId) -> GovernanceInput {
 
 /// Keeps `evaluator` for the next checkpoint of `scope` to extend,
 /// remembering when this digest last used it.
-fn keep_digest(graph: &Graph, node: NodeId, now_ms: u64, evaluator: GovernanceEvaluator) {
+fn keep_digest(
+    graph: &Graph,
+    node: NodeId,
+    coverage: &Coverage,
+    now_ms: u64,
+    evaluator: GovernanceEvaluator,
+) {
     let record = &graph.nodes[node];
     *graph
         .last_digest
@@ -1414,6 +1507,7 @@ fn keep_digest(graph: &Graph, node: NodeId, now_ms: u64, evaluator: GovernanceEv
         .unwrap_or_else(|poison| poison.into_inner()) = Some(Box::new(KeptDigest {
         checkpoint: record.id(),
         scope: record.body().scope,
+        tops: coverage.tops.clone(),
         evaluator,
         last_used_ms: now_ms,
     }));
@@ -2382,11 +2476,10 @@ impl GovernanceEvaluator {
     /// `Some(None)` for the scope's first, `None` while fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
     /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the component-wise greatest
-    /// coverage of the effective checkpoints and the checkpoints `author`
-    /// wrote, whatever their verdict. Only the author's own checkpoints can
-    /// make a checkpoint not due (`Reject`); another member's effective
-    /// checkpoint can only make it `NoEffect`. O(1) but for the scope's
-    /// checkpoints, never a scan of its records.
+    /// coverage of the checkpoints `author` wrote, whatever their verdict, and
+    /// of the effective ones whose roots this device verified (ADR 0068): a
+    /// checkpoint with a wrong root delays no honest one. O(1) but for the
+    /// scope's checkpoints, never a scan of its records.
     #[must_use]
     pub fn checkpoint_due(
         &self,
@@ -2397,25 +2490,36 @@ impl GovernanceEvaluator {
         // keeps its original's measured body length.
         let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
         let subject = SubjectId::of(&checkpoint_subject(channel));
-        let checkpoints = self.graph.bucket(Watch::Subject(subject)).iter().copied();
-        let (own, effective) = due_bases(&self.graph, checkpoints, author);
-        let base_records = own.0.max(effective.0);
-        let base_bytes = own.1.max(effective.1);
+        let checkpoints = self.graph.bucket(Watch::Subject(subject));
+        let own = own_base(&self.graph, checkpoints.iter().copied(), author);
+        let verified = checkpoints
+            .iter()
+            .filter(|node| {
+                self.graph.nodes[**node].verdict.is_effective()
+                    && known_verified(&self.graph, **node)
+            })
+            .map(|node| covered_counts(&self.graph, *node))
+            .fold((0, 0), |base, counts| {
+                (base.0.max(counts.0), base.1.max(counts.1))
+            });
+        let base_records = own.0.max(verified.0);
+        let base_bytes = own.1.max(verified.1);
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
-        due.then(|| {
-            self.newest_checkpoint_in_scope_heads(channel)
-                .map(|(operation_id, _)| operation_id)
-        })
+        due.then(|| self.newest_checkpoint_in_scope_heads(channel, author))
     }
 
-    /// The newest effective checkpoint of `channel` that lies in the causal
-    /// past of every present head of its scope: the heads the next checkpoint
-    /// names, so the `previous` it states is in its own past on every peer.
+    /// The checkpoint a new one of `channel`'s scope by `author` names as its
+    /// `previous`: of the effective ones in the causal past of every present
+    /// head of its scope -- so it is in the new record's past on every peer
+    /// --, those whose roots this device verified and those of `author`'s
+    /// own account (which the new one must not skip, ADR 0068), the one
+    /// covering the most, then the greatest id.
     fn newest_checkpoint_in_scope_heads(
         &self,
         channel: Option<RoomChannelId>,
-    ) -> Option<(RoomOperationId, &CheckpointDigest)> {
+        author: AccountId,
+    ) -> Option<RoomOperationId> {
         let heads: Vec<NodeId> = match channel {
             None => self.graph.space_heads.iter().copied().collect(),
             Some(channel) => self
@@ -2431,23 +2535,29 @@ impl GovernanceEvaluator {
         self.graph
             .bucket(Watch::Subject(subject))
             .iter()
-            .filter(|node| self.graph.nodes[**node].verdict.is_effective())
+            .filter(|node| {
+                let record = &self.graph.nodes[**node];
+                record.verdict.is_effective()
+                    && (record.author() == author || known_verified(&self.graph, **node))
+            })
             .filter(|node| {
                 heads
                     .iter()
                     .all(|head| *head == **node || self.graph.in_past(*head, **node))
             })
-            .filter_map(|node| {
-                let record = &self.graph.nodes[*node];
-                Some((record.id(), record.digest.get()?))
+            .map(|node| {
+                let (records, _) = covered_counts(&self.graph, *node);
+                (records, self.graph.nodes[*node].id())
             })
-            .max_by_key(|(operation_id, digest)| (digest.covered_records, *operation_id))
+            .max()
+            .map(|(_, operation_id)| operation_id)
     }
 
     /// The newest effective checkpoint of the Space's scope (`channel`
-    /// `None`) or of `channel`'s, and its digest: of those with effect, the
-    /// one covering the most, then the greatest id -- a later checkpoint
-    /// covers all an earlier one does and more.
+    /// `None`) or of `channel`'s whose roots this device verified (ADR
+    /// 0068), and its digest: of those, the one covering the most, then the
+    /// greatest id -- a later checkpoint covers all an earlier one does and
+    /// more. Recomputes nothing.
     #[must_use]
     pub fn newest_checkpoint(
         &self,
@@ -2457,7 +2567,10 @@ impl GovernanceEvaluator {
         self.graph
             .bucket(Watch::Subject(subject))
             .iter()
-            .filter(|node| self.graph.nodes[**node].verdict.is_effective())
+            .filter(|node| {
+                self.graph.nodes[**node].verdict.is_effective()
+                    && known_verified(&self.graph, **node)
+            })
             .filter_map(|node| {
                 let record = &self.graph.nodes[*node];
                 Some((record.id(), record.digest.get()?))
@@ -2465,9 +2578,70 @@ impl GovernanceEvaluator {
             .max_by_key(|(operation_id, digest)| (digest.covered_records, *operation_id))
     }
 
-    /// The stored checkpoint `operation_id`'s digest, once its judgment
-    /// recomputed it or a load handed it in ([`Self::seed`]): what the
-    /// governance checkpoints table keeps.
+    /// The effective checkpoint `operation_id`'s digest when its roots equal
+    /// this device's recomputation (ADR 0068), recomputed now when that is
+    /// cheap or the replay credit covers it: what an attestation states.
+    /// `None` for any other record, a root that differs, and one not
+    /// recomputed yet.
+    #[must_use]
+    pub fn verified_checkpoint(&self, operation_id: RoomOperationId) -> Option<&CheckpointDigest> {
+        let node = self.graph.get(operation_id)?;
+        if !self.graph.nodes[node].verdict.is_effective()
+            || verified(&self.graph, node, self.now_ms) != Some(true)
+        {
+            return None;
+        }
+        self.graph.nodes[node].digest.get()
+    }
+
+    /// Whether the checkpoint `operation_id` commits to the roots this device
+    /// recomputes for it, recomputing now when that is cheap or the replay
+    /// credit covers it; `None` for a record that is not a stored checkpoint,
+    /// and while not recomputed.
+    #[must_use]
+    pub fn verify_checkpoint(&self, operation_id: RoomOperationId) -> Option<bool> {
+        let node = self.graph.get(operation_id)?;
+        if !matches!(
+            self.graph.nodes[node].action,
+            Action::GovernanceCheckpoint(_)
+        ) {
+            return None;
+        }
+        verified(&self.graph, node, self.now_ms)
+    }
+
+    /// Recomputes, in ascending coverage, the digests of the effective
+    /// checkpoints among `nodes` this device has none of yet, as far as the
+    /// cheap paths and the replay credit go: an insert's attempt, so the
+    /// honest flow has its digests at arrival. No verdict reads them.
+    pub(super) fn verify_judged_checkpoints(&self, nodes: impl IntoIterator<Item = NodeId>) {
+        if self.graph.nested {
+            return;
+        }
+        let mut judged: Vec<(u64, RoomOperationId, NodeId)> = nodes
+            .into_iter()
+            .filter(|node| {
+                let record = &self.graph.nodes[*node];
+                matches!(record.action, Action::GovernanceCheckpoint(_))
+                    && record.verdict.is_effective()
+                    && record.digest.get().is_none()
+            })
+            .map(|node| {
+                let (records, _) = covered_counts(&self.graph, node);
+                (records, self.graph.nodes[node].id(), node)
+            })
+            .collect();
+        judged.sort_unstable();
+        judged.dedup();
+        for (_, _, node) in judged {
+            let _ = verify(&self.graph, node, self.now_ms);
+        }
+    }
+
+    /// The stored checkpoint `operation_id`'s digest, once this device
+    /// recomputed it ([`Self::verify_checkpoint`]) or a load handed it in
+    /// ([`Self::seed`]): what the governance checkpoints table keeps. Whether
+    /// it matches the record's roots is [`Self::verify_checkpoint`]'s answer.
     #[must_use]
     pub fn checkpoint_digest(&self, operation_id: RoomOperationId) -> Option<&CheckpointDigest> {
         let node = self.graph.get(operation_id)?;
@@ -2520,7 +2694,7 @@ impl GovernanceEvaluator {
         operation_id: RoomOperationId,
     ) -> Option<CheckpointDigest> {
         let node = self.graph.get(operation_id)?;
-        Some(of_record(&self.graph, node, self.now_ms).clone())
+        verify(&self.graph, node, self.now_ms).cloned()
     }
 
     /// The same digest replayed from scratch, the oracle.

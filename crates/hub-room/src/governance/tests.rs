@@ -5937,6 +5937,15 @@ fn sign_drafted_checkpoint(
     (story.history().last().unwrap().clone(), id)
 }
 
+/// ADR 0068: a checkpoint whose state or stub root differs from the recomputation still has
+/// effect -- no verdict reads its roots, so judging it costs no replay -- and this device's
+/// own check finds the roots wrong, so it never attests or drafts from it.
+fn assert_wrong_roots(evaluator: &GovernanceEvaluator, checkpoint: RoomOperationId) {
+    assert_eq!(verdict(evaluator, checkpoint), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.verify_checkpoint(checkpoint), Some(false));
+    assert!(evaluator.verified_checkpoint(checkpoint).is_none());
+}
+
 #[test]
 fn ineffective_checkpoint_candidates_do_not_replay_history() {
     let cast = cast();
@@ -6082,9 +6091,11 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
     );
 }
 
-/// An author whose own checkpoint had no effect does not draft another until
-/// new due records arrive above it: re-authoring the same coverage every
-/// cycle would cost every device a fresh measurement for nothing.
+/// An author whose own checkpoint's roots are wrong does not draft another
+/// until new due records arrive above it: re-authoring the same coverage
+/// every cycle would cost every device a fresh measurement for nothing. Its
+/// next one names it, since its account's checkpoints may not be skipped
+/// (ADR 0068).
 #[test]
 fn an_author_waits_after_its_own_ineffective_checkpoint() {
     let cast = cast();
@@ -6102,10 +6113,7 @@ fn an_author_waits_after_its_own_ineffective_checkpoint() {
     story.tick();
     let checkpoint = story.space_record(0, &checkpoint_control(&wrong, None), vec![last]);
     let evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        verdict(&evaluator, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
+    assert_wrong_roots(&evaluator, checkpoint);
     assert_eq!(evaluator.checkpoint_due(None, OWNER), None);
     for index in 1..=u8::MAX {
         let mut target = [index; 32];
@@ -6113,7 +6121,10 @@ fn an_author_waits_after_its_own_ineffective_checkpoint() {
         story.invite(0, AccountId::from_bytes(target), vec![]);
     }
     let evaluator = evaluate(&story.inputs());
-    assert_eq!(evaluator.checkpoint_due(None, OWNER), Some(None));
+    assert_eq!(
+        evaluator.checkpoint_due(None, OWNER),
+        Some(Some(checkpoint))
+    );
 }
 
 /// A checkpoint stored without effect still has to cover a due number of
@@ -6180,7 +6191,10 @@ fn a_checkpoint_flood_without_new_records_is_not_due() {
 
 /// Another member's due but mismatching checkpoint every 256 records raises
 /// only its own due base: an honest checkpoint of another member, covering
-/// fewer than 256 records above that flood, is still due and takes effect.
+/// fewer than 256 records above that flood and not naming it, is still due
+/// and takes effect, and is the newest checkpoint this device verified. The
+/// floods have effect too (ADR 0068: no verdict reads a root) but are never
+/// verified here.
 #[test]
 fn another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint() {
     let cast = cast();
@@ -6216,7 +6230,7 @@ fn another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint() {
     }
     let drafting = evaluate(&story.inputs());
     let digest = drafting
-        .checkpoint_digest_at(story.space(), &[last, member])
+        .checkpoint_digest_at_naming(story.space(), &[last, member], None)
         .unwrap();
     let (_, honest) = sign_drafted_checkpoint(
         &mut story,
@@ -6226,17 +6240,15 @@ fn another_members_mismatching_checkpoints_do_not_stop_an_honest_checkpoint() {
         vec![last],
     );
     let evaluator = evaluate(&story.inputs());
-    let first = verdict(&evaluator, floods[0]);
-    assert_eq!(
-        first,
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
     for flood in &floods {
-        let flood = verdict(&evaluator, *flood);
-        assert!(flood.is_admitted(), "{flood:?}");
-        assert!(!flood.is_effective(), "{flood:?}");
+        assert_wrong_roots(&evaluator, *flood);
     }
     assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.verify_checkpoint(honest), Some(true));
+    assert_eq!(
+        evaluator.newest_checkpoint(None).map(|(id, _)| id),
+        Some(honest)
+    );
 }
 
 /// A checkpoint of another rules version, written every 256 records by
@@ -6309,11 +6321,14 @@ fn another_members_other_rules_checkpoints_do_not_stop_an_honest_checkpoint() {
     assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
 }
 
-/// A checkpoint that is due above its author's own chain but not above another
-/// member's effective checkpoint is stored without effect, never rejected, so
-/// its author's later record on the chain is still admitted.
+/// ADR 0068: a checkpoint due above its own account's checkpoints has effect
+/// even when it lies fewer than 256 records above another member's effective
+/// one. That one's effect no longer says its roots are right, so letting it
+/// delay this one would let a member with a wrong root take every due slot
+/// before honest writers, who wait their rank. Its author's later record on
+/// the chain is admitted.
 #[test]
-fn a_checkpoint_not_due_above_another_members_effective_checkpoint_has_no_effect() {
+fn a_checkpoint_due_above_its_own_accounts_has_effect_above_another_members() {
     let cast = cast();
     let mut story = Story::new(&cast, 88, member_bits());
     let (member, third) = join_both(&mut story);
@@ -6353,8 +6368,9 @@ fn a_checkpoint_not_due_above_another_members_effective_checkpoint_has_no_effect
     let evaluator = evaluate(&story.inputs());
     assert_eq!(
         verdict(&evaluator, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotDue)
+        GovernanceVerdict::Effective
     );
+    assert_eq!(evaluator.verify_checkpoint(checkpoint), Some(true));
     assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
 }
 
@@ -6470,18 +6486,16 @@ fn a_checkpoint_verdict_is_the_same_in_either_arrival_order() {
             "record {id:?}"
         );
     }
-    assert_eq!(
-        verdict(&forward, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotDue)
-    );
+    assert_eq!(verdict(&forward, checkpoint), GovernanceVerdict::Effective);
     assert_eq!(verdict(&forward, after), GovernanceVerdict::Effective);
 }
 
-/// A checkpoint due above an ineffective previous still has no effect: the
-/// due check only bounds its cost, it does not make another record's failure
-/// its own.
+/// ADR 0068: a checkpoint naming a previous whose state root is wrong has
+/// effect, and its own roots -- its stub delta taken above that previous's
+/// covered set, not its replay -- pass the check while the previous's fail.
+/// Knowing the previous is wrong would take its replay on every device.
 #[test]
-fn a_due_checkpoint_naming_an_ineffective_previous_has_no_effect() {
+fn a_due_checkpoint_naming_a_previous_with_wrong_roots_verifies_on_its_own() {
     let cast = cast();
     let mut story = Story::new(&cast, 74, member_bits());
     let mut last = story.genesis;
@@ -6511,14 +6525,9 @@ fn a_due_checkpoint_naming_an_ineffective_previous_has_no_effect() {
         vec![last],
     );
     let evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        verdict(&evaluator, ineffective),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
-    assert_eq!(
-        verdict(&evaluator, due),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::IneffectiveReference)
-    );
+    assert_wrong_roots(&evaluator, ineffective);
+    assert_eq!(verdict(&evaluator, due), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.verify_checkpoint(due), Some(true));
 }
 
 /// Step 5 follow-up: a checkpoint's "had seen" answer walks only the depth
@@ -6624,8 +6633,9 @@ fn concurrent_checkpoints_fixture(checkpoints: usize) -> ConcurrentCheckpoints {
     }
 }
 
-/// A checkpoint whose roots differ has no effect and is not refused, so its
-/// author's next record on the chain still has its own.
+/// A checkpoint whose state root differs is not refused, so its author's next
+/// record on the chain still has its own; its roots fail this device's check
+/// (ADR 0068).
 #[test]
 fn a_mismatching_checkpoint_keeps_its_authors_chain_usable() {
     let cast = cast();
@@ -6654,19 +6664,16 @@ fn a_mismatching_checkpoint_keeps_its_authors_chain_usable() {
     story.tick();
     let after = story.space_record(0, &renamed, vec![checkpoint]);
     let evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        verdict(&evaluator, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
+    assert_wrong_roots(&evaluator, checkpoint);
     assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
 }
 
-/// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
-/// due and only with the roots the covered governance gives. One written at
-/// the same heads with a state root leaving something out has none, one
-/// following an effective checkpoint before 256 more records has none, and
-/// the evaluator inserting the history in any order and batch split judges
-/// them alike.
+/// P-SPACE-CHECKPOINTS sections 2 and 3, ADR 0068: a checkpoint has effect
+/// only once due, and its state root is checked by its users. One written at
+/// the same heads with a state root leaving something out has effect but
+/// fails the check, one following an effective checkpoint of its account
+/// before 256 more records is refused, and the evaluator inserting the
+/// history in any order and batch split judges them alike.
 #[test]
 fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let cast = cast();
@@ -6700,10 +6707,8 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
 
     let inputs = story.inputs();
     let evaluator = evaluate(&inputs);
-    assert_eq!(
-        verdict(&evaluator, mismatch),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
+    assert_wrong_roots(&evaluator, mismatch);
+    assert_eq!(evaluator.verify_checkpoint(first), Some(true));
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, early),
@@ -6791,17 +6796,14 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
     let inputs = story.inputs();
     let evaluator = evaluate(&inputs);
     assert_eq!(evaluator.checkpoint_digest(checkpoint), Some(&digest));
-    // A stored digest the record's roots do not match leaves it without
-    // effect: the seed is what the verdict reads.
+    // A stored digest the record's roots do not match is what this device's
+    // check reads (ADR 0068); the verdict reads no root.
     let mut forged = digest.clone();
     forged.state_root = [0x11; 32];
     let mut seeded = GovernanceEvaluator::new(story.room(), NOW_MS);
     seeded.seed(BTreeMap::new(), BTreeMap::from([(checkpoint, forged)]));
     seeded.insert(inputs);
-    assert_eq!(
-        verdict(&seeded, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointMismatch)
-    );
+    assert_wrong_roots(&seeded, checkpoint);
 }
 
 fn member_cap_cast() -> Vec<Author> {
@@ -16377,10 +16379,11 @@ fn a_quiet_device_cannot_sign_a_burst_per_past_hour_at_once() {
     assert!(effective <= 2 * burst, "{effective} channels had effect");
 }
 
-/// GOV-07: forty checkpoints by forty chains of one account, each over its own frontier and
-/// none having seen another, do not cost forty whole replays.
+/// GOV-07 (ADR 0068): forty checkpoints by forty chains of one account, each over its own
+/// frontier and none having seen another, do not cost forty whole replays. Before the fix every
+/// one was judged by a replay of its covered past (40 fresh builds); now no verdict reads a root,
+/// and the device's own check extends one kept evaluator along the nested frontiers.
 #[test]
-#[ignore = "GOV-07 open: proof of the finding, fails until checkpoint digests are judged lazily"]
 fn concurrent_checkpoints_over_distinct_frontiers_do_not_each_cost_a_replay() {
     const CHECKPOINTS: usize = 40;
     let mut cast = cast();
@@ -16421,4 +16424,92 @@ fn concurrent_checkpoints_over_distinct_frontiers_do_not_each_cost_a_replay() {
     }
     let fresh = evaluator.measurements().digest_fresh_builds as usize;
     assert!(fresh <= 4, "{fresh} fresh digest builds");
+    for id in &written {
+        assert_eq!(evaluator.verify_checkpoint(*id), Some(true));
+    }
+}
+
+/// The records `checkpoints` checkpoints over as many frontiers cost every member to judge
+/// and check, none of the frontiers containing another: a shared history of 255 invites,
+/// then one record on each of `checkpoints` sibling device chains of one account, and on
+/// each chain a checkpoint over the history and that chain's record only. Returns the
+/// stored records and the measurements.
+fn antichain_checkpoint_cost(
+    checkpoints: usize,
+) -> (usize, crate::governance::GovernanceMeasurement) {
+    let mut cast = cast();
+    let manifest = cast[2].manifest;
+    for seed in 0..checkpoints {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(101 + seed as u8)).unwrap(),
+            account: MEMBER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 9_601, member_bits());
+    join_both(&mut story);
+    let mut last = story.genesis;
+    for index in 0..255_usize {
+        let mut target = [0xab; 32];
+        target[1] = index as u8;
+        last = story.invite(0, AccountId::from_bytes(target), vec![]);
+    }
+    let mut leaves = Vec::new();
+    for offset in 0..checkpoints {
+        let mut target = [0xac; 32];
+        target[1] = offset as u8;
+        leaves.push(story.invite(5 + offset, AccountId::from_bytes(target), vec![last]));
+    }
+    let drafting = evaluate(&story.inputs());
+    let mut written = Vec::new();
+    for (offset, leaf) in leaves.iter().enumerate() {
+        let digest = drafting
+            .checkpoint_digest_at_naming(story.space(), &[*leaf], None)
+            .unwrap();
+        let control = checkpoint_control(&digest, None);
+        let (_, id) =
+            sign_drafted_checkpoint(&mut story, &drafting, 5 + offset, &control, vec![*leaf]);
+        written.push(id);
+    }
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    for id in &written {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    (inputs.len(), evaluator.measurements())
+}
+
+/// GOV-07 cost scaling (ADR 0068): K checkpoints over K frontiers none of which contains
+/// another cost every member a bounded number of replayed records, at most twice the
+/// records it stores, whatever K. Before the fix each was judged by its own replay, so the
+/// replayed records grew as K x history.
+#[test]
+fn checkpoint_replay_cost_is_linear_in_history_whatever_the_checkpoints() {
+    let _oracles = without_oracles();
+    let mut rows = Vec::new();
+    for checkpoints in [10, 20, 40] {
+        let (stored, measured) = antichain_checkpoint_cost(checkpoints);
+        let replayed = measured.digest_replayed_records + measured.digest_extended_records;
+        println!(
+            "K={checkpoints}: stored {stored}, fresh builds {}, replayed records {}, extended records {}, coverage walks {} visiting {}",
+            measured.digest_fresh_builds,
+            measured.digest_replayed_records,
+            measured.digest_extended_records,
+            measured.coverage_walks,
+            measured.coverage_walk_visits,
+        );
+        assert!(
+            replayed <= 2 * stored as u64,
+            "K={checkpoints}: {replayed} records replayed for {stored} stored"
+        );
+        rows.push((checkpoints, stored, replayed));
+    }
+    // Doubling K adds K records to the history; the replay work stays within the same
+    // bound instead of doubling with K.
+    let (_, _, first) = rows[0];
+    let (_, _, last) = rows[rows.len() - 1];
+    assert!(
+        last <= 2 * first,
+        "replayed {first} at K=10 but {last} at K=40"
+    );
 }
