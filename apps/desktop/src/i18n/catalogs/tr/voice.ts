@@ -34,6 +34,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   deafened: "Ses kapalı",
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
+  connectionLostReconnecting: "Bağlantı koptu, yeniden bağlanıyor…",
   linkReconnecting: "Yeniden bağlanıyor…",
   blocked: "Engellendi",
   blockedHint: "Onu engelledin, bu yüzden sesini duymazsın.",

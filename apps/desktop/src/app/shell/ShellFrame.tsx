@@ -63,6 +63,7 @@ import { SpacePeek } from "./decor-defaults/SpacePeek";
 import { SpaceSwitcher } from "./decor-defaults/SpaceSwitcher";
 import { VoiceStageDecor } from "./decor-defaults/VoiceStageDecor";
 import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
+import { ConnectivityNotice } from "./ConnectivityNotice";
 import { HealthNotice } from "./HealthNotice";
 import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
 import { NavColumn, type NavColumnParts } from "./NavColumn";
@@ -888,6 +889,7 @@ export const ShellFrame = memo(function ShellFrame({
     <RelayStatusToast />
     <MirrorRevokedToast />
     <HealthNotice />
+    <ConnectivityNotice />
     <UnusedDevicesStrip accountId={accountId} />
   </>, [accountId]);
 

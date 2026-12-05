@@ -7,6 +7,7 @@ import { productLocationState } from "../../app/router/routeDescriptors";
 import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedChannelsKey,
   scopedVoiceParticipantsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import { useOffline } from "../../app/shell/connectivityModel";
 import { useActiveCallOwner } from "./useCallMedia";
 import { callStripAdapter, dmCallPeople } from "./callStripAdapter";
 import { useScopedNaming } from "../scopedSpaces/useScopedNaming";
@@ -52,8 +53,9 @@ export function useCallStrip() {
   const liveScreens = useLiveKeys(channel?.spaceId ?? "", channel?.channelId ?? "");
   const streams = useAnnouncedStreams(), share = useShareState();
   const cameraShare = useShareState(cameraPublisher);
-  const adapter = useMemo(() => callStripAdapter(owner, accountId, messages),
-    [owner, accountId, messages]);
+  const offline = useOffline();
+  const adapter = useMemo(() => callStripAdapter(owner, accountId, messages, offline),
+    [owner, accountId, messages, offline]);
   const key = adapter?.key ?? "";
   const chosenExpanded = useCallExpanded(key);
   const target = group ? `/messages/groups/${group.groupId}` : adapter?.target ?? "";
