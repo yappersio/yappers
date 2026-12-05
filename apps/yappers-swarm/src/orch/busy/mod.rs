@@ -112,6 +112,10 @@ pub struct Records {
     pub done: BTreeMap<String, u64>,
     pub skipped: BTreeMap<String, u64>,
     pub yapp: Option<Value>,
+    /// Watch parties: the relay tree as read, and each relay leave with
+    /// how soon its children got frames again.
+    pub party_trees: Vec<Value>,
+    pub party_reparents: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -145,6 +149,56 @@ struct State {
     /// Census differences seen once, by key: a second sighting is a finding.
     pending: BTreeMap<String, String>,
     incidents_seen: usize,
+}
+
+/// What a relay tree looks like.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TreeShape {
+    pub viewers: usize,
+    /// Fed by the sharer itself.
+    pub direct: usize,
+    /// Viewers feeding at least one other.
+    pub relays: usize,
+    /// Viewers feeding nobody.
+    pub leaves: usize,
+    pub depth: u64,
+    pub max_children: usize,
+}
+
+impl TreeShape {
+    #[must_use]
+    pub fn of(tree: &Value) -> Self {
+        let viewers = tree["viewers"].as_array().cloned().unwrap_or_default();
+        let mut children: BTreeMap<String, usize> = BTreeMap::new();
+        for viewer in &viewers {
+            if let Some(parent) = viewer["parentDeviceId"].as_str() {
+                *children.entry(parent.to_owned()).or_default() += 1;
+            }
+        }
+        let relays = viewers
+            .iter()
+            .filter(|viewer| {
+                viewer["deviceId"]
+                    .as_str()
+                    .is_some_and(|id| children.contains_key(id))
+            })
+            .count();
+        Self {
+            viewers: viewers.len(),
+            direct: viewers
+                .iter()
+                .filter(|viewer| viewer["parentDeviceId"].is_null())
+                .count(),
+            relays,
+            leaves: viewers.len() - relays,
+            depth: viewers
+                .iter()
+                .filter_map(|viewer| viewer["depth"].as_u64())
+                .max()
+                .unwrap_or(0),
+            max_children: children.values().copied().max().unwrap_or(0),
+        }
+    }
 }
 
 pub struct Busy {
@@ -329,8 +383,16 @@ impl Busy {
     fn voice_channel(&self, exec: &Exec, space: &str, index: u32) -> Option<String> {
         let ledger = ledger::lock(&exec.ledger);
         let record = ledger.spaces.get(space)?;
-        let extras = if space == "bs1" {
-            self.config.busy.voice_channels.clone()
+        let extras: Vec<String> = if space == "bs1" {
+            self.config
+                .busy
+                .voice_channels
+                .iter()
+                .cloned()
+                .chain(
+                    (self.config.busy.parties > 0).then(|| self.config.busy.party_channel.clone()),
+                )
+                .collect()
         } else {
             Vec::new()
         };
@@ -392,6 +454,9 @@ impl Busy {
             let lane = if event.device.is_empty() {
                 match event.kind {
                     BusyKind::Census { .. } => "~census".to_owned(),
+                    BusyKind::PartyRelayLeave { .. } | BusyKind::PartyTree { .. } => {
+                        "~party".to_owned()
+                    }
                     _ => "~owner".to_owned(),
                 }
             } else {
@@ -506,7 +571,19 @@ impl Busy {
                     ok
                 }
             }
-            BusyKind::StreamStart { .. } => self.stream_start(exec, device).await,
+            BusyKind::StreamStart { upload_kbps, .. } => {
+                self.stream_start(exec, device, *upload_kbps).await
+            }
+            BusyKind::PartyTree { streamer } => self.party_tree(exec, streamer).await,
+            BusyKind::PartyRelayLeave { streamer } => self.relay_leave(exec, streamer).await,
+            BusyKind::Impair { on } => {
+                let args = if *on {
+                    json!({"delayMs": 150, "jitterMs": 60, "lossPct": 6.0, "lossBurst": 3})
+                } else {
+                    json!({})
+                };
+                matches!(self.cmd(exec, device, "impair", args).await, Outcome::Ok(_))
+            }
             BusyKind::StreamStop => self.stream_stop(exec, device).await,
             BusyKind::Watch { streamer } => self.watch(exec, device, streamer).await,
             BusyKind::Unwatch => self.unwatch(exec, device).await,
@@ -524,16 +601,15 @@ impl Busy {
                     .await
                 {
                     Outcome::Ok(answer) => {
+                        // The end verification's dumps list text channels only, so
+                        // the forum is the census's to check, not the ledger's.
                         if let Some(channel) = answer["channelId"].as_str() {
-                            self.record_channel(
-                                exec,
-                                space,
-                                &self.config.busy.forum_channel,
-                                channel,
-                            );
-                            lock(&self.state)
-                                .forum
-                                .insert(space.clone(), channel.to_owned());
+                            let mut state = lock(&self.state);
+                            state.forum.insert(space.clone(), channel.to_owned());
+                            state
+                                .created
+                                .insert("forum".to_owned(), (space.clone(), channel.to_owned()));
+                            state.channels_changed.insert(space.clone(), now_ms());
                         }
                         true
                     }
@@ -1158,6 +1234,8 @@ impl Busy {
         if let Some(voice) = lock(&self.state).voice.get_mut(device) {
             voice.totals = totals;
         }
+        // The census and the relay tree name it by its ids.
+        let _ = self.ids(exec, device).await;
         true
     }
 
@@ -1283,7 +1361,7 @@ impl Busy {
             .insert(device.to_owned(), now_ms());
     }
 
-    async fn stream_start(&self, exec: &Exec, device: &str) -> bool {
+    async fn stream_start(&self, exec: &Exec, device: &str, upload_kbps: u64) -> bool {
         if !lock(&self.state).voice.contains_key(device) {
             return false;
         }
@@ -1293,7 +1371,12 @@ impl Busy {
                 exec,
                 device,
                 "video_start",
-                json!({"label": label, "fps": self.config.busy.stream_fps})
+                if upload_kbps > 0 {
+                    json!({"label": label, "fps": self.config.busy.stream_fps,
+                        "uploadBps": upload_kbps * 1_000})
+                } else {
+                    json!({"label": label, "fps": self.config.busy.stream_fps})
+                }
             )
             .await,
             Outcome::Ok(_)
@@ -1361,6 +1444,7 @@ impl Busy {
                     lock(&self.state)
                         .watching
                         .insert(device.to_owned(), (streamer.to_owned(), now_ms()));
+                    self.check_full(exec, device, streamer).await;
                     return true;
                 }
                 Outcome::Failed(code) if code == "video_no_stream" => {
@@ -1441,6 +1525,195 @@ impl Busy {
             seconds,
             stats,
         });
+        true
+    }
+
+    /// A watch the share turned away as full, while its tree still had a
+    /// viewer feeding nobody (a relay with room), is a finding.
+    async fn check_full(&self, exec: &Exec, device: &str, streamer: &str) {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let Outcome::Ok(stats) = self.cmd(exec, device, "video_stats", json!({})).await else {
+            return;
+        };
+        if stats["watch"]["ended"] != "Full" {
+            return;
+        }
+        lock(&self.state).watching.remove(device);
+        let tree = match self.cmd(exec, streamer, "video_tree", json!({})).await {
+            Outcome::Ok(tree) => tree,
+            Outcome::Failed(_) => Value::Null,
+        };
+        let shape = TreeShape::of(&tree);
+        self.push(finding(
+            "busy_party_full",
+            shape.leaves > 0,
+            Some(device),
+            format!(
+                "{streamer}'s stream refused this viewer as full with {} viewers in its tree, \
+                 {} of them feeding nobody (relay room left); tree depth {}",
+                shape.viewers, shape.leaves, shape.depth
+            ),
+        ));
+    }
+
+    /// The plan device of a tree entry's device id, when known.
+    fn device_of(&self, id: &str) -> Option<String> {
+        lock(&self.state)
+            .ids
+            .iter()
+            .find(|(_, (_, device))| device == id)
+            .map(|(plan, _)| plan.clone())
+    }
+
+    async fn party_tree(&self, exec: &Exec, streamer: &str) -> bool {
+        if !lock(&self.state).streaming.contains_key(streamer) {
+            return false;
+        }
+        let Outcome::Ok(tree) = self.cmd(exec, streamer, "video_tree", json!({})).await else {
+            return false;
+        };
+        let shape = TreeShape::of(&tree);
+        let grace = self.config.busy.reparent_grace_s * 1_000;
+        // Every viewer the run started watching a while ago is placed.
+        let watching: Vec<String> = lock(&self.state)
+            .watching
+            .iter()
+            .filter(|(_, (of, since))| of == streamer && now_ms() > since + grace * 2)
+            .map(|(device, _)| device.clone())
+            .collect();
+        let placed: BTreeSet<String> = tree["viewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|viewer| viewer["deviceId"].as_str())
+            .filter_map(|id| self.device_of(id))
+            .collect();
+        for device in watching.iter().filter(|device| !placed.contains(*device)) {
+            self.push(finding(
+                "busy_party_viewer_unplaced",
+                false,
+                Some(device),
+                format!("watches {streamer} but its relay tree does not place it"),
+            ));
+        }
+        lock(&self.records).party_trees.push(json!({
+            "at": now_ms(),
+            "streamer": streamer,
+            "viewers": shape.viewers,
+            "depth": shape.depth,
+            "relays": shape.relays,
+            "maxChildren": shape.max_children,
+            "fedBySharer": shape.direct,
+            "tree": tree["viewers"],
+        }));
+        true
+    }
+
+    /// A relaying viewer leaves; each of its children must get frames again
+    /// within the grace (re-parented, or fed by the sharer).
+    #[allow(clippy::too_many_lines)]
+    async fn relay_leave(&self, exec: &Exec, streamer: &str) -> bool {
+        if !lock(&self.state).streaming.contains_key(streamer) {
+            return false;
+        }
+        let Outcome::Ok(tree) = self.cmd(exec, streamer, "video_tree", json!({})).await else {
+            return false;
+        };
+        let shape = TreeShape::of(&tree);
+        let viewers = tree["viewers"].as_array().cloned().unwrap_or_default();
+        let children_of = |id: &str| -> Vec<String> {
+            viewers
+                .iter()
+                .filter(|viewer| viewer["parentDeviceId"] == id)
+                .filter_map(|viewer| viewer["deviceId"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut relays: Vec<(String, Vec<String>, u64)> = viewers
+            .iter()
+            .filter_map(|viewer| {
+                let id = viewer["deviceId"].as_str()?;
+                let children = children_of(id);
+                let device = self.device_of(id)?;
+                (!children.is_empty() && lock(&self.state).watching.contains_key(&device))
+                    .then(|| (device, children, viewer["depth"].as_u64().unwrap_or(0)))
+            })
+            .collect();
+        relays.sort_by_key(|(_, children, depth)| (*depth, std::cmp::Reverse(children.len())));
+        let Some((relay, child_ids, _)) = relays.into_iter().next() else {
+            self.push(finding(
+                "busy_party_no_relay",
+                false,
+                None,
+                format!(
+                    "{streamer}'s tree had no relaying viewer to take away ({} viewers, {} fed by \
+                     the sharer, depth {})",
+                    shape.viewers, shape.direct, shape.depth
+                ),
+            ));
+            return false;
+        };
+        let children: Vec<String> = child_ids
+            .iter()
+            .filter_map(|id| self.device_of(id))
+            .collect();
+        let mut before = BTreeMap::new();
+        for child in &children {
+            if let Outcome::Ok(stats) = self.cmd(exec, child, "video_stats", json!({})).await {
+                before.insert(
+                    child.clone(),
+                    stats["watch"]["frames"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+        let left_at = now_ms();
+        self.leave_voice(exec, &relay).await;
+        let grace = Duration::from_secs(self.config.busy.reparent_grace_s);
+        let mut resumed: BTreeMap<String, Option<u64>> =
+            children.iter().map(|child| (child.clone(), None)).collect();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && resumed.values().any(Option::is_none) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for child in &children {
+                if resumed[child].is_some() || !lock(&self.state).watching.contains_key(child) {
+                    continue;
+                }
+                if let Outcome::Ok(stats) = self.cmd(exec, child, "video_stats", json!({})).await {
+                    let frames = stats["watch"]["frames"].as_u64().unwrap_or(0);
+                    // Frames that were already on their way do not count.
+                    if frames > before.get(child).copied().unwrap_or(0) + 3 {
+                        resumed.insert(child.clone(), Some(now_ms() - left_at));
+                    }
+                }
+            }
+        }
+        for (child, after) in &resumed {
+            if after.is_none() && lock(&self.state).watching.contains_key(child) {
+                self.push(finding(
+                    "busy_party_reparent_failed",
+                    true,
+                    Some(child),
+                    format!(
+                        "its relay {relay} left {streamer}'s stream and no frame came within {} s \
+                         (tree before: {} viewers, depth {})",
+                        grace.as_secs(),
+                        shape.viewers,
+                        shape.depth
+                    ),
+                ));
+            }
+        }
+        exec.progress(&format!(
+            "busy: relay {relay} left {streamer}'s stream; {} children resumed {:?}",
+            children.len(),
+            resumed
+        ));
+        lock(&self.records).party_reparents.push(json!({
+            "at": left_at,
+            "streamer": streamer,
+            "relay": relay,
+            "children": resumed,
+            "treeBefore": {"viewers": shape.viewers, "depth": shape.depth, "relays": shape.relays},
+        }));
         true
     }
 
@@ -1687,19 +1960,11 @@ impl Busy {
         )
     }
 
-    async fn share_invite(&self, exec: &Exec, device: &str, space: &str, to: &str) -> bool {
-        let account = device.split('-').next().unwrap_or(device);
-        let space = if self
-            .plan
-            .spaces
-            .iter()
-            .any(|s| s.id == space && s.members.iter().any(|m| m == account))
-        {
-            space
-        } else {
-            "bs1"
-        };
-        let (Some(space_id), Some(peer)) = (Self::space_id(exec, space), exec.real_account(to))
+    /// A mod sends a friend an invite link to the Space, in a DM, as a
+    /// person shares one (an invite names its target; join links are the
+    /// owner's to make).
+    async fn share_invite(&self, exec: &Exec, device: &str, _space: &str, to: &str) -> bool {
+        let (Some(space_id), Some(peer)) = (Self::space_id(exec, "bs1"), exec.real_account(to))
         else {
             return false;
         };
@@ -1707,8 +1972,8 @@ impl Busy {
             .cmd(
                 exec,
                 device,
-                "join_link",
-                json!({"spaceId": space_id, "requiresApproval": false}),
+                "invite_link",
+                json!({"spaceId": space_id, "targetAccountId": peer}),
             )
             .await
         else {
@@ -1772,6 +2037,10 @@ impl Busy {
         let Some((device, peer)) = self.operator(exec, slot).await else {
             return false;
         };
+        // An account has one call: a friend in a voice channel calls later.
+        if lock(&self.state).voice.contains_key(&device) {
+            return false;
+        }
         let Outcome::Ok(started) = self
             .cmd(
                 exec,
@@ -2149,6 +2418,25 @@ impl Busy {
             "censusChecks": records.census_checks,
             "censusDifferences": records.census_mismatches,
             "yapp": records.yapp,
+            "partyTrees": records.party_trees,
+            "partyReparents": records.party_reparents,
+            "viewers": records.watches.iter().map(|watch| {
+                let bytes = watch.stats["bytes"].as_u64().unwrap_or(0);
+                json!({
+                    "device": watch.device,
+                    "host": lock(&self.hosts).get(&watch.device).cloned(),
+                    "streamer": watch.streamer,
+                    "streamerHost": lock(&self.hosts).get(&watch.streamer).cloned(),
+                    "seconds": watch.seconds,
+                    "frames": watch.stats["frames"],
+                    "kbps": bytes * 8 / 1_000 / watch.seconds.max(1),
+                    "stalls": watch.stats["stalls"],
+                    "maxGapMs": watch.stats["maxGapMs"],
+                    "latencyP95Ms": watch.stats["latencyP95Ms"],
+                    "serving": watch.stats["serving"],
+                    "ended": watch.stats["ended"],
+                })
+            }).collect::<Vec<_>>(),
             "findings": findings.len(),
         });
         (report, findings)
@@ -2188,6 +2476,58 @@ impl Busy {
             report["censusDifferences"],
             report["yapp"]
         ));
+        let trees = report["partyTrees"].as_array().cloned().unwrap_or_default();
+        if !trees.is_empty() {
+            let widest = trees
+                .iter()
+                .filter_map(|tree| tree["viewers"].as_u64())
+                .max();
+            let deepest = trees.iter().filter_map(|tree| tree["depth"].as_u64()).max();
+            let relays = trees
+                .iter()
+                .filter_map(|tree| tree["relays"].as_u64())
+                .max();
+            out.push_str(&format!(
+                "Watch parties: {} tree reads, up to {} viewers in one tree, depth up to {}, up to \
+                 {} relaying viewers.\n\n",
+                trees.len(),
+                widest.unwrap_or(0),
+                deepest.unwrap_or(0),
+                relays.unwrap_or(0)
+            ));
+        }
+        for reparent in report["partyReparents"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "- relay {} left {}'s stream: children resumed after (ms) {}\n",
+                reparent["relay"].as_str().unwrap_or_default(),
+                reparent["streamer"].as_str().unwrap_or_default(),
+                reparent["children"]
+            ));
+        }
+        let viewers = report["viewers"].as_array().cloned().unwrap_or_default();
+        if !viewers.is_empty() {
+            out.push_str(
+                "\n| viewer | host | streamer | host | s | frames | kbit/s | stalls | max gap ms | p95 ms | served | ended |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+            );
+            for viewer in &viewers {
+                out.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                    viewer["device"].as_str().unwrap_or_default(),
+                    viewer["host"].as_str().unwrap_or("-"),
+                    viewer["streamer"].as_str().unwrap_or_default(),
+                    viewer["streamerHost"].as_str().unwrap_or("-"),
+                    viewer["seconds"],
+                    viewer["frames"],
+                    viewer["kbps"],
+                    viewer["stalls"],
+                    viewer["maxGapMs"],
+                    viewer["latencyP95Ms"],
+                    viewer["serving"].as_str().unwrap_or("-"),
+                    viewer["ended"].as_str().unwrap_or("-"),
+                ));
+            }
+            out.push('\n');
+        }
         out.push_str("| command | sent | failed | slowest ms |\n|---|---|---|---|\n");
         for command in report["commands"].as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -2211,5 +2551,51 @@ impl Busy {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tree_shape_counts_relays_leaves_and_depth() {
+        let tree = json!({"viewers": [
+            {"deviceId": "a", "parentDeviceId": null, "depth": 1},
+            {"deviceId": "b", "parentDeviceId": null, "depth": 1},
+            {"deviceId": "c", "parentDeviceId": "a", "depth": 2},
+            {"deviceId": "d", "parentDeviceId": "a", "depth": 2},
+            {"deviceId": "e", "parentDeviceId": "c", "depth": 3},
+        ]});
+        assert_eq!(
+            TreeShape::of(&tree),
+            TreeShape {
+                viewers: 5,
+                direct: 2,
+                relays: 2,
+                leaves: 3,
+                depth: 3,
+                max_children: 2,
+            }
+        );
+        assert_eq!(TreeShape::of(&json!({})), TreeShape::default());
+    }
+
+    #[test]
+    fn the_section_lists_viewers_and_reparents() {
+        let report = json!({
+            "profile": "busy-smoke", "people": 28, "messages": 1, "dms": 1,
+            "events": {"watch": 2}, "done": {"watch": 2}, "skipped": {},
+            "partyTrees": [{"viewers": 12, "depth": 2, "relays": 3}],
+            "partyReparents": [{"relay": "bz05-d1", "streamer": "bz04-d1", "children": {"bz09-d1": 2100}}],
+            "viewers": [{"device": "bz09-d1", "host": "mac", "streamer": "bz04-d1", "streamerHost": "linux",
+                "seconds": 60, "frames": 590, "kbps": 400, "stalls": 1, "maxGapMs": 1800,
+                "latencyP95Ms": 90, "serving": null, "ended": null}],
+            "commands": [],
+        });
+        let text = Busy::markdown(&report, &[]);
+        assert!(text.contains("up to 12 viewers in one tree"));
+        assert!(text.contains("relay bz05-d1 left bz04-d1's stream"));
+        assert!(text.contains("| bz09-d1 | mac | bz04-d1 | linux | 60 | 590 | 400 | 1 | 1800 |"));
     }
 }

@@ -81,6 +81,25 @@ pub struct BusyConfig {
     pub viewers_min: u32,
     pub viewers_max: u32,
     pub stream_fps: u8,
+    /// Watch parties: a streamer goes live in its own voice channel
+    /// (`party_channel`) and a crowd of `party_viewers_min..max` joins and
+    /// watches, some arriving late and some leaving early; `party_relay_leaves`
+    /// times a relaying viewer leaves and its children must keep getting
+    /// frames within `reparent_grace_s`. The streamer's share takes
+    /// `party_upload_kbps` as its upload so the tree relays (0: the network's
+    /// own estimate). `party_impair_share` of the viewers watch through a
+    /// lossy, slow link for a while; the tree is read every
+    /// `party_tree_every_s`.
+    pub parties: u32,
+    pub party_s: u64,
+    pub party_channel: String,
+    pub party_viewers_min: u32,
+    pub party_viewers_max: u32,
+    pub party_upload_kbps: u64,
+    pub party_relay_leaves: u32,
+    pub reparent_grace_s: u64,
+    pub party_impair_share: f64,
+    pub party_tree_every_s: u64,
     /// Extras per hour over the run.
     pub threads_per_hour: f64,
     pub polls_per_hour: f64,
@@ -171,6 +190,16 @@ impl Default for BusyConfig {
             viewers_min: 2,
             viewers_max: 4,
             stream_fps: 10,
+            parties: 3,
+            party_s: 600,
+            party_channel: "Cinema".to_owned(),
+            party_viewers_min: 12,
+            party_viewers_max: 18,
+            party_upload_kbps: 2_500,
+            party_relay_leaves: 2,
+            reparent_grace_s: 15,
+            party_impair_share: 0.3,
+            party_tree_every_s: 15,
             threads_per_hour: 8.0,
             polls_per_hour: 4.0,
             stickers_per_hour: 40.0,
@@ -238,6 +267,10 @@ impl BusyConfig {
             config.owner_call_every_s = 420;
             config.census_every_s = 30;
             config.pins_per_space = 2;
+            config.parties = 1;
+            config.party_s = 240;
+            config.party_viewers_min = 10;
+            config.party_viewers_max = 14;
         }
         config
     }

@@ -200,6 +200,21 @@ pub enum BusyKind {
     StreamStart {
         space: String,
         channel: u32,
+        /// The upload the share takes (kbit/s); 0 keeps the network's.
+        upload_kbps: u64,
+    },
+    /// A relaying viewer of `streamer`'s share leaves; its children must
+    /// keep getting frames.
+    PartyRelayLeave {
+        streamer: String,
+    },
+    /// Reads `streamer`'s relay tree.
+    PartyTree {
+        streamer: String,
+    },
+    /// This device's links turn slow and lossy (`on`) or clean again.
+    Impair {
+        on: bool,
     },
     StreamStop,
     Watch {
@@ -747,8 +762,14 @@ pub fn lounge(
     channels: u32,
     start: u64,
     end: u64,
+    reserved: &[(String, u64, u64)],
 ) -> Vec<VoiceStay> {
     const STEP: u64 = 5_000;
+    let reserved_in = |device: &str, from: u64, to: u64| {
+        reserved
+            .iter()
+            .any(|(other, a, b)| other == device && from <= *b && to >= *a)
+    };
     let min = config.voice_min.min(roster.len() as u32) as usize;
     let max = (config.voice_max as usize).max(min).min(roster.len());
     let mut present: BTreeMap<String, (u32, u64)> = BTreeMap::new();
@@ -788,10 +809,24 @@ pub fn lounge(
                 .collect();
             *weighted(rng, &weights).unwrap_or(&0)
         };
+        // Who a watch party needs next leaves the lounge first.
+        let called: Vec<String> = present
+            .keys()
+            .filter(|device| reserved_in(device, t, t + STEP + 10_000))
+            .cloned()
+            .collect();
+        for device in called {
+            let stay = present.remove(&device).unwrap_or((0, t));
+            close(&mut stays, &device, stay, t);
+            away_since.insert(device, t);
+        }
         if present.len() < desired.max(min) {
             let absent: Vec<String> = roster
                 .iter()
                 .filter(|device| !present.contains_key(*device))
+                .filter(|device| {
+                    !reserved_in(device, t, t + config.voice_min_stay_s * 1_000 + 10_000)
+                })
                 .filter(|device| {
                     t == start || t >= away_since[*device] + config.voice_min_away_s * 1_000
                 })
@@ -837,6 +872,153 @@ pub fn lounge(
     }
     stays.sort_by(|a, b| (a.from_ms, &a.device).cmp(&(b.from_ms, &b.device)));
     stays
+}
+
+/// The watch parties: for each, the streamer and a crowd in the party
+/// channel, late joiners and early leavers among them, relay leaves, tree
+/// reads and impaired viewers; answers the events and who is taken when.
+#[allow(clippy::too_many_arguments)]
+fn parties(
+    rng: &mut Rng,
+    config: &BusyConfig,
+    streamers: &[String],
+    candidates: &[String],
+    channel: u32,
+    activity_ms: u64,
+) -> (Vec<BusyEvent>, Vec<(String, u64, u64)>) {
+    let mut events = Vec::new();
+    let mut reserved = Vec::new();
+    let length = config.party_s * 1_000;
+    let count = u64::from(config.parties);
+    for index in 0..count {
+        let middle = activity_ms * (index + 1) / (count + 1);
+        let from = middle.saturating_sub(length / 2).max(activity_ms / 20);
+        let to = (from + length).min(activity_ms * 93 / 100);
+        if to < from + 90_000 {
+            continue;
+        }
+        let Some(streamer) = streamers
+            .get(index as usize % streamers.len().max(1))
+            .cloned()
+        else {
+            continue;
+        };
+        let mut crowd: Vec<String> = candidates
+            .iter()
+            .filter(|device| **device != streamer)
+            .cloned()
+            .collect();
+        rng.shuffle(&mut crowd);
+        let wanted = rng.range(
+            u64::from(config.party_viewers_min),
+            u64::from(config.party_viewers_max),
+        ) as usize;
+        crowd.truncate(wanted);
+        reserved.push((streamer.clone(), from.saturating_sub(10_000), to + 10_000));
+        let push = |events: &mut Vec<BusyEvent>, at: u64, device: &str, kind: BusyKind| {
+            events.push(BusyEvent {
+                at_ms: at,
+                device: device.to_owned(),
+                kind,
+            });
+        };
+        push(
+            &mut events,
+            from,
+            &streamer,
+            BusyKind::VoiceJoin {
+                space: "bs1".to_owned(),
+                channel,
+            },
+        );
+        push(
+            &mut events,
+            from + 8_000,
+            &streamer,
+            BusyKind::StreamStart {
+                space: "bs1".to_owned(),
+                channel,
+                upload_kbps: config.party_upload_kbps,
+            },
+        );
+        push(&mut events, to - 3_000, &streamer, BusyKind::StreamStop);
+        push(&mut events, to, &streamer, BusyKind::VoiceLeave);
+        let span = to - from;
+        for (position, device) in crowd.iter().enumerate() {
+            reserved.push((device.clone(), from.saturating_sub(10_000), to + 10_000));
+            // Most arrive at the start; a quarter come in mid-stream.
+            let join = if position % 4 == 3 {
+                from + rng.range(span / 4, span / 2)
+            } else {
+                from + rng.range(10_000, 40_000)
+            };
+            // A fifth leave early; the rest stay to the end.
+            let leave = if position % 5 == 4 {
+                join + rng.range(span / 5, span / 3)
+            } else {
+                to - 4_000
+            }
+            .min(to - 4_000);
+            if leave < join + 30_000 {
+                continue;
+            }
+            push(
+                &mut events,
+                join,
+                device,
+                BusyKind::VoiceJoin {
+                    space: "bs1".to_owned(),
+                    channel,
+                },
+            );
+            push(
+                &mut events,
+                join + rng.range(4_000, 10_000),
+                device,
+                BusyKind::Watch {
+                    streamer: streamer.clone(),
+                },
+            );
+            if rng.chance(config.party_impair_share) {
+                let on = join + rng.range(20_000, span / 3);
+                let off = (on + rng.range(45_000, 120_000)).min(leave.saturating_sub(5_000));
+                if off > on + 20_000 {
+                    push(&mut events, on, device, BusyKind::Impair { on: true });
+                    push(&mut events, off, device, BusyKind::Impair { on: false });
+                }
+            }
+            push(
+                &mut events,
+                leave.saturating_sub(2_000),
+                device,
+                BusyKind::Unwatch,
+            );
+            push(&mut events, leave, device, BusyKind::VoiceLeave);
+        }
+        for leave in 0..u64::from(config.party_relay_leaves) {
+            push(
+                &mut events,
+                from + span * (leave + 2) / (u64::from(config.party_relay_leaves) + 3),
+                "",
+                BusyKind::PartyRelayLeave {
+                    streamer: streamer.clone(),
+                },
+            );
+        }
+        let mut at = from + 30_000;
+        while at < to - 10_000 {
+            push(
+                &mut events,
+                at,
+                "",
+                BusyKind::PartyTree {
+                    streamer: streamer.clone(),
+                },
+            );
+            at += config.party_tree_every_s.max(5) * 1_000;
+        }
+    }
+    (events, reserved)
 }
 
 #[cfg(test)]
@@ -1104,7 +1286,9 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
     let text_names: Vec<String> = std::iter::once("general-chat".to_owned())
         .chain(busy.text_channels.iter().cloned())
         .collect();
+    // The lounge's channels; a watch party has its own after them.
     let voice_channels = 1 + u32::try_from(busy.voice_channels.len()).unwrap_or(0);
+    let party_channel = (busy.parties > 0).then_some(voice_channels);
     let mut busy_spaces = Vec::new();
     let mut plan_spaces = Vec::new();
     // Newcomers arrive over the first two thirds; each leaves its own way.
@@ -1191,7 +1375,11 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
                 vec!["random".to_owned()]
             },
             extra_voice_channels: if main {
-                busy.voice_channels.clone()
+                busy.voice_channels
+                    .iter()
+                    .cloned()
+                    .chain(party_channel.map(|_| busy.party_channel.clone()))
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -1212,7 +1400,11 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
             } else {
                 vec!["general-chat".to_owned(), "random".to_owned()]
             },
-            voice_channels: if main { voice_channels } else { 1 },
+            voice_channels: if main {
+                voice_channels + u32::from(party_channel.is_some())
+            } else {
+                1
+            },
             members: std::iter::once(space_owner).chain(members).collect(),
             newcomers: if main {
                 newcomer_ids.clone()
@@ -1286,7 +1478,8 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
             break;
         };
         let at = rng.range(window(0.2), window(0.8));
-        let ms = rng.range(60_000, 120_000);
+        // The product's timeout presets: a minute or five.
+        let ms = if rng.chance(0.7) { 60_000 } else { 300_000 };
         events.push(BusyEvent {
             at_ms: at,
             device: first_device(&owner),
@@ -1492,6 +1685,42 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         .collect();
     let voice_start = window(0.02);
     let voice_end = window(0.95);
+    // Watch parties first: their crowd leaves the lounge for them.
+    let (party_events, reserved) = match party_channel {
+        Some(channel) => {
+            let streamers: Vec<String> = people
+                .iter()
+                .filter(|person| person.personality == Personality::Streamer)
+                .map(|person| first_device(&person.account))
+                .collect();
+            // The crowd: people who make calls first (they are free; the
+            // operator's friends among them skip a call while in voice),
+            // then the lounge's, keeping enough of the lounge for its minimum.
+            let mut candidates: Vec<String> = people
+                .iter()
+                .filter(|person| person.caller)
+                .filter(|person| main_space.members.contains(&person.account))
+                .map(|person| first_device(&person.account))
+                .collect();
+            let lounge_free: Vec<String> = roster
+                .iter()
+                .filter(|device| !streamers.contains(device))
+                .cloned()
+                .collect();
+            let spare = lounge_free.len().saturating_sub(busy.voice_min as usize);
+            candidates.extend(lounge_free.into_iter().take(spare));
+            parties(
+                &mut rng,
+                busy,
+                &streamers,
+                &candidates,
+                channel,
+                activity_ms,
+            )
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    events.extend(party_events);
     let stays = lounge(
         &mut rng,
         busy,
@@ -1500,6 +1729,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         voice_channels,
         voice_start,
         voice_end,
+        &reserved,
     );
     let mut muted: Vec<(String, u64, u64)> = Vec::new();
     for (index, stay) in stays.iter().enumerate() {
@@ -1615,6 +1845,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
                 kind: BusyKind::StreamStart {
                     space: stay.space.clone(),
                     channel: stay.channel,
+                    upload_kbps: 0,
                 },
             });
             events.push(BusyEvent {
@@ -2004,12 +2235,20 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         let Some(callee) = rng.pick(&callees).cloned() else {
             continue;
         };
+        let talk_ms = rng.range(30_000, 120_000);
+        let in_party = |account: &str| {
+            let device = first_device(account);
+            reserved
+                .iter()
+                .any(|(other, a, b)| *other == device && at <= *b && at + talk_ms + 30_000 >= *a)
+        };
         if call_busy.get(&caller).is_some_and(|until| *until > at)
             || call_busy.get(&callee).is_some_and(|until| *until > at)
+            || in_party(&caller)
+            || in_party(&callee)
         {
             continue;
         }
-        let talk_ms = rng.range(30_000, 120_000);
         call_busy.insert(caller.clone(), at + talk_ms + 30_000);
         call_busy.insert(callee.clone(), at + talk_ms + 30_000);
         events.push(BusyEvent {
@@ -2357,12 +2596,75 @@ mod tests {
         assert!(streamers.len() >= 2, "streamers rotate");
         for event in &busy.events {
             if let BusyKind::Watch { streamer } = &event.kind {
+                // Watch parties have their own channel, outside the lounge.
+                if stay_covering(&busy.stays, streamer, event.at_ms, event.at_ms).is_none() {
+                    continue;
+                }
                 let streamer_stay =
                     stay_covering(&busy.stays, streamer, event.at_ms, event.at_ms).unwrap();
                 let viewer_stay =
                     stay_covering(&busy.stays, &event.device, event.at_ms, event.at_ms).unwrap();
                 assert_eq!(streamer_stay.channel, viewer_stay.channel);
             }
+        }
+    }
+
+    #[test]
+    fn a_watch_party_gathers_a_crowd_that_comes_and_goes() {
+        for duration in [600, 7_200] {
+            let (_, busy) = busy_plan(duration, 12);
+            let config = Config::busy(duration).busy;
+            let party_channel = 1 + config.voice_channels.len() as u32;
+            let starts: Vec<&BusyEvent> = busy
+                .events
+                .iter()
+                .filter(|event| {
+                    matches!(event.kind, BusyKind::StreamStart { channel, upload_kbps, .. }
+                        if channel == party_channel && upload_kbps > 0)
+                })
+                .collect();
+            assert_eq!(starts.len() as u32, config.parties, "{duration}");
+            for start in starts {
+                let streamer = &start.device;
+                let watches: Vec<&BusyEvent> = busy
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(&event.kind, BusyKind::Watch { streamer: of } if of == streamer)
+                    })
+                    .filter(|event| event.at_ms > start.at_ms)
+                    .collect();
+                assert!(
+                    watches.len() >= 10 && watches.len() <= 20,
+                    "{} watchers",
+                    watches.len()
+                );
+                // Some come late and some leave early.
+                let first = watches.iter().map(|event| event.at_ms).min().unwrap();
+                assert!(watches.iter().any(|event| event.at_ms > first + 60_000));
+                let viewers: BTreeSet<&String> =
+                    watches.iter().map(|event| &event.device).collect();
+                let early = busy
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(event.kind, BusyKind::VoiceLeave)
+                            && viewers.contains(&event.device)
+                    })
+                    .map(|event| event.at_ms)
+                    .collect::<BTreeSet<_>>();
+                assert!(early.len() >= 2, "viewers leave at different times");
+                // Nobody in the crowd is in the lounge meanwhile.
+                for viewer in &viewers {
+                    assert!(!busy.stays.iter().any(|stay| stay.device == **viewer
+                        && stay.from_ms < start.at_ms + 60_000
+                        && stay.to_ms > start.at_ms + 60_000));
+                }
+            }
+            let counts = busy.counts();
+            assert!(counts["party_relay_leave"] >= 1);
+            assert!(counts["party_tree"] >= 5);
+            assert!(counts.get("impair").copied().unwrap_or(0) >= 2);
         }
     }
 
