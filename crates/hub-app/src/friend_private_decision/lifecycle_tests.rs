@@ -1602,6 +1602,113 @@ fn an_expired_stranger_request_leaves_no_trace() {
     store.audit_relationships_for_tests().unwrap();
 }
 
+/// REL-2 (hostile review): a stranger that asks and withdraws its own request leaves an ended
+/// pair holding nothing of this account's. Retiring it is forgetting it: no RETIRE is signed
+/// into this account's source and the retired set does not grow, however often it repeats.
+#[test]
+fn a_withdrawn_strangers_pair_is_forgotten_never_retired() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        codec::encode_canonical_body,
+        relationship::{
+            RelationshipCausalParents, RelationshipEventIdBody, RelationshipEventIdExtensions,
+            RelationshipEventUnsigned, RelationshipRequestWithdrawn, derive_relationship_event_id,
+        },
+        relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+        wire::RelationshipEventKind,
+    };
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let node = held_records(&pending.app, account, peer)
+        .into_iter()
+        .find(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+        .unwrap();
+    let node_id = node.event_id.unwrap();
+    let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+        hub_core::mailbox::request::RequestPlain,
+    >(node.value.as_slice())
+    .unwrap();
+    let device = pending.peer.device(0);
+    let selected = RelationshipRequestWithdrawn {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        request_id: hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+        peer_account: account,
+        requested_event_id: node_id,
+    };
+    let id_body = RelationshipEventIdBody {
+        ext: RelationshipEventIdExtensions::at(node_id, 0, None),
+        version: WireVersion::new(),
+        account_id: peer,
+        peer_account: account,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: pending.peer.proof.manifest.decode().unwrap().manifest_id,
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: RelationshipCausalParents::new(vec![node_id]).unwrap(),
+        created_at_ms: 2_100,
+        event_kind: RelationshipEventKind::REQUEST_WITHDRAWN,
+        event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+    };
+    let withdrawal = device
+        .sign_relationship_event(RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    assert!(
+        pending
+            .app
+            .adopt_relationship_records(
+                account,
+                peer,
+                &[RelationshipDocumentRecord::relationship_event(&withdrawal).unwrap()],
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        contact_state(&pending.app, account, peer),
+        None,
+        "the pair ended"
+    );
+    let selector = SourceSelector {
+        account_id: account,
+        device_id: pending.local.device(0).device_id(),
+        device_generation: pending.local.device(0).generation(),
+    };
+    let head = pending.app.store().local_sources().head(selector).unwrap();
+    assert_eq!(
+        pending
+            .app
+            .friend_private_decisions()
+            .forget_or_retire_ended(&pending.local.device(0), peer, 2_200)
+            .unwrap(),
+        None,
+        "a stranger's ended pair is forgotten, not retired"
+    );
+    let store = pending.app.store();
+    assert_eq!(
+        store.local_sources().head(selector).unwrap(),
+        head,
+        "nothing signed"
+    );
+    assert!(
+        store
+            .relationships()
+            .retired_incarnations(account, peer)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        held_records(&pending.app, account, peer).is_empty(),
+        "the pair is forgotten"
+    );
+    store.audit_relationships_for_tests().unwrap();
+}
+
 /// A stranger's pending pair this device learns only from a sibling takes its own arrival
 /// here, so this device's 30-day expiry reaches it: a sibling's forgetting never syncs.
 #[test]

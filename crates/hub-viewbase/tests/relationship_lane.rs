@@ -827,8 +827,15 @@ impl Fixture {
         openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
     ) -> Result<RelationshipLaneReduction, RelationshipLaneReduceError> {
+        // L11: an answer's lane is its incarnation's; the fixture's own events use the default.
+        let selector = RelationshipLaneSelector {
+            incarnation: events.first().map_or(self.selector().incarnation, |event| {
+                event.unsigned.id_body.incarnation()
+            }),
+            ..self.selector()
+        };
         reduce_relationship_lane(RelationshipLaneInput {
-            selector: self.selector(),
+            selector,
             governance,
             events,
             freeze_openings: openings,

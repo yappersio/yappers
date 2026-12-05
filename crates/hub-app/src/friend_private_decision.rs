@@ -397,6 +397,46 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         self.retire_ended_settled(device, peer, created_at_ms, SettleWait::Wait)
     }
 
+    /// The network runtime's retirement of an ended pair (REL-2): a pair with no contact that
+    /// holds nothing of this account's -- a stranger who asked and withdrew -- is forgotten as
+    /// the expiry sweep forgets it, never retired, so a stranger can never make this account
+    /// sign operations or grow its retired set. Any other ended pair is retired.
+    pub(crate) fn forget_or_retire_ended(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        created_at_ms: u64,
+    ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
+        let account = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        let (view, _) = self.app.friend_view(account, SettleWait::Wait)?;
+        if view
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .all(|contact| contact.peer_account != peer)
+            && self
+                .app
+                .store()
+                .relationships()
+                .forget_stranger_pair(account, peer)?
+        {
+            self.app
+                .account_view_after_write(account)
+                .map_err(|error| end_friendship_error(error.into()))?;
+            self.app.notify_account_state_changed(account);
+            return Ok(None);
+        }
+        self.retire_ended(device, peer, created_at_ms)
+    }
+
     fn retire_ended_settled(
         &self,
         device: &DeviceKeyBundle,

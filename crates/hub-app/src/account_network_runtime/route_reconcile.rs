@@ -709,11 +709,11 @@ async fn reconcile_inner(
             {
                 runtime.route_reconcile.work.retirements += 1;
             }
-            match runtime.app.friend_private_decisions().retire_ended(
-                &runtime.server.signing_device(),
-                peer,
-                now,
-            ) {
+            match runtime
+                .app
+                .friend_private_decisions()
+                .forget_or_retire_ended(&runtime.server.signing_device(), peer, now)
+            {
                 Ok(_) => {
                     runtime.route_reconcile.retirement_settled.insert(peer);
                 }

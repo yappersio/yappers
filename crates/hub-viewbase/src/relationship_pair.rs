@@ -215,7 +215,8 @@ impl RelationshipPairReduction {
     }
 
     /// L11: what the pair's next RETIRE names: the incarnations it retires -- every incarnation
-    /// the pair holds when `whole_pair` (the pair ended), else only its ended ones -- at most
+    /// the pair holds when `whole_pair` (the pair ended: every lane's and every request node's,
+    /// covered or not, REL-2), else only its ended ones -- at most
     /// [`hub_core::limits::RELATIONSHIP_RETIRED_INCARNATIONS`] of them and no more than fit 32
     /// relationship parents, with their part of the pair's frontier, sorted. Empty when there
     /// is nothing to retire.
@@ -225,9 +226,13 @@ impl RelationshipPairReduction {
         whole_pair: bool,
     ) -> (Vec<RelationshipEventId>, Vec<RelationshipEventId>) {
         let ended = (!whole_pair).then(|| self.ended_incarnations());
+        let mut held = self.frontier_by_incarnation();
+        for event in &self.accepted {
+            held.entry(event.incarnation).or_default();
+        }
         let mut incarnations = Vec::new();
         let mut heads = BTreeSet::new();
-        for (incarnation, part) in self.frontier_by_incarnation() {
+        for (incarnation, part) in held {
             if ended
                 .as_ref()
                 .is_some_and(|ended| !ended.contains(&incarnation))
@@ -815,6 +820,16 @@ fn validate_selected_reference(
     let direction = || RelationshipPairRejectionReason::AuthorDirectionMismatch {
         event_id: reference,
     };
+    // L11 (REL-1): an answer continues the incarnation of what it answers -- an acceptance or
+    // withdrawal its request node's, a removal its acceptance's. One claiming another is no
+    // answer to it: the honest side would continue the false claim, and a RETIRE of that claim
+    // would leave the answered request behind. The target is held whenever this runs, so pruned
+    // and unpruned holders judge alike.
+    if !matches!(event.body, PublicBody::Requested { .. })
+        && event.accepted.incarnation != target.accepted.incarnation
+    {
+        return Err(mismatch());
+    }
     match event.body {
         PublicBody::Accepted {
             request_id,
@@ -1169,20 +1184,32 @@ fn project_contact(
             continue;
         };
         let (primary, requested, request_id, requester) = request_event_tuple(event, key);
-        let tuple = (precedence.min(3), primary, requested, request_id, requester);
+        // As the contact projection ranks them: within one precedence the newest signed
+        // request shows (L11: two live incarnations both accepted pick the same one).
+        let created_at = events
+            .get(&requested)
+            .map_or(0, |request| request.accepted.created_at_ms);
+        let tuple = (
+            precedence.min(3),
+            created_at,
+            primary,
+            requested,
+            request_id,
+            requester,
+        );
         candidates.push((tuple, view));
     }
     let precedence = candidates.iter().map(|(tuple, _)| tuple.0).max();
     candidates.retain(|(tuple, _)| Some(tuple.0) == precedence);
     let frontier = frontier_ids(
-        candidates.iter().map(|(tuple, _)| tuple.1),
+        candidates.iter().map(|(tuple, _)| tuple.2),
         events,
         None,
         traversal_steps,
     )?;
     let contact = candidates
         .into_iter()
-        .filter(|(tuple, _)| frontier.contains(&tuple.1))
+        .filter(|(tuple, _)| frontier.contains(&tuple.2))
         .max_by_key(|(tuple, _)| *tuple)
         .map(|(_, view)| view);
     if let Some(contact) = &contact {

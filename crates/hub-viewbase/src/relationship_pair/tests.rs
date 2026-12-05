@@ -1,9 +1,9 @@
 //! Pure pair projection fixtures use request nodes and signed lane decisions as distinct inputs.
 use super::*;
 use crate::relationship_test_support::{
-    TestEvent, accepted, accepted_after, account, direction, event_id, numbered_request,
-    removal_of, removed, request_id, requested, requested_at, requested_superseding, unknown_kind,
-    withdrawn,
+    TestEvent, accepted, accepted_after, account, direction, event_id, incarnation_of,
+    numbered_request, removal_of, removed, request_id, requested, requested_at,
+    requested_superseding, unknown_kind, withdrawn,
 };
 
 /// VB-2: 1,500 open requests whose acceptances are chained (each names the previous one)
@@ -390,7 +390,13 @@ fn a_lane_closing_event_links_its_epochs_without_effect() {
     let peer = account(2);
     let request = requested(peer, local, 1);
     let acceptance = accepted(local, peer, &request, 2);
-    let closing = lane_closing_after(local, peer, event_id(&acceptance), 3);
+    let closing = lane_closing_after(
+        local,
+        peer,
+        event_id(&acceptance),
+        incarnation_of(&acceptance),
+        3,
+    );
     let removal = in_next_epoch(removed(local, peer, &acceptance, 4), &closing);
     let result = reduce(
         local,
@@ -407,8 +413,14 @@ fn a_lane_closing_event_links_its_epochs_without_effect() {
     assert!(result.accepted_event(event_id(&closing)).is_none());
     assert!(result.buffered().is_empty() && result.rejected().is_empty());
 
-    let gap_closing = lane_closing_after(local, peer, RelationshipEventId::from_bytes([77; 32]), 5);
     let second = requested(peer, local, 6);
+    let gap_closing = lane_closing_after(
+        local,
+        peer,
+        RelationshipEventId::from_bytes([77; 32]),
+        incarnation_of(&second),
+        5,
+    );
     let second_acceptance = in_next_epoch(accepted(local, peer, &second, 7), &gap_closing);
     let after_gap = reduce(
         local,
@@ -424,6 +436,7 @@ fn lane_closing_after(
     author: AccountId,
     peer: AccountId,
     previous: RelationshipEventId,
+    incarnation: RelationshipEventId,
     marker: u8,
 ) -> TestEvent {
     use hub_core::{
@@ -437,11 +450,7 @@ fn lane_closing_after(
         wire::{Ed25519Signature, RelationshipEventKind},
     };
     let id_body = RelationshipEventIdBody {
-        ext: hub_core::relationship::RelationshipEventIdExtensions::at(
-            hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
-            0,
-            None,
-        ),
+        ext: hub_core::relationship::RelationshipEventIdExtensions::at(incarnation, 0, None),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -488,11 +497,7 @@ fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
     parents.push(closing);
     parents.sort_unstable();
     body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
-    body.ext = RelationshipEventIdExtensions::at(
-        hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
-        1,
-        Some(closing),
-    );
+    body.ext = RelationshipEventIdExtensions::at(body.incarnation(), 1, Some(closing));
     event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
     TestEvent::Lane(event)
 }
@@ -672,4 +677,67 @@ fn a_new_request_naming_a_closure_starts_anew() {
         direction(peer, local, vec![replay, acceptance]),
     );
     assert_eq!(friends.contact().unwrap().state, ContactState::ACCEPTED);
+}
+
+/// REL-1/REL-2: a lane event re-signed under another incarnation claim, as a hostile client
+/// signs it.
+fn claiming(event: TestEvent, incarnation: RelationshipEventId) -> TestEvent {
+    let TestEvent::Lane(mut event) = event else {
+        unreachable!("a lane event")
+    };
+    event.unsigned.id_body.ext.incarnation = Some(incarnation);
+    event.unsigned.event_id =
+        hub_core::relationship::derive_relationship_event_id(&event.unsigned.id_body).unwrap();
+    TestEvent::Lane(event)
+}
+
+/// REL-1 (hostile review): an acceptance claiming another incarnation than the request it
+/// answers is no answer to it, so the honest side never continues the false claim in its
+/// removal and a RETIRE of the pair can never leave the request behind as consent.
+#[test]
+fn an_acceptance_claiming_another_incarnation_answers_nothing() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(local, peer, 1);
+    let acceptance = claiming(
+        accepted(peer, local, &request, 2),
+        RelationshipEventId::from_bytes([0x2d; 32]),
+    );
+    let reduced = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![request]),
+        direction(peer, local, vec![acceptance]),
+    );
+    assert!(
+        reduced
+            .contact()
+            .is_none_or(|contact| contact.state != ContactState::ACCEPTED),
+        "a removed peer must not become a friend on an answer to another incarnation"
+    );
+}
+
+/// REL-2 (hostile review): the RETIRE of a whole pair names every incarnation the pair holds,
+/// not only its frontier's, so a stranger's request covered by a withdrawal under another
+/// incarnation claim goes with it instead of coming back as a new request.
+#[test]
+fn a_whole_pair_retirement_names_every_held_incarnation() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let withdrawal = claiming(
+        withdrawn(peer, local, &request, 2),
+        RelationshipEventId::from_bytes([0x2d; 32]),
+    );
+    let ended = reduce(
+        local,
+        peer,
+        direction(local, peer, Vec::new()),
+        direction(peer, local, vec![request.clone(), withdrawal]),
+    );
+    let (retired, _) = ended.next_retirement(true);
+    assert!(
+        retired.contains(&event_id(&request)),
+        "the request of a withdrawn stranger goes with its withdrawal: {retired:?}"
+    );
 }

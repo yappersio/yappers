@@ -44,7 +44,12 @@ fn view(
         peer_account: peer,
         device_id: f.local.device.device_id(),
         device_generation: f.local.device.generation(),
-        incarnation: hub_core::ids::RelationshipEventId::from_bytes([0x1c; 32]),
+        // L11: the local decisions continue the request node's incarnation.
+        incarnation: hub_core::relationship_publication::relationship_request_incarnation(
+            request,
+            hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
+                .unwrap(),
+        ),
     };
     let events = f
         .store
