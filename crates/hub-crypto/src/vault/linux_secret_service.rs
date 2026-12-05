@@ -18,11 +18,6 @@ const ITEM_LABEL: &str = "Yappers vault key";
 pub(super) trait LinuxDekStore {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError>;
     async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
-    async fn load_optional(
-        &self,
-        locator: [u8; 16],
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
-    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
 }
 
 impl<K: KeychainItems> LinuxDekStore for CachedDekStore<K> {
@@ -34,17 +29,6 @@ impl<K: KeychainItems> LinuxDekStore for CachedDekStore<K> {
         self.load_cached(locator)
             .await?
             .ok_or(VaultError::UnlockFailed)
-    }
-
-    async fn load_optional(
-        &self,
-        locator: [u8; 16],
-    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        self.load_cached(locator).await
-    }
-
-    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-        self.delete_cached(locator).await
     }
 }
 

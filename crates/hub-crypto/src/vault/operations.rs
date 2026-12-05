@@ -119,7 +119,7 @@ impl PreparedPlatformVaultRecord {
             #[cfg(target_os = "linux")]
             ProtectorRecord::LinuxSecretService { credential_id } => {
                 SYSTEM_LINUX_DEK_STORE
-                    .store(
+                    .store_cached(
                         *credential_id,
                         self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
                     )
@@ -779,11 +779,11 @@ impl VaultRecord {
             }
             #[cfg(target_os = "linux")]
             ProtectorRecord::LinuxSecretService { credential_id } => {
-                let Some(dek) = SYSTEM_LINUX_DEK_STORE.load_optional(credential_id).await? else {
+                let Some(dek) = SYSTEM_LINUX_DEK_STORE.load_cached(credential_id).await? else {
                     return Ok(());
                 };
                 self.authenticate_cleanup_device(&dek, expected_device_id, expected_generation)?;
-                SYSTEM_LINUX_DEK_STORE.delete(credential_id).await
+                SYSTEM_LINUX_DEK_STORE.delete_cached(credential_id).await
             }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             ProtectorRecord::MacOsUserKeychain { .. } => {
@@ -962,7 +962,7 @@ impl VaultRecord {
         }
         #[cfg(target_os = "linux")]
         if let ProtectorRecord::LinuxSecretService { credential_id } = self.protector {
-            SYSTEM_LINUX_DEK_STORE.delete(credential_id).await?;
+            SYSTEM_LINUX_DEK_STORE.delete_cached(credential_id).await?;
             return Ok(());
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
