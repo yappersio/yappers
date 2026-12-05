@@ -37,8 +37,8 @@ pub(super) async fn request(
             .as_slice()
             .iter()
             .any(|contact| contact.peer_account == recipient
-                && contact.state == ContactState::ACCEPTED),
-        "appending a resync request preserves the existing accepted projection"
+                && contact.state == ContactState::PENDING),
+        "the stranger's request is pending"
     );
     let destination = authored.intent.destinations.as_slice()[0].decode().unwrap();
     let copy =

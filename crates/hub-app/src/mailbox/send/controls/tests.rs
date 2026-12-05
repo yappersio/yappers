@@ -272,9 +272,12 @@ async fn acceptance_follow_up_survives_restart() {
             .destinations
             == exact
     );
-    pressure::request(&alice, &a_node, &bob, &node, pools[2]).await;
+    // 86438ecd5: a friend is never asked again, so the fresh request comes from a stranger.
+    let (_c_dir, carol, c_node) = service.account().await;
+    pressure::request(&alice, &a_node, &carol, &c_node, pools[2]).await;
     receipts::round_trip(&alice, &a_node, &bob, &node).await;
     due::retry(&alice, &a_node, &bob, &node).await;
+    c_node.shutdown().await;
     node.shutdown().await;
     source_router.shutdown().await.unwrap();
     a_node.shutdown().await;
