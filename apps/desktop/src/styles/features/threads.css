@@ -187,6 +187,26 @@
   text-align: start;
 }
 
+.hub-scope-space-thread.hub-part-post-label {
+  margin: var(--hub-space-3) var(--hub-space-4) 0;
+  color: var(--hub-text-tertiary);
+}
+
+/* A forum post's own first message, the oldest row in its panel: set apart from the replies. */
+.hub-scope-space-message-group.hub-part-root[data-opening-post] {
+  margin-block-end: var(--hub-space-3);
+  padding-block-end: var(--hub-space-2);
+  border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+/* The thread in the side column: a wider default on a wide window, until the reader resizes it
+ * (the column's resize handle remembers the width on this device). */
+.hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content:has(
+  .hub-scope-space-thread.hub-part-root:not([data-full])
+) {
+  --hub-layout-aside-w: clamp(320px, 30vw, 560px);
+}
+
 .hub-scope-space-thread.hub-part-anchor[data-actionable] {
   cursor: pointer;
 }

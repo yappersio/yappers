@@ -101,6 +101,26 @@
   margin-block-start: calc(var(--hub-space-3) * -1);
 }
 
+/* The same on the other padded profile surfaces: where the cover is the first thing in the
+ * surface it runs up through the surface's top padding to its edge, as it does at the sides. The
+ * surfaces that draw their own rounded box clip the cover's corners. */
+.hub-scope-people-context.hub-part-root > .hub-scope-person-card.hub-part-root
+  > .hub-scope-profile-banner.hub-part-root:first-child {
+  margin-block-start: calc(var(--hub-space-4) * -1);
+}
+
+.hub-scope-settings-profile.hub-part-preview,
+.hub-scope-activity-settings.hub-part-preview > .hub-scope-person-card.hub-part-root {
+  overflow: clip;
+}
+
+.hub-scope-settings-profile.hub-part-preview > .hub-scope-person-card.hub-part-root
+  > .hub-scope-profile-banner.hub-part-root:first-child,
+.hub-scope-activity-settings.hub-part-preview > .hub-scope-person-card.hub-part-root
+  > .hub-scope-profile-banner.hub-part-root:first-child {
+  margin-block-start: calc(var(--hub-space-4) * -1);
+}
+
 .person-profile-popover-close {
   position: absolute;
   inset-block-start: var(--hub-space-2);

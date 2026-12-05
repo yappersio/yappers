@@ -1103,7 +1103,8 @@ header.hub-scope-sheet.hub-part-header {
 .hub-scope-sheet.hub-part-resize-handle {
   position: absolute;
   inset-block: 0;
-  inset-inline-start: calc(var(--hub-space-1) * -1);
+  inset-inline-start: 0;
+  z-index: var(--hub-layer-local-raised);
   width: var(--hub-space-2);
   cursor: col-resize;
   touch-action: none;

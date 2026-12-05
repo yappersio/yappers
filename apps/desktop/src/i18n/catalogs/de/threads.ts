@@ -70,6 +70,7 @@ export const threadsMessages = {
   },
   threadsHeaderUnread: "Ungelesene Nachrichten in gefolgten Threads",
   threadStartedFrom: "Gestartet bei dieser Nachricht",
+  threadPostLabel: "Ursprünglicher Beitrag",
   threadEmpty: "Noch keine Antworten. Sag etwas.",
   threadLoading: "Thread wird geladen…",
   threadErrorTitle: "Der Thread wurde nicht geladen",

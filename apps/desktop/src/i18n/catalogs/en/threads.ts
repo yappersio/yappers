@@ -76,6 +76,7 @@ export const threadsMessages = {
   },
   threadsHeaderUnread: "Unread messages in threads you follow",
   threadStartedFrom: "Started from this message",
+  threadPostLabel: "Original post",
   threadEmpty: "No replies yet. Say something.",
   threadLoading: "Loading thread…",
   threadErrorTitle: "The thread didn't load",

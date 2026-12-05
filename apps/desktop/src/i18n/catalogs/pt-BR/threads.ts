@@ -69,6 +69,7 @@ export const threadsMessages = {
   },
   threadsHeaderUnread: "Mensagens não lidas em tópicos que você segue",
   threadStartedFrom: "Começou nesta mensagem",
+  threadPostLabel: "Publicação original",
   threadEmpty: "Ainda sem respostas. Diga algo.",
   threadLoading: "Carregando tópico…",
   threadErrorTitle: "O tópico não carregou",

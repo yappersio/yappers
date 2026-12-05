@@ -69,6 +69,7 @@ export const threadsMessages = {
   },
   threadsHeaderUnread: "Messages non lus dans les fils suivis",
   threadStartedFrom: "Lancé depuis ce message",
+  threadPostLabel: "Message d’origine",
   threadEmpty: "Aucune réponse pour l'instant. Dis quelque chose.",
   threadLoading: "Chargement du fil…",
   threadErrorTitle: "Le fil ne s'est pas chargé",
