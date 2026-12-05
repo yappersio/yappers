@@ -6,8 +6,10 @@
 //!   prunes -- is queued, in the
 //!   book itself so the queue survives a restart, for its retirement: a ticket
 //!   only this device can sign, written over its record 0
-//!   ([`ShortCodes::retire_pending`]). One whose write fails waits for the next
-//!   republish pass; once its code's last ticket must have expired
+//!   ([`ShortCodes::retire_pending`]). It stays queued, and each republish
+//!   pass reads the code back and writes the retirement again whenever a
+//!   ticket opens there (a failed write, or a holder who wrote a captured
+//!   ticket back over it, REL-18); once its code's last ticket must have expired
 //!   ([`LOOKUP_TICKET_LIFETIME_MS`] and the clock tolerance after it was
 //!   queued) it is dropped. A queue without a publisher yet waits for one;
 //! - the forgotten Space codes are logged, so a create whose publish raced a
@@ -351,50 +353,35 @@ pub(super) async fn publish_retirement(
             let CodeSubject::Room(room_id) = retirement.subject else {
                 return Err(ShortCodeUseError::Storage);
             };
-            // Parsing the text and sealing (which binds the code again) are memory-hard: both
-            // run off the async workers.
+            // Every record day its last ticket was published under gets the retirement.
             let secret = retirement.secret;
             let publisher = publisher.clone();
-            let (code, chunks) = off_workers(move || {
-                let code = parse_short(chars)?;
-                let chunks = seal_space_short_retirement(
-                    &code,
-                    &secret,
-                    &publisher,
-                    room_id,
-                    ends_at_ms,
-                    ticket_now,
-                    &mut OsEntropy,
-                )?;
-                Ok((code, chunks))
-            })
-            .await?;
-            publish_chunks(registry, |index| code.record_seed(index), &chunks).await
+            publish_short_days(
+                registry,
+                &parse_short(chars)?,
+                ticket_now,
+                retirement.until_ms,
+                move |records| {
+                    seal_space_short_retirement(
+                        records,
+                        &secret,
+                        &publisher,
+                        room_id,
+                        ends_at_ms,
+                        ticket_now,
+                        &mut OsEntropy,
+                    )
+                },
+            )
+            .await
         }
     }
 }
 
-/// Runs `work`, memory-hard, on a blocking thread instead of an async worker.
-async fn off_workers<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, ShortCodeUseError> + Send + 'static,
-) -> Result<T, ShortCodeUseError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| ShortCodeUseError::BindingUnavailable)?
-}
-
-/// A kept short code's normalized text parsed, its record root computed
-/// (memory-hard: call it off the async workers).
-fn parse_short(chars: [u8; SHORT_CODE_CHARS]) -> Result<ShortCode, ShortCodeUseError> {
+/// A kept short code's normalized text parsed.
+pub(super) fn parse_short(chars: [u8; SHORT_CODE_CHARS]) -> Result<ShortCode, ShortCodeUseError> {
     ShortCode::parse(std::str::from_utf8(&chars).map_err(|_| ShortCodeUseError::Storage)?)
         .map_err(ShortCodeUseError::from)
-}
-
-/// [`parse_short`] off the async workers.
-pub(super) async fn parse_short_off_workers(
-    chars: [u8; SHORT_CODE_CHARS],
-) -> Result<ShortCode, ShortCodeUseError> {
-    off_workers(move || parse_short(chars)).await
 }
 
 /// Publishes the Space short code `short` of `kept`, sealed afresh by
@@ -408,33 +395,34 @@ pub(super) async fn publish_space_short(
     ticket_now: u64,
 ) -> Result<u64, ShortCodeUseError> {
     let expiry = space_short_ticket_expiry(short, ticket_now);
-    // Parsing the text and sealing (which binds the code again) are memory-hard: both run off
-    // the async workers.
-    let (chars, secret, ends_at_ms) = (short.chars(), short.secret, short.ends_at_ms);
+    let (secret, ends_at_ms) = (short.secret, short.ends_at_ms);
     let (kind, room_id, ticket) = (kept.kind, kept.room_id, kept.ticket.clone());
     let publisher = publisher.clone();
-    let (code, chunks) = off_workers(move || {
-        let code = parse_short(chars)?;
-        let chunks = seal_space_short_ticket(
-            &code,
-            &secret,
-            &publisher,
-            room_id,
-            ends_at_ms,
-            &ShortTicket {
-                kind,
-                ticket: &ticket,
-                label: None,
-                expires_at_ms: Some(expiry),
-                friend_request_work_bits: 0,
-            },
-            ticket_now,
-            &mut OsEntropy,
-        )?;
-        Ok((code, chunks))
-    })
+    publish_short_days(
+        registry,
+        &short.code()?,
+        ticket_now,
+        expiry,
+        move |records| {
+            seal_space_short_ticket(
+                records,
+                &secret,
+                &publisher,
+                room_id,
+                ends_at_ms,
+                &ShortTicket {
+                    kind,
+                    ticket: &ticket,
+                    label: None,
+                    expires_at_ms: Some(expiry),
+                    friend_request_work_bits: 0,
+                },
+                ticket_now,
+                &mut OsEntropy,
+            )
+        },
+    )
     .await?;
-    publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
     Ok(expiry)
 }
 
@@ -452,10 +440,12 @@ impl ShortCodes<'_> {
         self.app.message_clock().now_ms(now_ms)
     }
 
-    /// Writes the retirement of every code that left the book and waits for
-    /// one, as of `now_ms` (see the module doc); returns how many were
-    /// written. One whose write fails waits for the next call; without a
-    /// publisher yet, all wait.
+    /// Writes the retirement of every code that left the book and still opens, as of `now_ms`
+    /// (see the module doc); returns how many were written. A retirement stays in the book
+    /// until its code's last ticket must have expired: each pass reads the code back and
+    /// writes the retirement again whenever a ticket opens there -- the first time, or after a
+    /// holder wrote a captured ticket back over it (REL-18). One whose write fails waits for
+    /// the next call; without a publisher yet, all wait.
     pub async fn retire_pending(
         &self,
         registry: &dyn ShortCodeRegistry,
@@ -479,11 +469,11 @@ impl ShortCodes<'_> {
                 done.push(retirement.code);
                 continue;
             }
+            if !self.still_opens(registry, &retirement.code, now_ms).await? {
+                continue;
+            }
             match publish_retirement(registry, &publisher, &retirement, ticket_now).await {
-                Ok(()) => {
-                    written += 1;
-                    done.push(retirement.code);
-                }
+                Ok(()) => written += 1,
                 Err(error) => tracing::warn!(
                     ?error,
                     "short codes: a retired code's record was not written"
@@ -497,6 +487,37 @@ impl ShortCodes<'_> {
             })?;
         }
         Ok(written)
+    }
+
+    /// Whether the retired `code` may still open to a ticket: the registry answers it with one
+    /// (a retirement that won reads as no record), or cannot be reached, so the write is tried.
+    async fn still_opens(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        code: &RetiredCode,
+        now_ms: u64,
+    ) -> Result<bool, ShortCodeUseError> {
+        let ticket_now = self.ticket_now(now_ms);
+        let answer = match code {
+            RetiredCode::Lookup(code) => {
+                registry
+                    .resolve_ticket(ShortCodeLookup::Permanent(code), ticket_now)
+                    .await
+            }
+            RetiredCode::Short { chars, .. } => {
+                let records = short_records_today(parse_short(*chars)?, ticket_now).await?;
+                registry
+                    .resolve_ticket(ShortCodeLookup::Short(&records), ticket_now)
+                    .await
+            }
+        };
+        Ok(matches!(
+            answer,
+            Ok(_)
+                | Err(ShortCodeLookupError::Registry(
+                    ShortCodeRegistryError::Unreachable
+                ))
+        ))
     }
 
     /// Whether the registry still answers `code` with the ticket this device
@@ -589,7 +610,7 @@ impl ShortCodes<'_> {
             && self
                 .reads_back(
                     registry,
-                    ShortCodeLookup::Short(&short.code().await?),
+                    ShortCodeLookup::Short(&short_records_today(short.code()?, ticket_now).await?),
                     now_ms,
                     |opened| {
                         opened.kind == kept.kind

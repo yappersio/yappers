@@ -36,12 +36,29 @@
 //!
 //! Every key a short code stands for also passes through one memory-hard
 //! step ([`SHORT_CODE_RECORD_MEMORY_KIB`], [`SHORT_CODE_RECORD_PASSES`]):
-//! parsing or binding the code computes its 32-byte record root with
-//! Argon2id over the code text, and the record signing seeds and the seal
-//! key are BLAKE3 derivations of that root. The root is computed once per
-//! typed code (the resolver caches it in the [`ShortCode`] value), so a
-//! lookup or a publish pays the memory-hard cost once while every offline
-//! guess at a captured record pays it again.
+//! the code's 32-byte record root for one UTC day ([`ShortCode::records`])
+//! is Argon2id over the code text, salted with that day, and the record
+//! signing seeds and the seal key are BLAKE3 derivations of that root. A
+//! resolver computes one root, today's ([`short_code_record_day`]), so a
+//! lookup pays the memory-hard cost once while every offline guess at a
+//! captured record pays it again.
+//!
+//! ### Record days (REL-19, RT-10)
+//!
+//! The resolver knows only the ten characters, so the root cannot be salted
+//! per publisher or per code; it is salted per day instead. The publisher
+//! writes the same signed ticket under the root of every day from the day
+//! before it publishes through the day the ticket expires
+//! ([`short_code_publish_days`], at most [`SHORT_CODE_MAX_PUBLISH_DAYS`]), so
+//! a resolver whose clock is up to a day behind, or any number of days ahead
+//! while the ticket lives, still finds it with one root. What it buys: a
+//! guess at a captured record pays the 2^50-candidate search for that record's
+//! day only, so whoever holds many records (a relay, a DHT node) builds one
+//! dictionary per day rather than one for every code ever published, and a
+//! code that never ends leaves each day's table when its day passes. What it
+//! costs: a publish pays the memory-hard step once per day (about nine for a
+//! week-long ticket, off the async workers) and writes that many copies of
+//! its records.
 //!
 //! Replacing a code's ticket thus takes a key of the same 50-bit
 //! fingerprint: about 2^50 Argon2id evaluations of 8 MiB each for the one
@@ -126,7 +143,9 @@
 //! ## Derivation
 //!
 //! Every key comes from BLAKE3 `derive_key`. A short code's 32-byte record
-//! root is Argon2id over the code's ASCII text (see "The short code"); its
+//! root for a day is Argon2id over the code's ASCII text, salted with
+//! `"hub.short-code.v1.records"` followed by the UTC day number as a big-endian
+//! `u32` (see "Record days"); its
 //! record `i`'s Ed25519 signing seed is under `"hub.short-code.v1.sign"`
 //! over the root followed by the byte `i`, and its XChaCha20-Poly1305 key
 //! under `"hub.short-code.v1.seal"` over the root. A lookup code's keys are
@@ -161,7 +180,8 @@
 //! same Argon2id step the code's owner paid (see "The short code"), then moves
 //! on to a public-key comparison or AEAD tag check, without another lookup.
 //! The full space is 2^50 candidates (about 2^49 on average for one random target);
-//! no practical search time is claimed. Expiry and relay rate limits do not
+//! no practical search time is claimed. The memory-hard step is salted with the
+//! record's day, so a search pays for the records of one day at a time. Expiry and relay rate limits do not
 //! prevent offline recovery of previously captured records, but the
 //! memory-hard step keeps each guess far above the cost of a hash.
 //!
@@ -317,9 +337,16 @@ const BINDING_PASSES: u32 = 2;
 pub const SHORT_CODE_RECORD_MEMORY_KIB: u32 = 32 * 1024;
 /// See [`SHORT_CODE_RECORD_MEMORY_KIB`].
 pub const SHORT_CODE_RECORD_PASSES: u32 = 3;
-/// The fixed salt of a short code's record root: the code text is the
-/// password, so the salt separates this use from every other Argon2id.
+/// The record-root salt's prefix, followed by the record day (a big-endian
+/// `u32`): the code text is the password, so the prefix separates this use
+/// from every other Argon2id and the day makes a dictionary serve one day.
 const RECORD_ROOT_SALT: &[u8] = b"hub.short-code.v1.records";
+/// The most record days one ticket is published under: the day before its
+/// publish through its expiry's day, a week-long ticket's lifetime and the
+/// clock tolerance included.
+///
+/// bound: object -- bounds one publish; nothing accumulates.
+pub const SHORT_CODE_MAX_PUBLISH_DAYS: u32 = 10;
 const BODY_VERSION: u8 = 1;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
@@ -465,11 +492,38 @@ pub fn generate_code_secret(
 }
 
 /// A normalized short code (see the module doc). Its `Debug` hides it: a
-/// code is a bearer secret. The record root is computed once, here, so a
-/// resolver or publisher pays the memory-hard step once per code.
+/// code is a bearer secret. Its record keys are a day's
+/// ([`ShortCode::records`]), whose memory-hard root is computed there.
 #[derive(Clone)]
 pub struct ShortCode {
     chars: [u8; SHORT_CODE_CHARS],
+}
+
+/// The UTC day `ms` falls on: what a short code's record root is salted with
+/// (see the module doc's "Record days").
+#[must_use]
+pub fn short_code_record_day(ms: u64) -> u32 {
+    u32::try_from(ms / DAY_MS).unwrap_or(u32::MAX)
+}
+
+/// The record days a ticket published as of `now_ms` and expiring at
+/// `expires_at_ms` is written under: from the day before `now_ms` through the
+/// expiry's day, at most [`SHORT_CODE_MAX_PUBLISH_DAYS`].
+#[must_use]
+pub fn short_code_publish_days(now_ms: u64, expires_at_ms: u64) -> std::ops::RangeInclusive<u32> {
+    let first = short_code_record_day(now_ms).saturating_sub(1);
+    let last = short_code_record_day(expires_at_ms)
+        .max(first)
+        .min(first.saturating_add(SHORT_CODE_MAX_PUBLISH_DAYS - 1));
+    first..=last
+}
+
+/// A short code's record keys for one record day (see the module doc). Its
+/// `Debug` hides the code and the root.
+#[derive(Clone)]
+pub struct ShortCodeRecords {
+    code: ShortCode,
+    day: u32,
     record_root: Zeroizing<[u8; 32]>,
 }
 
@@ -491,8 +545,7 @@ impl ShortCode {
         for (index, slot) in chars.iter_mut().enumerate() {
             *slot = ALPHABET[((value >> (59 - 5 * index)) & 0x1f) as usize];
         }
-        let record_root = cached_record_root(&chars)?;
-        Ok(Self { chars, record_root })
+        Ok(Self { chars })
     }
 
     /// The code `publisher` makes with `secret` for a Space short code of
@@ -512,9 +565,8 @@ impl ShortCode {
         )
     }
 
-    /// Whether `input` reads as a short code, without computing its record
-    /// root: the syntax check [`Self::parse`] makes before the memory-hard
-    /// step.
+    /// Whether `input` reads as a short code: the syntax check
+    /// [`Self::parse`] makes.
     #[must_use]
     pub fn is_code_text(input: &str) -> bool {
         normalized_chars(input).is_some()
@@ -525,8 +577,18 @@ impl ShortCode {
     /// of the alphabet.
     pub fn parse(input: &str) -> Result<Self, ShortCodeError> {
         let chars = normalized_chars(input).ok_or(ShortCodeError::Malformed)?;
-        let record_root = cached_record_root(&chars)?;
-        Ok(Self { chars, record_root })
+        Ok(Self { chars })
+    }
+
+    /// The code's record keys for record day `day` ([`short_code_record_day`]):
+    /// the memory-hard step, once per code and day while it stays in the small
+    /// process cache. Run it off the async workers.
+    pub fn records(&self, day: u32) -> Result<ShortCodeRecords, ShortCodeError> {
+        Ok(ShortCodeRecords {
+            code: self.clone(),
+            day,
+            record_root: cached_record_root(&self.chars, day)?,
+        })
     }
 
     /// The normalized characters, without dashes.
@@ -541,6 +603,20 @@ impl ShortCode {
         let text = self.as_str();
         let half = text.len() / 2;
         format!("{}-{}", &text[..half], &text[half..])
+    }
+}
+
+impl ShortCodeRecords {
+    /// The code these are the record keys of.
+    #[must_use]
+    pub const fn code(&self) -> &ShortCode {
+        &self.code
+    }
+
+    /// The record day these keys are salted with.
+    #[must_use]
+    pub const fn day(&self) -> u32 {
+        self.day
     }
 
     /// Record `index`'s Ed25519 signing seed: its public key is where the
@@ -558,6 +634,15 @@ impl ShortCode {
             SHORT_SEAL_CONTEXT,
             &self.record_root[..],
         ))
+    }
+}
+
+impl std::fmt::Debug for ShortCodeRecords {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ShortCodeRecords")
+            .field("day", &self.day)
+            .finish_non_exhaustive()
     }
 }
 
@@ -635,15 +720,16 @@ impl std::fmt::Debug for OpenedShortTicket {
     }
 }
 
-/// Seals `ticket` under the short code `code`, which [`ShortCode::bind`]
-/// made of `publisher`'s key, `secret` and the ticket's expiry, and splits
-/// it into its chunks, record 0's first. Refused
+/// Seals `ticket` under one record day's keys `records` of the short code
+/// [`ShortCode::bind`] made of `publisher`'s key, `secret` and the ticket's
+/// expiry, and splits it into its chunks, record 0's first. A publisher seals
+/// it once per day of [`short_code_publish_days`]. Refused
 /// [`ShortCodeError::Malformed`] for a ticket without an expiry, an empty
 /// ticket or a label past [`SHORT_CODE_LABEL_BYTES`] or with control
 /// characters, and [`ShortCodeError::TooLarge`] past
 /// [`SHORT_CODE_MAX_TICKET_BYTES`].
 pub fn seal_short_ticket(
-    code: &ShortCode,
+    records: &ShortCodeRecords,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     subject: CodeSubject,
@@ -651,12 +737,12 @@ pub fn seal_short_ticket(
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
     let expires_at_ms = ticket.expires_at_ms.ok_or(ShortCodeError::Malformed)?;
-    if ShortCode::bind(&publisher.public_key(), secret, expires_at_ms, subject)? != *code {
+    if ShortCode::bind(&publisher.public_key(), secret, expires_at_ms, subject)? != records.code {
         return Err(ShortCodeError::Unbound);
     }
     seal(
         CodeForm::Short,
-        &code.seal_key(),
+        &records.seal_key(),
         secret,
         publisher,
         subject,
@@ -666,8 +752,9 @@ pub fn seal_short_ticket(
     )
 }
 
-/// Seals `ticket`, a Space invite or join link (or a retirement), under the
-/// Space short code `code` of `room_id`, which [`ShortCode::bind_space`] made
+/// Seals `ticket`, a Space invite or join link (or a retirement), under one
+/// record day's keys `records` of the Space short code of `room_id` that
+/// [`ShortCode::bind_space`] made
 /// of `publisher`'s key, `secret` and `ends_at_ms` (`None`: the code lives
 /// until revoked), and splits it into its chunks, record 0's first. The
 /// ticket must expire after `now_ms` and at most [`LOOKUP_TICKET_LIFETIME_MS`]
@@ -677,7 +764,7 @@ pub fn seal_short_ticket(
 /// [`seal_short_ticket`].
 #[allow(clippy::too_many_arguments)]
 pub fn seal_space_short_ticket(
-    code: &ShortCode,
+    records: &ShortCodeRecords,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     room_id: RoomId,
@@ -693,7 +780,8 @@ pub fn seal_space_short_ticket(
     {
         return Err(ShortCodeError::Malformed);
     }
-    if ShortCode::bind_space(&publisher.public_key(), secret, ends_at_ms, room_id)? != *code {
+    if ShortCode::bind_space(&publisher.public_key(), secret, ends_at_ms, room_id)? != records.code
+    {
         return Err(ShortCodeError::Unbound);
     }
     if ends_at_ms.is_some_and(|ends| ends <= now_ms) {
@@ -710,7 +798,7 @@ pub fn seal_space_short_ticket(
     }
     seal(
         CodeForm::Short,
-        &code.seal_key(),
+        &records.seal_key(),
         secret,
         publisher,
         CodeSubject::Room(room_id),
@@ -720,11 +808,12 @@ pub fn seal_space_short_ticket(
     )
 }
 
-/// Seals the retirement of the Space short code `code` (see the module doc):
-/// a [`ShortTicketKind::Retired`] ticket `publisher` signs as of `now_ms`, to
-/// write over the code's record 0. Refused as [`seal_space_short_ticket`] is.
+/// Seals the retirement of the Space short code `records` are one day's keys
+/// of (see the module doc): a [`ShortTicketKind::Retired`] ticket `publisher`
+/// signs as of `now_ms`, to write over that day's record 0. Refused as
+/// [`seal_space_short_ticket`] is.
 pub fn seal_space_short_retirement(
-    code: &ShortCode,
+    records: &ShortCodeRecords,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     room_id: RoomId,
@@ -736,7 +825,7 @@ pub fn seal_space_short_retirement(
         .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
         .min(ends_at_ms.unwrap_or(u64::MAX));
     seal_space_short_ticket(
-        code,
+        records,
         secret,
         publisher,
         room_id,
@@ -879,8 +968,8 @@ pub fn short_ticket_chunk_count(first_chunk: &[u8]) -> Result<usize, ShortCodeEr
     }
 }
 
-/// Opens the ticket `chunks`, in record order, carry under the short code
-/// `code`, as of `now_ms`. Refused [`ShortCodeError::Unreadable`] when the
+/// Opens the ticket `chunks`, in record order, carry under one record day's
+/// keys `records` of a short code, as of `now_ms`. Refused [`ShortCodeError::Unreadable`] when the
 /// chunks do not fit together or were not sealed under `code` -- a wrong
 /// code and a tampered chunk look alike -- [`ShortCodeError::Unbound`] when
 /// the ticket's signature does not verify, when its publisher, secret and
@@ -888,11 +977,11 @@ pub fn short_ticket_chunk_count(first_chunk: &[u8]) -> Result<usize, ShortCodeEr
 /// [`SHORT_CODE_MAX_LIFETIME_MS`], and [`ShortCodeError::Expired`] once its
 /// expiry has passed.
 pub fn open_short_ticket(
-    code: &ShortCode,
+    records: &ShortCodeRecords,
     chunks: &[Vec<u8>],
     now_ms: u64,
 ) -> Result<OpenedShortTicket, ShortCodeError> {
-    let opened = open(CodeForm::Short, &code.seal_key(), chunks)?;
+    let opened = open(CodeForm::Short, &records.seal_key(), chunks)?;
     let expires_at_ms = opened.ticket.expires_at_ms.ok_or(ShortCodeError::Unbound)?;
     let latest = now_ms
         .saturating_add(SHORT_CODE_MAX_LIFETIME_MS)
@@ -910,7 +999,7 @@ pub fn open_short_ticket(
             &opened.secret,
             bound_to,
             opened.ticket.subject,
-        )? != *code
+        )? != records.code
     {
         return Err(ShortCodeError::Unbound);
     }
@@ -1173,9 +1262,11 @@ fn normalized_chars(input: &str) -> Option<[u8; SHORT_CODE_CHARS]> {
 /// moment, not a catalogue.
 const RECORD_ROOT_CACHE_ENTRIES: usize = 8;
 
-/// One cached record root, under the normalized code it was derived from.
+/// One cached record root, under the normalized code and the day it was
+/// derived from.
 struct CachedRecordRoot {
     chars: Zeroizing<[u8; SHORT_CODE_CHARS]>,
+    day: u32,
     root: Zeroizing<[u8; 32]>,
 }
 
@@ -1201,27 +1292,30 @@ fn record_roots_computed() -> MutexGuard<'static, RootCounts> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The record root of a typed code, computed once per normalized text while
-/// it stays in the small process-local cache: a preview then the resolve it
-/// asks for pay the memory-hard step once.
+/// The record root of a typed code for `day`, computed once per normalized
+/// text and day while it stays in the small process-local cache: a preview
+/// then the resolve it asks for pay the memory-hard step once.
 fn cached_record_root(
     chars: &[u8; SHORT_CODE_CHARS],
+    day: u32,
 ) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+    let same = |entry: &CachedRecordRoot| *entry.chars == *chars && entry.day == day;
     if let Some(root) = record_root_cache()
         .iter()
-        .find(|entry| *entry.chars == *chars)
+        .find(|entry| same(entry))
         .map(|entry| entry.root.clone())
     {
         return Ok(root);
     }
-    let root = record_root(chars)?;
+    let root = record_root(chars, day)?;
     let mut cache = record_root_cache();
-    cache.retain(|entry| *entry.chars != *chars);
+    cache.retain(|entry| !same(entry));
     if cache.len() >= RECORD_ROOT_CACHE_ENTRIES {
         cache.pop_front();
     }
     cache.push_back(CachedRecordRoot {
         chars: Zeroizing::new(*chars),
+        day,
         root: root.clone(),
     });
     Ok(root)
@@ -1241,8 +1335,8 @@ pub fn record_root_computations_for_test(code: &str) -> u64 {
         .map_or(0, |(_, count)| *count)
 }
 
-/// Drops `code`'s cached record root only, so the next parse of it computes
-/// the root again without disturbing the codes other tests cached.
+/// Drops `code`'s cached record roots only, so the next one asked of it is
+/// computed again without disturbing the codes other tests cached.
 #[cfg(any(test, feature = "internal-test-hooks"))]
 #[doc(hidden)]
 pub fn forget_record_root_for_test(code: &str) {
@@ -1251,9 +1345,12 @@ pub fn forget_record_root_for_test(code: &str) {
     }
 }
 
-/// The short code's record root (see the module doc): Argon2id over the
-/// normalized code text with a fixed domain salt.
-fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
+/// The short code's record root for `day` (see the module doc): Argon2id over
+/// the normalized code text, salted with the domain prefix and the day.
+fn record_root(
+    chars: &[u8; SHORT_CODE_CHARS],
+    day: u32,
+) -> Result<Zeroizing<[u8; 32]>, ShortCodeError> {
     #[cfg(any(test, feature = "internal-test-hooks"))]
     {
         let mut counts = record_roots_computed();
@@ -1276,14 +1373,12 @@ fn record_root(chars: &[u8; SHORT_CODE_CHARS]) -> Result<Zeroizing<[u8; 32]>, Sh
         .try_reserve_exact(block_count)
         .map_err(|_| ShortCodeError::BindingUnavailable)?;
     blocks.resize(block_count, Block::default());
+    let mut salt = Vec::with_capacity(RECORD_ROOT_SALT.len() + 4);
+    salt.extend_from_slice(RECORD_ROOT_SALT);
+    salt.extend_from_slice(&day.to_be_bytes());
     let mut output = Zeroizing::new([0_u8; 32]);
     argon
-        .hash_password_into_with_memory(
-            chars,
-            RECORD_ROOT_SALT,
-            &mut output[..],
-            blocks.as_mut_slice(),
-        )
+        .hash_password_into_with_memory(chars, &salt, &mut output[..], blocks.as_mut_slice())
         .map_err(|_| ShortCodeError::BindingUnavailable)?;
     Ok(output)
 }

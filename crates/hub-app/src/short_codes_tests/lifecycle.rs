@@ -365,6 +365,43 @@ async fn a_pending_retirement_survives_a_restart() {
     assert_eq!(codes.retire_pending(&registry, NOW_MS + 3).await, Ok(0));
 }
 
+/// REL-18: a holder of a revoked code who captured its records before the revoke writes them
+/// back over the retirement: a later pass reads the code back and writes the retirement again,
+/// so the code never opens to the link it stood for.
+#[tokio::test]
+async fn a_revoked_code_written_back_by_a_holder_is_retired_again() {
+    let alice = local_account(ALICE_WORDS, "rel18-revive", 121).await;
+    let bob = local_account(BOB_WORDS, "rel18-revive-bob", 123).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    let shared = codes
+        .create_space_code(&registry, &join_link_text(0x57), None, None, NOW_MS)
+        .await
+        .unwrap();
+    let mut captured = Vec::new();
+    for index in 0..8_u8 {
+        let seed = shared.code.record_seed(index);
+        if let Some(chunk) = registry.resolve(&seed).await.unwrap() {
+            captured.push((seed, chunk));
+        }
+    }
+    assert!(!captured.is_empty());
+    assert_eq!(codes.revoke_space_code(&shared.code), Ok(true));
+    assert_eq!(codes.retire_pending(&registry, NOW_MS + 1).await, Ok(2));
+    for (seed, chunk) in &captured {
+        registry.publish(seed, chunk).await.unwrap();
+    }
+    codes.republish(&registry, NOW_MS + 2).await.unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &shared.code.encode(), NOW_MS + 3)
+            .await,
+        Err(ShortCodeUseError::NotFound),
+        "a revoked code written back by a holder must not open again"
+    );
+}
+
 /// NET-5 (never-brick): two creates that both read 63 live codes before their publishes must
 /// not keep 65: the second is refused `TooManyCodes`, and the book still opens after a restart.
 #[tokio::test]

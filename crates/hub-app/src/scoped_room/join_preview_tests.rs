@@ -768,7 +768,7 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     let network = MemoryNetwork::new();
     let dialer = network.dialer(endpoint_id_of(0x62));
     let cache = ScopedJoinPreviewCache::default();
-    // `bind` cached the root; forget only this code so the preview pays again.
+    // Forget only this code's cached roots, so the counts below are the preview's.
     hub_crypto::forget_record_root_for_test(&code);
     let before = hub_crypto::record_root_computations_for_test(&code);
     let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
