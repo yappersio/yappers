@@ -82,15 +82,22 @@ pub async fn backup_set_enabled(state: &DesktopState, enabled: bool) -> Result<(
         .map_err(|error| code(&error))
 }
 
-/// Trusts `peers` with this account's backup, as `set_backup_buddies` does
-/// (the root unlocks with the platform protector, no password).
+/// Trusts `peers` with this account's backup, as `set_backup_buddies` does: a
+/// password-sealed bot's root opens with its app password, a keystore one's
+/// with the platform protector.
 pub async fn backup_trust(
     state: &DesktopState,
     account_id: String,
     peers: Vec<String>,
+    password: Option<String>,
 ) -> Result<(), String> {
     state
-        .set_desktop_backup_buddies(account_id, peers, true, None)
+        .set_desktop_backup_buddies(
+            account_id,
+            peers,
+            true,
+            password.map(zeroize::Zeroizing::new),
+        )
         .await
         .map(|_| ())
         .map_err(|error| code(&error))
@@ -102,9 +109,15 @@ pub async fn backup_untrust(
     state: &DesktopState,
     account_id: String,
     peers: Vec<String>,
+    password: Option<String>,
 ) -> Result<(), String> {
     state
-        .set_desktop_backup_buddies(account_id, peers, false, None)
+        .set_desktop_backup_buddies(
+            account_id,
+            peers,
+            false,
+            password.map(zeroize::Zeroizing::new),
+        )
         .await
         .map(|_| ())
         .map_err(|error| code(&error))

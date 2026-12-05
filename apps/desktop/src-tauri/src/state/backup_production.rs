@@ -214,7 +214,7 @@ impl DesktopState {
         let produced = self.save_desktop_account_export(prepared, None, None).await;
         let waiting = matches!(
             produced.as_ref().err().map(|failure| failure.code),
-            Some("account_export_waiting_unlock" | "account_export_root_unavailable")
+            Some("account_export_waiting_unlock")
         );
         self.backup_production
             .waiting_for_unlock

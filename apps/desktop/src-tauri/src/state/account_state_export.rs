@@ -450,6 +450,11 @@ impl DesktopState {
                 hub_app::LocalRootUnlockError::RootIdentityMismatch => {
                     error("account_export_stale")
                 }
+                // A root sealed with the app password opens only with it: the caller asks for
+                // it, as for a wrong one. Not "needs admin access" (`root_unavailable`).
+                hub_app::LocalRootUnlockError::AppPasswordRequired => {
+                    error("account_export_waiting_unlock")
+                }
                 _ => error("account_export_root_unavailable"),
             })
     }
@@ -674,5 +679,46 @@ mod tests {
         assert_eq!(result.unwrap_err().code, "account_export_stale");
         assert_eq!(std::fs::read(destination).unwrap(), b"previous-valid-copy");
         assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
+    }
+    /// A password-sealed account (yappers-server, headless) exports with its app password; once
+    /// the unlock's hold on the root ended, an export without it waits for the password (the
+    /// dialog asks) instead of claiming the device lacks admin access (swarm 2026-12-05).
+    #[tokio::test]
+    async fn password_sealed_account_exports_with_its_app_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = tempfile::tempdir().unwrap();
+        let password = || Some(zeroize::Zeroizing::new("sealed-export-password".to_owned()));
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state
+            .create_account_with_password(Some("sealed-export-password".to_owned()))
+            .await
+            .unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let input = || captured_input(encode_id(identity.account_id().as_bytes()));
+        drop(state);
+        // After a restart the account opens locked; the password typed at the lock screen opens
+        // it, and the unlock's hold on the root ends with its mailbox pass.
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state
+            .app_unlock("sealed-export-password".to_owned())
+            .await
+            .unwrap();
+        state.app.release_unlock_root();
+        let destination = export_dir.path().join("backup.yabk");
+        let prepared = state.prepare_desktop_account_export(input()).await.unwrap();
+        assert_eq!(
+            state
+                .save_desktop_account_export(prepared, Some(&destination), None)
+                .await
+                .unwrap_err()
+                .code,
+            "account_export_waiting_unlock"
+        );
+        let prepared = state.prepare_desktop_account_export(input()).await.unwrap();
+        let saved = state
+            .save_desktop_account_export(prepared, Some(&destination), password())
+            .await;
+        assert!(saved.is_ok(), "{:?}", saved.err().map(|e| e.code));
+        assert!(std::fs::metadata(&destination).unwrap().len() > 0);
     }
 }

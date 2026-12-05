@@ -1479,7 +1479,7 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
 /// The app password a person types where the app asks for it (pairing approval, device
 /// removal, restores, ownership): a password-sealed bot's (`HUB_SWARM_DATA_KEY_PASSWORD`);
 /// a keystore account needs none.
-fn root_password() -> Option<String> {
+pub(super) fn root_password() -> Option<String> {
     std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok()
 }
 
