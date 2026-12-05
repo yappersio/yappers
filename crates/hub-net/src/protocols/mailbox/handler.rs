@@ -202,7 +202,13 @@ impl<S: MailboxService> MailboxHandler<S> {
         {
             noted.store(true, std::sync::atomic::Ordering::Release);
             if let Some(authenticated) = &self.authenticated {
-                authenticated.note(remote);
+                authenticated.note(
+                    remote,
+                    super::Authenticated {
+                        account,
+                        established: self.service.is_established(account),
+                    },
+                );
             }
             self.established.note(account, remote, |candidate| {
                 self.service.is_established(candidate)

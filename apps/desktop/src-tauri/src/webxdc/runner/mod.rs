@@ -350,6 +350,7 @@ impl RunnerSlot {
             instance: input.instance.clone(),
             lock: prepared.lock,
             can_write: input.can_write,
+            bundle_hash: prepared.record.bundle_hash,
             key: Arc::clone(&key),
             state: Arc::clone(&state),
             app: Some(app.clone()),
@@ -987,7 +988,17 @@ fn effective_visible(requested: bool, locked: bool) -> bool {
     requested && !locked
 }
 
-fn push_unique(slot: &mut Vec<String>, url: String) {
+/// The most bytes of one URL the host keeps: a Yapp chose it, and every status answer carries it.
+const MAX_RECORDED_URL_BYTES: usize = 512;
+
+fn push_unique(slot: &mut Vec<String>, mut url: String) {
+    if url.len() > MAX_RECORDED_URL_BYTES {
+        let mut end = MAX_RECORDED_URL_BYTES;
+        while !url.is_char_boundary(end) {
+            end -= 1;
+        }
+        url.truncate(end);
+    }
     if slot.len() < MAX_RECORDED_URLS && !slot.contains(&url) {
         slot.push(url);
     }
@@ -1399,5 +1410,22 @@ mod tests {
         watch.visible = false;
         watch.renderer_gone = true;
         assert!(unresponsive(&watch, at(100)));
+    }
+
+    /// YA-13: what a Yapp makes the host record is bounded in bytes, not only in count.
+    #[test]
+    fn recorded_urls_are_bounded_in_bytes() {
+        let mut slot = Vec::new();
+        for index in 0..MAX_RECORDED_URLS {
+            push_unique(
+                &mut slot,
+                format!("http://a/{index}/{}", "x".repeat(2 * 1024 * 1024)),
+            );
+        }
+        let held: usize = slot.iter().map(String::len).sum();
+        assert!(
+            held <= 64 * 1024,
+            "the host keeps {held} bytes of URLs a Yapp chose"
+        );
     }
 }

@@ -54,6 +54,7 @@ import { SaveSpaceTemplateDialog } from "../spaceTemplates/SaveSpaceTemplateDial
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { ScopedSpaceBannerEditor } from "./ScopedCoverSections";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
+import { ScopedSpaceIdentityHeader } from "./ScopedSpaceIdentityHeader";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
@@ -205,8 +206,7 @@ export function ScopedSpaceSettingsSections({
       <div data-scope="space-settings" data-part="section-body"
         className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-section-body"
       >
-        {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
-        {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        {can.manageSpace && <ScopedSpaceIdentityHeader spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
         {can.manageSpace && <ScopedSpaceBannerEditor spaceId={spaceId} />}
         {can.manageSpace && (
           <div data-scope="space-settings" data-part="setting"

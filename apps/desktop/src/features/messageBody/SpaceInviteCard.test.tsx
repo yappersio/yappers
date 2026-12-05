@@ -51,6 +51,8 @@ interface DrawOptions {
   busy?: boolean;
   showHistory?: boolean;
   note?: string | null;
+  own?: boolean;
+  icon?: React.ReactNode;
 }
 
 /** The card as markup. */
@@ -65,6 +67,8 @@ function draw(state: InviteCardState, options: DrawOptions = {}): string {
         onAction={vi.fn()}
         showHistory={options.showHistory ?? false}
         note={options.note ?? null}
+        own={options.own}
+        icon={options.icon}
       />
     </I18nProvider>,
   );
@@ -363,5 +367,33 @@ describe("an invite a friend sent in a direct message", () => {
     const html = draw(inviteCardState(true, false, null));
     expect(byRole(html, "button", "Load preview")).not.toBeNull();
     expect(joinEnabled(html)).toBe(true);
+  });
+});
+
+describe("an invite the reader sent", () => {
+  it("says the invitation went out, with its end, and offers no Join or history line", () => {
+    const html = draw(preview("open", true), { own: true, showHistory: true });
+    expect(html).toContain("Invite sent");
+    expect(html).toContain("Expires");
+    expect(html).not.toContain("Invited by");
+    expect(byRole(html, "button", "Join Harbour Club")).toBeNull();
+    expect(html).not.toContain('data-part="history"');
+  });
+
+  it("says it also before any preview, in every language's own words", () => {
+    expect(draw({ kind: "notAsked" }, { own: true })).toContain("Invite sent");
+    expect(draw({ kind: "notAsked" }, { own: true, locale: "tr" })).toContain(trCatalog.messageBody.invite.sent);
+    expect(byRole(draw({ kind: "notAsked" }, { own: true }), "button", "Join")).toBeNull();
+  });
+
+  it("still offers Open where the reader is a member", () => {
+    expect(byRole(draw(preview("alreadyMember", true), { own: true }), "button", "Open Harbour Club")).not.toBeNull();
+  });
+});
+
+describe("the card's icon", () => {
+  it("draws the Space icon it is given instead of initials", () => {
+    const html = draw(preview("open", true), { icon: <img alt="" data-testid="space-icon" src="x.png" /> });
+    expect(html).toContain('data-testid="space-icon"');
   });
 });

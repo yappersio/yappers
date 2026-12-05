@@ -81,6 +81,7 @@ export function useMessageBody(
   references: readonly MessageTextReference[] = [],
   { linkPreview = null, renderThumbnail }: MessageBodyOptions = {},
   inviteSender: string | null = null,
+  ownMessage = false,
 ): MessageBodyParts {
   const openLink = useLinkOpener(accountId);
   const { directory, selfNames, memberName, openMember, roleName } = useMentionEnvironment();
@@ -152,7 +153,7 @@ export function useMessageBody(
     return (
       <>
         {invites.map((invite) => (
-          <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} sender={inviteSender} />
+          <SpaceInviteCard key={invite.link} accountId={accountId} invite={invite} sender={inviteSender} own={ownMessage} />
         ))}
         {card}
         {plans.map((plan) => (
@@ -162,7 +163,7 @@ export function useMessageBody(
         ))}
       </>
     );
-  }, [accountId, invites, inviteSender, openLink, plans, preview, renderThumbnail]);
+  }, [accountId, invites, inviteSender, ownMessage, openLink, plans, preview, renderThumbnail]);
 
   return { text: alone ? null : text, body, embeds, mentionsReader };
 }

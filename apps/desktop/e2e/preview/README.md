@@ -312,8 +312,8 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
   the header's "Shared media, files and links" button or Ctrl+Shift+F); Lina's holds 75 files, a
   long list to page through (a query reads at most 60 messages, so its pages come back short).
   Tokyo Crew's `#general` has three links in its messages next to its attachments.
-- `scoped-link-preview.mjs` answers `scoped_preview_join` (a Space invitation's card),
-  `link_preview_prepare` (a no-op) and the opener plugin's `plugin:opener|open_url`, whose
+- `scoped-link-preview.mjs` answers `scoped_preview_join` (a Space invitation's card)
+  and the opener plugin's `plugin:opener|open_url`, whose
   calls `preview_opened_urls` lists. No network is touched. A link's fate is read from a marker in
   its text: `OPEN` (the default), `MEMBER`, `EXPIRED`, `REVOKED`, `NOTFORYOU`, `INVALID`,
   `UNREACHABLE`, `FULL` (an open preview with 3,000 members, Join disabled), `FROMGRANT` (joiners

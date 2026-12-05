@@ -38,6 +38,7 @@ import {
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { holdsSentDraft } from "../composer/sentDraft";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
@@ -94,7 +95,6 @@ import { useSlashCommands } from "./botCommands/useSlashCommands";
 import { scopedSendBotCommand } from "../../bridge/scopedBotCommandsBridge";
 import { scopedRolesKey } from "./scopedSpaceQueryRuntime";
 import { useStore } from "zustand";
-import { useLinkPreviewPrepare } from "../messageBody/useLinkPreviewPrepare";
 import { composerPaceLine, newcomerBlock, newcomerLeftParts, paceLocksComposer } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
@@ -411,7 +411,6 @@ export function ScopedComposer({
   // new edit.
   const latestValue = useRef(value);
   latestValue.current = value;
-  const onLinkPaste = useLinkPreviewPrepare(value);
   // The Space's word filter (test round 1, T34b): looks at a text before it is sent or saved.
   const wordFilter = useWordFilterGate(spaceId, latestValue, setFeedback);
   const editingRef = useRef<string | null>(null);
@@ -854,11 +853,12 @@ export function ScopedComposer({
       pacing.noteSent();
       if (!lifetime.current(revision)) {
         // The composer moved on meanwhile: the kept draft goes, unless it changed since.
-        if (scopedDraft(spaceId, scopeId) === submitted) keepDraft(spaceId, scopeId, "");
+        if (holdsSentDraft(submitted, scopedDraft(spaceId, scopeId))) keepDraft(spaceId, scopeId, "");
         return;
       }
-      // Only what was sent is cleared: text typed meanwhile stays.
-      setValue((current) => (current === submitted ? "" : current));
+      // Only what was sent is cleared: text typed meanwhile stays (a keyboard's trailing line break
+      // after Enter is not typing).
+      setValue((current) => (holdsSentDraft(submitted, current) ? "" : current));
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
@@ -1035,10 +1035,7 @@ export function ScopedComposer({
           <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
             space={{ spaceId, canManageExpressions, canManageChannels }} />
         </>}
-        onPaste={(event) => {
-          onLinkPaste(event);
-          onPaste(event);
-        }}
+        onPaste={onPaste}
         onDropText={dropText}
         onInputKeyDown={(event) => {
           if (!slash.onKeyDown(event)) mention.onKeyDown(event);

@@ -15,6 +15,7 @@ pub const DEFAULT_SPACE_RELAY: &str = "https://euc1-1.relay.n0.iroh.link.";
 pub mod bloat;
 pub mod chaos;
 pub mod faults;
+pub mod intensive;
 pub mod life;
 pub mod mirror;
 pub mod moderation;
@@ -22,6 +23,7 @@ pub mod spam;
 pub use bloat::BloatConfig;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
+pub use intensive::IntensiveConfig;
 pub use life::{LifeConfig, LifeWeights};
 pub use mirror::MirrorConfig;
 pub use moderation::ModerationConfig;
@@ -82,6 +84,9 @@ pub struct Config {
     pub bloat: BloatConfig,
     /// The life scenario (`config::life`), off unless `--life` turns it on.
     pub life: LifeConfig,
+    /// The intensive run (`config::intensive`), off unless `--intensive`
+    /// turns it on.
+    pub intensive: IntensiveConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +397,7 @@ impl Default for Config {
             mirror: MirrorConfig::default(),
             bloat: BloatConfig::default(),
             life: LifeConfig::default(),
+            intensive: IntensiveConfig::default(),
         }
     }
 }
@@ -780,6 +786,49 @@ impl Config {
         config.timeouts.request_arrival_s = 90;
         config.timeouts.pairing_s = 120;
         config.timeouts.startup_s = 90;
+        config
+    }
+
+    /// The intensive preset (`--intensive [--duration D]`): the life loop
+    /// with longer voice stays, seeded DMs with files over the whole window,
+    /// and the intensive step (`orch::intensive`) beside them. Two hours on
+    /// 17 people (21 accounts, about 26 devices with the life spares); under
+    /// 30 minutes the small life population and the compressed waves.
+    #[must_use]
+    pub fn intensive(duration_s: u64) -> Self {
+        let short = duration_s < 1_800;
+        let mut config = if short {
+            Self::life_smoke()
+        } else {
+            let mut config = Self::life();
+            config.people = PeopleConfig {
+                multi_device: 4,
+                devices_per_multi: 2,
+                two_accounts: 3,
+                single: 10,
+            };
+            config.life.profile = "intensive".to_owned();
+            config.life.actions_per_person_hour = 40.0;
+            config.life.space_count = 3;
+            config.life.group_count = 2;
+            config.convergence.timeout_s = 600;
+            config
+        };
+        if short {
+            config.life.profile = "intensive-smoke".to_owned();
+        }
+        config.activity.duration_s = duration_s;
+        // Voice stays long enough to span a wave and its calm.
+        config.life.weights.voice_join = 4.0;
+        config.life.voice_min_s = if short { 20 } else { 60 };
+        config.life.voice_max_s = if short { 60 } else { 300 };
+        // Seeded DMs between the seed friends, files included, over the
+        // whole window: every one is judged exactly once on every device.
+        config.friends.per_account = 1.5;
+        config.dms.messages = u32::try_from(duration_s / 12).unwrap_or(600);
+        config.dms.attachment_prob = 0.15;
+        config.dms.attachment_max_bytes = 4 * 1024 * 1024;
+        config.intensive = IntensiveConfig::for_duration(duration_s);
         config
     }
 

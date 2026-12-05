@@ -18,18 +18,6 @@ function hostOf(url: string): string {
   }
 }
 
-/**
- * A message's file that is a link preview's picture (named and typed as the host makes it) while
- * the message carries no preview: the host dropped the preview (an edit removed the link), so the
- * picture is orphaned preview-only content and is not listed as a file.
- */
-export function isOrphanPreviewThumbnail(
-  file: { fileName: string; mediaType: string },
-  preview: LinkPreview | undefined,
-): boolean {
-  return preview === undefined && file.fileName === "link-preview.jpg" && file.mediaType === "image/jpeg";
-}
-
 export interface LinkPreviewCardProps {
   preview: LinkPreview;
   /** The preview's picture (one of the message's own files), drawn behind the card's text. */

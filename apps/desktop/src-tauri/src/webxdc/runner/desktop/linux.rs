@@ -3,7 +3,8 @@
 //! switches that remove DNS prefetch, WebRTC, media capture and the page cache
 //! before the app document loads. The `xdc` scheme is registered on that ephemeral context
 //! only. A Wayland session has no X11 window handle for wry's child view, so
-//! the feature stays off there.
+//! the app starts on XWayland where one is offered (`prefer_x11_backend`);
+//! without an X display the feature stays off.
 
 use tauri::{AppHandle, Manager};
 use webkit2gtk::{
@@ -17,8 +18,7 @@ use super::{Availability, OpenView, ViewRequest};
 pub(super) const NETWORK_BLOCK: &str = "webkitgtk: an ephemeral context behind a closed host-owned \
      loopback proxy, with WebRTC, media capture, DNS prefetch and the page cache off";
 
-const LINUX_X11_REQUIRED: &str = "Yapps need an X11 session on Linux: wry's child WebKitGTK view needs an X11 window handle, \
-     and this session runs Wayland. Start Yappers with GDK_BACKEND=x11 to use the XWayland backend.";
+const LINUX_X11_REQUIRED: &str = "Yapps need X11 on Linux: wry's child WebKitGTK view needs an X11 window handle.      Yappers starts on XWayland by itself; this session has no X display, or GDK_BACKEND chose another backend.";
 
 pub(super) fn availability() -> Availability {
     let backend = std::env::var("GDK_BACKEND").ok();
@@ -68,6 +68,11 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
     settings.set_enable_webrtc(false);
     settings.set_enable_media_stream(false);
     settings.set_enable_page_cache(false);
+    // A Yapp's requestFullscreen would otherwise put the whole Yappers window in full screen.
+    settings.set_enable_fullscreen(false);
+    webkit.connect_enter_fullscreen(|_view| true);
+    // And its print command would open the GTK print dialog over the host.
+    webkit.connect_print(|_view, _operation| true);
     // Hostile audit YI-3, as Android does: no engine dialog over the host -- each one is handled
     // here unanswered, so `alert` returns, `confirm` is false and `prompt` is null -- and every
     // permission request (notifications included) is denied.

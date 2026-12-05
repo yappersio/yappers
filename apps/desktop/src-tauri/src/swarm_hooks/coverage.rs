@@ -483,6 +483,12 @@ pub fn join_link_state(
     )
 }
 
+/// The intensive run: a Space's newest effective governance checkpoint here
+/// and the state root this device recomputed for it.
+pub fn space_checkpoint(state: &DesktopState, space: &str) -> Result<Value, String> {
+    crate::state::swarm_coverage::space_checkpoint(state, space)
+}
+
 /// Harness only: wake the backup buddy runtime now.
 pub fn backup_wake(state: &DesktopState) {
     state.app().wake_backup_buddies();

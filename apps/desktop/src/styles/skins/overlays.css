@@ -23,7 +23,7 @@
   --hub-close-radius: var(--hub-radius-pill);
 }
 
-/* Night Transit: ink panels with a hairline, the neon highlight bar and a neon title rule. */
+/* Night Transit: ink panels with a hairline, and a hairline edge. */
 .hub-exp-night {
   --hub-floating-radius: var(--hub-radius-lg);
   --hub-floating-edge: var(--hub-line-default);
@@ -35,17 +35,6 @@
   --hub-toast-edge: var(--hub-line-default);
   --hub-sheet-edge: var(--hub-line-default);
   --hub-row-radius: var(--hub-radius-xs);
-  --hub-row-bar: 3px;
-
-  .hub-scope-dialog.hub-part-title::after {
-    content: "";
-    display: block;
-    width: var(--hub-space-8);
-    height: 2px;
-    margin-top: var(--hub-space-2);
-    background: var(--hub-accent);
-    box-shadow: var(--hub-glow-accent);
-  }
 }
 
 /* Aperture: white sheets, precise radii, ink tooltips, 7 px listbox rows. */
@@ -82,7 +71,6 @@
  * 175 %.
  */
 .hub-exp-pixel {
-  --hub-row-bar: calc(var(--hub-px) * 2);
   --hub-floating-shadow:
     0 0 0 var(--hub-px) var(--hub-text-primary),
     calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
@@ -131,7 +119,6 @@
     font: var(--hub-type-body);
   }
 
-  --hub-row-bar: 3px;
   --hub-tooltip-edge: 0 0 0 var(--hub-line-width) var(--hub-line-default);
 
   :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-popover, .hub-scope-hover-card).hub-part-content,

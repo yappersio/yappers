@@ -5,7 +5,7 @@ import type { AccountSlotEntry } from "../../bridge/accountsBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { accountsStore } from "../../features/accounts/accountsStore";
-import { SettingsAccountsSection, whileInactiveMode } from "./SettingsAccountsSection";
+import { listedAccountSlots, SettingsAccountsSection, whileInactiveMode } from "./SettingsAccountsSection";
 
 const mobileRuntime = vi.hoisted(() => ({ mobile: false }));
 vi.mock("../../shared/platform/mobileRuntime", () => ({
@@ -142,11 +142,26 @@ describe("Settings › Accounts", () => {
     expect(whileInactiveMode("full")).toBeNull();
   });
 
+  it("lists no row for an abandoned empty slot beside a ready account", () => {
+    accountsStore.setState({
+      entries: [
+        entry(),
+        entry({ slot: OTHER, label: "", displayName: null, accountId: null, state: "setup", active: false,
+          lastActiveAtMs: null }),
+      ],
+      loading: false,
+      error: null,
+    });
+    const html = draw();
+    expect(html).not.toContain(enCatalog.accounts.row.setup);
+    expect(listedAccountSlots([entry(), entry({ slot: OTHER, label: "", accountId: null, state: "setup", active: false })])).toHaveLength(1);
+  });
+
   it("shows the state a slot needs attention or is not set up", () => {
     accountsStore.setState({
       entries: [
         entry({ state: "attention", lastFailure: "store_corrupt" }),
-        entry({ slot: OTHER, label: "", displayName: null, accountId: null, state: "setup", active: false,
+        entry({ slot: OTHER, label: "Second", displayName: null, accountId: null, state: "setup", active: false,
           lastActiveAtMs: null }),
       ],
       loading: false,

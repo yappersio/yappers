@@ -338,26 +338,42 @@ fn interrupted_adoption_resumes_from_the_journal_after_restart() {
 }
 
 #[test]
-fn admitted_file_length_never_grows_the_allocation_and_changed_files_are_refused() {
-    let mut exact = std::io::Cursor::new(vec![1, 2, 3]);
-    assert_eq!(
-        read_exact_admitted_blob(&mut exact, 3).unwrap(),
-        vec![1, 2, 3]
-    );
-    let mut growing = std::io::Cursor::new(vec![1, 2, 3, 4]);
+fn a_file_reads_part_by_part_and_a_cut_or_padded_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    let password = VaultPassword::new("file-read-test");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let root = unlock_root(&app, &password);
+    let state = app
+        .export_account_state(Some(&root), preferences("dark"), &mut OsEntropy)
+        .unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("backup.yabk");
+    // A state part and two more parts back to back read as the file they are.
+    let mut whole = state.bytes().to_vec();
+    whole.extend_from_slice(state.bytes());
+    whole.extend_from_slice(state.bytes());
+    std::fs::write(&path, &whole).unwrap();
+    let file = read_account_backup_file(&path).unwrap();
+    assert_eq!(file.state, state.bytes());
+    assert_eq!(file.history.len(), 2);
+    assert_eq!(AccountBackupFile::parse(&whole).unwrap(), file);
+    // A cut part, or bytes past the last part, is never a file.
+    std::fs::write(&path, &whole[..whole.len() - 1]).unwrap();
     assert!(matches!(
-        read_exact_admitted_blob(&mut growing, 3),
+        read_account_backup_file(&path),
         Err(AccountBackupImportError::Changed)
     ));
-    let mut shrinking = std::io::Cursor::new(vec![1, 2]);
+    let mut padded = whole.clone();
+    padded.extend_from_slice(&[0; 16]);
+    std::fs::write(&path, &padded).unwrap();
+    assert!(read_account_backup_file(&path).is_err());
+    assert!(AccountBackupFile::parse(&padded).is_err());
+    // A history part must be a history part of this account.
     assert!(matches!(
-        read_exact_admitted_blob(&mut shrinking, 3),
-        Err(AccountBackupImportError::Changed)
-    ));
-    let mut oversize = std::io::Cursor::new(Vec::<u8>::new());
-    assert!(matches!(
-        read_exact_admitted_blob(&mut oversize, MAX_ACCOUNT_BACKUP_BYTES + 1),
-        Err(AccountBackupImportError::TooLarge)
+        app.stage_account_backup_history(&[state.bytes().to_vec()]),
+        Err(AccountBackupImportError::Malformed)
     ));
 }
 

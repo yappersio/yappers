@@ -8,9 +8,12 @@
     <script>
       // The host's engine self-test (webxdc/runner/self_test.rs). It runs in a
       // throwaway view of the exact app configuration and reports, for the
-      // main frame, a src-less iframe and an about:blank iframe, whether each
-      // capability is "absent", "throws" or "usable". Every check is
-      // synchronous: an app reaches a new frame's realm in the same task.
+      // main frame, a src-less iframe, an about:blank iframe, a src-less
+      // iframe read from its own load handler (which runs inside the
+      // inserting call, review YA-9) and an iframe document.write makes from
+      // a tag split over its arguments, whether each capability is "absent",
+      // "throws" or "usable". Every check is synchronous: an app reaches a new
+      // frame's realm in the same task.
       // "resourceHints" is "absent" only when the prelude's hint block drops
       // a hint set through a property and through markup in that realm.
       (function () {
@@ -98,11 +101,41 @@
           return check(scope);
         }
 
+        // Read from the frame's own load handler; an engine that fires load
+        // later is read right after the insert instead.
+        function loadedFrame() {
+          var element = document.createElement("iframe");
+          var seen;
+          element.onload = function () {
+            if (seen !== undefined) return;
+            var scope = element.contentWindow;
+            if (scope) seen = check(scope);
+          };
+          document.body.appendChild(element);
+          if (seen === undefined) {
+            var scope = element.contentWindow;
+            if (scope) seen = check(scope);
+          }
+          return seen;
+        }
+
+        function writtenFrame() {
+          var id = "self-test-" + "written";
+          document.write("<ifr", "ame id=\"" + id + "\"></ifr", "ame>");
+          var element = document.getElementById(id);
+          var scope = element && element.contentWindow;
+          return scope ? check(scope) : undefined;
+        }
+
         var frames = { main: check(window) };
         var srcless = frame(null);
         if (srcless) frames.srcless = srcless;
         var blank = frame("about:blank");
         if (blank) frames.blank = blank;
+        var loaded = loadedFrame();
+        if (loaded) frames.onload = loaded;
+        var written = writtenFrame();
+        if (written) frames.written = written;
         window.ipc.postMessage(JSON.stringify({ type: "self-test", frames: frames }));
       })();
     </script>

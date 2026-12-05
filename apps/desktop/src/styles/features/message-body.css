@@ -302,16 +302,11 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
 
 /*
  * A message that mentions the reader, or answers one of the reader's own: a wash across the row
- * and a bar at its start, as Discord tints them. The wash is the row's own background, under the
+ * (no edge bar; forced-colors mode keeps a Highlight bar below). The wash is the row's own background, under the
  * hover and highlight layers (their fills are translucent), so they still show through.
  */
 .hub-scope-message-row.hub-part-row[data-mentioned] {
   background: var(--msg-row-mention-bg, var(--hub-attention-soft));
-  box-shadow: var(--hub-shadow-features-message-body-1);
-}
-
-:dir(rtl) .hub-scope-message-row.hub-part-row[data-mentioned] {
-  box-shadow: var(--hub-shadow-features-message-body-2);
 }
 
 /* ------------------------------------------------------------------------------------------ */

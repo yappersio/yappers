@@ -2303,7 +2303,7 @@
   clip-path: none;
 }
 
-/* Header (`.chh`): "VOICE" over the channel in condensed caps and its topic line; the live time
+/* Header (`.chh`): the channel in condensed caps and its topic line; the live time
  * before the tools. */
 .hub-exp-relay .hub-scope-voice-stage.hub-part-header {
   gap: 14px;
@@ -2313,7 +2313,7 @@
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-heading {
   display: grid;
-  grid-template-areas: "kicker kicker kicker" "icon title meta";
+  grid-template-areas: "icon title meta";
   grid-template-columns: auto auto minmax(0, 1fr);
   align-items: baseline;
   gap: 6px 0;
@@ -2689,7 +2689,7 @@
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-header {
   display: grid;
-  grid-template-areas: "kicker count" "title count";
+  grid-template-areas: "title count";
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 8px;
@@ -2698,23 +2698,9 @@
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-.hub-exp-relay .hub-scope-voice-session.hub-part-kicker {
-  display: flex;
-  grid-area: kicker;
-  align-self: end;
-  gap: 7px;
-  margin: 0;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-kicker);
-  font-stretch: var(--hub-type-kicker-stretch);
-  letter-spacing: var(--hub-type-kicker-tracking);
-  text-transform: var(--hub-type-kicker-case);
-}
-
 .hub-exp-relay .hub-scope-voice-session.hub-part-title {
   grid-area: title;
-  align-self: start;
-  margin-block-start: 6px;
+  align-self: center;
   color: var(--hub-text-primary);
   font: var(--hub-type-panel-title);
   font-stretch: var(--hub-type-panel-title-stretch);

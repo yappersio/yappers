@@ -1,8 +1,11 @@
 //! Root-signed encrypted account export vocabulary (P-ACCOUNT-BACKUP).
 //!
-//! The file itself has no network message identifier; backup buddies carry it whole in
-//! `account_backup_buddy` chunk frames. Snapshot schema ownership and verified adoption
-//! remain with App.
+//! A backup file is one or more sealed parts back to back: the account-state part first, then
+//! the account's own DM history in parts (owner decision 2026-12-05), each part its own
+//! root-signed envelope and ciphertext under one backup version. The file has no network
+//! message identifier; backup buddies carry its state part alone, whole, in
+//! `account_backup_buddy` chunk frames. Snapshot schema ownership and verified adoption remain
+//! with App.
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,10 +17,11 @@ use crate::{
     wire::{Ed25519Signature, WireVersion},
 };
 
-/// An encrypted account backup file, header and envelope included, is at most 16 MiB: sized so
-/// the recovery list of a full friend list (about 360 bytes a friend: contact, two route hints,
-/// last known name and backup-buddy statement) fits beside the fixed allocations of signed
-/// carry. A file is as large as its content; small accounts stay a few KiB.
+/// One sealed part of an account backup file, header and envelope included, is at most 16 MiB:
+/// sized so the recovery list of a full friend list (about 360 bytes a friend: contact, two
+/// route hints, last known name and backup-buddy statement) fits beside the fixed allocations
+/// of signed carry. A part is as large as its content; small accounts stay a few KiB. History
+/// takes as many parts as it needs, so a file has no ceiling of its own.
 ///
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 16 * 1024 * 1024;
@@ -254,4 +258,60 @@ pub fn decode_account_backup(
         envelope,
         ciphertext,
     })
+}
+
+/// The sealed parts of a backup file, in file order, each structurally admitted by
+/// [`decode_account_backup`] and still UNVERIFIED. A file whose bytes do not end exactly at a
+/// part's end is invalid.
+pub fn split_account_backup_file(file: &[u8]) -> Result<Vec<&[u8]>, AccountBackupFormatError> {
+    let mut parts = Vec::new();
+    let mut rest = file;
+    while !rest.is_empty() {
+        let length = account_backup_part_len(rest)?;
+        if length > rest.len() {
+            return Err(AccountBackupFormatError::Invalid);
+        }
+        let (part, tail) = rest.split_at(length);
+        decode_account_backup(part)?;
+        parts.push(part);
+        rest = tail;
+    }
+    if parts.is_empty() {
+        return Err(AccountBackupFormatError::Invalid);
+    }
+    Ok(parts)
+}
+
+/// The whole length of the part `bytes` starts with, read from its header and envelope alone
+/// (at most [`ACCOUNT_BACKUP_HEADER_BYTES`] + [`MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES`] bytes), so
+/// a reader admits each part's length before it reads the ciphertext.
+pub fn account_backup_part_len(bytes: &[u8]) -> Result<usize, AccountBackupFormatError> {
+    if bytes.len() < ACCOUNT_BACKUP_HEADER_BYTES || &bytes[..7] != ACCOUNT_BACKUP_FILE_MAGIC_PREFIX
+    {
+        return Err(AccountBackupFormatError::Invalid);
+    }
+    let framing = bytes[7];
+    if framing > ACCOUNT_BACKUP_FRAMING_VERSION {
+        return Err(AccountBackupFormatError::NeedsNewerApp);
+    }
+    if framing != ACCOUNT_BACKUP_FRAMING_VERSION {
+        return Err(AccountBackupFormatError::Invalid);
+    }
+    let envelope_len = u32::from_be_bytes(
+        bytes[8..12]
+            .try_into()
+            .map_err(|_| AccountBackupFormatError::Invalid)?,
+    ) as usize;
+    if envelope_len == 0 || envelope_len > MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES {
+        return Err(AccountBackupFormatError::Invalid);
+    }
+    let encoded = bytes
+        .get(ACCOUNT_BACKUP_HEADER_BYTES..ACCOUNT_BACKUP_HEADER_BYTES + envelope_len)
+        .ok_or(AccountBackupFormatError::Invalid)?;
+    let envelope: AccountBackupEnvelope = match decode_canonical_body(encoded) {
+        Ok(envelope) => envelope,
+        Err(CanonicalWireError::Unknown(_)) => return Err(AccountBackupFormatError::NeedsNewerApp),
+        Err(_) => return Err(AccountBackupFormatError::Invalid),
+    };
+    account_backup_encoded_len(&envelope)
 }

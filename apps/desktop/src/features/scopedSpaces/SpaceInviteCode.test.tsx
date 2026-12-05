@@ -11,6 +11,7 @@ import { byRole, parseMarkup, textContent } from "../../test/markup";
 import {
   InviteCodeView,
   pickJoinCode,
+  shownExpiry,
   type InviteCodeViewProps,
   type LinkState,
 } from "./SpaceInviteCode";
@@ -141,5 +142,15 @@ describe("the code's words follow the join policy (T69)", () => {
     }
     expect(enCatalog.inviteFlow.share.uses("open")).toBe("Anyone with the code joins right away.");
     expect(enCatalog.inviteFlow.share.uses("approval")).toBe("Anyone with the code can ask to join.");
+  });
+});
+
+describe("shownExpiry: the end the status line speaks of", () => {
+  it("follows the short code's own end once a short code is shown, never the code behind it", () => {
+    const base = code("AAAA-1111", NOW + 6 * DAY);
+    expect(shownExpiry(base)).toBe(NOW + 6 * DAY);
+    // Never expires: a new short code with no end while the code behind it still ends in 6 days.
+    expect(shownExpiry({ ...base, shortCode: "ABCDE-FGHIJ", shortCodeLifetime: "never", shortCodeExpiresAtMs: null })).toBeNull();
+    expect(shownExpiry({ ...base, shortCode: "ABCDE-FGHIJ", shortCodeLifetime: "day", shortCodeExpiresAtMs: NOW + DAY })).toBe(NOW + DAY);
   });
 });

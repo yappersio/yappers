@@ -3268,6 +3268,8 @@ impl HubConnection {
     }
 
     pub async fn open_bi(&self) -> Result<HubBiStream, HubStreamError> {
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::impair_reliable().await;
         let (mut send, mut recv) = self
             .inner
             .open_bi()
@@ -3308,6 +3310,8 @@ impl HubConnection {
     }
 
     pub async fn open_uni(&self) -> Result<HubSendStream, HubStreamError> {
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::impair_reliable().await;
         let mut send = self
             .inner
             .open_uni()

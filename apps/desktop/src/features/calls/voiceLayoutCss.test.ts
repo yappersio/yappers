@@ -45,6 +45,22 @@ describe("a watched screen in a narrow tile", () => {
   });
 });
 
+describe("a watched screen's control bar in a narrow tile", () => {
+  it("fits inside the tile, keeps its keys whole and drops the slider first", () => {
+    const flat = media.replace(/\r?\n/g, "\n");
+    const fit = flat.slice(flat.indexOf("  .call-tile-bar {\n    box-sizing"));
+    expect(fit).toMatch(/max-inline-size:calc\(100% - 2 \* var\(--hub-space-2\)\)/);
+    expect(fit).toMatch(/flex-wrap:wrap/);
+    expect(fit).toMatch(/\.call-tile-bar > \* \{\s*flex:none;/);
+    expect(fit).toMatch(/@container \(max-inline-size:\d+px\) \{\s*\.call-tile-bar \.hub-scope-stream-volume \.hub-scope-slider\.hub-part-root \{\s*display:none;/);
+  });
+
+  it("keeps the bar above the whole-tile Watch press, the pen and the control layer", () => {
+    const bar = rule(media, ".call-tile-bar");
+    expect(bar).toMatch(/z-index:var\(--hub-layer-local-tooltip\)/);
+  });
+});
+
 describe("a mute or deafen badge on a voice card", () => {
   it("never covers more than about half of a small avatar", () => {
     const badge = rule(scoped, ".hub-scope-voice-tile.hub-part-badge");

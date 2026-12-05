@@ -2594,6 +2594,10 @@ struct Places {
     /// Of `tracked` only: when each live session was established, by its
     /// device ([`EVICTION_GRACE`]).
     established: BTreeMap<DeviceId, Instant>,
+    /// Of `tracked` only (NW-2): how many of these places are this device's
+    /// own dials -- outbound sessions and attempts in flight -- which never
+    /// count against the inbound share of the room's cap.
+    dialed: usize,
 }
 
 impl Places {
@@ -2676,12 +2680,16 @@ impl Refusal {
     }
 }
 
+/// One member account's places in a room ([`RoomSessionSlots::member_places`]): its devices,
+/// its attempts of unknown device, and how many of them all are this device's own dials.
+type MemberPlaces = (BTreeSet<DeviceId>, usize, usize);
+
 impl RoomSessionSlots {
     /// The member places `room_id` holds: by account, its devices and
     /// attempts of unknown device together; a claimed session counts for
     /// nobody.
-    fn member_places(&self, room_id: RoomId) -> BTreeMap<AccountId, (BTreeSet<DeviceId>, usize)> {
-        let mut places: BTreeMap<AccountId, (BTreeSet<DeviceId>, usize)> = BTreeMap::new();
+    fn member_places(&self, room_id: RoomId) -> BTreeMap<AccountId, MemberPlaces> {
+        let mut places: BTreeMap<AccountId, MemberPlaces> = BTreeMap::new();
         for (map, live) in [(&self.tracked, true), (&self.admitting, false)] {
             for (peer, held) in map.get(&room_id).into_iter().flatten() {
                 let SessionPeer::Member(account) = peer else {
@@ -2694,6 +2702,7 @@ impl RoomSessionSlots {
                     }),
                 );
                 entry.1 += held.unknown;
+                entry.2 += held.dialed;
             }
         }
         places.retain(|_, held| !held.0.is_empty() || held.1 > 0);
@@ -2736,11 +2745,20 @@ impl RoomSessionSlots {
     /// known -- fits under `limit`; see this type's own doc. `in_use` tells
     /// a live session busy with content or only just established, which
     /// never gives its place away.
+    ///
+    /// NW-2: an inbound admission passes the `reserve` this device's own
+    /// dials keep (its outbound target): inbound members then hold at most
+    /// `limit - reserve` accounts and twice that many devices, counted
+    /// without the places of the device's own dials, so members dialing in
+    /// -- fifteen Sybil accounts, say -- never take the places the device's
+    /// own choice of peers needs. A dial passes 0 and fits under the whole
+    /// `limit`.
     fn fits(
         &self,
         key: SessionKey,
         device: Option<DeviceId>,
         limit: usize,
+        reserve: usize,
         in_use: impl Fn(SessionSlot) -> bool,
     ) -> Fit {
         let SessionPeer::Member(account) = key.1 else {
@@ -2750,13 +2768,24 @@ impl RoomSessionSlots {
             return Fit::Yes;
         }
         let places = self.member_places(key.0);
-        let count = |held: &(BTreeSet<DeviceId>, usize)| held.0.len() + held.1;
+        let count = |held: &MemberPlaces| held.0.len() + held.1;
         let own = places.get(&account).map_or(0, count);
         if own == 0 && places.len() >= limit {
             return Fit::No(Refusal::Accounts);
         }
-        let devices: usize = places.values().map(count).sum();
-        if devices < limit.saturating_mul(MAX_MEMBER_DEVICE_SESSIONS) {
+        let (devices, cap) = if reserve == 0 {
+            (places.values().map(count).sum::<usize>(), limit)
+        } else {
+            let inbound = |held: &MemberPlaces| count(held).saturating_sub(held.2);
+            let share = limit.saturating_sub(reserve);
+            let own_inbound = places.get(&account).map_or(0, inbound);
+            let accounts = places.values().filter(|held| inbound(held) > 0).count();
+            if own_inbound == 0 && accounts >= share {
+                return Fit::No(Refusal::Accounts);
+            }
+            (places.values().map(inbound).sum::<usize>(), share)
+        };
+        if devices < cap.saturating_mul(MAX_MEMBER_DEVICE_SESSIONS) {
             return Fit::Yes;
         }
         if own >= MAX_MEMBER_DEVICE_SESSIONS {
@@ -2832,19 +2861,25 @@ impl RoomSessionSlots {
     /// room held: a device whose inbound members filled the room while one
     /// of its own dials was down (refused `BUSY`, or ended) dialed back up to
     /// its target, over the cap.
-    fn take_dial_slots(&mut self, targets: Vec<SessionKey>, limit: usize) -> Vec<SessionKey> {
+    pub(super) fn take_dial_slots(
+        &mut self,
+        targets: Vec<SessionKey>,
+        limit: usize,
+    ) -> Vec<SessionKey> {
         let mut taken = Vec::with_capacity(targets.len());
         for key in targets {
             let device = key.1.sibling_device();
-            if self.fits(key, device, limit, |_| true) != Fit::Yes {
+            if self.fits(key, device, limit, 0, |_| true) != Fit::Yes {
                 continue;
             }
-            self.tracked
+            let held = self
+                .tracked
                 .entry(key.0)
                 .or_default()
                 .entry(key.1)
-                .or_default()
-                .add(device);
+                .or_default();
+            held.add(device);
+            held.dialed += 1;
             taken.push(key);
         }
         taken
@@ -2880,11 +2915,12 @@ impl InboundSlot {
         key: SessionKey,
         device: DeviceId,
         limit: usize,
+        reserve: usize,
         fetching: impl Fn(SessionSlot) -> bool,
     ) -> Result<(Self, Option<SessionSlot>), Refusal> {
         let now = Instant::now();
         let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let fit = guard.fits(key, Some(device), limit, |slot| {
+        let fit = guard.fits(key, Some(device), limit, reserve, |slot| {
             guard.serves(slot, now) || guard.settling(slot, now) || fetching(slot)
         });
         let evict = match fit {
@@ -4527,7 +4563,7 @@ async fn run(
                             local_account_id,
                             pending,
                             Arc::clone(&session_slots),
-                            fanout.inbound_limit_per_room,
+                            (fanout.inbound_limit_per_room, fanout.outbound_target_per_room),
                             Arc::clone(&directory),
                             serving.clone(),
                         ));
@@ -4706,15 +4742,15 @@ fn refresh_session_slots_for_rooms(
         {
             let held = tracked.entry(slot.1).or_default();
             held.add(Some(slot.2));
+            held.dialed += usize::from(entry.outbound);
             held.serving
                 .insert(slot.2, entry.handle.serving_window().clone());
             held.established.insert(slot.2, entry.established);
         }
         for key in in_flight.values().filter(|key| key.0 == *room) {
-            tracked
-                .entry(key.1)
-                .or_default()
-                .add(key.1.sibling_device());
+            let held = tracked.entry(key.1).or_default();
+            held.add(key.1.sibling_device());
+            held.dialed += 1;
         }
         if tracked.is_empty() {
             slots.tracked.remove(room);
@@ -7703,7 +7739,7 @@ async fn run_inbound_accept(
     local_account_id: AccountId,
     mut pending: PendingInboundAccept,
     session_slots: Arc<Mutex<RoomSessionSlots>>,
-    inbound_limit_per_room: usize,
+    inbound_limit_per_room: (usize, usize),
     directory: SharedDirectory,
     serving: ServingSessions,
 ) -> Option<InboundEstablished> {
@@ -7746,7 +7782,7 @@ async fn run_inbound_accept_inner(
     local_account_id: AccountId,
     link: Arc<dyn ScopedLink>,
     session_slots: Arc<Mutex<RoomSessionSlots>>,
-    inbound_limit_per_room: usize,
+    (inbound_limit_per_room, inbound_reserve): (usize, usize),
     directory: SharedDirectory,
     serving: &ServingSessions,
     first_stream_deadline: Duration,
@@ -7848,6 +7884,7 @@ async fn run_inbound_accept_inner(
             (room_id, peer),
             session.peer_device_id,
             inbound_limit_per_room,
+            inbound_reserve,
             |slot| serving.needed_device(slot, Instant::now()),
         ) {
             Ok(admitted) => Some(admitted),

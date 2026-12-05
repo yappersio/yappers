@@ -160,13 +160,17 @@ impl AuthorityCache {
 
     /// `account_id`'s authority for `room_id`: the cached one when it was
     /// built under `stamp`, read by the caller right before this call, else
-    /// whatever `build` builds from the store, cached under `stamp`. `build`
-    /// returning `None` -- nothing to build from -- caches nothing.
+    /// whatever `build` builds from the store, cached under `stamp` when
+    /// `keep`. `build` returning `None` -- nothing to build from -- caches
+    /// nothing. NW-16: a caller passes `keep` false for a room this device
+    /// does not hold, so a stranger's handshakes for random room ids keep no
+    /// copy of an authority per room id.
     pub(super) fn resolve(
         &self,
         room_id: RoomId,
         account_id: AccountId,
         stamp: RoomAccountAuthorityStamp,
+        keep: bool,
         build: impl FnOnce() -> Result<Option<AcceptedRoomAccountAuthority>, ScopedRoomError>,
     ) -> Result<Option<Arc<AcceptedRoomAccountAuthority>>, ScopedRoomError> {
         if let Some(authority) = self.lookup(room_id, account_id, &stamp) {
@@ -179,7 +183,9 @@ impl AuthorityCache {
             return Ok(None);
         };
         let authority = Arc::new(authority);
-        self.insert(room_id, account_id, stamp, Arc::clone(&authority));
+        if keep {
+            self.insert(room_id, account_id, stamp, Arc::clone(&authority));
+        }
         Ok(Some(authority))
     }
 

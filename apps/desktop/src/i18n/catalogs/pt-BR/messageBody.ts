@@ -38,6 +38,7 @@ export const messageBodyMessages = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Convite de Space",
+    sent: "Convite enviado",
     kind: (kind: "invite" | "join" | "code") =>
       kind === "invite" ? "Link de convite pessoal" : kind === "join" ? "Link de entrada do Space" : "Link com código do Space",
     waiting: "Procurando este convite…",
@@ -109,7 +110,7 @@ export const messageBodyMessages = {
     groupTitle: "Prévias de links",
     groupDescription: "Prévias dos links que você envia e recebe.",
     previews: "Usar prévias de links",
-    previewsDescription: "Os links que você envia ganham uma prévia criada pelos servidores do Yappers: o site vê o servidor, nunca o seu endereço. Quem lê não contata o site. Você também vê as prévias que outros enviam.",
+    previewsDescription: "Os links que você envia ganham uma prévia criada pelos servidores do Yappers: o site vê o servidor, nunca o seu endereço. O servidor vê o link quando você o envia. Quem lê não contata o site. Você também vê as prévias que outros enviam.",
     previewsPrivate: "No modo privado, nenhuma prévia é criada para os seus links. Você continua vendo as que outros enviam.",
     previewsUnavailable: "Não foi possível ler as configurações de prévia de links.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("pt-BR", code),

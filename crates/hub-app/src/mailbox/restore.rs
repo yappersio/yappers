@@ -57,6 +57,13 @@ impl RecoveryCandidate {
     pub const fn job(&self) -> [u8; 16] {
         self.job
     }
+    /// RT-12: the newest backup version the record's metadata names, when it names one.
+    pub(crate) fn newest_backup(&self) -> Option<hub_core::account_backup::AccountBackupVersion> {
+        decode_canonical_body::<RecoveryMetadata>(self.start.metadata.as_slice())
+            .ok()?
+            .ext
+            .newest_backup
+    }
 }
 /// Recovery cannot claim freshness or silently activate a noncurrent publisher.
 #[derive(Debug, thiserror::Error)]

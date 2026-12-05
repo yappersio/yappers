@@ -929,6 +929,8 @@ export type RestoreBackupSearch =
       foundAtMs: number;
       /** #64: when the copy was made and what it holds; null when this device cannot read it. */
       preview: { createdAtMs: number | null; contacts: number; spaces: number } | null;
+      /** RT-12: the version of a newer backup the restore learned of; this copy is older. */
+      newerKnown: string | null;
     }
   /** #59: a direct ask of one friend runs (`askFriendForRestoreBackup`). */
   | { kind: "asking"; holderName: string | null; phase: RestoreAskPhase }
@@ -1005,6 +1007,22 @@ export function restoreBackupAvailable(): Promise<boolean> {
 
 export function skipRestoreBackupSearch(): Promise<void> {
   return invoke<void>("skip_restore_backup_search");
+}
+
+/** RT-2: one holder that answered the restore as a friend; `name` when it is a contact here. */
+export interface RestoreAnsweredFriend {
+  accountId: string;
+  name: string | null;
+}
+
+/** RT-2: the holders that answered the restore as friends and wait for the person's choice. */
+export function restoreAnsweredFriends(): Promise<RestoreAnsweredFriend[]> {
+  return invoke<RestoreAnsweredFriend[]>("restore_answered_friends");
+}
+
+/** RT-2: sends friend requests to the kept holders; the skipped ones are never asked. */
+export function decideRestoreAnsweredFriends(keep: string[], skip: string[]): Promise<void> {
+  return invoke<void>("decide_restore_answered_friends", { keep, skip });
 }
 
 /** Test round 1, T9: the most bytes a profile photo may have (`PROFILE_SMALL_AVATAR_BYTES`). */

@@ -314,6 +314,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return;
         };
         let account = identity.account_id();
+        // RT-2 (way D): the restore grant goes with the friendship, at once.
+        crate::account_restore::friends::revoke_departed_holders(self.app, account);
         let Ok(providers) = self.app.mailbox_providers() else {
             return;
         };

@@ -21,7 +21,6 @@ import { askDiscardSend } from "../composer/discardSend";
 import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
-import { isOrphanPreviewThumbnail } from "../messageBody/LinkPreviewCard";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
@@ -732,6 +731,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     message.references,
     { linkPreview: message.linkPreview ?? null, renderThumbnail },
     own ? null : message.peerAccountId,
+    own,
   );
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(
@@ -1191,8 +1191,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   // A mini app's bundle shows as its card, never as a file.
   const files = message.attachments.filter(
-    (file) => file !== appBundle && file !== thumbnailFile
-      && !isOrphanPreviewThumbnail(file, message.linkPreview),
+    // The preview's picture leaves the list only where the card draws it; a file that cannot be
+    // drawn there (not downloaded yet) stays an ordinary file the reader can see and open.
+    (file) => file !== appBundle && (file !== thumbnailFile || file.state !== "available"),
   );
   const appCard = app === undefined || appBundle === undefined ? null : (
     <WebxdcCard

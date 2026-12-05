@@ -23,7 +23,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hub_core::ids::{AccountId, DeviceId};
+use hub_core::{
+    account_backup::AccountBackupVersion,
+    ids::{AccountId, DeviceId},
+    restore_locator::{NEWEST_BACKUP_BYTES, newest_backup_bytes},
+};
 use hub_crypto::SealedRendezvousGrant;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
@@ -34,11 +38,11 @@ use crate::{Store, StoreResult, schema};
 /// bound: live -- one per live contact; freed when the contact is removed.
 pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
-const HELD_VALUE_VERSION: u16 = 2;
+const HELD_VALUE_VERSION: u16 = 1;
 /// version(2), holder(32), device(32), generation(4), locator key(32), expiry(8),
-/// seal generation(4) and two sealed secrets, each an encapsulated key (32) and a
-/// ciphertext (48).
-const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 4 + 2 * (32 + 48);
+/// seal generation(4), the newest backup anchor (RT-12) and two sealed secrets, each an
+/// encapsulated key (32) and a ciphertext (48).
+const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 4 + NEWEST_BACKUP_BYTES + 2 * (32 + 48);
 /// The sent table's row of the account's current seal generation (never a 32-byte contact key).
 const SEAL_GENERATION_KEY: &[u8] = b"seal-generation";
 /// The sent table's row of the signed packet parking the locator key at that generation.
@@ -250,7 +254,9 @@ impl Store {
     }
 
     /// Raises the account's seal generation to at least `generation`, as a device restored
-    /// from the words learns it from the parked record; returns the generation now kept.
+    /// from the words moves to a new seal epoch; a raise forgets every sent row, as a rotation
+    /// does, so each friend is owed a grant of the new generation, and drops the parked packet
+    /// of the old one. Returns the generation now kept.
     pub fn raise_restore_seal_generation(&self, generation: u32) -> StoreResult<u32> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
@@ -261,8 +267,8 @@ impl Store {
                 .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
                 .map_or(0, u32::from_be_bytes);
             if generation > current {
+                table.retain(|_, _| false)?;
                 table.insert(SEAL_GENERATION_KEY, generation.to_be_bytes().as_slice())?;
-                table.remove(PARKED_PACKET_KEY)?;
             }
             current.max(generation)
         };
@@ -353,6 +359,7 @@ fn encode_held(sealed: &SealedRendezvousGrant) -> [u8; HELD_VALUE_BYTES] {
     put(&sealed.locator_key);
     put(&sealed.expires_at_ms.to_be_bytes());
     put(&sealed.generation.to_be_bytes());
+    put(&newest_backup_bytes(sealed.newest_backup));
     put(&sealed.seal_key.0);
     put(&sealed.seal_key.1);
     put(&sealed.holder_secret.0);
@@ -379,6 +386,7 @@ fn decode_held(owner: AccountId, value: &[u8]) -> Option<SealedRendezvousGrant> 
     let locator_key = take(32).try_into().ok()?;
     let expires_at_ms = u64::from_be_bytes(take(8).try_into().ok()?);
     let generation = u32::from_be_bytes(take(4).try_into().ok()?);
+    let newest_backup = decode_newest_backup(take(NEWEST_BACKUP_BYTES))?;
     let seal_key = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     let holder_secret = (take(32).try_into().ok()?, take(48).try_into().ok()?);
     Some(SealedRendezvousGrant {
@@ -387,11 +395,26 @@ fn decode_held(owner: AccountId, value: &[u8]) -> Option<SealedRendezvousGrant> 
         locator_key,
         expires_at_ms,
         generation,
+        newest_backup,
         device_id,
         device_generation,
         seal_key,
         holder_secret,
     })
+}
+
+/// The anchor [`newest_backup_bytes`] wrote; `None` (the outer `Option`) for any other bytes.
+fn decode_newest_backup(bytes: &[u8]) -> Option<Option<AccountBackupVersion>> {
+    let (presence, rest) = bytes.split_first()?;
+    let (counter, author) = rest.split_at_checked(8)?;
+    match *presence {
+        0 if rest.iter().all(|byte| *byte == 0) => Some(None),
+        1 => Some(Some(AccountBackupVersion {
+            counter: u64::from_be_bytes(counter.try_into().ok()?),
+            author_device_id: DeviceId::from_bytes(author.try_into().ok()?),
+        })),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -423,6 +446,7 @@ mod tests {
             holder_secret: [key.wrapping_add(0x80); 32],
             expires_at_ms: 10_000,
             generation: 0,
+            newest_backup: None,
             ext: OpaqueExtensions::default(),
         }
     }
@@ -439,6 +463,38 @@ mod tests {
         haystack
             .windows(needle.len())
             .any(|window| window == needle)
+    }
+
+    /// RT-12: a held grant's newest backup anchor survives its stored row and a reopen.
+    #[test]
+    fn a_held_grant_row_keeps_its_newest_backup_anchor() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let device = device();
+        let mut anchored = grant(1, 2, 7);
+        anchored.newest_backup = Some(AccountBackupVersion {
+            counter: 31,
+            author_device_id: DeviceId::from_bytes([6; 32]),
+        });
+        assert!(
+            store
+                .keep_restore_rendezvous_grant(&sealed(&device, &anchored))
+                .unwrap()
+        );
+        drop(store);
+        let store = Store::open(Some(temp.path())).unwrap();
+        let (local, owner) = (
+            AccountId::from_bytes([2; 32]),
+            AccountId::from_bytes([1; 32]),
+        );
+        let held = store
+            .restore_rendezvous_grant(local, owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hub_crypto::open_rendezvous_grant(&device, &held).unwrap(),
+            anchored
+        );
     }
 
     /// A held grant is kept sealed to this device: the stored row holds neither secret, and only

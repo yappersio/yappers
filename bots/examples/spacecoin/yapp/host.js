@@ -432,7 +432,10 @@ export class PageHost {
 
   /** Applies one stored request and puts its sealed answer in the outbox. */
   async answer({ addr, request }, now) {
-    const body = readRequestBody(await unseal(this.ledger.key.jwk, request.sealed));
+    // The seal is bound to the host-verified sender and its answer key.
+    const body = readRequestBody(
+      await unseal(this.ledger.key.jwk, request.sealed, `${addr}:${request.pk}`)
+    );
     const result = body ? this.apply(addr, body, now) : { ok: false, code: "invalid" };
     const account = this.ledger.accounts[addr] ?? newAccount();
     const answer = {
@@ -554,8 +557,12 @@ export class MemberSide {
   /** A request update sealed to the holder; null while no holder announced itself. */
   async request(kind, params, name) {
     if (!this.best) return null;
-    const sealed = await seal(this.best.pk, requestBody(kind, params, name));
     const id = newRequestId();
+    const sealed = await seal(
+      this.best.pk,
+      requestBody(kind, params, name),
+      `${this.selfAddr}:${this.keyPair.pk}`
+    );
     this.sentIds.set(id, kind);
     return requestUpdate(id, this.keyPair.pk, sealed);
   }

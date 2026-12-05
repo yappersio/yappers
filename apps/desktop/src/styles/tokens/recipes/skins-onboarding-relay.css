@@ -14,10 +14,6 @@
     }
   }
 
-  .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
-
-    --hub-shadow-skins-onboarding-relay-3: inset 3px 0 0 var(--hub-accent);
-  }
   .hub-scope-onboarding.hub-part-word-cell {
 
     --hub-shadow-skins-onboarding-relay-4: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);

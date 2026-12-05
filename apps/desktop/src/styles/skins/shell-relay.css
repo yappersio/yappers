@@ -27,7 +27,6 @@
   --relay-chip: rgba(6, 7, 5, 0.86); /* .chip-node */
   --relay-plate: rgba(6, 7, 5, 0.86); /* .place-actions button: the plate behind a control on the art */
   --relay-name-shadow: 0 2px 14px rgba(0, 0, 0, 0.55); /* .place-name */
-  --relay-index-on-lime: rgba(8, 9, 6, 0.62); /* .door.is-active .door-idx */
   --relay-marker-glow: 0 0 12px rgba(212, 255, 0, 0.38); /* .door-mark */
   --relay-pip-glow: 0 0 8px rgba(212, 255, 0, 0.38); /* .tb-status .pip */
   --relay-sweep-glow: 0 0 14px 2px rgba(212, 255, 0, 0.38); /* .place-sweep */
@@ -323,25 +322,6 @@
   min-height: 0;
 }
 
-.hub-exp-relay .hub-scope-relay-doors.hub-part-head {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  width: 80px;
-  padding: 14px 0 10px;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-kicker);
-  font-stretch: var(--hub-type-kicker-stretch);
-  letter-spacing: var(--hub-type-kicker-tracking);
-  text-transform: var(--hub-type-kicker-case);
-  font-variant-ligatures: none;
-  white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-relay-doors.hub-part-head b {
-  color: var(--hub-text-secondary);
-}
-
 .hub-exp-relay .hub-scope-relay-doors.hub-part-doors {
   position: relative;
   display: flex;
@@ -449,7 +429,7 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-.hub-exp-relay .hub-scope-relay-door:is(.hub-part-code, .hub-part-index) {
+.hub-exp-relay .hub-scope-relay-door.hub-part-code {
   position: relative;
 }
 
@@ -457,15 +437,6 @@
   font: var(--hub-type-space-title);
   font-stretch: var(--hub-type-space-title-stretch);
   letter-spacing: var(--hub-type-space-title-tracking);
-}
-
-.hub-exp-relay .hub-scope-relay-door.hub-part-index {
-  margin: 1px 5px 0 0;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-art {
@@ -605,10 +576,6 @@
   background: var(--hub-accent);
 }
 
-.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) .hub-scope-relay-door.hub-part-index {
-  color: var(--relay-index-on-lime);
-}
-
 .hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-duo {
   opacity: 0;
 }
@@ -636,10 +603,6 @@
 
 .hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-plate {
   opacity: 0;
-}
-
-.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-index {
-  color: var(--hub-text-tertiary);
 }
 
 .hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-duo {
@@ -806,7 +769,7 @@
   letter-spacing: var(--hub-type-caption-tracking);
 }
 
-/* The column's foot: the vertical tag, a seeded barcode and a hazard strip. */
+/* The column's foot: a seeded barcode and a hazard strip. */
 .hub-exp-relay .hub-scope-relay-doors.hub-part-foot {
   display: flex;
   flex: none;
@@ -828,34 +791,9 @@
   padding-block: 0 12px;
 }
 
-.hub-exp-relay .hub-scope-relay-doors.hub-part-tag {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
-  white-space: nowrap;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-}
-
-.hub-exp-relay .hub-scope-relay-doors.hub-part-tag b {
-  color: var(--hub-accent);
-}
-
 .hub-exp-relay .hub-scope-relay-doors.hub-part-foot .hub-scope-relay-barcode {
   display: block;
   opacity: 0.8;
-}
-
-.hub-exp-relay .hub-scope-relay-doors.hub-part-build {
-  height: 9.5px;
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
-  font-variant-ligatures: none;
-  white-space: nowrap;
 }
 
 .hub-exp-relay .hub-scope-relay-doors.hub-part-hazard {
@@ -865,7 +803,7 @@
   opacity: 0.85;
 }
 
-/* When the doors need the room, the tag and barcode give way first (the column measures it). */
+/* When the doors need the room, the barcode gives way first (the column measures it). */
 .hub-exp-relay .hub-scope-relay-doors.hub-part-column[data-compact] .hub-part-foot-extra {
   height: 0;
   overflow: hidden;
@@ -1700,20 +1638,6 @@
   background: var(--hub-surface-chrome-solid);
 }
 
-.hub-exp-relay .hub-scope-onboarding-stage.hub-part-tag {
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-transform: var(--hub-type-micro-case);
-  white-space: nowrap;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-}
-
-.hub-exp-relay .hub-scope-onboarding-stage.hub-part-tag b {
-  color: var(--hub-accent);
-}
-
 .hub-exp-relay .hub-scope-onboarding-stage.hub-part-content {
   position: relative;
   grid-column: 1;
@@ -1746,10 +1670,6 @@
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
-  }
-
-  .hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-index {
-    color: HighlightText;
   }
 
   .hub-exp-relay .hub-scope-relay-door:is(.hub-part-art, .hub-part-plate),

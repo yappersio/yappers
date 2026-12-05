@@ -104,4 +104,32 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     expect(html).toContain("Uyuyanları uyandır");
     expect(html).toContain("Uyuyan üyeleri uyandırmak ne yapar?");
   });
+
+  it("leads the Space section with the icon as the hero, the name as its inline title, then the rows", () => {
+    const html = render(true, SCOPED_PERMISSIONS);
+    expect(hasPart(html, "space-identity", "root")).toBe(true);
+    expect(html).toContain('data-layout="hero"');
+    expect(byRole(html, "button", "Change icon")).not.toBeNull();
+    // Order: the hero (icon, then the name), then the banner row, the rest after.
+    const hero = html.indexOf('data-scope="space-identity"');
+    const name = html.indexOf('data-scope="space-name"');
+    const banner = html.indexOf("Space banner");
+    const backdrop = html.indexOf("Change backdrop");
+    expect(hero).toBeGreaterThan(-1);
+    expect(name).toBeGreaterThan(hero);
+    expect(banner).toBeGreaterThan(name);
+    expect(backdrop).toBeGreaterThan(banner);
+    // The name keeps its accessible label while the title shows no visible one.
+    expect(html).toContain('data-variant="title"');
+    expect(html).toContain('value="Tokyo Crew"');
+  });
+
+  it("gives no hero to anyone without manage_space", () => {
+    for (const permissions of [MEMBER_DEFAULTS, [...MEMBER_DEFAULTS, "manage_channels" as const], [...MEMBER_DEFAULTS, "moderate_messages" as const]]) {
+      const html = render(false, permissions);
+      expect(hasPart(html, "space-identity", "root")).toBe(false);
+      expect(html).not.toContain('data-layout="hero"');
+      expect(byRole(html, "button", "Change icon")).toBeNull();
+    }
+  });
 });

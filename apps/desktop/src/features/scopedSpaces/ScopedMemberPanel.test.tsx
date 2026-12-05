@@ -609,7 +609,8 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain('data-part="map"');
     expect(html).toContain('data-section="online"');
     expect(html).not.toContain('data-part="foot"');
-    expect(html).toMatch(/data-part="count"[^>]*>.*03.*\/3/);
+    expect(html).toMatch(/data-part="count"[^>]*>3 online · 3 total</);
+    expect(html).not.toContain('data-part="kicker"');
     expect(html).not.toContain("<b>Direct</b>");
     expect(html).not.toContain("<b>Relay</b>");
   });
@@ -779,7 +780,7 @@ describe("ScopedMemberPanel's Waiting for peers note", () => {
     expect(html.indexOf('data-section="online"')).toBeLessThan(own);
     expect(own).toBeLessThan(html.indexOf('data-section="offline"'));
     // The owner and the reader are online; the third member is not.
-    expect(html).toMatch(/data-part="count"[^>]*>.*02.*\/3/);
+    expect(html).toMatch(/data-part="count"[^>]*>2 online · 3 total</);
   });
 });
 

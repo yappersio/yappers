@@ -888,6 +888,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
 /// Commands whose handler runs and removes a locked chat's content itself.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const REDACTED: &[&str] = &[
+    "storage_snapshot",
+    "storage_delete",
+    "storage_unshare",
+    "storage_prune",
     "dm_call_log",
     "dm_history_share_pending",
     "get_activity_page",
@@ -965,6 +969,7 @@ pub(crate) fn refused_while_chats_locked(command: &str, chats_locked: bool) -> b
 /// Every other registered command: it names no chat target.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FREE: &[&str] = &[
+    "media_access_request",
     "bot_add_preview",
     "bot_owner_confirm",
     "bot_owner_issue_code",
@@ -1038,6 +1043,7 @@ pub(crate) const FREE: &[&str] = &[
     "deadhand_set_inactivity",
     "deadhand_set_panic",
     "deadhand_status",
+    "decide_restore_answered_friends",
     "decline_friend_backup",
     "delete_device_messages",
     "delete_old_data",
@@ -1059,7 +1065,6 @@ pub(crate) const FREE: &[&str] = &[
     "get_app_snapshot",
     "get_connected_peers",
     "get_content_resource_settings",
-    "storage_snapshot",
     "answer_yapp_storage_quota",
     "get_desktop_build_provenance",
     "get_dm_history_sync_status",
@@ -1080,7 +1085,6 @@ pub(crate) const FREE: &[&str] = &[
     "install_update",
     "join_space_by_code",
     "keep_unused_device",
-    "link_preview_prepare",
     "link_previews_get",
     "link_previews_set",
     "link_video_browser_required",
@@ -1122,6 +1126,7 @@ pub(crate) const FREE: &[&str] = &[
     "resolve_restore_account_backup_selection",
     "resolve_short_code",
     "restore_backup_available",
+    "restore_answered_friends",
     "restore_backup_search",
     "restore_device_review",
     "resume_account_backup",
@@ -1372,9 +1377,6 @@ pub(crate) const FREE: &[&str] = &[
     "unblock_contact",
     "update_configuration",
     "update_content_resource_settings",
-    "storage_delete",
-    "storage_unshare",
-    "storage_prune",
     "set_poke_receive",
     "dm_poke_settings",
     "update_profile",
@@ -1406,13 +1408,13 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_close",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_native_windows",
+    "webxdc_e2e_forget_instance",
     "webxdc_e2e_open_hostile",
     "webxdc_e2e_probe_snapshot",
     "webxdc_e2e_probe_proxy",
     "webxdc_e2e_updates",
     "webxdc_e2e_write_report",
     "webxdc_compact_room",
-    "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_platform_status",
     "webxdc_remove_instance",
@@ -2243,5 +2245,19 @@ mod tests {
             !state.chat_lock_session_open(),
             "background commands must not extend the session"
         );
+    }
+
+    /// DI-1: the Storage commands list or change a chat's files without naming it, so each redacts.
+    #[test]
+    fn storage_commands_are_redacted_not_free() {
+        for name in [
+            "storage_snapshot",
+            "storage_delete",
+            "storage_unshare",
+            "storage_prune",
+        ] {
+            assert!(!FREE.contains(&name), "{name}");
+            assert!(REDACTED.contains(&name), "{name}");
+        }
     }
 }

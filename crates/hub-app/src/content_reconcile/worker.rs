@@ -418,7 +418,10 @@ async fn advance_audit(
             let hashes = state.inventory.as_mut().unwrap().page().await?;
             if hashes.is_empty() {
                 state.inventory = None;
-                None
+                Some(ContentPinAuditCursor {
+                    phase: 3,
+                    cursor: Vec::new(),
+                })
             } else {
                 // The pinned FsStore 0.103 implementation streams its redb hash table in
                 // key order (store/fs/meta.rs::list_blobs_impl). On restart, skip its old
@@ -443,12 +446,102 @@ async fn advance_audit(
                 })
             }
         }
+        3 => {
+            let after = (!job.cursor.is_empty())
+                .then(|| PhysicalBlobKey::from_bytes(job.cursor.as_slice().try_into().unwrap()));
+            let page = crate::run_store_work(|| {
+                app.store()
+                    .physical_blobs()
+                    .custody_page(after, SCOPED_CUSTODY_AUDIT_PAGE)
+            })?;
+            let Some(last) = page.last().map(|custody| custody.record.key) else {
+                return finish_audit(app, &job, None);
+            };
+            if !release_unbacked_scoped_owners(app, blobs, &page, now).await? {
+                // A content operation is under way: this page is checked again later.
+                return Ok(());
+            }
+            Some(ContentPinAuditCursor {
+                phase: 3,
+                cursor: last.as_bytes().to_vec(),
+            })
+        }
         _ => return Err(hub_store::ContentPinStoreError::InvalidRecord.into()),
     };
+    finish_audit(app, &job, next)
+}
+
+fn finish_audit(
+    app: &HubApp,
+    job: &ContentPinAuditCursor,
+    next: Option<ContentPinAuditCursor>,
+) -> Result<(), ContentPinReconciliationError> {
     crate::run_store_work(|| {
         app.store()
             .content_pins()
-            .advance_content_pin_audit(&job, next.as_ref())
+            .advance_content_pin_audit(job, next.as_ref())
     })?;
     Ok(())
+}
+
+/// Held blobs one audit page of the Space custody walk reads.
+const SCOPED_CUSTODY_AUDIT_PAGE: usize = 64;
+
+/// SD-1: a Space file (an own upload, a fetched copy or a mirror) whose ciphertext is not in
+/// the blob store (the store was replaced, or its bytes were lost) is no longer held: its
+/// owners go, so it reads as not available and is fetched again from the members who hold
+/// it. Only owners of a blob the store reports Missing go, and only while no content operation
+/// is under way (a fetch or upload adds its owner after its bytes landed). Answers `false` when
+/// an operation was under way and nothing changed.
+async fn release_unbacked_scoped_owners(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    page: &[hub_store::PhysicalBlobCustody],
+    now: u64,
+) -> Result<bool, ContentPinReconciliationError> {
+    let mut removals = Vec::new();
+    for custody in page {
+        let owners: Vec<_> = custody
+            .owners
+            .iter()
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    hub_store::PhysicalBlobOwnerKind::ScopedAttachment(_)
+                        | hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy(_)
+                        | hub_store::PhysicalBlobOwnerKind::ScopedAttachmentMirror(_)
+                )
+            })
+            .map(|kind| hub_store::PhysicalBlobOwner { kind: kind.clone() })
+            .collect();
+        if owners.is_empty() {
+            continue;
+        }
+        let hash = CiphertextBlobHash::from_bytes(*custody.record.key.as_bytes());
+        if blobs.ciphertext_status(hash).await? != CiphertextBlobStatus::Missing {
+            continue;
+        }
+        removals.push(hub_store::PhysicalBlobOwnerRemoval {
+            key: custody.record.key,
+            exact_bytes: custody.record.exact_bytes,
+            owners,
+            now_ms: now,
+        });
+    }
+    if removals.is_empty() {
+        return Ok(true);
+    }
+    match app.content_lifecycle.when_idle(|| {
+        crate::run_store_work(|| app.store().physical_blobs().remove_owners(&removals))
+    }) {
+        Some(result) => {
+            result?;
+            tracing::warn!(
+                files = removals.len(),
+                "Space files with no bytes behind are no longer marked held"
+            );
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }

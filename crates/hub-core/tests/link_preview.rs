@@ -248,23 +248,71 @@ fn a_preview_whose_url_is_not_in_the_text_is_dropped() {
     }
 }
 
+fn file(
+    media_type: &'static str,
+    file_name: &'static str,
+    plaintext_bytes: u64,
+) -> PreviewAttachment<'static> {
+    PreviewAttachment {
+        media_type,
+        file_name,
+        plaintext_bytes,
+    }
+}
+
 #[test]
 fn a_thumbnail_must_name_a_jpeg_attachment_of_the_message() {
     let text = format!("see {URL}");
     let with = preview(Some(0));
-    assert_eq!(with.for_message(&text, &["image/jpeg"]), Ok(()));
+    let thumbnail = file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 20_000);
+    assert_eq!(with.for_message(&text, &[thumbnail]), Ok(()));
     assert_eq!(
         with.for_message(&text, &[]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        with.for_message(&text, &["image/webp"]),
+        with.for_message(
+            &text,
+            &[file("image/webp", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 20_000)]
+        ),
         Err(LinkPreviewError::InvalidThumbnail)
     );
     assert_eq!(
-        preview(Some(1)).for_message(&text, &["image/jpeg"]),
+        preview(Some(1)).for_message(&text, &[thumbnail]),
         Err(LinkPreviewError::InvalidThumbnail)
     );
+}
+
+/// Review MEDIA-M2: the thumbnail's bounds hold on receive, so every client agrees which
+/// previews are valid and no sender can hide a file behind a preview card.
+#[test]
+fn a_thumbnail_past_its_bounds_or_under_another_name_is_refused_on_receive() {
+    let text = format!("see {URL}");
+    let with = preview(Some(0));
+    let limit = LINK_PREVIEW_THUMBNAIL_BYTES as u64;
+    assert_eq!(
+        with.for_message(
+            &text,
+            &[file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, limit)]
+        ),
+        Ok(())
+    );
+    for refused in [
+        file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, limit + 1),
+        file(
+            "image/jpeg",
+            LINK_PREVIEW_THUMBNAIL_FILE_NAME,
+            5 * 1024 * 1024,
+        ),
+        file("image/jpeg", LINK_PREVIEW_THUMBNAIL_FILE_NAME, 0),
+        file("image/jpeg", "holiday.jpg", 20_000),
+    ] {
+        assert_eq!(
+            with.for_message(&text, &[refused]),
+            Err(LinkPreviewError::InvalidThumbnail),
+            "{refused:?}"
+        );
+    }
 }
 
 /// A sender-written preview is checked again: a dirty text or a bad url drops it.
@@ -335,6 +383,48 @@ fn the_sender_previews_the_first_plain_link_of_its_text() {
     assert_eq!(first_previewable_url(&format!("<{URL}> only")), None);
     assert_eq!(first_previewable_url("ftp://x.test and words"), None);
     assert_eq!(first_previewable_url("no links"), None);
+}
+
+/// RT-1: the app's own share links and one-time links are never asked of a preview service.
+#[test]
+fn own_share_links_and_token_links_are_never_previewed() {
+    for private in [
+        "https://yapp.contact/#friendcode",
+        "https://yapp.contact/space#spacecode",
+        "https://YAPP.contact/space#spacecode",
+        "https://yappers.io/#lookupcode",
+        "https://www.yappers.io/#lookupcode",
+        "https://join.yapp.contact/x",
+        "https://example.com/open?c=yapjoin1abc",
+        "https://example.com/open?c=yapinvite1abc",
+        "https://example.com/yappers:abc",
+        "https://accounts.example.com/reset?token=SECRET#state",
+        "https://example.com/a?Access_Token=SECRET",
+        "https://example.com/a?x=1&X-Amz-Signature=abc",
+        "https://example.com/Password/new",
+        "https://example.com/verify-email/abc",
+        "https://example.com/auth/callback",
+    ] {
+        assert!(is_private_link(private), "{private}");
+        assert_eq!(first_previewable_url(private), None, "{private}");
+        assert_eq!(
+            first_previewable_url(&format!("{private} then {URL}")),
+            Some(URL),
+            "{private}"
+        );
+    }
+}
+
+/// An ordinary link keeps its preview, and the fragment never goes to the service.
+#[test]
+fn an_ordinary_link_is_previewed_without_its_fragment() {
+    let link = "https://example.com/a?b=1#frag";
+    assert_eq!(first_previewable_url(link), Some(link));
+    assert_eq!(preview_request_url(link), "https://example.com/a?b=1");
+    assert_eq!(preview_request_url(URL), URL);
+    let wiki = "https://en.wikipedia.org/wiki/Rust_(language)";
+    assert!(!is_private_link(wiki));
+    assert_eq!(first_previewable_url(wiki), Some(wiki));
 }
 
 /// A refusal carries nothing but its outcome.

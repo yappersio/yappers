@@ -552,14 +552,6 @@ impl Life {
         }
     }
 
-    /// MULTIHOST HOOK: `feat/swarm-multihost` records `BotSlot::clock_offset`;
-    /// its `Fleet::device_clock_offsets()` should fill `clock_offsets` here
-    /// before the life comparisons. On master the map is empty (one host, 0).
-    fn local_ms(&self, device: Option<&str>, at: u64) -> u64 {
-        let offsets = self.lock().clock_offsets.clone();
-        local_ms_with(&offsets, device, at)
-    }
-
     fn account_of(&self, device: &str) -> String {
         self.lock()
             .device_accounts
@@ -1631,7 +1623,9 @@ impl Life {
                 .messages
                 .iter()
                 .filter(|message| message.space.as_deref() == Some(action.space.as_str()))
-                .filter(|message| self.local_ms(None, message.sent_at) < now_ms())
+                .filter(|message| {
+                    local_ms_with(&ledger.clock_offsets, None, message.sent_at) < now_ms()
+                })
                 .filter(|message| message.from != action.actor)
                 .max_by_key(|message| message.sent_at)
                 .map(|message| {
@@ -3794,7 +3788,12 @@ impl Life {
             return false;
         };
         member.is_some_and(|member| {
-            oracle::history_allows(history, member, self.local_ms(None, message.sent_at), group)
+            oracle::history_allows(
+                history,
+                member,
+                local_ms_with(&ledger.clock_offsets, None, message.sent_at),
+                group,
+            )
         })
     }
 

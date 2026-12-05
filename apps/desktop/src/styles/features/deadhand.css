@@ -72,16 +72,6 @@
   animation: hub-panic-rise var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
 }
 
-/* The rule along the card's head that says this one can erase the device. */
-.hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 0;
-  block-size: 3px;
-  background: var(--hub-danger);
-  pointer-events: none;
-}
 
 .hub-scope-panic.hub-part-root .hub-scope-onboarding-card.hub-part-actions {
   justify-content: flex-end;

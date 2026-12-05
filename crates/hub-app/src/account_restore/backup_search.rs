@@ -20,6 +20,9 @@
 //!   ([`HubApp::restore_backup_preferences`]) until it finishes that adoption. RS-2: the search
 //!   stays open for its window after an install, and a later copy of a higher verified version
 //!   is adopted too (adoption merges), so the first answer never hides a newer copy.
+//! - **Anchor (RT-12).** A copy older than the newest backup version the restore learned of
+//!   (the mailbox recovery record or a holder's grant names it) is never installed by itself: it
+//!   waits for the person as after a skip, naming the newer version (`newer_known`).
 //! - **Skip.** "Continue without backup" only lets the person go on and drops the words' root:
 //!   the search keeps looking, since the person may add a trusted friend again later. A copy
 //!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
@@ -126,8 +129,9 @@ pub enum RestoreBackupSearchStatus {
     Found { version: u64 },
     /// A friend answered, but the root does not open without the person.
     NeedsUnlock,
-    /// After "continue without backup": a verified copy waits for the person's yes or no.
-    /// `holder_name` is the friend's verified profile name, when the friend is a contact again.
+    /// After "continue without backup", or for a copy older than a known newer backup
+    /// (`newer_known`): a verified copy waits for the person's yes or no. `holder_name` is the
+    /// friend's verified profile name, when the friend is a contact again.
     ConfirmInstall {
         /// The journal retains the backup, not its holder's identity.
         holder_account: Option<AccountId>,
@@ -136,6 +140,9 @@ pub enum RestoreBackupSearchStatus {
         found_at_ms: u64,
         /// #64: what the copy holds, when the root opened to read it.
         preview: Option<RestoreBackupPreview>,
+        /// RT-12: the counter of a newer backup of this account the restore learned of (the
+        /// mailbox recovery record or a holder's grant): this copy is older than it.
+        newer_known: Option<u64>,
     },
     /// The person asked a friend for the backup directly; how far that got.
     Asking {
@@ -204,6 +211,18 @@ fn older_than_known(app: &HubApp, identity: LocalIdentity) -> Option<u64> {
         .ok()?
         .signed_floor?;
     (pending.backup_version < floor.version).then_some(pending.backup_version.counter)
+}
+
+/// RT-12: the anchor's counter when the journal's copy is older than the newest backup version
+/// this restore learned of (the mailbox recovery record or an admitted holder's grant): such a
+/// copy, which a former or malicious holder may serve, never installs without the person.
+fn newer_known(app: &HubApp) -> Option<u64> {
+    let pending = app.pending_account_backup_adoption().ok().flatten()?;
+    let anchor = app
+        .account_restore
+        .backup_anchor
+        .get(app.store().data_dir())?;
+    (pending.backup_version < anchor).then_some(anchor.counter)
 }
 
 #[derive(Default)]
@@ -359,6 +378,8 @@ impl HubApp {
             return;
         }
         let started_empty = self.account_restore.start_empty.requested();
+        // Owner decision 2026-12-05: this restore asks each restored friend for its history once.
+        self.arm_restore_history_asks(now_ms, false);
         let _ = write_window(
             self,
             SearchWindow {
@@ -529,6 +550,8 @@ impl HubApp {
             .unwrap_or_else(PoisonError::into_inner) = adoption
             .preferences
             .map(|preferences| (adoption.ciphertext_hash, preferences));
+        // A backup installed: the restore's history asks wait for no other one.
+        self.note_restored_history(std::collections::BTreeMap::new());
         // RS-2: the search stays open for its window; a higher version found later installs too.
         self.account_restore.clear_credentials();
         self.set_search_status(Some(RestoreBackupSearchStatus::Installed {
@@ -593,6 +616,9 @@ impl HubApp {
             cancel.cancel();
         }
         self.account_restore.clear_credentials();
+        self.account_restore
+            .backup_anchor
+            .clear(self.store().data_dir());
         self.set_search_status(Some(status));
     }
 
@@ -600,10 +626,10 @@ impl HubApp {
         let status = if matches!(
             &status,
             Some(RestoreBackupSearchStatus::Found { .. } | RestoreBackupSearchStatus::NeedsUnlock)
-        ) && open_window(self, unix_now_ms_saturating())
-            .is_some_and(|window| window.skipped)
+        ) && let Some(window) = open_window(self, unix_now_ms_saturating())
+            && (window.skipped || newer_known(self).is_some())
         {
-            journal_status(self, true).or(status)
+            journal_status(self, window.skipped).or(status)
         } else {
             status
         };
@@ -742,7 +768,7 @@ impl PreparedRestoreBackupSearch {
                 identity,
                 device,
                 prepared: self,
-                seal: None,
+                seal: 0,
             },
             cancel.clone(),
         ));
@@ -776,37 +802,15 @@ struct Search {
     /// Signs the re-link friend requests (REC-11).
     device: Arc<hub_crypto::DeviceKeyBundle>,
     prepared: PreparedRestoreBackupSearch,
-    /// The seal generation the locator goes out at, once learned, with the admitted holder
-    /// count and the time it last changed or stepped down.
-    seal: Option<(u32, u64, Instant)>,
+    /// The seal generation the locator last went out at: RT-2, it never goes lower, however
+    /// long no friend answers and whatever older record a relay serves later.
+    seal: u32,
 }
-
-/// How long the search waits without any friend answering before it seals its locator one
-/// generation lower. A friend whose grant of the newest generation never arrived (the owner's
-/// last device went silent first) still opens it then; a former friend of a generation above
-/// it never does.
-pub(crate) const STEP_DOWN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Search {
     /// Publishes the locator; when it stops being live.
     async fn publish(&mut self) -> Option<Instant> {
         let registry = self.registry.as_ref()?;
-        let admitted = self.prepared.handler.admitted();
-        let generation = self.seal.map(|(generation, seen, since)| {
-            if seen != admitted {
-                self.seal = Some((generation, admitted, Instant::now()));
-                generation
-            } else if since.elapsed() >= STEP_DOWN_AFTER && generation > 0 {
-                tracing::info!(
-                    generation = generation - 1,
-                    "restore: no friend answered; sealing the locator one generation lower"
-                );
-                self.seal = Some((generation - 1, admitted, Instant::now()));
-                generation - 1
-            } else {
-                generation
-            }
-        });
         let (until, generation) = super::runtime::publish_locator(
             registry.as_ref(),
             &self.prepared.secrets,
@@ -814,12 +818,11 @@ impl Search {
             (self.identity.account_id(), self.identity.iroh_endpoint_id()),
             self.prepared.nonce,
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
-            generation,
+            Some(self.seal),
+            Some(self.prepared.handler.seal_gate()),
         )
         .await?;
-        if self.seal.is_none() {
-            self.seal = Some((generation, admitted, Instant::now()));
-        }
+        self.seal = generation;
         Some(until)
     }
 
@@ -834,7 +837,11 @@ impl Search {
 }
 
 /// The verified profile name of `holder`, when it is a contact of the local account.
-fn holder_name(app: &HubApp, identity: LocalIdentity, holder: AccountId) -> Option<String> {
+pub(super) fn holder_name(
+    app: &HubApp,
+    identity: LocalIdentity,
+    holder: AccountId,
+) -> Option<String> {
     app.project_account(identity.account_id(), unix_now_ms_saturating())
         .ok()?
         .contacts
@@ -902,6 +909,10 @@ async fn relink(
     // once; a blocked one, or one that needs nothing more, opens no root.
     if !super::relink::holder_needs_anything(&app, identity.account_id(), holder) {
         return Some(super::relink::RelinkOutcome::NotNeeded);
+    }
+    // RT-2 (fix 3): a holder the person has not kept opens no root and is sent nothing.
+    if !super::relink::may_relink(&app, identity.account_id(), holder) {
+        return Some(super::relink::RelinkOutcome::AwaitingChoice);
     }
     let root = SearchRoot::open(&app, identity).await?;
     let mut attempt = 0;
@@ -1011,6 +1022,41 @@ async fn install(
     }
 }
 
+/// Imports the DM history a picked backup file left in the store, under the root a retrieve or
+/// install signs with, then sends the restore's history asks that are due. Returns when the
+/// asks stop waiting for a backup, while they still wait. History that cannot be imported yet
+/// holds the asks back, so they still start where the backup ends.
+async fn restore_history(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: &Arc<hub_crypto::DeviceKeyBundle>,
+) -> Option<Instant> {
+    if app.store().has_staged_backup_history().unwrap_or(false) {
+        let root = SearchRoot::open(app, identity).await?;
+        let imported = app
+            .import_staged_backup_history(root.session(), device)
+            .await;
+        root.release();
+        if let Err(error) = imported {
+            tracing::warn!(
+                ?error,
+                "restore: the backup's DM history was not imported yet"
+            );
+            return None;
+        }
+    }
+    let now_ms = unix_now_ms_saturating();
+    let pass = app.ask_restored_friends_for_history(device, now_ms);
+    if pass.asked > 0 {
+        tracing::info!(
+            asked = pass.asked,
+            "restore: asked friends for the DM history"
+        );
+    }
+    pass.settles_at_ms
+        .map(|at| Instant::now() + Duration::from_millis(at.saturating_sub(now_ms)))
+}
+
 /// Whether `error` fails every adoption of the same copy on this build.
 fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
     matches!(
@@ -1029,15 +1075,19 @@ fn pending_version(app: &HubApp) -> Option<u64> {
         .map(|pending| pending.backup_version.counter)
 }
 
+/// What the journal's copy shows: it waits for the person after a skip or when it is older
+/// than a known newer backup (RT-12), else it installs.
 fn journal_status(app: &HubApp, skipped: bool) -> Option<RestoreBackupSearchStatus> {
     pending_version(app).map(|version| {
-        if skipped {
+        let newer_known = newer_known(app);
+        if skipped || newer_known.is_some() {
             RestoreBackupSearchStatus::ConfirmInstall {
                 holder_account: None,
                 holder_name: None,
                 version,
                 found_at_ms: unix_now_ms_saturating(),
                 preview: None,
+                newer_known,
             }
         } else {
             RestoreBackupSearchStatus::Found { version }
@@ -1195,11 +1245,14 @@ impl HubApp {
                 Some(RetrieveOutcome::Failed) => {}
             }
         }
+        let newer = newer_known(self);
         if outcome == RestoreBackupAskOutcome::Installed
             && let Some(version) = older_than_known(self, identity)
+                .or_else(|| newer.and_then(|_| pending_version(self)))
         {
             // #59 review item 8: this friend's copy is older than a backup this device knows
-            // of: the person sees what it holds and confirms.
+            // of (RT-12: or than one the restore learned of): the person sees what it holds
+            // and confirms.
             let preview = preview(self, identity).await;
             tracing::info!(
                 ?holder,
@@ -1213,6 +1266,7 @@ impl HubApp {
                 version,
                 found_at_ms: unix_now_ms_saturating(),
                 preview,
+                newer_known: newer,
             }));
             return RestoreBackupAskOutcome::NeedsConfirm;
         }
@@ -1278,8 +1332,10 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     if let Some(app) = app.upgrade()
         && let Some(status) = journal_status(&app, window.skipped)
     {
+        // After a skip, or for a copy below the anchor (RT-12), the person decides.
+        let waits = matches!(status, RestoreBackupSearchStatus::ConfirmInstall { .. });
         app.set_search_status(Some(status));
-        if !window.skipped {
+        if !waits {
             match or_cancel(&cancel, install(&app, search.identity, true)).await {
                 None => return,
                 Some(Ok(Some(version))) => {
@@ -1307,24 +1363,16 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     // The kind of each retrieve in flight, so a finished one gives back its own slot.
     let mut slots = RetrieveSlots::default();
     let mut kinds = std::collections::HashMap::<tokio::task::Id, RetrieveKind>::new();
-    // REC-11: the proven friends the restore met before Ready, then each one this search meets.
-    let mut relinks = JoinSet::new();
+    // REC-11: the proven friends the restore met before Ready, then each one this search meets
+    // and each one the person keeps later (RT-2 fix 3).
+    let mut relinks = Relinks::default();
     if let Some(app) = app.upgrade() {
         for (candidate, holder) in app
             .account_restore
             .proven_holders
             .all(app.store().data_dir())
         {
-            let relink_app = Arc::clone(&app);
-            let endpoint = search.endpoint.clone();
-            let identity = search.identity;
-            let device = Arc::clone(&search.device);
-            relinks.spawn(async move {
-                (
-                    holder,
-                    relink(relink_app, endpoint, identity, device, candidate, holder).await,
-                )
-            });
+            relinks.spawn(&app, &search, candidate, holder, None);
         }
     }
     let mut grace = None;
@@ -1350,6 +1398,14 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     &mut direct,
                     installed_version,
                 );
+                let Some(settles_at) =
+                    or_cancel(&cancel, restore_history(&app, search.identity, &search.device)).await
+                else {
+                    break;
+                };
+                if let Some(at) = settles_at {
+                    ask_friends_at = Some(at);
+                }
             }
             changed = async {
                 match invalidations.as_mut() {
@@ -1400,6 +1456,22 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
                 renew_at = next;
             }
+            // RT-2 (fix 3): the person kept holders that answered as friends: re-link them.
+            () = async {
+                match app.upgrade() {
+                    Some(app) => app.account_restore.proven_holders.kept_changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(app) = app.upgrade() else { break };
+                for (candidate, holder) in app
+                    .account_restore
+                    .proven_holders
+                    .kept(app.store().data_dir())
+                {
+                    relinks.spawn(&app, &search, candidate, holder, None);
+                }
+            }
             candidate = search.prepared.candidates.recv(), if slots.free(RetrieveKind::Offered) => {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
@@ -1410,31 +1482,23 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     .current(holder)
                     .unwrap_or(candidate);
                 tracing::info!(?holder, "restore: a friend offered the held backup; asking its device");
+                // RT-12: the hint's grant may name a newer backup than the copy it serves.
+                if let Some(version) = search.prepared.handler.newest_backup() {
+                    app.account_restore
+                        .backup_anchor
+                        .raise(app.store().data_dir(), version);
+                }
+                // RT-2 (fix 3): the holder waits for the person's choice like one the restore met.
+                app.account_restore
+                    .proven_holders
+                    .note(app.store().data_dir(), candidate.clone(), holder);
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
-                let relink_app = Arc::clone(&app);
-                let relink_endpoint = endpoint.clone();
-                let device = Arc::clone(&search.device);
-                let relink_candidate = candidate.clone();
                 // The friend's device takes one connection from this device at a time (its
                 // per-peer inbound limit) and drops a second one: the re-link waits for the
                 // retrieve to end, so it never costs the retrieve its connection.
                 let (retrieved, retrieve_ended) = tokio::sync::oneshot::channel::<()>();
-                relinks.spawn(async move {
-                    let _ = retrieve_ended.await;
-                    (
-                        holder,
-                        relink(
-                            relink_app,
-                            relink_endpoint,
-                            identity,
-                            device,
-                            relink_candidate,
-                            holder,
-                        )
-                        .await,
-                    )
-                });
+                relinks.spawn(&app, &search, candidate.clone(), holder, Some(retrieve_ended));
                 let task = retrieves.spawn(async move {
                     let outcome = retrieve(app, endpoint, identity, candidate).await;
                     drop(retrieved);
@@ -1443,9 +1507,15 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 slots.take(RetrieveKind::Offered);
                 kinds.insert(task.id(), RetrieveKind::Offered);
             }
-            result = relinks.join_next(), if !relinks.is_empty() => {
-                if let Some(Ok((holder, Some(outcome)))) = result
-                    && outcome != super::relink::RelinkOutcome::Failed
+            Some((holder, outcome)) = relinks.join_next(), if !relinks.is_empty() => {
+                // A failed re-link is tried again later; one waiting for the person's choice
+                // stays listed until the person decides.
+                if let Some(outcome) = outcome
+                    && !matches!(
+                        outcome,
+                        super::relink::RelinkOutcome::Failed
+                            | super::relink::RelinkOutcome::AwaitingChoice
+                    )
                     && let Some(app) = app.upgrade()
                 {
                     app.account_restore
@@ -1485,23 +1555,28 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = sleep_until(grace) => {
                 grace = None;
                 let Some(app) = app.upgrade() else { break };
-                if read_window(&app).is_some_and(|window| window.skipped) {
-                    if let (Some(holder), Some(version)) = (found_from, pending_version(&app)) {
+                let pending = pending_version(&app);
+                let adopt =
+                    installed_version.is_none_or(|done| pending.is_some_and(|next| next > done));
+                // RT-12: a copy below the anchor waits for the person, as after a skip.
+                let newer = newer_known(&app);
+                if read_window(&app).is_some_and(|window| window.skipped)
+                    || (adopt && newer.is_some())
+                {
+                    if let (Some(holder), Some(version)) = (found_from, pending) {
                         let preview = or_cancel(&cancel, preview(&app, search.identity)).await.flatten();
-                        tracing::info!(?holder, version, ?preview, "restore: a found copy waits for the person");
+                        tracing::info!(?holder, version, ?newer, ?preview, "restore: a found copy waits for the person");
                         app.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
                             holder_account: Some(holder),
                             holder_name: holder_name(&app, search.identity, holder),
                             version,
                             found_at_ms: unix_now_ms_saturating(),
                             preview,
+                            newer_known: newer,
                         }));
                     }
                     continue;
                 }
-                let pending = pending_version(&app);
-                let adopt =
-                    installed_version.is_none_or(|done| pending.is_some_and(|next| next > done));
                 // A5: a copy found after the install is merged even when the journal has
                 // nothing newer to install.
                 if !adopt && !app.has_found_restore_copies() {
@@ -1514,6 +1589,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         installed = true;
                         installed_version = Some(version);
                         found_from = None;
+                        ask_friends_at = Some(Instant::now());
                     }
                     Some(Ok(None)) => {}
                     Some(Err(())) => {
@@ -1525,6 +1601,62 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     }
     retrieves.abort_all();
     while retrieves.join_next().await.is_some() {}
+}
+
+/// The re-links in flight, one per holder: a holder already being re-linked is not started
+/// again, whether the search met it again or the person kept it meanwhile.
+#[derive(Default)]
+struct Relinks {
+    tasks: JoinSet<(AccountId, Option<super::relink::RelinkOutcome>)>,
+    holders: std::collections::HashMap<tokio::task::Id, AccountId>,
+}
+
+impl Relinks {
+    /// Starts the re-link of `holder` at `candidate`, after `after` ends when given.
+    fn spawn(
+        &mut self,
+        app: &Arc<HubApp>,
+        search: &Search,
+        candidate: IrohEndpointAddr,
+        holder: AccountId,
+        after: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) {
+        if self.holders.values().any(|running| *running == holder) {
+            return;
+        }
+        let (app, endpoint, identity, device) = (
+            Arc::clone(app),
+            search.endpoint.clone(),
+            search.identity,
+            Arc::clone(&search.device),
+        );
+        let task = self.tasks.spawn(async move {
+            if let Some(after) = after {
+                let _ = after.await;
+            }
+            (
+                holder,
+                relink(app, endpoint, identity, device, candidate, holder).await,
+            )
+        });
+        self.holders.insert(task.id(), holder);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// The next finished re-link: its holder and outcome (`None` outcome: the root did not
+    /// open); `None` when one ended without an answer (a panic) or none runs.
+    async fn join_next(&mut self) -> Option<(AccountId, Option<super::relink::RelinkOutcome>)> {
+        let result = self.tasks.join_next_with_id().await?;
+        let id = match &result {
+            Ok((id, _)) => *id,
+            Err(error) => error.id(),
+        };
+        self.holders.remove(&id);
+        result.ok().map(|(_, value)| value)
+    }
 }
 
 #[cfg(test)]
@@ -1911,7 +2043,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
-            seal: None,
+            seal: 0,
         };
         // RS-2/M18: the search stays open after an install; it is stopped here once installed.
         let cancel = CancellationToken::new();
@@ -1936,6 +2068,113 @@ mod tests {
         node.shutdown().await;
     }
 
+    /// Runs the search of a journaled restore until its copy is installed or waits for the
+    /// person (at most ten seconds), then stops it; the status it settled on.
+    async fn settled_search(
+        app: &Arc<HubApp>,
+        secrets: Arc<RestoreRendezvousSecrets>,
+        password: &hub_crypto::VaultPassword,
+    ) -> Option<RestoreBackupSearchStatus> {
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let unlocked = app.unlock_local_device_password(password, 1).unwrap();
+        let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let search = Search {
+            prepared: PreparedRestoreBackupSearch::new(identity, secrets).unwrap(),
+            endpoint: node.endpoint().clone(),
+            mode: EndpointMode::LocalOnly,
+            identity,
+            device: node.shared_signing_device(),
+            registry: None,
+            seal: 0,
+        };
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn(run(Arc::downgrade(app), search, cancel.clone()));
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(
+                app.restore_backup_search_status(),
+                Some(
+                    RestoreBackupSearchStatus::Installed { .. }
+                        | RestoreBackupSearchStatus::ConfirmInstall { .. }
+                )
+            ) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        cancel.cancel();
+        running.await.unwrap();
+        node.shutdown().await;
+        app.restore_backup_search_status()
+    }
+
+    /// The journaled copy's version and one `steps` counters above it.
+    fn journaled_version_and_above(
+        app: &HubApp,
+        steps: u64,
+    ) -> (
+        hub_core::account_backup::AccountBackupVersion,
+        hub_core::account_backup::AccountBackupVersion,
+    ) {
+        let pending = app
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .backup_version;
+        let above = hub_core::account_backup::AccountBackupVersion {
+            counter: pending.counter + steps,
+            ..pending
+        };
+        (pending, above)
+    }
+
+    /// RT-12: a copy below the newest backup version the restore learned of (a former or
+    /// malicious holder serving an old copy) is never installed by itself, even though the
+    /// person did not skip: it waits for the person, naming the newer version.
+    #[tokio::test]
+    async fn a_copy_below_the_anchor_waits_for_the_person() {
+        let (_directory, app, secrets, password) = journaled_search();
+        let (pending, newer) = journaled_version_and_above(&app, 1);
+        app.account_restore
+            .backup_anchor
+            .raise(app.store().data_dir(), newer);
+        let status = settled_search(&app, secrets, &password).await;
+        assert!(
+            matches!(
+                status,
+                Some(RestoreBackupSearchStatus::ConfirmInstall {
+                    version,
+                    newer_known: Some(known),
+                    ..
+                }) if version == pending.counter && known == newer.counter
+            ),
+            "an older copy installed by itself: {status:?}"
+        );
+        assert_eq!(
+            pending_version(&app),
+            Some(pending.counter),
+            "it still waits"
+        );
+    }
+
+    /// RT-12: a copy at the newest backup version the restore learned of installs as before.
+    #[tokio::test]
+    async fn a_copy_at_the_anchor_installs_as_before() {
+        let (_directory, app, secrets, password) = journaled_search();
+        let (pending, _) = journaled_version_and_above(&app, 0);
+        app.account_restore
+            .backup_anchor
+            .raise(app.store().data_dir(), pending);
+        let status = settled_search(&app, secrets, &password).await;
+        assert!(
+            matches!(
+                status,
+                Some(RestoreBackupSearchStatus::Installed { version, .. })
+                    if version == pending.counter
+            ),
+            "{status:?}"
+        );
+    }
+
     #[tokio::test]
     async fn skipped_search_restarts_with_journal_confirmation_while_holder_is_offline() {
         let (directory, app, secrets, password) = journaled_search();
@@ -1953,7 +2192,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
-            seal: None,
+            seal: 0,
         };
         assert!(
             matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account: None, version: found, .. }) if found == version)
@@ -2108,6 +2347,7 @@ mod tests {
             (secrets.account_id(), claimant),
             [7; 32],
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
+            None,
             None,
         )
         .await

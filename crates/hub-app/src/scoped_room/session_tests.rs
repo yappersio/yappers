@@ -617,6 +617,54 @@ async fn non_member_and_unknown_room_both_reach_only_the_catch_up() {
     }
 }
 
+/// NW-1 and NW-16: a stranger's Hello for a room this device does not know, repeated with a
+/// fresh random room id each time, leaves neither a governance slot nor a copy of the local
+/// account's authority behind per room id.
+#[tokio::test(start_paused = true)]
+async fn a_strangers_hellos_for_unknown_rooms_leave_nothing_behind_per_room() {
+    let owner = TestAccount::create("nw1-owner");
+    let outsider = TestAccount::create("nw1-outsider");
+    let local = owner.app.scoped_rooms().local_account_id().unwrap();
+    let before = super::governance::rooms_tracked(&owner.app);
+    let mut rooms = Vec::new();
+    for marker in 0..64_u8 {
+        let network = MemoryNetwork::new();
+        let (dialer_link, acceptor_link) =
+            dial_between(&network, outsider.endpoint_id(), owner.endpoint_id()).await;
+        let room_id = RoomId::from_bytes([marker.wrapping_add(0x80); 32]);
+        rooms.push(room_id);
+        let (initiated, accepted) = tokio::join!(
+            scoped_session_initiate(
+                &outsider.app,
+                Arc::clone(&dialer_link),
+                room_id,
+                outsider.device(),
+                2_000
+            ),
+            scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
+        );
+        initiated.expect("the outsider's handshake completes");
+        assert_eq!(
+            accepted.expect("the outsider is classified").visibility,
+            ScopedSessionVisibility::CatchUp
+        );
+    }
+    assert_eq!(
+        super::governance::rooms_tracked(&owner.app),
+        before,
+        "no governance slot kept per unknown room"
+    );
+    let cache = owner.app.scoped_room_runtime.authority_cache();
+    let kept = rooms
+        .iter()
+        .filter(|room| cache.holds(**room, local))
+        .count();
+    assert_eq!(
+        kept, 0,
+        "{kept} copies of the local authority kept for unknown rooms"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn inbound_without_stream_is_closed_by_whole_handshake_deadline() {
     let owner = TestAccount::create("batch-cr02-no-stream");

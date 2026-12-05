@@ -11,6 +11,7 @@
 //! with the holder secret, so the restoring device admits one candidate per friend account and
 //! none from anyone else, without knowing its friends yet.
 use crate::{
+    account_backup::AccountBackupVersion,
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     ids::{AccountId, IrohEndpointId},
     limits::SMALL_EXTENSION_BYTES,
@@ -53,13 +54,30 @@ pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How long a restore rendezvous grant stays valid from its issue: long enough
 /// that a restore works for years after the last device went silent. The owner
 /// renews it while the friendship lasts; an unfriend or block revokes it at
-/// the owner's next grant pass by moving the remaining friends to the next
-/// seal generation ([`RESTORE_SEAL_GENERATIONS`]).
+/// once by moving the account to the next seal generation
+/// ([`RESTORE_SEAL_GENERATIONS`]), whose grants the remaining friends get at the
+/// owner's next grant pass.
 pub const RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 /// How much of a grant's life must be left before the owner renews it.
 pub const RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// The domain of a holder hint's proof.
 pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
+/// The fixed-length bytes of a grant's newest backup anchor ([`newest_backup_bytes`]).
+pub const NEWEST_BACKUP_BYTES: usize = 1 + 8 + 32;
+
+/// RT-12: the fixed-length bytes binding a grant's newest backup anchor into a hint proof, a
+/// held grant's sealing and its stored row: a presence byte, the counter and the author device;
+/// all zero without one.
+#[must_use]
+pub fn newest_backup_bytes(newest: Option<AccountBackupVersion>) -> [u8; NEWEST_BACKUP_BYTES] {
+    let mut bytes = [0; NEWEST_BACKUP_BYTES];
+    if let Some(version) = newest {
+        bytes[0] = 1;
+        bytes[1..9].copy_from_slice(&version.counter.to_be_bytes());
+        bytes[9..].copy_from_slice(version.author_device_id.as_bytes());
+    }
+    bytes
+}
 /// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].
 pub const RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE: &str =
     "application/vnd.hub.restore-rendezvous-grant.v1";
@@ -76,6 +94,13 @@ pub struct RecoveryHolderHint {
     pub restore_nonce: [u8; 32],
     /// When the grant the holder answers under expires.
     pub grant_expires_at_ms: u64,
+    /// RT-2: the seal generation of the grant the holder answers under. The holder secret is
+    /// derived from it, so a holder cannot claim a newer grant than it holds, and a restore
+    /// sealed at a generation refuses a hint of any grant below it.
+    pub grant_generation: u32,
+    /// RT-12: the newest backup version of the recovered account the holder's grant names,
+    /// copied from the root-signed grant; a restore refuses to install an older copy unasked.
+    pub newest_backup: Option<AccountBackupVersion>,
     pub holder_endpoint_id: IrohEndpointId,
     pub expires_at_ms: u64,
     pub direct_addresses: DirectAddresses,
@@ -108,6 +133,8 @@ impl RecoveryHolderHint {
         transcript.extend_from_slice(self.holder_account_id.as_bytes());
         transcript.extend_from_slice(&self.restore_nonce);
         transcript.extend_from_slice(&self.grant_expires_at_ms.to_be_bytes());
+        transcript.extend_from_slice(&self.grant_generation.to_be_bytes());
+        transcript.extend_from_slice(&newest_backup_bytes(self.newest_backup));
         transcript.extend_from_slice(self.holder_endpoint_id.as_bytes());
         transcript.extend_from_slice(claimant_endpoint_id.as_bytes());
         transcript.extend_from_slice(&self.expires_at_ms.to_be_bytes());
@@ -146,7 +173,7 @@ impl CanonicalBody for RecoveryHolderHint {
     const BODY_NAME: &'static str = "account-recovery-holder-hint-v1";
     /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize =
-        RESTORE_LOCATOR_BODY_BYTES + 64 + crate::limits::SMALL_EXTENSION_BYTES;
+        RESTORE_LOCATOR_BODY_BYTES + 72 + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.recovered_account_id.as_bytes() == &[0; 32]
             || self.holder_account_id.as_bytes() == &[0; 32]
@@ -256,6 +283,9 @@ pub struct RestoreRendezvousGrant {
     /// The seal generation `seal_key` belongs to: it opens locators sealed at this
     /// generation or below.
     pub generation: u32,
+    /// RT-12: the newest backup version of `owner` known when the root signed this grant: a
+    /// restore holds any older copy a holder serves for the person's confirmation.
+    pub newest_backup: Option<AccountBackupVersion>,
     pub ext: OpaqueExtensions,
 }
 impl std::fmt::Debug for RestoreRendezvousGrant {
@@ -341,6 +371,8 @@ mod tests {
             holder_account_id: AccountId::from_bytes([2; 32]),
             restore_nonce: [3; 32],
             grant_expires_at_ms: 10_000,
+            grant_generation: 1,
+            newest_backup: None,
             holder_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             expires_at_ms: 10_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -369,6 +401,9 @@ mod tests {
         changed.restore_nonce = [8; 32];
         assert_ne!(changed.proof_transcript(claimant), transcript);
         let mut changed = base.clone();
+        changed.grant_generation += 1;
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+        let mut changed = base.clone();
         changed.holder_endpoint_id = IrohEndpointId::from_bytes([8; 32]);
         assert_ne!(changed.proof_transcript(claimant), transcript);
         let mut changed = base;
@@ -381,6 +416,52 @@ mod tests {
         assert_ne!(
             changed.proof_transcript(claimant),
             hint().proof_transcript(claimant)
+        );
+    }
+
+    /// RT-12: a holder cannot drop or lower the newest backup version its grant names without
+    /// breaking its proof.
+    #[test]
+    fn a_hint_proof_covers_the_newest_backup_anchor() {
+        let claimant = IrohEndpointId::from_bytes([6; 32]);
+        let version = |counter| AccountBackupVersion {
+            counter,
+            author_device_id: crate::ids::DeviceId::from_bytes([7; 32]),
+        };
+        let mut anchored = hint();
+        anchored.newest_backup = Some(version(9));
+        crate::region_growth::encode_canonical_body(&anchored).unwrap();
+        let transcript = anchored.proof_transcript(claimant);
+        assert_ne!(hint().proof_transcript(claimant), transcript, "dropped");
+        let mut lowered = anchored.clone();
+        lowered.newest_backup = Some(version(8));
+        assert_ne!(lowered.proof_transcript(claimant), transcript, "lowered");
+    }
+
+    /// RT-12: the grant carries the newest backup version, under the root signature, within
+    /// its body bound.
+    #[test]
+    fn a_grant_carries_the_newest_backup_anchor() {
+        let grant = RestoreRendezvousGrant {
+            version: WireVersion::new(),
+            owner: AccountId::from_bytes([1; 32]),
+            holder: AccountId::from_bytes([2; 32]),
+            locator_key: [3; 32],
+            seal_key: [4; 32],
+            holder_secret: [5; 32],
+            expires_at_ms: u64::MAX,
+            generation: u32::MAX,
+            newest_backup: Some(AccountBackupVersion {
+                counter: u64::MAX,
+                author_device_id: crate::ids::DeviceId::from_bytes([6; 32]),
+            }),
+            ext: OpaqueExtensions::default(),
+        };
+        let encoded = encode_canonical_body(&grant).unwrap();
+        assert!(encoded.len() <= RestoreRendezvousGrant::MAX_BODY_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RestoreRendezvousGrant>(&encoded).unwrap(),
+            grant
         );
     }
 
@@ -441,6 +522,7 @@ mod tests {
             holder_secret: [0x5a; 32],
             expires_at_ms: 10_000,
             generation: 0,
+            newest_backup: None,
             ext: OpaqueExtensions::default(),
         };
         let encoded = encode_canonical_body(&grant).unwrap();

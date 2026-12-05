@@ -19,6 +19,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 pub(crate) mod budget;
+mod history;
+pub(crate) use history::HISTORY_PART_ROW_BYTES;
 
 /// A sealed snapshot with a durably recorded signed floor. It has NOT been saved
 /// to a file, sent to a friend, or adopted. Keep the prior exported file until save succeeds.
@@ -29,11 +31,26 @@ pub enum AccountStateExportSaveOutcome {
 }
 pub struct PendingAccountStateExport {
     bytes: Vec<u8>,
+    /// The sealed DM-history parts a file export carries after the state part.
+    history: Vec<Vec<u8>>,
     binding: hub_store::OwnAccountBackupExportBinding,
 }
 impl PendingAccountStateExport {
+    /// The state part: the whole copy backup buddies hold, never more than one part.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+    /// The sealed history parts, in file order; empty for a buddy-only backup.
+    pub fn history_parts(&self) -> &[Vec<u8>] {
+        &self.history
+    }
+    /// The whole file: the state part, then every history part.
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let mut file = self.bytes.clone();
+        for part in &self.history {
+            file.extend_from_slice(part);
+        }
+        file
     }
     /// Expensive Crypto verification, file write and sync. No native operations
     /// guard is needed; output is a staged file, never Saved or adopted.
@@ -72,6 +89,9 @@ impl PendingAccountStateExport {
             .unwrap_or(Path::new("."));
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
         staged.write_all(&self.bytes)?;
+        for part in &self.history {
+            staged.write_all(part)?;
+        }
         staged.as_file().sync_all()?;
         let staged_path = staged.into_temp_path();
         let prepared = app
@@ -154,8 +174,55 @@ pub enum AccountStateExportError {
     Io(#[from] std::io::Error),
 }
 impl HubApp {
+    /// [`Self::export_account_state`] for a backup FILE: the state part, then the account's own
+    /// DM history in parts sealed under the same version (owner decision 2026-12-05). `device`
+    /// opens the history rows it holds.
+    pub fn export_account_backup_file(
+        &self,
+        root: Option<&RootVaultSession>,
+        device: &hub_crypto::DeviceKeyBundle,
+        preferences: ExportPreferences,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingAccountStateExport, AccountStateExportError> {
+        self.export_account_backup_file_in_parts(
+            root,
+            device,
+            preferences,
+            HISTORY_PART_ROW_BYTES,
+            entropy,
+        )
+    }
+
+    /// [`Self::export_account_backup_file`] with the rows one history part takes at most.
+    pub(crate) fn export_account_backup_file_in_parts(
+        &self,
+        root: Option<&RootVaultSession>,
+        device: &hub_crypto::DeviceKeyBundle,
+        preferences: ExportPreferences,
+        part_row_bytes: usize,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingAccountStateExport, AccountStateExportError> {
+        let mut pending = self.export_account_state(root, preferences, entropy)?;
+        let root = root.ok_or(AccountStateExportError::WaitingForUnlock)?;
+        let verified = verify_account_backup(&pending.bytes, root.root().account_id())?;
+        let unsigned = &verified.envelope().unsigned;
+        pending.history = history::seal_history_parts(
+            self,
+            root,
+            device,
+            unsigned.metadata.owner,
+            unsigned.metadata.backup_version,
+            &unsigned.ext,
+            part_row_bytes,
+            entropy,
+        )?;
+        Ok(pending)
+    }
+
     /// An unlocked root is mandatory; no automatic password/platform unlock is performed.
     /// Preferences must be captured by their desktop owner, with no missing-data defaults.
+    /// This is the state part alone, the copy backup buddies hold; a file export adds the
+    /// history ([`Self::export_account_backup_file`]).
     pub fn export_account_state(
         &self,
         root: Option<&RootVaultSession>,
@@ -646,7 +713,13 @@ impl HubApp {
         self.store()
             .own_account_backup_versions()
             .observe_export_signed_floor(&binding, &verified)?;
-        Ok(PendingAccountStateExport { bytes, binding })
+        // RT-12: the recovery record names the newest backup; this one republishes it.
+        self.signal_mailbox_work(identity.account_id());
+        Ok(PendingAccountStateExport {
+            bytes,
+            history: Vec::new(),
+            binding,
+        })
     }
     fn require_export_authority(
         &self,

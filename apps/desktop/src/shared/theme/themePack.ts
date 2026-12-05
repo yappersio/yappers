@@ -186,15 +186,12 @@ export interface MemberPanelTrait {
   action: "invite" | "find" | "close" | "none";
   foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "none";
   metrics: { row: number; head: number; gap: number; avatar: number };
-  count: "online-of" | "total" | "online-of-total" | "members" | "padded-caps";
+  count: "online-of" | "total" | "online-of-total" | "members";
   /** Aperture heads its online group "Here now" and its offline one "Away". */
   onlineHead?: "here-now";
   offlineHead?: "away";
-  /** Relay prints a Space kicker above the title and a waiting note above the rows. */
-  kicker?: boolean;
+  /** Relay prints a waiting note above the rows. */
   waitingNote?: boolean;
-  /** Relay prints counts as 02/07. */
-  paddedCounts?: boolean;
 }
 
 /** Everything a pack's Space-menu contribution needs from the shared menu. */

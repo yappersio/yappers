@@ -291,10 +291,7 @@ export const voiceMessages = {
     more: "Weitere Soundboard-Optionen",
     credits: "Sound-Quellen",
     backToSounds: "Zurück zu den Sounds",
-    creditFreesound: (author: string | null, page: string) =>
-      author === null ? `CC0, ${page}` : `CC0 von ${author}, ${page}`,
-    creditOwnRecording: "Unsere eigene Aufnahme",
-    creditOwnSynthesis: "Von uns erstellt",
+    creditOriginal: "Eigenes Werk, CC0",
     grid: "Sounds",
     play: (name: string) => `Spiele ${name}`,
     preview: (name: string) => `Vorschau von ${name}`,

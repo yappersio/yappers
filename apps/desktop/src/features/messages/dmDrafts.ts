@@ -11,3 +11,7 @@ export function clearDmDraft(key: string, submittedGeneration: number | undefine
   dmDrafts.delete(key);
   return true;
 }
+/** Drops the kept draft of `key` whatever its version (the text it held was just sent). */
+export function discardDmDraft(key: string): void {
+  dmDrafts.delete(key);
+}

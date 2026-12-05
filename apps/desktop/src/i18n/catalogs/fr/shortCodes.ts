@@ -57,7 +57,7 @@ export const shortCodesMessages = {
   friendFieldRequired: "Saisis un code d'ami ou colle une invitation.",
   wrongKindInFriendField: "C'est un code de Space. Utilise-le dans Rejoindre avec un code ou un lien.",
   spaceFieldLabel: "Code ou lien d'invitation",
-  spaceFieldHint: "Un code commence par YAPPERS:. Une longue invitation ou un lien d'adhésion fonctionne aussi.",
+  spaceFieldHint: "Colle un code court comme 4XH2K-9MQ7R, un code commençant par YAPPERS: ou un lien d'adhésion.",
   wrongKindInSpaceField: "C'est un code d'ami. Utilise-le dans Ajouter une personne.",
   memberRequestSent: (name: string) => `Demande d'ami envoyée à ${name}.`,
   memberRequestFailed: (name: string) => `Impossible d'envoyer une demande d'ami à ${name}`,

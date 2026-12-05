@@ -174,6 +174,11 @@ pub(crate) async fn wipe_and_restart(
         && let Some(active) = active_slot.as_ref()
         && let Some(host) = app.try_state::<AccountHost>()
     {
+        // Local bots live beside the slots and are members of the owner's Spaces; they go before
+        // the root marker clears.
+        if let Some(bots) = app.try_state::<crate::local_bot_commands::LocalBots>() {
+            bots.wipe_all(&host.root().join("bots")).await;
+        }
         let _ = host.wipe_whole_device_slots(active).await;
     }
     if restarts && let Some(window) = &window {
@@ -218,7 +223,7 @@ pub(crate) async fn wipe_and_restart(
                     crate::restart_app(&app).await;
                     return;
                 }
-                let _ = host.remove_inactive_slot(&active).await;
+                let _ = host.remove_inactive_slot_and_old_data(&active).await;
             });
             let _ = swap.await;
             return Ok(());
@@ -428,5 +433,21 @@ mod visibility_tests {
         assert_eq!(shows.get(), 1, "a previously visible window is restored");
         restore_wipe_window(true, true, || shows.set(shows.get() + 1));
         assert_eq!(shows.get(), 1, "another wipe keeps the window hidden");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// DI-15: the whole-device wipe takes the local bots folder too.
+    #[test]
+    fn the_whole_device_wipe_takes_the_local_bots() {
+        let source = include_str!("deadhand_commands.rs").replace("\r\n", "\n");
+        let body = source.split_once("async fn wipe_and_restart(").unwrap().1;
+        let body = body.split_once("\n}\n").unwrap().0;
+        assert!(
+            body.contains("LocalBots") && body.contains("wipe_all("),
+            "the whole-device wipe never wipes the local bots"
+        );
     }
 }

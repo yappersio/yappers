@@ -61,7 +61,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry }: SpaceHeade
       <p data-scope="space-header" data-part="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">
         {online !== null && (
           <>
-            <i data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />
+            {online > 0 && <i data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />}
             <b>{text.hereNow(format.format(online))}</b>
           </>
         )}

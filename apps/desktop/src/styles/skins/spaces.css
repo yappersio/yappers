@@ -569,25 +569,13 @@
     box-shadow: var(--night-stop-active-ring, none);
   }
 
-  /* .chhead: the channel's stop, the name in signage, the tools; the hairline rule, the line's 220 px spark */
+  /* .chhead: the channel's stop, the name in signage, the tools; the hairline rule */
   .hub-scope-channel-header.hub-part-root {
     position: relative;
     gap: 11px;
     padding: 0 10px 0 16px;
     background: var(--night-header-bg, none);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
-  }
-
-  .hub-scope-channel-header.hub-part-root::after {
-    content: "";
-    position: absolute;
-    inset-inline-start: 0;
-    inset-block-end: calc(-1 * var(--hub-line-width));
-    inline-size: 220px;
-    block-size: var(--hub-line-width);
-    background: linear-gradient(90deg, var(--space-accent, var(--hub-accent)), transparent);
-    opacity: 0.6;
-    pointer-events: none;
   }
 
   .hub-scope-channel-header.hub-part-title-row {
@@ -1319,22 +1307,10 @@
   .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-name {
   }
 
-  /* .ch.is-unread: the sun pip at the panel's edge */
+  /* .ch.is-unread: brighter, heavier name (no edge bar) */
   .hub-scope-channel-row[data-unread] > .hub-part-link {
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-channel-row[data-unread] > .hub-part-link::before {
-    content: "";
-    position: absolute;
-    inset-block-start: 12px;
-    inset-inline-start: -8px;
-    inline-size: 4px;
-    block-size: 10px;
-    border-start-end-radius: var(--hub-radius-fixed-3);
-    border-end-end-radius: var(--hub-radius-fixed-3);
-    background: var(--horizon-sun, var(--hub-text-primary));
-    box-shadow: var(--horizon-sun-glow, none);
+    font-weight: var(--hub-type-strong-weight);
   }
 
   /* .ch-head: 64 px; the channel tile, the title, then search and tools */
@@ -1774,16 +1750,7 @@
 
   .hub-scope-channel-row[data-unread] > .hub-part-link {
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-channel-row[data-unread] > .hub-part-link::before {
-    content: "";
-    position: absolute;
-    inset-block-start: 12px;
-    inset-inline-start: -10px;
-    inline-size: calc(2 * var(--hub-px));
-    block-size: calc(4 * var(--hub-px));
-    background: var(--hub-line-strong);
+    font-weight: var(--hub-type-strong-weight);
   }
 
   /* .ch.active: margin 4 2 6 against its neighbours' 2 */
@@ -2283,7 +2250,7 @@
     color: var(--hub-text-tertiary);
   }
 
-  /* .ch: 32 px, Bahnschrift 15; the open channel's lime wash and bar */
+  /* .ch: 32 px, Bahnschrift 15; the open channel's lime wash */
   .hub-scope-channel-row.hub-part-link {
     gap: 9px;
     block-size: 32px;
@@ -2303,16 +2270,7 @@
 
   .hub-scope-channel-row[data-unread] > .hub-part-link {
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-channel-row[data-unread] > .hub-part-link::before {
-    content: "";
-    position: absolute;
-    inset-block-start: 12px;
-    inset-inline-start: -8px;
-    inline-size: 3px;
-    block-size: 8px;
-    background: var(--hub-text-primary);
+    font-weight: var(--hub-type-strong-weight);
   }
 
   .hub-scope-channel-row.hub-part-link[aria-current="page"] {
@@ -2322,15 +2280,6 @@
   }
 
   .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-name {
-  }
-
-  .hub-scope-channel-row.hub-part-link[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: -8px;
-    inline-size: 3px;
-    background: var(--hub-accent);
   }
 
   .hub-scope-channel-row.hub-part-icon svg {

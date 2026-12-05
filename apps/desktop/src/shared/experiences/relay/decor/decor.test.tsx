@@ -6,7 +6,6 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
@@ -330,23 +329,12 @@ describe("Relay door column", () => {
     expect(findAll(root, { "data-overflow": "" })).toHaveLength(0);
   });
 
-  it("writes the app name as the foot's lime tag in every language", () => {
-    const tag = (locale: Locale) =>
-      findAll(parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />, locale)), {
-        "data-scope": "relay-doors",
-        "data-part": "tag",
-      })[0];
-    expect(textContent(tag("en"))).toBe("Yappers");
-    expect(textContent(tag("tr"))).toBe("Yappers");
-    expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("Yappers");
-  });
-
-  it("prints the app's own build version at the foot, beside the barcode", () => {
-    const build = findAll(parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />)), {
-      "data-scope": "relay-doors",
-      "data-part": "build",
-    })[0];
-    expect(textContent(build)).toBe(`Build ${BUILD_VERSION}`);
+  it("draws no label, index or build text on the doors' column", () => {
+    const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />));
+    for (const part of ["head", "tag", "build"]) {
+      expect(findAll(root, { "data-scope": "relay-doors", "data-part": part })).toHaveLength(0);
+    }
+    expect(findAll(root, { "data-scope": "relay-door", "data-part": "index" })).toHaveLength(0);
   });
 });
 

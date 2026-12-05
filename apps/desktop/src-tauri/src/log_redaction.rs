@@ -87,11 +87,43 @@ const CONTENT_NAMES: [&str; 10] = [
 /// `text` with everything shaped like a secret cut out (see the module doc).
 pub(crate) fn redact_secrets(text: &str) -> String {
     let text = redact_links(text);
+    let text = redact_profile_paths(&text);
     let text = redact_ip_addresses(&text);
     let text = redact_word_runs(&text);
     let text = redact_named_secrets(&text);
     let text = redact_byte_arrays(&text);
     redact_long_tokens(&text)
+}
+
+/// The folder name after `\Users\`, `/Users/` or `/home/` replaced by `[user]`: a data-folder path
+/// in a log line names the operating-system account, which often is a real name.
+fn redact_profile_paths(text: &str) -> String {
+    const ROOTS: [&str; 3] = ["\\users\\", "/users/", "/home/"];
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut index = 0;
+    while index < text.len() {
+        let Some(root) = ROOTS
+            .iter()
+            .find(|root| lower.as_bytes()[index..].starts_with(root.as_bytes()))
+        else {
+            index += 1;
+            continue;
+        };
+        let name_start = index + root.len();
+        let name_end = text[name_start..]
+            .find(['\\', '/', '\n', '\r', '"', '\''])
+            .map_or(text.len(), |offset| name_start + offset);
+        if name_end > name_start {
+            out.push_str(&text[copied..name_start]);
+            out.push_str("[user]");
+            copied = name_end;
+        }
+        index = name_end.max(name_start);
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// A text copied with some of its ranges replaced. Ranges come in order and never overlap, and

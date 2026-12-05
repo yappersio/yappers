@@ -138,7 +138,7 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
           <h1 dir="auto" data-user-text={art?.name == null ? undefined : ""}>
             {art?.name ?? copy.voiceChannel}
           </h1>
-          <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" />
+          <div className="mobile-voice-summary-status">
             <span>{pending === "join"
               ? allow === "microphone" ? messages.calls.allowMicrophone
                 : allow === "camera" ? messages.calls.allowCamera : copy.connecting

@@ -33,24 +33,12 @@
     box-shadow: var(--hub-shadow-skins-onboarding-night-1);
   }
 
-  /* ---- the panel: ink, radius 14, a hairline edge and a neon line along its top ---- */
+  /* ---- the panel: ink, radius 14, a hairline edge ---- */
   .hub-scope-onboarding-card.hub-part-root {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-overlay-solid);
     box-shadow:
       var(--hub-shadow-skins-onboarding-night-2);
-  }
-
-  .hub-scope-onboarding-card[data-kind="journey"]::before {
-    content: "";
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline: var(--hub-space-8);
-    block-size: 2px;
-    border-radius: var(--night-radius-line);
-    background: var(--night-line);
-    box-shadow: var(--night-rail-glow);
-    pointer-events: none;
   }
 
   .hub-scope-onboarding-card[data-kind="journey"] {
@@ -60,23 +48,12 @@
     --onb-enter-ease: var(--hub-ease-standard);
   }
 
-  /* The sign: condensed caps, the 2 px neon rule under it. */
+  /* The sign: condensed caps. */
   .hub-scope-onboarding-card.hub-part-title {
     font: var(--hub-type-page-title);
     font-stretch: var(--hub-type-page-title-stretch);
     letter-spacing: var(--hub-type-page-title-tracking);
     text-transform: uppercase;
-  }
-
-  .hub-scope-onboarding-card.hub-part-title::after {
-    content: "";
-    display: block;
-    inline-size: var(--hub-space-12);
-    block-size: 2px;
-    margin-block-start: var(--hub-space-3);
-    border-radius: var(--night-radius-line);
-    background: var(--night-line);
-    box-shadow: var(--hub-glow-accent);
   }
 
   /* ---- progress: the route bar ---- */

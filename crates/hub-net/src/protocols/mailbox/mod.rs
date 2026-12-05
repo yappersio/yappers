@@ -22,7 +22,7 @@ mod reader;
 mod session;
 
 pub use authenticated::{
-    AUTHENTICATED_ENDPOINT_TTL, AUTHENTICATED_ENDPOINTS_MAX, AuthenticatedEndpoints,
+    AUTHENTICATED_ENDPOINT_TTL, AUTHENTICATED_ENDPOINTS_MAX, Authenticated, AuthenticatedEndpoints,
 };
 pub use binding::SessionBinding;
 pub use client::MailboxClient;

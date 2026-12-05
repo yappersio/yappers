@@ -38,6 +38,7 @@ export const messageBodyMessages = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Invitation à un Space",
+    sent: "Invitation envoyée",
     kind: (kind: "invite" | "join" | "code") =>
       kind === "invite" ? "Lien d'invitation personnel" : kind === "join" ? "Lien d'adhésion au Space" : "Lien avec code du Space",
     waiting: "Recherche de cette invitation…",
@@ -109,7 +110,7 @@ export const messageBodyMessages = {
     groupTitle: "Aperçus des liens",
     groupDescription: "Les aperçus des liens que tu envoies et reçois.",
     previews: "Utiliser les aperçus des liens",
-    previewsDescription: "Les liens que tu envoies reçoivent un aperçu créé via les serveurs de Yappers : le site voit le serveur, jamais ton adresse. Les lecteurs ne contactent jamais le site. Tu vois aussi les aperçus envoyés par les autres.",
+    previewsDescription: "Les liens que tu envoies reçoivent un aperçu créé via les serveurs de Yappers : le site voit le serveur, jamais ton adresse. Le serveur voit le lien quand tu l'envoies. Les lecteurs ne contactent jamais le site. Tu vois aussi les aperçus envoyés par les autres.",
     previewsPrivate: "En mode privé, aucun aperçu n'est créé pour tes liens. Tu vois toujours ceux des autres.",
     previewsUnavailable: "Impossible de lire les réglages des aperçus de liens.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("fr", code),

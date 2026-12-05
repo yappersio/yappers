@@ -162,6 +162,21 @@ impl DesktopState {
             )
         })
         .map_err(|_| DesktopStateError::StateUnavailable)?;
+        // A locked chat's files, names and Yapp state are the chat's content: they leave the list
+        // (and so every total and every prune candidate) while its session is closed.
+        let snapshot = StorageSnapshot::from_parts(
+            snapshot
+                .files
+                .into_iter()
+                .filter(|file| !self.storage_scope_blocked(file.scope))
+                .collect(),
+            snapshot
+                .yapps
+                .into_iter()
+                .filter(|yapp| !self.storage_scope_blocked(yapp.scope))
+                .collect(),
+            snapshot.partial,
+        );
         let unshared = self
             .app
             .store()
@@ -169,9 +184,46 @@ impl DesktopState {
             .list()
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .into_iter()
+            .filter(|target| !self.storage_unshare_blocked(target))
             .map(encode_unshare_target)
             .collect();
         Ok(storage_response(snapshot, now_ms, unshared))
+    }
+
+    fn storage_scope_blocked(&self, scope: StorageScope) -> bool {
+        match scope {
+            StorageScope::DirectMessage { peer_account_id } => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer_account_id))
+            }
+            StorageScope::Space { room_id } => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id))
+            }
+            StorageScope::Device => false,
+        }
+    }
+
+    fn storage_key_blocked(&self, key: &StorageKey) -> bool {
+        match key {
+            StorageKey::Dm { peer, .. } => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::dm(*peer))
+            }
+            StorageKey::Space { room, .. } => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::room(*room))
+            }
+            StorageKey::Local => false,
+        }
+    }
+
+    fn storage_unshare_blocked(&self, target: &StorageUnshareTarget) -> bool {
+        match target {
+            StorageUnshareTarget::DirectMessage(peer) => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::dm(*peer))
+            }
+            StorageUnshareTarget::Space(room) => {
+                self.chat_lock_blocks(hub_store::ChatLockTarget::room(*room))
+            }
+            StorageUnshareTarget::Content(_) => false,
+        }
     }
 
     /// Deletes the listed local copies. A DM file or an own upload is a last
@@ -188,6 +240,9 @@ impl DesktopState {
         let mut targets = Vec::with_capacity(input.items.len());
         for item in &input.items {
             let key = parse_storage_key(&item.key)?;
+            if self.storage_key_blocked(&key) {
+                return Err("chat_locked");
+            }
             if matches!(key, StorageKey::Dm { .. }) && !input.confirm_last_copy {
                 return Err("storage_last_copy");
             }
@@ -217,6 +272,9 @@ impl DesktopState {
             "chat" => parse_scope_target(&input.key)?,
             _ => return Err("storage_invalid_selection"),
         };
+        if self.storage_unshare_blocked(&target) {
+            return Err("chat_locked");
+        }
         self.app
             .store()
             .storage_unshare()

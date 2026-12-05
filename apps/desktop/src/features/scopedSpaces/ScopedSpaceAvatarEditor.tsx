@@ -1,5 +1,5 @@
 import { ImagePlus, Trash2 } from "lucide-react";
-import { useRef, useState, type ReactElement } from "react";
+import { useRef, useState } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -9,8 +9,8 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { PHOTO_ACCEPT, PhotoCropDialog, type PhotoApplyResult } from "../../shared/ui/photo/PhotoCropDialog";
 import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubMenu, type HubMenuTriggerProps } from "../../shared/ui/primitive/HubMenu";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
@@ -49,7 +49,7 @@ export function ScopedSpaceAvatarEditor({
   spaceName: string;
   avatar: ScopedSpaceAvatarSummary | null;
   /** `row` (a phone, #46): the preview with the name left, one "Change icon" menu (Set, Remove) right. */
-  layout?: "stack" | "row";
+  layout?: "stack" | "row" | "hero";
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -162,6 +162,57 @@ export function ScopedSpaceAvatarEditor({
     />
   );
 
+  const changeMenu = (
+    <>
+      <input ref={picker} type="file" accept={PHOTO_ACCEPT} hidden tabIndex={-1}
+        onChange={(event) => { if (event.currentTarget.files !== null) pick(event.currentTarget.files); event.currentTarget.value = ""; }} />
+      <HubMenu
+        label={text.changeAvatar}
+        items={[
+          { id: "set", label: text.setAvatar, icon: <ImagePlus aria-hidden="true" size={18} />, disabled: removing, onSelect: () => {
+            if (!isIosRuntime()) { picker.current?.click(); return; }
+            void pickIosPhoto().then((files) => { if (files) pick(files); }, () => {
+              toast.show({ tone: "danger", title: photos.readError("unreadable"), owner: "space-settings" });
+            });
+          } },
+          ...(avatar === null ? [] : [{ id: "remove", label: text.removeAvatar, icon: <Trash2 aria-hidden="true" size={18} />,
+            tone: "danger" as const, disabled: removing, onSelect: () => void removeAvatar() }]),
+        ]}
+        trigger={{ kind: "icon", size: layout === "hero" ? "sm" : undefined,
+          icon: <ImagePlus aria-hidden="true" size={layout === "hero" ? 16 : 20} /> }}
+      />
+    </>
+  );
+
+  // The Space's hero: the large icon with one small change menu on its corner (Set, Remove); a
+  // line only when something is worth saying (loading, failed, offline).
+  if (layout === "hero") {
+    return (
+      <div data-scope="space-avatar-editor" data-part="root" data-layout="hero" aria-busy={removing || undefined}
+        className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-root"
+      >
+        <span data-scope="space-avatar-editor" data-part="hero"
+          className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-hero"
+        >
+          <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="3xl" />
+          <span data-scope="space-avatar-editor" data-part="change"
+            className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-change"
+          >
+            {changeMenu}
+          </span>
+        </span>
+        {message !== photos.spaceHint && (
+          <p data-scope="space-avatar-editor" data-part="message" role="status"
+            className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-message"
+          >
+            {message}
+          </p>
+        )}
+        {crop}
+      </div>
+    );
+  }
+
   if (layout === "row") {
     return (
       <div data-scope="space-avatar-editor" data-part="root" data-layout="row" aria-busy={removing || undefined}
@@ -185,27 +236,7 @@ export function ScopedSpaceAvatarEditor({
             </p>
           )}
         </div>
-        <input ref={picker} type="file" accept={PHOTO_ACCEPT} hidden tabIndex={-1}
-          onChange={(event) => { if (event.currentTarget.files !== null) pick(event.currentTarget.files); event.currentTarget.value = ""; }} />
-        <HubMenu
-          label={text.changeAvatar}
-          items={[
-            { id: "set", label: text.setAvatar, icon: <ImagePlus aria-hidden="true" size={18} />, disabled: removing, onSelect: () => {
-              if (!isIosRuntime()) { picker.current?.click(); return; }
-              void pickIosPhoto().then((files) => { if (files) pick(files); }, () => {
-                toast.show({ tone: "danger", title: photos.readError("unreadable"), owner: "space-settings" });
-              });
-            } },
-            ...(avatar === null ? [] : [{ id: "remove", label: text.removeAvatar, icon: <Trash2 aria-hidden="true" size={18} />,
-              tone: "danger" as const, disabled: removing, onSelect: () => void removeAvatar() }]),
-          ]}
-          trigger={{
-            kind: "custom",
-            render: (props) => (
-              <HubIconButton {...props} label={text.changeAvatar} icon={<ImagePlus aria-hidden="true" size={20} />} />
-            ) as ReactElement<HubMenuTriggerProps, "button">,
-          }}
-        />
+        {changeMenu}
         {crop}
       </div>
     );

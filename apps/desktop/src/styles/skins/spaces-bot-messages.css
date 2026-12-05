@@ -5,20 +5,20 @@
 .hub-exp-sky [data-chat-surface] .hub-scope-bot-message.hub-part-embed {
   border-radius: var(--hub-radius-control);
   background: var(--hub-surface-raised);
-  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-line-subtle)), var(--hub-shadow-raised);
+  box-shadow: var(--hub-shadow-raised);
 }
 
 .hub-exp-night [data-chat-surface] .hub-scope-bot-message.hub-part-embed {
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-sunken);
-  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-accent)), var(--hub-shadow-raised);
+  box-shadow: var(--hub-shadow-raised);
 }
 
 .hub-exp-lens [data-chat-surface] .hub-scope-bot-message.hub-part-embed {
   border-color: var(--hub-line-subtle);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-raised);
-  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-line-subtle)), var(--hub-shadow-float);
+  box-shadow: var(--hub-shadow-float);
 }
 
 .hub-exp-horizon [data-chat-surface] .hub-scope-bot-message.hub-part-embed {
@@ -34,7 +34,7 @@
 }
 
 .hub-exp-pixel [data-chat-surface] .hub-scope-bot-message.hub-part-embed {
-  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-line-default)), var(--hub-shadow-raised);
+  box-shadow: var(--hub-shadow-raised);
 }
 
 .hub-exp-relay [data-chat-surface] .hub-scope-bot-message.hub-part-embed,

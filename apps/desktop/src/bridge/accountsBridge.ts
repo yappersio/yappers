@@ -319,11 +319,20 @@ export async function accountsReportUnread(count: number): Promise<void> {
 
 /**
  * Removes `slot` from this device; `force` removes it although its notifications could not be
- * turned off. Answers the remaining accounts, or `null` when the open account was removed and
- * the page reloads.
+ * turned off, and `discardOldData` also deletes the data Start fresh kept aside for it (without
+ * it such a slot answers `account_remove_has_old_data`). Answers the remaining accounts, or
+ * `null` when the open account was removed and the page reloads.
  */
-export async function accountsRemove(slot: string, force = false): Promise<AccountSlotEntry[] | null> {
-  return invoke<unknown>("accounts_remove", { slot: slotArgument(slot), force }).then((value) =>
+export async function accountsRemove(
+  slot: string,
+  force = false,
+  discardOldData = false,
+): Promise<AccountSlotEntry[] | null> {
+  return invoke<unknown>("accounts_remove", {
+    slot: slotArgument(slot),
+    force,
+    discardOldData,
+  }).then((value) =>
     value === null || value === undefined ? null : parseAccountSlots(value),
   );
 }

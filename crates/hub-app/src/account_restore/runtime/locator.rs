@@ -9,8 +9,11 @@
 use super::*;
 
 /// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`, sealed at
-/// seal `generation`; with none, at the generation the record under the locator key names (the
-/// owner's parked record, or this restore's own earlier locator), else 0. Returns the time its
+/// the generation the record under the locator key names (the owner's parked record, or this
+/// restore's own earlier locator; 0 when no relay holds one), never below `floor`. RT-2: a
+/// read that fails publishes nothing (the caller tries again later), so a relay error or a
+/// timeout never seals at a generation every older grant opens. `gate`, the restore's own
+/// hint admission, is set to the generation before the locator goes out. Returns the time its
 /// lifetime ends when a relay took it, and the generation it was sealed at.
 #[allow(
     clippy::too_many_arguments,
@@ -23,12 +26,15 @@ pub(in crate::account_restore) async fn publish_locator(
     (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
     nonce: [u8; 32],
     lifetime_ms: u64,
-    generation: Option<u32>,
+    floor: Option<u32>,
+    gate: Option<&std::sync::atomic::AtomicU32>,
 ) -> Option<(tokio::time::Instant, u32)> {
-    let generation = match generation {
-        Some(generation) => generation,
-        None => current_generation(registry, secrets).await,
-    };
+    let generation = current_generation(registry, secrets)
+        .await?
+        .max(floor.unwrap_or(0));
+    if let Some(gate) = gate {
+        gate.store(generation, std::sync::atomic::Ordering::SeqCst);
+    }
     let routes = crate::account_restore::friends::route_hints(endpoint);
     let issued_at_ms = unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
@@ -52,19 +58,20 @@ pub(in crate::account_restore) async fn publish_locator(
     ))
 }
 
-/// The seal generation the record under `secrets`' locator key names; 0 when none reads. The
-/// record is signed by the words' locator key, so only the account (or a friend republishing
-/// its signed record) put it there.
+/// The seal generation the record under `secrets`' locator key names; 0 when every relay
+/// answered that it holds none. The record is signed by the words' locator key, so only the
+/// account (or a friend republishing its signed record) put it there. RT-2: `None` when the
+/// read failed or the record does not decode -- never 0.
 async fn current_generation(
     registry: &dyn hub_net::short_code_registry::ShortCodeRegistry,
     secrets: &hub_crypto::RestoreRendezvousSecrets,
-) -> u32 {
+) -> Option<u32> {
     let key = secrets.locator_key();
-    let Ok(Some(packet)) = registry.resolve_packet(&key).await else {
-        return 0;
+    let Some(packet) = registry.resolve_packet(&key).await.ok()? else {
+        return Some(0);
     };
     hub_net::short_code_registry::restore_locator_record(&packet, &key)
         .ok()
         .and_then(|record| hub_crypto::restore_record_kind(&record.sealed))
-        .map_or(0, hub_crypto::RestoreRecordKind::generation)
+        .map(hub_crypto::RestoreRecordKind::generation)
 }

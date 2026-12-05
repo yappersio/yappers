@@ -177,6 +177,13 @@ pub fn validate_sticker_bytes(bytes: &[u8]) -> Result<(u16, u16), StickerImportE
         }
         return check_animated_webp(bytes);
     }
+    // The header names the size before any pixel exists: an oversized sticker is refused without
+    // a decode (a few hundred KB of flat PNG would otherwise cost up to 160 MiB).
+    if let Some((width, height)) = crate::image_dimensions(bytes)
+        && (width > u32::from(STICKER_MAX_DIMENSION) || height > u32::from(STICKER_MAX_DIMENSION))
+    {
+        return Err(StickerImportError::TooLarge);
+    }
     let (image, _, animated) = decode_received(bytes).map_err(|error| match error {
         CleanImageError::TooLarge => StickerImportError::TooLarge,
         CleanImageError::Unsupported | CleanImageError::Malformed => StickerImportError::Invalid,
@@ -694,6 +701,25 @@ mod tests {
         assert_eq!(
             import_sticker(&broken, "broken"),
             Err(StickerImportError::Invalid)
+        );
+    }
+
+    /// MEDIA-L3: the header names an oversized sticker; it is refused before any decode (a PNG cut
+    /// after its header cannot be decoded, so only the header check can answer `TooLarge`).
+    #[test]
+    fn an_oversized_sticker_is_refused_from_its_header() {
+        let mut full = Vec::new();
+        PngEncoder::new(&mut full)
+            .write_image(
+                &vec![0_u8; 5_000 * 5_000 * 3],
+                5_000,
+                5_000,
+                ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        assert_eq!(
+            validate_sticker_bytes(&full[..64]),
+            Err(StickerImportError::TooLarge)
         );
     }
 }

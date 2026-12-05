@@ -336,6 +336,21 @@ impl ScopedLink for IrohVoiceLink {
 
 impl VoiceLinkTransport for IrohVoiceLink {
     fn send_datagram(&self, datagram: Vec<u8>) -> Result<(), VoiceLinkDatagramError> {
+        #[cfg(feature = "swarm-hooks")]
+        match crate::swarm_hooks::datagram_fate(datagram.len()) {
+            crate::swarm_hooks::DatagramFate::Send => {}
+            crate::swarm_hooks::DatagramFate::Drop => return Ok(()),
+            crate::swarm_hooks::DatagramFate::Delay(wait) => {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let connection = self.link.connection.clone();
+                    runtime.spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = connection.send_datagram(datagram.into());
+                    });
+                    return Ok(());
+                }
+            }
+        }
         self.link
             .connection
             .send_datagram(datagram.into())

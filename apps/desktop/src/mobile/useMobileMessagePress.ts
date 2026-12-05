@@ -1,6 +1,7 @@
 import { useEffect, useRef, type HTMLAttributes } from "react";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { mobileHaptic } from "./mobileHaptic";
+import { LONG_PRESS_MS, movedPastSlop } from "./longPressModel";
 import { ATTACHMENT_MENU_ATTRIBUTE } from "../shared/ui/viewer/attachmentMenu";
 import {
   armPendingPress,
@@ -63,13 +64,13 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
         mobileHaptic("longPress");
         origin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
         lastOpened.current = performance.now();
-      }, 350);
+      }, LONG_PRESS_MS);
       armPendingPress(ownerToken, { x, y }, timer, () => target.removeAttribute("data-mobile-pressed"));
     },
     onPointerMove: (event) => {
       const point = pendingPressPoint(owner.current);
       if (point !== null &&
-        Math.hypot(event.clientX - point.x, event.clientY - point.y) > 10) cancelPendingPress();
+        movedPastSlop(point, { x: event.clientX, y: event.clientY })) cancelPendingPress();
     },
     onPointerUp: cancel,
     onPointerCancel: cancel,

@@ -202,7 +202,8 @@ export function linkFacts(text: string, href: string): LinkFacts | null {
     return null;
   }
   if (!isHttpUrl(url)) return null;
-  const written = text.includes("://") ? text : url.href;
+  // The written text counts only when it is this very address: a label is not an address.
+  const written = text.includes("://") && resolve(text) === url.href ? text : url.href;
   const { before, host, after } = splitAddress(written);
   const hostShown = host.toLowerCase();
   const ascii = url.hostname.toLowerCase();

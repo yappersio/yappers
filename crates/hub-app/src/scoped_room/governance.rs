@@ -267,6 +267,17 @@ impl RoomGovernance {
 
     /// Whether a writer other than this thread left changes that never
     /// landed: only one that did not hold the room's lock could.
+    /// NW-1: whether this evaluator holds nothing a load from the store would not give back:
+    /// no record at all, and no writer's change, authored record or unwritten row in flight.
+    /// A room this device does not know holds nothing, so its slot is let go after each use.
+    fn holds_nothing(&self) -> bool {
+        self.uncommitted.is_none()
+            && self.authored.is_empty()
+            && self.bundle_listings.is_empty()
+            && !self.held_since_unwritten
+            && self.evaluator.verdicts().next().is_none()
+    }
+
     fn foreign(&self) -> bool {
         self.uncommitted
             .as_ref()
@@ -351,6 +362,33 @@ impl RoomGovernances {
             }
         }
         (rooms, records)
+    }
+
+    /// NW-1: forgets `room_id`'s slot when it is `slot`, the map and the caller are its only
+    /// holders (no writer's [`RoomOwner`], no other use in flight: each takes its own `Arc`
+    /// under this same lock) and `idle` says it holds nothing. A stranger's handshake for a
+    /// random room id this device does not know so leaves nothing behind.
+    fn release_if_idle(
+        &self,
+        room_id: RoomId,
+        slot: &Arc<Mutex<Option<RoomGovernance>>>,
+        idle: impl FnOnce() -> bool,
+    ) {
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        if rooms
+            .get(&room_id)
+            .is_some_and(|held| Arc::ptr_eq(held, slot))
+            && Arc::strong_count(slot) == 2
+            && idle()
+        {
+            rooms.remove(&room_id);
+        }
+    }
+
+    /// NW-16: whether `room_id`'s governance is held in memory, which a room this device
+    /// knows keeps and one it does not never does past its use.
+    pub(super) fn holds(&self, room_id: RoomId) -> bool {
+        self.existing_slot(room_id).is_some()
     }
 
     /// `room_id`'s slot when one was ever made, without making it.
@@ -450,14 +488,30 @@ pub(super) struct RoomOwner {
     room_id: RoomId,
     lock: Arc<Mutex<()>>,
     governance: Arc<Mutex<Option<RoomGovernance>>>,
+    governances: Arc<RoomGovernances>,
 }
 
 /// `room_id`'s lock `lock` paired with its governance.
 pub(super) fn room_owner(app: &HubApp, room_id: RoomId, lock: Arc<Mutex<()>>) -> RoomOwner {
+    let governances = Arc::clone(app.scoped_room_runtime.governances());
     RoomOwner {
         room_id,
         lock,
-        governance: app.scoped_room_runtime.governances().slot(room_id),
+        governance: governances.slot(room_id),
+        governances,
+    }
+}
+
+impl Drop for RoomOwner {
+    /// NW-1: a writer that left its room holding nothing (a stranger's catch-up into a room
+    /// this device does not know, say) leaves no slot behind. A slot in use now is kept.
+    fn drop(&mut self) {
+        self.governances
+            .release_if_idle(self.room_id, &self.governance, || {
+                self.governance
+                    .try_lock()
+                    .is_ok_and(|guard| guard.as_ref().is_none_or(RoomGovernance::holds_nothing))
+            });
     }
 }
 
@@ -1303,6 +1357,11 @@ fn with<T>(
     }) {
         *guard = None;
     }
+    if guard.as_ref().is_none_or(RoomGovernance::holds_nothing) {
+        app.scoped_room_runtime
+            .governances()
+            .release_if_idle(room_id, &slot, || true);
+    }
     drop(guard);
     if let Some(state) = cold {
         super::reporting::permissions_changed(app, room_id, None, &state, true);
@@ -1319,6 +1378,17 @@ pub(super) fn evaluator_now_ms(app: &HubApp, room_id: RoomId) -> Option<u64> {
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .map(|governance| governance.now_ms)
+}
+
+/// Test-only: how many rooms hold a governance slot.
+#[cfg(test)]
+pub(super) fn rooms_tracked(app: &HubApp) -> usize {
+    app.scoped_room_runtime
+        .governances()
+        .rooms
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
 }
 
 /// Test-only: drops `room_id`'s evaluator, so the next use reloads it from

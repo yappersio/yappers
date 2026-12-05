@@ -22,13 +22,17 @@ import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // left the screen.
 
 import { Link2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { useNavigate } from "react-router";
 import { useStore } from "zustand";
 
 import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefill";
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
+import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
+import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
+import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useGroups } from "../groups/groupData";
 import { useGroupLabel } from "../groups/groupMembers";
@@ -67,12 +71,14 @@ export function inviteCardLines(
   text: InviteText,
   nowMs: number,
   localeTag: string,
+  own = false,
 ): { title: string; lines: string[]; status: string | null } {
   const title = facts.name ?? text.title;
   const lines: string[] = [];
   switch (facts.tone) {
     case "plain":
-      lines.push(facts.privateLink ? text.loadHint : text.kind(kind));
+      // The sender's own card: it says the invitation went out, not what a joiner would read.
+      lines.push(own ? text.sent : facts.privateLink ? text.loadHint : text.kind(kind));
       break;
     case "waiting":
       lines.push(text.waiting);
@@ -87,7 +93,8 @@ export function inviteCardLines(
       const when =
         facts.expiresAtMs === null ? null : expiryPhrase(facts.expiresAtMs, nowMs, localeTag);
       const more = [
-        facts.inviter === null ? null : text.invitedBy(facts.inviter, kind),
+        own ? text.sent : null,
+        !own && facts.inviter !== null ? text.invitedBy(facts.inviter, kind) : null,
         facts.approval ? text.needsApproval : null,
         when === null ? null : text.expires(when),
       ].filter((part): part is string => part !== null);
@@ -134,6 +141,10 @@ export interface InviteCardViewProps {
   showHistory?: boolean;
   onHistoryChange?(value: ScopedJoinHistoryChoice): void;
   cardRef?: Ref<HTMLDivElement>;
+  /** The reader sent this invitation: "Invite sent" and its expiry, never Join or the history line. */
+  own?: boolean;
+  /** The Space's icon, when the reader is a member and so holds it; initials otherwise. */
+  icon?: ReactNode;
 }
 
 /** The card as it draws one state. */
@@ -149,15 +160,17 @@ export function InviteCardView({
   showHistory = false,
   onHistoryChange,
   cardRef,
+  own = false,
+  icon = null,
 }: InviteCardViewProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.messageBody.invite;
-  const { title, lines, status } = inviteCardLines(facts, kind, text, nowMs, localeTag);
+  const { title, lines, status } = inviteCardLines(facts, kind, text, nowMs, localeTag, own);
   const label = facts.action === "open" ? text.open : text.join;
   const name = facts.name ?? text.title;
   // S35/round 5: a Space whose joiners hold only from their grant offers no
   // window, so the line is left out rather than shown disabled.
-  const historyShown = showHistory && facts.historyPolicy !== "fromGrant";
+  const historyShown = !own && showHistory && facts.historyPolicy !== "fromGrant";
   return (
     <div
       ref={cardRef}
@@ -172,7 +185,7 @@ export function InviteCardView({
       <span data-scope="messages-invite" data-part="icon" aria-hidden="true"
         className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-icon"
       >
-        {facts.name === null ? (
+        {icon !== null ? icon : facts.name === null ? (
           <Link2 focusable={false} />
         ) : (
           <HubAvatar
@@ -229,7 +242,7 @@ export function InviteCardView({
             {facts.secondary === "load" ? text.loadPreview : text.retry}
           </HubButton>
         )}
-        {facts.action !== null && (
+        {facts.action !== null && !(own && facts.action === "join") && (
           <HubButton
             type="button"
             variant="primary"
@@ -308,15 +321,26 @@ function useIsFriend(peerAccountId: string | null): boolean {
   });
 }
 
+/** The icon of `spaceId` as the Space list holds it, or null when the reader is not in it or it has none. */
+function useSpaceIcon(accountId: string, spaceId: string | null): ScopedSpaceAvatarSummary | null {
+  const entry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  if (spaceId === null || entry?.kind !== "spaceList") return null;
+  const space = entry.spaces.find((row) => row.spaceId === spaceId && row.isMember);
+  return space?.avatar ?? null;
+}
+
 export function SpaceInviteCard({
   accountId,
   invite,
   sender = null,
+  own = false,
 }: {
   accountId: string;
   invite: SpaceInviteLinkMessage;
   /** Who sent the message, in a direct message they sent; null for the reader's own or elsewhere. */
   sender?: string | null;
+  /** The reader sent the message: its card says "Invite sent" and offers no Join. */
+  own?: boolean;
 }) {
   const { messages } = useI18n();
   const previews = usePreviewsAllowed();
@@ -372,6 +396,8 @@ export function SpaceInviteCard({
     void controller.press(action);
   }
   const note = inviteCardNote(previews, access, messages.scopedSpaces.joinPreviewNotice);
+  // A Space the reader is in holds its icon: the card shows it instead of initials.
+  const icon = useSpaceIcon(accountId, facts.spaceId);
 
   return (
     <InviteCardView
@@ -388,6 +414,9 @@ export function SpaceInviteCard({
         facts.action === "join" && facts.tone !== "waiting"
       }
       onHistoryChange={setHistory}
+      own={own}
+      icon={facts.spaceId !== null && icon !== null
+        ? <ScopedSpaceAvatar spaceId={facts.spaceId} name={facts.name ?? ""} avatar={icon} size="xl" /> : null}
     />
   );
 }

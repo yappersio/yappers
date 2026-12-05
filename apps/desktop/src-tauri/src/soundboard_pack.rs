@@ -1,7 +1,8 @@
 //! The soundboard's default pack (2026-11-18 design, section 5): fourteen
 //! sounds with stable ids, available in every call. Their names are localised
 //! in the UI (`voice.soundboard.default.<key>`); the clips ship as Ogg Opus
-//! files in the app's resource folder, `soundboard/<key>.ogg`, and are read
+//! files in the app's resource folder, `soundboard/<key>.ogg` (bundled from
+//! `assets/soundboard/`), and are read
 //! and decoded once per process, then registered with each account's app
 //! (`HubApp::set_default_sound_clips`), which plays them. A clip that is
 //! missing or does not decode is unavailable; nothing is ever downloaded.
@@ -25,36 +26,22 @@ pub(crate) struct DefaultSound {
     pub(crate) emoji: &'static str,
 }
 
-/// The default pack, in id order. Every clip is CC0 or the project's own
-/// recording (design 5.2); the licence of each is noted beside it.
+/// The default pack, in id order. Every clip is the project's own synthesis,
+/// original work released CC0 (`tools/soundboard/make_default_sounds.py`).
 pub(crate) const DEFAULT_SOUNDS: [DefaultSound; 14] = [
-    // CC0 (Freesound 414208).
     sound(1, "airhorn", "\u{1F4E2}"),
-    // CC0 (Freesound 256959).
     sound(2, "rimshot", "\u{1F941}"),
-    // Own recording.
     sound(3, "sadTrombone", "\u{1F3BA}"),
-    // CC0 (Freesound 437026).
     sound(4, "crickets", "\u{1F997}"),
-    // CC0 (Freesound 43404).
     sound(5, "recordScratch", "\u{1F4BF}"),
-    // CC0 (Freesound 277020).
     sound(6, "applause", "\u{1F44F}"),
-    // Own recording.
     sound(7, "bonk", "\u{1F528}"),
-    // CC0 (Freesound 149837).
     sound(8, "bassDrop", "\u{1F4A5}"),
-    // Own recording.
     sound(9, "wow", "\u{1F62E}"),
-    // Own recording.
     sound(10, "laughTrack", "\u{1F602}"),
-    // CC0 (Freesound 173932).
     sound(11, "ding", "\u{1F514}"),
-    // CC0 (Freesound 493163).
     sound(12, "failBuzzer", "\u{274C}"),
-    // Pixabay Content License, or a CC0/own replacement (design 5.2).
     sound(13, "drumroll", "\u{1FA98}"),
-    // CC0 (Freesound 139972).
     sound(14, "crowdCheer", "\u{1F389}"),
 ];
 
@@ -197,6 +184,20 @@ mod tests {
         for entry in pack.as_array().unwrap() {
             assert_eq!(entry["available"], false);
             assert!(entry["durationMs"].is_null());
+        }
+    }
+
+    #[test]
+    fn soundboard_shipped_clips_all_decode() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let clips = load_clips(Some(&assets));
+        assert_eq!(
+            clips.len(),
+            DEFAULT_SOUNDS.len(),
+            "every default clip ships and decodes"
+        );
+        for clip in clips.values() {
+            assert!(clip.duration_ms() <= 3_000);
         }
     }
 

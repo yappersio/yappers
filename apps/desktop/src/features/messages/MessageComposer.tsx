@@ -35,10 +35,10 @@ import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
+import { holdsSentDraft } from "../composer/sentDraft";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
-import { useLinkPreviewPrepare } from "../messageBody/useLinkPreviewPrepare";
 import { useWebxdcStore } from "../webxdc/webxdcStore";
 import { YappsButton } from "../webxdc/YappsButton";
 import {
@@ -64,7 +64,7 @@ import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog"
 import { sendDirectPoll } from "../../bridge/backend";
 import { appLockCovers } from "../lock/appLockStore";
 
-import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
+import { dmDrafts, keepDmDraft, clearDmDraft, discardDmDraft } from "./dmDrafts";
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
@@ -154,8 +154,16 @@ export function MessageComposer({
     keepDmDraft(key, value);
     setDraftValue(value);
   }
-  function clearSubmitted(generation: number | undefined) {
-    if (clearDmDraft(key, generation) && currentKey.current === key) setDraftValue("");
+  /**
+   * Clears the sent draft. `submitted` is the text that went: a field that still holds it (up to
+   * the outer whitespace a keyboard may add after Enter) clears even when the kept draft's version
+   * moved on, so a sent message never stays in the box. Text typed beyond it stays.
+   */
+  function clearSubmitted(generation: number | undefined, submitted?: string) {
+    const cleared = clearDmDraft(key, generation);
+    const stillHeld = submitted !== undefined && holdsSentDraft(submitted, latestDraft.current);
+    if (!cleared && stillHeld) discardDmDraft(key);
+    if ((cleared || stillHeld) && currentKey.current === key) setDraftValue("");
   }
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
@@ -193,7 +201,6 @@ export function MessageComposer({
   const root = useRef<HTMLDivElement | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const onLinkPaste = useLinkPreviewPrepare(draft);
 
   // A reply (test round 1, T20): the rows of this conversation offer Reply while the composer takes them.
   const strip = useReplyStrip({ conversationKey: key, takesReplies: true, showing: true, inputRef: input });
@@ -402,7 +409,7 @@ export function MessageComposer({
             composerReplies.clear(key);
           }
           // Only what was sent is cleared: text typed meanwhile stays, and so does another draft.
-          clearSubmitted(generation);
+          clearSubmitted(generation, submitted);
           typing.stop();
           if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
         },
@@ -483,10 +490,7 @@ export function MessageComposer({
           {appsAvailable && <YappsButton chat={{ kind: "dm", peerAccountId, name: peerName }} />}
           <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
         </>}
-        onPaste={(event) => {
-          onLinkPaste(event);
-          onPaste(event);
-        }}
+        onPaste={onPaste}
         onDropText={dropText}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}

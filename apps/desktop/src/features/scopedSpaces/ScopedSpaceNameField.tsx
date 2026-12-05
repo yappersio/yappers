@@ -18,7 +18,12 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
  * Save waits for the backend before it says the name is saved; a refusal (the
  * permission was taken, the Space is gone) shows on the field.
  */
-export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
+export function ScopedSpaceNameField({ spaceId, spaceName, variant = "row" }: {
+  spaceId: string;
+  spaceName: string;
+  /** `title`: the Space header's inline title (its label hidden, set large); `row`: a settings row. */
+  variant?: "row" | "title";
+}) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const manage = messages.spaceManage;
@@ -66,10 +71,10 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
   }
 
   return (
-    <form noValidate data-scope="space-name" data-part="root" onSubmit={(event) => void save(event)}
+    <form noValidate data-scope="space-name" data-part="root" data-variant={variant === "title" ? "title" : undefined} onSubmit={(event) => void save(event)}
       className="hub-has-scope hub-scope-space-name hub-has-part hub-part-root"
     >
-      <HubField label={text.spaceNameLabel} error={error} messageLines={1}>
+      <HubField label={text.spaceNameLabel} labelHidden={variant === "title"} error={error} messageLines={1}>
         <HubTextField
           value={value}
           maxLength={SPACE_NAME_MAX_BYTES}

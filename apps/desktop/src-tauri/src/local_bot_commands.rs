@@ -121,6 +121,40 @@ impl LocalBots {
     }
 }
 
+impl LocalBots {
+    /// A whole-device wipe's share: every loaded bot closes (its script stops and its store
+    /// lets go), then each bot's account keys are destroyed and its folder goes. A bot is a Space
+    /// member that holds the Space's history, so a wipe that left it would leave the Space.
+    pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) {
+        let loaded: Vec<_> = std::mem::take(&mut *self.loaded.lock().await)
+            .into_values()
+            .collect();
+        for bot in loaded {
+            bot.close().await;
+        }
+        let Ok(entries) = std::fs::read_dir(bots_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_real_directory = entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
+            if !is_real_directory {
+                continue;
+            }
+            let account = path.join(hub_bot_host::bot::ACCOUNT_DIR);
+            if let Err(error) = hub_app::wipe_closed_data_dir(&account).await {
+                tracing::warn!(%error, "a local bot's account could not be wiped");
+            }
+            if let Err(error) = std::fs::remove_dir_all(&path) {
+                tracing::warn!(%error, "a local bot's folder could not be removed");
+            }
+        }
+        let _ = std::fs::remove_dir(bots_dir);
+    }
+}
+
 /// Creates a local bot: its folder, its own account, no script yet.
 #[tauri::command]
 pub async fn local_bot_create<R: Runtime>(

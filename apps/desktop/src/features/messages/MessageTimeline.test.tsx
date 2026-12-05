@@ -343,10 +343,11 @@ describe("MessageTimeline embedded link previews", () => {
     expect(html.indexOf("photo.png")).toBeGreaterThan(thumbnailAt);
   });
 
-  it("hides an orphan picture of a dropped preview, and still lists a real file of that name", () => {
+  it("lists an orphan picture of a dropped preview as a normal file, like any real file of that name", () => {
+    // MEDIA-M2 part A: no hiding rule; an undownloaded preview picture is just a file.
     const html = render([fixture({ text: "an edit removed the link", attachments: [jpeg(1)] })]);
     expect(cardCount(html)).toBe(0);
-    expect(html).not.toContain("link-preview.jpg");
+    expect(html).toContain("link-preview.jpg");
     const other = render([fixture({
       text: "files",
       attachments: [{ ...jpeg(2), mediaType: "image/png" }, { ...jpeg(3), fileName: "link-preview.png" }],

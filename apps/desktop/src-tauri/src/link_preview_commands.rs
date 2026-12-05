@@ -1,10 +1,9 @@
 //! Link previews as Tauri commands: a Space join preview for an invite link,
 //! a join link or a Space code (test round 1, T8, `state/join_preview.rs`),
-//! the link preview setting, and the preview of a link the user is about to
-//! send (`state/link_previews.rs`), built through a mailbox host's preview
-//! service. Nothing here fetches a site: a message's preview is embedded by
-//! its sender, and a reader only shows it. The host builds none while
-//! previews are off or Private mode is on (M10), whatever the renderer asks.
+//! and the link preview setting. Nothing here fetches a site: a message's preview
+//! is built by its sender at send time (`state/link_previews.rs`) through a
+//! mailbox host's preview service, and a reader only shows it. The host builds
+//! none while previews are off or Private mode is on (M10).
 
 use crate::account_host::Active;
 use crate::command_error::CommandError;
@@ -54,21 +53,10 @@ pub async fn link_previews_set(
     state.link_previews_set(enabled).map_err(Into::into)
 }
 
-/// Prepares the preview of `url`, a link the user is typing, so the send finds it ready
-/// (`state/link_previews.rs`): asked of this account's mailbox hosts, never the site, and
-/// nothing at all while previews are off or Private mode is on. Answers nothing; a send that
-/// finds no preview goes without one.
-#[tauri::command]
-pub async fn link_preview_prepare(url: String, state: Active) -> Result<(), CommandError> {
-    state.link_preview_prepare(url).await;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     /// A reader never fetches a message's link: the direct-fetch commands and the
-    /// receiver-side fetcher are gone, and the only link preview command left asks the
-    /// mailbox hosts' preview service for a link this account sends.
+    /// receiver-side fetcher are gone, and no command asks for a preview before a send.
     #[test]
     fn no_direct_link_fetch_remains() {
         let commands = include_str!("lib.rs");
@@ -82,7 +70,7 @@ mod tests {
         ] {
             assert!(!commands.contains(gone), "{gone} is still wired");
         }
-        assert!(commands.contains("link_preview_commands::link_preview_prepare"));
+        assert!(!commands.contains("link_preview_prepare"));
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for file in ["link_image.rs", "link_image_tests.rs", "link_metadata.rs"] {
             assert!(!source.join(file).exists(), "{file} is back");

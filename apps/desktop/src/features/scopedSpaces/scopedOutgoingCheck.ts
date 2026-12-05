@@ -29,15 +29,26 @@ type Check = (
   references?: readonly SpaceReference[],
 ) => Promise<ScopedOutgoingTextCheck>;
 
+/**
+ * How long a send waits for the courtesy check: past it the check counts as not made, the send goes
+ * on and the backend (the authority) decides, so a slow backend never holds the composer.
+ */
+export const SCREEN_BUDGET_MS = 400;
+
 /** What the filter makes of `text`, carrying `references`, if it were sent to the Space now. */
 export async function screenOutgoingText(
   spaceId: string,
   text: string,
   check: Check = scopedCheckOutgoingText,
   references: readonly SpaceReference[] = [],
+  budgetMs: number = SCREEN_BUDGET_MS,
 ): Promise<OutgoingVerdict> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await check(spaceId, text, references);
+    const result = await Promise.race([
+      check(spaceId, text, references),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("screen_budget")), budgetMs); }),
+    ]);
     if (result.blocked.length > 0 || result.blockedReasons.length > 0) {
       return {
         kind: "blocked",
@@ -55,6 +66,8 @@ export async function screenOutgoingText(
     return { kind: "clear" };
   } catch {
     return { kind: "unchecked" };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

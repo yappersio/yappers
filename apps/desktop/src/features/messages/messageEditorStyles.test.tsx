@@ -64,9 +64,9 @@ describe("the DM edit view", () => {
     expect(RELAY).toContain('.hub-part-control:not([data-chrome="plain"])');
   });
 
-  it("keeps the row's tinted band and start bar as the edit's one mark", () => {
+  it("keeps the row's tinted band as the edit's one mark, with no start bar", () => {
     expect(COMPONENTS).toContain(".hub-scope-message-row.hub-part-row[data-editing]::after");
-    expect(COMPONENTS).toContain("border-inline-start: var(--hub-editing-bar");
+    expect(COMPONENTS).not.toContain("border-inline-start: var(--hub-editing-bar");
     expect(COMPONENTS).toContain(
       "background: color-mix(in srgb, var(--hub-editing-ring) 12%, transparent)",
     );

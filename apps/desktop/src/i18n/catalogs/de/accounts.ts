@@ -50,6 +50,12 @@ export const accountsMessages = {
     inactive: "Wechsle zu diesem Konto, um es zu entfernen.",
     offline: "Benachrichtigungen konnten nicht ausgeschaltet werden. Trotzdem entfernen?",
     toast: "Konto entfernt",
+    oldData: {
+      title: (label: string): string => `Auch die beiseitegelegten alten Daten von ${label} löschen?`,
+      body:
+        "Neu beginnen hat die früheren Daten dieses Kontos auf diesem Computer beiseitegelegt. Wenn du das Konto entfernst, werden diese alten Daten und ihre Schlüssel ebenfalls gelöscht, und Daten wiederherstellen kann sie nicht mehr lesen.",
+      ok: "Alte Daten auch löschen",
+    },
   },
   section: "Konten",
   whileInactive: {

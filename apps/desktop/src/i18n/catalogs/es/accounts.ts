@@ -50,6 +50,12 @@ export const accountsMessages = {
     inactive: "Cambia a esta cuenta para quitarla.",
     offline: "No se pudieron desactivar sus notificaciones. ¿Quitarla igualmente?",
     toast: "Cuenta quitada",
+    oldData: {
+      title: (label: string): string => `¿Borrar también los datos antiguos guardados aparte de ${label}?`,
+      body:
+        "Empezar de cero guardó aparte en este ordenador los datos anteriores de esta cuenta. Quitar la cuenta también borra esos datos antiguos y sus claves, y Recuperar datos ya no podrá leerlos.",
+      ok: "Borrar también los datos antiguos",
+    },
   },
   section: "Cuentas",
   whileInactive: {

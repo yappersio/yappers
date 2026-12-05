@@ -113,6 +113,15 @@ pub(crate) fn under_pressure(used: u64, total: u64) -> bool {
     u128::from(used) * 100 >= u128::from(total) * u128::from(PRESSURE_PERCENT)
 }
 
+/// Whether `budget` alone is at or past the pressure line.
+pub(crate) fn budget_under_pressure(
+    config: &StoreConfig,
+    global: &GlobalUsage,
+    budget: Budget,
+) -> bool {
+    under_pressure(budget.used(global), budget.total(config).max(1))
+}
+
 /// The fullest budget, in percent of its total.
 pub(crate) fn fill_percent(config: &StoreConfig, global: &GlobalUsage) -> u64 {
     Budget::ALL
@@ -183,7 +192,14 @@ pub(crate) fn check(
     if !recorded.public || !under_pressure(used.saturating_sub(credit), recorded.total) {
         return Ok(());
     }
+    // MBX-01: past the line an allocation that is not established still
+    // grows to one normal item of its own (a first record, a message), so
+    // strangers who filled the budget never lock a new user out; beyond
+    // that it is refused first.
     if !standing::established(tx, allocation)? {
+        if new.saturating_sub(credit) <= budget.floor() {
+            return Ok(());
+        }
         return Err(budget.refusal());
     }
     // Review 2026-11-30: past the line each established allocation grows

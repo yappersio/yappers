@@ -429,7 +429,7 @@ fn toast_xml(title: &str, body: &str) -> String {
 
 /// `text` as XML character data: the five reserved characters escaped and the characters XML 1.0
 /// does not allow left out, which the parser would refuse and lose the whole toast for.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn escape_xml(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
@@ -499,6 +499,13 @@ fn activate(app: &AppHandle, target: Option<&str>, session_id: u64) {
     }
 }
 
+/// The body as character data: the Desktop Notifications spec lets a server read it as markup
+/// (links, bold, images), so a peer's or a Yapp's words must never reach it as written.
+#[cfg(any(target_os = "linux", test))]
+fn linux_body_text(body: &str) -> String {
+    escape_xml(body)
+}
+
 /// Linux: the plugin drops the handle its backend returns, so a delivered notice could never
 /// be retracted. Keep the handle here; a click still does what the desktop does.
 #[cfg(target_os = "linux")]
@@ -511,7 +518,7 @@ fn show(
     _session_id: u64,
 ) {
     let app = app.clone();
-    let (title, body) = (title.to_owned(), body.to_owned());
+    let (title, body) = (title.to_owned(), linux_body_text(body));
     tauri::async_runtime::spawn(async move {
         let shown = notify_rust::Notification::new()
             .summary(&title)
@@ -912,6 +919,15 @@ mod tests {
         assert_eq!(
             locked_target(&channel).map(|target| target.kind()),
             Some(hub_store::ChatLockKind::Room)
+        );
+    }
+
+    /// DI-2: on Linux the body is character data, never markup.
+    #[test]
+    fn the_linux_body_is_escaped_as_text() {
+        assert_eq!(
+            linux_body_text(r#"<a href="https://evil.example">sign in</a> & <b>x</b>"#),
+            "&lt;a href=&quot;https://evil.example&quot;&gt;sign in&lt;/a&gt; &amp; &lt;b&gt;x&lt;/b&gt;"
         );
     }
 }

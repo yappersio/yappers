@@ -306,7 +306,9 @@ export function screenShareBackend(context, options = {}) {
         { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 },
       ],
       camera: true,
-      ownPicker: state.capture === "native" && script?.ownPicker === true,
+      // The host's picker_of: Windows' native capture lists the sources (list), macOS' asks
+      // Screen or Window first (kind), the webview's capture leaves it to the system.
+      picker: state.capture !== "native" ? "system" : script?.ownPicker === true ? "list" : "kind",
       nativeCapture: script?.ownPicker === true ? state.nativeCapture : null,
     };
   }

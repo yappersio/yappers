@@ -26,8 +26,9 @@ pub use account_backup_buddies::{BackupBuddiesStatus, BackupBuddy, BackupBuddyEr
 pub use account_backup_buddies::{backup_trust_refusals, reset_backup_trust_refusals};
 mod account_state_import;
 pub use account_state_import::{
-    AccountBackupAdoption, AccountBackupImportError, AccountBackupMergePreview,
-    AccountBackupVersionRelation, BackupMergeFriend, read_account_backup_file,
+    AccountBackupAdoption, AccountBackupFile, AccountBackupImportError, AccountBackupMergePreview,
+    AccountBackupVersionRelation, AccountHistoryImport, BackupMergeFriend,
+    read_account_backup_file,
 };
 mod account_checkpoint;
 mod account_core_recovery;
@@ -344,7 +345,8 @@ pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
     AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
     AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, BackupMergeReview,
-    RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview, RestoreBackupSearchStatus,
+    RestoreAnsweredFriend, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
+    RestoreBackupSearchStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};

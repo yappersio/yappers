@@ -54,7 +54,7 @@ const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 /// The store schema carries the row layout; no older reader exists
 /// (pre-release stores start fresh). A tombstone's row appends its signed
 /// state after the fixed fields.
-const VALUE_VERSION: u16 = 2;
+const VALUE_VERSION: u16 = 1;
 /// Version, last seen, created time, sequence, generation and flags.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>() + 8 + 8 + 8 + 4 + 1;
 /// The reduced identity: room, account and device ids plus incarnation.

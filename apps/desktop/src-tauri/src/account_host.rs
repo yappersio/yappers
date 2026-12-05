@@ -1520,9 +1520,10 @@ impl AccountHost {
         app: &AppHandle,
         target: SlotId,
         force: bool,
+        discard_old_data: bool,
     ) -> Result<bool, CommandError> {
         let _swap = self.swap.lock().await;
-        self.remove_account_locked(&target, force, &AppPlatform(app))
+        self.remove_account_locked(&target, force, discard_old_data, &AppPlatform(app))
             .await
     }
 
@@ -1530,6 +1531,7 @@ impl AccountHost {
         &self,
         target: &SlotId,
         force: bool,
+        discard_old_data: bool,
         platform: &dyn SwapPlatform,
     ) -> Result<bool, CommandError> {
         let entry = {
@@ -1544,6 +1546,11 @@ impl AccountHost {
         let ready = entry.account_id.is_some() && entry.last_failure.is_none();
         if !is_active && ready {
             return Err(CommandError::from_code("account_remove_inactive"));
+        }
+        // SD-14: the data Start fresh kept aside for this slot goes only when the person
+        // confirmed that too; asked before anything changes (no swap, no unregister).
+        if !discard_old_data {
+            self.refuse_old_data(target)?;
         }
         if is_active && ready {
             let state = self
@@ -1571,9 +1578,28 @@ impl AccountHost {
                 return Err(CommandError::from_code("account_switch_drain_timeout"));
             }
         }
-        self.remove_inactive_slot(target).await?;
+        self.remove_inactive_slot_checked(target, discard_old_data)
+            .await?;
         platform.inactive_after_open();
         Ok(is_active)
+    }
+
+    /// SD-14: refuses with `account_remove_has_old_data` while folders Start fresh moved aside
+    /// from `slot` lie beside it. Removing a slot wipes those too (with their keys), and
+    /// "Back to {account}" on a fresh slot asks nothing, so it must never take them silently.
+    /// A parent that cannot be listed refuses as well: the old data may be there.
+    fn refuse_old_data(&self, slot: &SlotId) -> Result<(), CommandError> {
+        let directory = self
+            .slot_dir(slot)
+            .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        match slot_has_old_data(&directory) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(CommandError::from_code("account_remove_has_old_data")),
+            Err(error) => {
+                tracing::warn!(slot = %slot.as_str(), %error, "the slot's kept-aside folders could not be listed");
+                Err(CommandError::from_code("account_remove_has_old_data"))
+            }
+        }
     }
 
     /// The newest other slot by last use, when one exists.
@@ -1619,11 +1645,35 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
+    /// [`Self::remove_inactive_slot_checked`] that keeps the data Start fresh moved aside: a
+    /// slot with such folders is refused with `account_remove_has_old_data`.
+    #[cfg(test)]
+    pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
+        self.remove_inactive_slot_checked(slot, false).await
+    }
+
+    /// [`Self::remove_inactive_slot_checked`] that also wipes the data Start fresh moved aside
+    /// (the deadhand's wipe, or a removal the person confirmed for that data too).
+    pub(crate) async fn remove_inactive_slot_and_old_data(
+        &self,
+        slot: &SlotId,
+    ) -> Result<(), CommandError> {
+        self.remove_inactive_slot_checked(slot, true).await
+    }
+
     /// Wipes a non-active slot's closed directory, then drops its registry entry. The wipe
     /// marker lands first: a kill after it leaves a directory the next start finishes, and a
     /// kill after the registry write leaves nothing to open. A route-list failure does not
-    /// stop the wipe.
-    pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
+    /// stop the wipe. Unless `discard_old_data`, a slot with folders Start fresh moved aside is
+    /// refused before anything changes (SD-14): the wipe takes those folders and their keys.
+    async fn remove_inactive_slot_checked(
+        &self,
+        slot: &SlotId,
+        discard_old_data: bool,
+    ) -> Result<(), CommandError> {
+        if !discard_old_data {
+            self.refuse_old_data(slot)?;
+        }
         // No inactive runtime may hold the store the wipe destroys: none starts from here, and a
         // running one (or one whose start is under way) stops first.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2198,7 +2248,8 @@ impl AccountHost {
         force: bool,
         platform: &dyn SwapPlatform,
     ) -> Result<bool, CommandError> {
-        self.remove_account_locked(&target, force, platform).await
+        self.remove_account_locked(&target, force, false, platform)
+            .await
     }
 
     /// Swaps the open account to `target` under the one swap lock.
@@ -3400,6 +3451,28 @@ impl SwapPlatform for AppPlatform<'_> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         spawn_inactive_reconcile(self.0);
     }
+}
+
+/// SD-14: whether a folder Start fresh moved aside from `directory` lies beside it, as the
+/// deadhand's wipe would find it (`hub_app::is_moved_aside_name`, a real directory).
+fn slot_has_old_data(directory: &Path) -> std::io::Result<bool> {
+    let (Some(parent), Some(name)) = (directory.parent(), directory.file_name()) else {
+        return Ok(false);
+    };
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if hub_app::is_moved_aside_name(name, &entry.file_name())
+            && std::fs::symlink_metadata(entry.path())?.is_dir()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -5965,5 +6038,29 @@ mod tests {
             !hidden,
             "an open, unlocked account shows light notice content"
         );
+    }
+
+    /// SD-14: Start fresh keeps the old data aside "not deleted". Leaving the fresh empty slot
+    /// ("Back to {account}", nothing asked) must not destroy it.
+    #[test]
+    fn removing_a_fresh_slot_keeps_the_folder_start_fresh_moved_aside() {
+        let (_root, host, _a, b) = two_slots();
+        let directory = host.slot_dir(&b).unwrap();
+        std::fs::write(directory.join("hub.redb"), b"old account data").unwrap();
+        // What Start fresh does to slot b, then the next start's empty folder.
+        let moved = crate::startup_recovery::move_path_aside(&directory, 1_790_000_000).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        // "Back to {a}" on the fresh slot's first onboarding step: accounts_remove(b).
+        let error = tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap_err();
+        assert_eq!(error.code(), "account_remove_has_old_data");
+        assert!(
+            moved.join("hub.redb").is_file(),
+            "the moved-aside data is still there"
+        );
+        assert!(host.entry_for_test(&b).is_some(), "the slot stays listed");
+        // Confirmed for the old data too, the removal takes the slot and the old folder.
+        tauri::async_runtime::block_on(host.remove_inactive_slot_and_old_data(&b)).unwrap();
+        assert!(!moved.exists());
+        assert!(host.entry_for_test(&b).is_none());
     }
 }

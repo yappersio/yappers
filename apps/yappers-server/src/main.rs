@@ -267,13 +267,6 @@ enum StorageCommand {
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 enum AiCommand {
-    /// Show (`on`) or hide (`off`) the AI badge by the bot's name, which members see by its BOT
-    /// badge while an AI model operates it.
-    Badge {
-        bot: String,
-        #[arg(value_parser = ["on", "off"])]
-        state: String,
-    },
     /// Post the AI consent card in a Space: no AI model reads the Space through this bot until a
     /// Space owner or Admin presses Allow AI on it.
     Consent {
@@ -1069,7 +1062,6 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::BotAddPolicy { bot, .. }
         | Request::Storage { bot, .. }
         | Request::BotKvLimit { bot, .. }
-        | Request::AiBadge { bot, .. }
         | Request::AiConsentAsk { bot, .. }
         | Request::AiConsentStatus { bot }
         | Request::AiConsentOff { bot, .. }
@@ -1344,19 +1336,6 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 .await
                 .map_err(|e| e.code)?;
             Ok(format!("Add policy for {bot}: {}.", policy.as_str()))
-        }
-        Request::AiBadge { bot, on } => {
-            loaded(&bot)?
-                .bot
-                .host()
-                .set_ai_badge(on)
-                .await
-                .map_err(|refusal| refusal.message)?;
-            Ok(if on {
-                format!("{bot} now shows the AI badge.")
-            } else {
-                format!("{bot} no longer shows the AI badge.")
-            })
         }
         Request::AiConsentAsk {
             bot,
@@ -2265,16 +2244,6 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             }
         },
         BotCommand::Ai { command } => match command {
-            AiCommand::Badge { bot, state } => {
-                forward(
-                    paths,
-                    Request::AiBadge {
-                        bot,
-                        on: state == "on",
-                    },
-                )
-                .await
-            }
             AiCommand::Consent {
                 bot,
                 space,
@@ -2772,16 +2741,8 @@ mod tests {
             ]),
             BotCommand::Mirror { .. }
         ));
-        assert_eq!(
-            bot(&["ai", "badge", "dice", "on"]),
-            BotCommand::Ai {
-                command: AiCommand::Badge {
-                    bot: "dice".into(),
-                    state: "on".into()
-                }
-            }
-        );
-        assert!(parse(&["bot", "ai", "badge", "dice", "maybe"]).is_err());
+        // The AI badge follows MCP (`bot mcp enable|disable`); no command hides it.
+        assert!(parse(&["bot", "ai", "badge", "dice", "off"]).is_err());
         assert_eq!(
             bot(&["ai", "consent", "dice", "aa", "--channel", "bb"]),
             BotCommand::Ai {

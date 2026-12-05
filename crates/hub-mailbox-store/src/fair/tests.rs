@@ -60,12 +60,22 @@ fn with_room_a_new_allocation_receives() {
 
 /// SRV-01: near full, a new (unestablished) allocation is refused first,
 /// politely and retryably, while an established one keeps receiving. On the
-/// base the store-wide count alone decided, first come first served.
+/// base the store-wide count alone decided, first come first served. MBX-01:
+/// the new allocation still receives up to one normal item of its own
+/// (`Budget::floor`), so strangers who filled the budget never lock it out.
 #[test]
 fn near_full_established_users_receive_and_new_ones_are_refused() {
     let f = small();
     others_hold(&f, 850);
-    assert!(matches!(put(&f, 81), Err(StoreError::Full)));
+    // A new allocation's first message fits its floor.
+    put(&f, 81).unwrap();
+    // Each copy holds one fence: it is refused once past its floor (or the
+    // store-wide wall, whichever comes first), never let grow past either.
+    let refused = (82..=u8::MAX).find(|id| put(&f, *id).is_err());
+    assert!(
+        refused.is_some_and(|id| u64::from(id - 81) <= crate::fair::Budget::Terminal.floor()),
+        "past its floor a new allocation is refused first: {refused:?}"
+    );
     let g = small();
     g.establish();
     others_hold(&g, 850);

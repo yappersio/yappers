@@ -64,7 +64,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "get_connected_peers",
     "get_content_resource_settings",
     "storage_snapshot",
-    "answer_yapp_storage_quota",
     "get_conversation_page",
     "get_conversation_page_around",
     "get_conversation_placeholders",
@@ -115,7 +114,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_group_call_attention",
     "scoped_group_info",
     "scoped_group_members",
-    "scoped_group_settings",
     "scoped_groups_page",
     "scoped_held_messages",
     "scoped_history_policy",
@@ -201,6 +199,10 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
 #[cfg(test)]
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
+    // The system's microphone or camera prompt waits for an unlocked app.
+    "media_access_request",
+    "answer_yapp_storage_quota",
+    "scoped_group_settings",
     "gif_provider_key_clear",
     "gif_provider_key_set",
     "gif_provider_key_test",
@@ -277,6 +279,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "deadhand_set_duress",
     "deadhand_set_inactivity",
     "deadhand_set_panic",
+    "decide_restore_answered_friends",
     "decline_friend_backup",
     "delete_device_messages",
     "delete_direct_message",
@@ -315,7 +318,6 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "install_update",
     "join_space_by_code",
     "keep_unused_device",
-    "link_preview_prepare",
     "link_previews_set",
     "link_video_browser_required",
     "list_old_data",
@@ -352,6 +354,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "resolve_private_report",
     "resolve_restore_account_backup_selection",
     "resolve_short_code",
+    "restore_answered_friends",
     "restore_backup_search",
     "restore_device_review",
     "resume_account_backup",
@@ -644,12 +647,12 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_catalog_fetch",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_native_windows",
+    "webxdc_e2e_forget_instance",
     "webxdc_e2e_open_hostile",
     "webxdc_e2e_probe_snapshot",
     "webxdc_e2e_probe_proxy",
     "webxdc_e2e_updates",
     "webxdc_e2e_write_report",
-    "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_remove_instance",
     "webxdc_compact_room",
@@ -831,5 +834,17 @@ mod tests {
             assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
         }
         assert!(ALLOWED_WHILE_LOCKED.contains(&"current_friend_short_code"));
+    }
+
+    /// DI-9: no write is allowed while the app is locked.
+    #[test]
+    fn group_settings_and_yapp_quota_writes_are_refused_while_locked() {
+        for command in ["scoped_group_settings", "answer_yapp_storage_quota"] {
+            assert!(
+                !ALLOWED_WHILE_LOCKED.contains(&command),
+                "{command} is allowed while locked"
+            );
+            assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
+        }
     }
 }

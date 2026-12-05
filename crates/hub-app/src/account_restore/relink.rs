@@ -11,6 +11,11 @@
 //! answers that request with its acceptance and a copy of this account's own earlier events,
 //! so the friendship comes back without a manual re-add.
 //!
+//! RT-2 (fix 3): a removed friend may still hold an old grant and prove itself, so a proof alone
+//! sends nothing. The restore shows "These people answered as your friends"
+//! ([`HubApp::restore_answered_friends`]) and re-links only those the person keeps
+//! ([`HubApp::decide_restore_answered_friends`]); no answer sends no request.
+//!
 //! Nothing here marks a friendship accepted: only the friend's signed acceptance does, through
 //! the ordinary acceptance path. A request reaches only an account the root once granted, and a
 //! friend that no longer holds this account gets nothing it could accept unasked (NOT_HELD).
@@ -34,14 +39,47 @@ const RELINK_TIMEOUT: Duration = Duration::from_secs(60);
 /// recovery screen) before the search ran, and a friend whose lookup succeeded does not look
 /// again for half an hour, so a list kept only in memory lost them.
 #[derive(Default)]
-pub(crate) struct ProvenHolders(Mutex<Vec<ProvenHolder>>);
+pub(crate) struct ProvenHolders {
+    held: Mutex<Vec<ProvenHolder>>,
+    /// RT-2 (fix 3): woken when the person keeps a holder, so the search re-links it.
+    kept: tokio::sync::Notify,
+}
 
-/// One holder, its newest proven address, and when it was first kept.
+/// One holder, its newest proven address, when it was first kept, and what the person chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProvenHolder {
     address: IrohEndpointAddr,
     holder: AccountId,
     since_ms: u64,
+    decision: HolderDecision,
+}
+
+/// RT-2 (fix 3): what the person chose for a holder that answered as a friend. Only a kept
+/// holder is sent a friend request or asked for shared Spaces; no answer sends nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HolderDecision {
+    Undecided,
+    Keep,
+    Skip,
+}
+
+impl HolderDecision {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Undecided => 0,
+            Self::Keep => 1,
+            Self::Skip => 2,
+        }
+    }
+
+    /// An unknown code reads as undecided: no request without the person's choice.
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Keep,
+            2 => Self::Skip,
+            _ => Self::Undecided,
+        }
+    }
 }
 
 /// A failed holder is dropped after this long without a settled re-link.
@@ -70,7 +108,7 @@ impl ProvenHolders {
         holder: AccountId,
         now_ms: u64,
     ) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         let mut holders = merge(&held, load(data_dir));
         if let Some(known) = holders.iter_mut().find(|known| known.holder == holder) {
             known.address = address;
@@ -82,6 +120,7 @@ impl ProvenHolders {
                 address,
                 holder,
                 since_ms: now_ms,
+                decision: HolderDecision::Undecided,
             });
         }
         *held = holders;
@@ -93,9 +132,73 @@ impl ProvenHolders {
     /// Every holder kept so far, in memory or saved by an earlier run; the stored list is not
     /// emptied, so a crash mid re-link reads them again. A holder with no settled outcome for
     /// seven days is dropped.
+    /// RT-2 (fix 3): a holder the person skipped is not among them.
     pub(crate) fn all(&self, data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+        self.current(data_dir)
+            .into_iter()
+            .filter(|holder| holder.decision != HolderDecision::Skip)
+            .map(|holder| (holder.address, holder.holder))
+            .collect()
+    }
+
+    /// RT-2 (fix 3): the holders the person kept, for the search to re-link.
+    pub(crate) fn kept(&self, data_dir: &Path) -> Vec<(IrohEndpointAddr, AccountId)> {
+        self.current(data_dir)
+            .into_iter()
+            .filter(|holder| holder.decision == HolderDecision::Keep)
+            .map(|holder| (holder.address, holder.holder))
+            .collect()
+    }
+
+    /// RT-2 (fix 3): whether the person kept `holder`.
+    pub(crate) fn is_kept(&self, data_dir: &Path, holder: AccountId) -> bool {
+        self.current(data_dir)
+            .iter()
+            .any(|known| known.holder == holder && known.decision == HolderDecision::Keep)
+    }
+
+    /// RT-2 (fix 3): completes once the person kept a holder since the last wait.
+    pub(crate) async fn kept_changed(&self) {
+        self.kept.notified().await;
+    }
+
+    /// RT-2 (fix 3): the holders the person has not decided on yet, in the order they came.
+    pub(crate) fn undecided(&self, data_dir: &Path) -> Vec<AccountId> {
+        self.current(data_dir)
+            .into_iter()
+            .filter(|holder| holder.decision == HolderDecision::Undecided)
+            .map(|holder| holder.holder)
+            .collect()
+    }
+
+    /// RT-2 (fix 3): records the person's choice for each named holder that is kept here.
+    /// A kept holder wakes the search ([`Self::kept_changed`]).
+    pub(crate) fn decide(&self, data_dir: &Path, keep: &[AccountId], skip: &[AccountId]) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = merge(&held, load(data_dir));
+        let mut kept = false;
+        for known in &mut holders {
+            if skip.contains(&known.holder) {
+                known.decision = HolderDecision::Skip;
+            } else if keep.contains(&known.holder) {
+                known.decision = HolderDecision::Keep;
+                kept = true;
+            }
+        }
+        *held = holders;
+        if let Err(error) = save(data_dir, &held) {
+            tracing::debug!(%error, "restore proven holders were not saved");
+        }
+        drop(held);
+        if kept {
+            self.kept.notify_one();
+        }
+    }
+
+    /// Every kept holder, memory and disk merged, without the ones past their lifetime.
+    fn current(&self, data_dir: &Path) -> Vec<ProvenHolder> {
         let now_ms = hub_core::time::unix_now_ms_saturating();
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         let mut holders = merge(&held, load(data_dir));
         holders.retain(|holder| now_ms.saturating_sub(holder.since_ms) < HOLDER_LIFETIME_MS);
         if let Err(error) = save(data_dir, &holders) {
@@ -103,14 +206,11 @@ impl ProvenHolders {
         }
         *held = holders.clone();
         holders
-            .into_iter()
-            .map(|holder| (holder.address, holder.holder))
-            .collect()
     }
 
     /// Removes `holder` after its re-link settled; a failed one stays for a later search.
     pub(crate) fn remove(&self, data_dir: &Path, holder: AccountId) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         let mut holders = merge(&held, load(data_dir));
         holders.retain(|known| known.holder != holder);
         *held = holders;
@@ -121,7 +221,7 @@ impl ProvenHolders {
 
     /// Forgets every kept holder: the restore they were met for was abandoned.
     pub(crate) fn clear(&self, data_dir: &Path) {
-        self.0
+        self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -130,12 +230,16 @@ impl ProvenHolders {
 }
 
 /// Memory first (its address is the newest) then disk entries it does not already hold. The
-/// earliest `since_ms` is kept for an existing holder.
+/// earliest `since_ms` is kept for an existing holder, and a decision another instance saved
+/// for a holder still undecided in memory.
 fn merge(memory: &[ProvenHolder], disk: Vec<ProvenHolder>) -> Vec<ProvenHolder> {
     let mut merged = memory.to_vec();
     for holder in disk {
         if let Some(index) = merged.iter().position(|held| held.holder == holder.holder) {
             merged[index].since_ms = merged[index].since_ms.min(holder.since_ms);
+            if merged[index].decision == HolderDecision::Undecided {
+                merged[index].decision = holder.decision;
+            }
         } else if merged.len() < super::friends::MAX_RENDEZVOUS_HOLDERS {
             merged.push(holder);
         }
@@ -151,6 +255,7 @@ fn save(data_dir: &Path, holders: &[ProvenHolder]) -> std::io::Result<()> {
                 holder.address.clone(),
                 holder.holder.into_bytes(),
                 holder.since_ms,
+                holder.decision.code(),
             )
         })
         .collect::<Vec<_>>();
@@ -162,21 +267,64 @@ fn save(data_dir: &Path, holders: &[ProvenHolder]) -> std::io::Result<()> {
 fn load(data_dir: &Path) -> Vec<ProvenHolder> {
     hub_store::data_key::read_document(data_dir, PROVEN_HOLDERS_FILE)
         .and_then(|bytes| {
-            postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32], u64)>>(&bytes).ok()
+            postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32], u64, u8)>>(&bytes).ok()
         })
         .unwrap_or_default()
         .into_iter()
         .take(super::friends::MAX_RENDEZVOUS_HOLDERS)
-        .map(|(address, holder, since_ms)| ProvenHolder {
+        .map(|(address, holder, since_ms, decision)| ProvenHolder {
             address,
             holder: AccountId::from_bytes(holder),
             since_ms,
+            decision: HolderDecision::from_code(decision),
         })
         .collect()
 }
 
 fn discard(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join(PROVEN_HOLDERS_FILE));
+}
+
+/// RT-2 (fix 3): a holder that answered a restore as a friend of the account, for the person
+/// to keep (a friend request goes to it) or skip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreAnsweredFriend {
+    pub account: AccountId,
+    /// The friend's verified profile name, when it is a contact here.
+    pub name: Option<String>,
+}
+
+impl HubApp {
+    /// RT-2 (fix 3): the holders that answered this restore as friends and wait for the
+    /// person's choice; nothing is sent to them until then.
+    /// A holder that is an accepted friend here already, or one blocked here, is not asked
+    /// about.
+    pub fn restore_answered_friends(&self) -> Vec<RestoreAnsweredFriend> {
+        let Ok(Some(identity)) = self.store().local_identity() else {
+            return Vec::new();
+        };
+        let local = identity.account_id();
+        self.account_restore
+            .proven_holders
+            .undecided(self.store().data_dir())
+            .into_iter()
+            .filter(|holder| {
+                !is_accepted_contact(self, local, *holder) && !is_blocked(self, local, *holder)
+            })
+            .map(|account| RestoreAnsweredFriend {
+                account,
+                name: super::backup_search::holder_name(self, identity, account),
+            })
+            .collect()
+    }
+
+    /// RT-2 (fix 3): the person's choice: each holder in `keep` is re-linked, each in `skip`
+    /// is never sent anything. A holder in neither keeps waiting.
+    pub fn decide_restore_answered_friends(&self, keep: &[AccountId], skip: &[AccountId]) {
+        self.account_restore
+            .proven_holders
+            .decide(self.store().data_dir(), keep, skip);
+    }
 }
 
 /// What one re-link with a proven friend did.
@@ -190,6 +338,8 @@ pub(crate) enum RelinkOutcome {
     Requested,
     /// The friend's device did not answer, or its invite or the request failed.
     Failed,
+    /// RT-2 (fix 3): the person has not kept this holder yet: nothing was sent to it.
+    AwaitingChoice,
 }
 
 /// How long a failed re-link waits before each next attempt. Real-network rank 35: the friend's
@@ -311,9 +461,28 @@ fn is_blocked(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
         .is_ok_and(|block| block.is_some())
 }
 
+fn is_accepted_contact(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
+    app.current_view(local).is_ok_and(|view| {
+        view.contact(holder)
+            .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
+    })
+}
+
+/// RT-2 (fix 3): whether `holder` may be sent a friend request or asked for its shared Spaces:
+/// the person kept it after the restore, or it is an accepted friend here already. A holder
+/// that merely proved it holds a grant (a removed friend still can) gets nothing unasked.
+pub(crate) fn may_relink(app: &HubApp, local: AccountId, holder: AccountId) -> bool {
+    is_accepted_contact(app, local, holder)
+        || app
+            .account_restore
+            .proven_holders
+            .is_kept(app.store().data_dir(), holder)
+}
+
 /// Re-links with the proven friend `holder` at `candidate` (see the module doc), after asking
 /// it for the Spaces both accounts share (rank 35), which a friend already back as a contact
-/// is asked for too. A blocked friend is asked nothing. A failed Space ask makes the outcome [`RelinkOutcome::Failed`], so it is
+/// is asked for too. A blocked friend is asked nothing, and a holder the person has not kept
+/// ([`may_relink`]) is asked nothing either. A failed Space ask makes the outcome [`RelinkOutcome::Failed`], so it is
 /// tried again; the friend request is not sent twice, since a pending contact needs no
 /// re-link.
 pub(crate) async fn relink_holder(
@@ -328,6 +497,13 @@ pub(crate) async fn relink_holder(
     let local = identity.account_id();
     if root.account_id() != local || is_blocked(app, local, holder) {
         return RelinkOutcome::NotNeeded;
+    }
+    if !may_relink(app, local, holder) {
+        tracing::info!(
+            ?holder,
+            "restore: a proven friend waits for the person's choice"
+        );
+        return RelinkOutcome::AwaitingChoice;
     }
     let spaces = shared_spaces(app, endpoint, identity, root, candidate.clone(), holder).await;
     if !needs_relink(app, local, holder) {
@@ -522,6 +698,91 @@ mod tests {
         );
     }
 
+    /// RT-2 (fix 3): the person's choices survive a restart; only undecided holders wait for
+    /// one, and a later proof does not undo a choice.
+    #[test]
+    fn decisions_survive_a_restart_and_only_undecided_holders_are_answered() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let holder = |byte: u8| hub_core::ids::AccountId::from_bytes([byte; 32]);
+        let holders = ProvenHolders::default();
+        for byte in [21, 22, 23] {
+            holders.note(directory.path(), address(byte), holder(byte));
+        }
+        assert_eq!(
+            holders.undecided(directory.path()),
+            vec![holder(21), holder(22), holder(23)],
+            "a new holder waits for the person"
+        );
+        holders.decide(directory.path(), &[holder(21)], &[holder(22)]);
+        drop(holders);
+        let restarted = ProvenHolders::default();
+        assert_eq!(restarted.undecided(directory.path()), vec![holder(23)]);
+        restarted.note(directory.path(), address(31), holder(21));
+        assert_eq!(
+            restarted.undecided(directory.path()),
+            vec![holder(23)],
+            "a fresh proof keeps the choice"
+        );
+    }
+
+    /// RT-2 (fix 3): a skipped holder is never re-linked, not even after it proves itself
+    /// again, and is not shown again.
+    #[test]
+    fn a_skipped_holder_is_never_relinked_even_when_it_proves_itself_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let address = |byte: u8| {
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[byte; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap())
+        };
+        let skipped = hub_core::ids::AccountId::from_bytes([24; 32]);
+        let kept = hub_core::ids::AccountId::from_bytes([25; 32]);
+        let holders = ProvenHolders::default();
+        holders.note(directory.path(), address(1), skipped);
+        holders.note(directory.path(), address(2), kept);
+        holders.decide(directory.path(), &[kept], &[skipped]);
+        holders.note(directory.path(), address(3), skipped);
+        assert_eq!(
+            ProvenHolders::default().all(directory.path()),
+            vec![(address(2), kept)],
+            "only the kept holder is re-linked"
+        );
+        assert!(
+            ProvenHolders::default()
+                .undecided(directory.path())
+                .is_empty()
+        );
+    }
+
+    /// RT-2 (fix 3): keeping a holder wakes the search to re-link it; a choice that keeps
+    /// nobody does not.
+    #[tokio::test]
+    async fn keeping_a_holder_wakes_the_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let address =
+            hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[7; 32]).public())
+                .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap());
+        let holder = hub_core::ids::AccountId::from_bytes([26; 32]);
+        let holders = ProvenHolders::default();
+        holders.note(directory.path(), address.clone(), holder);
+        holders.decide(directory.path(), &[], &[]);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), holders.kept_changed())
+                .await
+                .is_err(),
+            "nobody was kept"
+        );
+        assert!(holders.kept(directory.path()).is_empty());
+        holders.decide(directory.path(), &[holder], &[]);
+        tokio::time::timeout(std::time::Duration::from_secs(1), holders.kept_changed())
+            .await
+            .expect("a kept holder wakes the search");
+        assert_eq!(holders.kept(directory.path()), vec![(address, holder)]);
+    }
+
     /// A failed re-link is tried again a bounded twice; any other outcome stands at once.
     #[test]
     fn only_a_failed_relink_is_tried_again_and_only_twice() {
@@ -538,6 +799,7 @@ mod tests {
             RelinkOutcome::Requested,
             RelinkOutcome::NotFriend,
             RelinkOutcome::NotNeeded,
+            RelinkOutcome::AwaitingChoice,
         ] {
             assert_eq!(retry_after(outcome, 0), None);
         }

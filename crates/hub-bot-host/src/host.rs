@@ -1667,7 +1667,7 @@ impl BotHost {
             "command",
             json!({
                 "channel": channel,
-                "thread": dto["threadAnchor"],
+                "thread": dto["threadId"],
                 "mentions": crate::events::mentions(dto),
                 "mentions_bot": crate::events::mentions_bot(dto, own.as_deref()),
                 "message": crate::events::message(dto, author_name, own.as_deref()),
@@ -2356,8 +2356,9 @@ impl BotHost {
     }
 
     /// Shows or hides the AI badge by the bot's name (the profile's AI-operated flag). The MCP
-    /// server sets it while a grant is active; until it ships, the operator does.
-    pub async fn set_ai_badge(&self, on: bool) -> Result<(), Refusal> {
+    /// server alone sets it, while a grant is active: no operator command hides it.
+    #[cfg(any(feature = "mcp", test))]
+    pub(crate) async fn set_ai_badge(&self, on: bool) -> Result<(), Refusal> {
         self.call(AccountCall::SetAiOperated { enabled: on })
             .await?;
         self.consents
@@ -4871,5 +4872,26 @@ mod tests {
                 .code,
             ErrorCode::Invalid
         );
+    }
+
+    #[cfg(feature = "mcp")]
+    #[tokio::test]
+    async fn an_ai_run_command_keeps_the_asking_messages_thread() {
+        let (host, _account) = host().await;
+        let mut events = host.attach_test_script();
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "chess"}]}),
+        )
+        .await
+        .unwrap();
+        let thread = "0a".repeat(32);
+        let dto = json!({"createOperationId": "77".repeat(32), "authorAccountId": MEMBER,
+            "createdAtMs": crate::events::now_ms(), "threadId": thread,
+            "content": {"text": "@Helper chess"}});
+        host.run_command(SPACE, CHANNEL, &dto, "Mel", "/chess")
+            .await
+            .unwrap();
+        assert_eq!(events.try_recv().unwrap()["thread"], json!(thread));
     }
 }

@@ -2,8 +2,9 @@
 //! chatting. The probe checks the recovered device is a new device of the same account, no peer
 //! gains a duplicate friend or a relationship lane fork, the recovered device shows every friend
 //! accepted again although its friends category could not be read (the friends re-link through
-//! the restore rendezvous: a root-signed RELINK, a friend request, the friend's re-sync), a DM
-//! sent during the recovery arrives once, and every salvage category ends in a stable outcome.
+//! the restore rendezvous once the person keeps them: a root-signed RELINK, a friend request, the
+//! friend's re-sync), a DM sent during the recovery arrives once, and every salvage category ends
+//! in a stable outcome.
 use super::spaces::joined_membership;
 use super::{call, online, poll, wait_dm};
 use crate::orch::{exec::Exec, ledger, plan::PlanAccount};
@@ -253,8 +254,30 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
             format!("{peer_id} did not keep exactly one accepted friend row: {error}")
         })?;
         // The friends category was another version's, so no friend came back from the old
-        // folder: each friend that holds the restore grant re-links, and its re-sync acceptance
-        // makes it accepted here again. A DM queues only to a contact shown accepted.
+        // folder: each friend that holds the restore grant answers the restore, the person keeps
+        // it ("These people answered as your friends", RT-2 fix 3), it re-links, and its re-sync
+        // acceptance makes it accepted here again. A DM queues only to a contact shown accepted.
+        let answered = json!(peer_id);
+        poll(
+            exec,
+            &recovering.devices[0],
+            "restore_answered",
+            json!({}),
+            move |value| {
+                value["friends"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["accountId"] == answered))
+            },
+        )
+        .await
+        .map_err(|error| format!("{peer_id} never answered the restore as a friend: {error}"))?;
+        call(
+            exec,
+            &recovering.devices[0],
+            "restore_keep",
+            json!({"accountId":peer_id}),
+        )
+        .await?;
         let wanted_peer = json!(peer_id);
         poll(
             exec,

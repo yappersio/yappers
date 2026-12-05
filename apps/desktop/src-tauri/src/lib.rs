@@ -129,6 +129,8 @@ mod log_redaction;
 #[cfg(feature = "gui")]
 mod mailbox_commands;
 #[cfg(feature = "gui")]
+mod media_access;
+#[cfg(feature = "gui")]
 mod mobile_audio_commands;
 #[cfg(feature = "gui")]
 mod my_yapps;
@@ -273,6 +275,8 @@ mod yapp_notify;
 use tauri::{AppHandle, Manager};
 #[cfg(feature = "gui")]
 pub use webview_environment::clear_webview_runtime_overrides;
+#[cfg(target_os = "linux")]
+pub use webview_environment::prefer_x11_backend;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {
@@ -360,6 +364,8 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
 pub(crate) async fn restart_app(app: &AppHandle) {
+    // A copied recovery phrase must not outlive the process.
+    crate::recovery_clipboard::clear_now();
     // No native mini-app child and no pending storage save may outlive the process.
     crate::webxdc::close_for_account_change(app).await;
     // H1: a harness run owns the restart and starts the client again itself.
@@ -764,7 +770,6 @@ pub fn run() {
             webxdc::webxdc_remove_instance,
             webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
-            webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
@@ -786,6 +791,8 @@ pub fn run() {
             sticker_catalog::sticker_catalog_fetch,
             sticker_catalog::sticker_catalog_cover,
             sticker_catalog::sticker_catalog_install,
+            #[cfg(feature = "runtime-e2e")]
+            webxdc::webxdc_e2e_forget_instance,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]
@@ -899,6 +906,8 @@ pub fn run() {
             commands::keep_unused_device,
             commands::restore_backup_search,
             commands::skip_restore_backup_search,
+            commands::restore_answered_friends,
+            commands::decide_restore_answered_friends,
             commands::confirm_restore_backup,
             commands::ask_friend_for_restore_backup,
             commands::merge_friend_backup,
@@ -1318,6 +1327,7 @@ pub fn run() {
             local_bot_commands::local_bot_pair_code,
             #[cfg(desktop)]
             local_bot_commands::local_bot_delete,
+            media_access::media_access_request,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_show,
             #[cfg(desktop)]
@@ -1393,7 +1403,6 @@ pub fn run() {
             short_code_commands::bot_add_request,
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
-            link_preview_commands::link_preview_prepare,
             link_preview_commands::link_previews_get,
             link_preview_commands::link_previews_set,
             link_video_window::link_video_browser_required

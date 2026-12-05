@@ -13,14 +13,12 @@
 /* PACK TOKENS (plan 6.6): the mockup values no look token carries.                             */
 
 .hub-look-pixel-light {
-  /* --mention-bg, --mention-bar (amber-500) */
+  /* --mention-bg (amber-500) */
   --pixel-mention-bg: var(--hub-paint-skins-message-body-25);
-  --pixel-mention-bar: var(--hub-paint-skins-message-body-26);
 }
 
 .hub-look-pixel-dark {
   --pixel-mention-bg: var(--hub-paint-skins-message-body-27);
-  --pixel-mention-bar: var(--hub-paint-skins-message-body-26);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -37,9 +35,8 @@
   --msg-card-radius: var(--hub-radius-lg);
   --msg-embed-radius: var(--hub-radius-lg);
   --msg-reply-radius: var(--hub-radius-panel);
-  /* .mrow.is-mentioned: a wash of terracotta fading out, and a 3 px bar */
+  /* .mrow.is-mentioned: a wash of terracotta fading out */
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 88%);
-  --msg-row-mention-bar: var(--hub-attention);
 
   .hub-scope-messages-invite.hub-part-root,
   .hub-scope-link-embed[data-player-card] {
@@ -66,7 +63,6 @@
   --msg-embed-radius: var(--hub-radius-lg);
   --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 78%);
-  --msg-row-mention-bar: var(--hub-attention);
 
   .hub-scope-messages-invite.hub-part-icon,
   .hub-scope-link-embed.hub-part-play-icon {
@@ -98,7 +94,6 @@
   --msg-embed-radius: var(--hub-radius-lg);
   --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: var(--hub-attention-soft);
-  --msg-row-mention-bar: var(--hub-attention);
 
   .hub-scope-messages-invite.hub-part-root,
   .hub-scope-link-embed[data-player-card] {
@@ -123,7 +118,6 @@
   --msg-embed-radius: var(--hub-radius-xl);
   --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 82%);
-  --msg-row-mention-bar: var(--hub-attention);
 
   .hub-scope-messages-invite.hub-part-root,
   .hub-scope-link-embed[data-player-card] {
@@ -166,10 +160,8 @@
   --msg-embed-radius: 0;
   --msg-embed-edge: var(--msg-pixel-frame);
   --msg-reply-radius: 0;
-  /* .grp.mention: --mention-bg with a 4 px --mention-bar */
+  /* .grp.mention: --mention-bg */
   --msg-row-mention-bg: var(--pixel-mention-bg, var(--hub-attention-soft));
-  --msg-row-mention-bar: var(--pixel-mention-bar, var(--hub-attention));
-  --msg-row-mention-bar-width: 4px;
 
   .hub-scope-messages-invite.hub-part-root,
   .hub-scope-link-embed[data-player-card] {
@@ -219,10 +211,8 @@
   --msg-reply-radius: 0;
   --msg-play-bg: transparent;
   --msg-play-ink: var(--hub-accent);
-  /* .grp.is-mention: lime fading out over the row, and a 2 px lime bar */
+  /* .grp.is-mention: lime fading out over the row */
   --msg-row-mention-bg: var(--hub-paint-skins-message-body-34);
-  --msg-row-mention-bar: var(--hub-accent);
-  --msg-row-mention-bar-width: 2px;
 
   /* A card or a code block: the chamfered top-right corner, its line one notched ring. */
   .hub-scope-messages-invite.hub-part-root,

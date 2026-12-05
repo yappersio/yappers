@@ -139,10 +139,16 @@ impl DesktopState {
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<BackupImportResponse, Error> {
         self.require_account_backup_binding(&prepared).await?;
-        // The bounded file read runs off operations, before any key is unlocked.
+        // The bounded file read runs off operations, before any key is unlocked. A file's DM
+        // history parts wait in the store until the state is adopted.
+        let new_restore = matches!(source, BackupImportSource::File(_));
         let blob = hub_app::run_store_work(|| match source {
             BackupImportSource::File(path) => {
-                hub_app::read_account_backup_file(path).map_err(map_import_error)
+                let file = hub_app::read_account_backup_file(path).map_err(map_import_error)?;
+                self.app
+                    .stage_account_backup_history(&file.history)
+                    .map_err(map_import_error)?;
+                Ok(file.state)
             }
             BackupImportSource::Pending => self
                 .app
@@ -154,8 +160,31 @@ impl DesktopState {
         let root = self.unlock_backup_root(prepared.identity, password).await?;
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
-            hub_app::run_store_work(|| self.app.adopt_account_backup(Some(&root), &blob))
-                .map_err(map_import_error)
+            let adoption =
+                hub_app::run_store_work(|| self.app.adopt_account_backup(Some(&root), &blob))
+                    .map_err(map_import_error)?;
+            // Owner decision 2026-12-05: the file's DM history comes back with it, and every
+            // friend is asked once for theirs. The state stands even when this waits.
+            match self.app.unlock_local_device_platform_user().await {
+                Ok(device) => {
+                    // The key lives only for this import and drops with it.
+                    let device = device.into_shared_signing_device();
+                    if let Err(error) = self
+                        .app
+                        .restore_backup_history(&root, &device, new_restore)
+                        .await
+                    {
+                        tracing::warn!(?error, "account import: the DM history was not restored");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "account import: the DM history waits for the device"
+                    );
+                }
+            }
+            Ok(adoption)
         }
         .await;
         root.lock();

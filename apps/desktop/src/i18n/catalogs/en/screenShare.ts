@@ -79,6 +79,8 @@ export const screenShareMessages = {
   screenDescription: "Everything on one of your displays",
   window: "Window",
   windowDescription: "Just one app's window",
+  screenOrWindow: "Screen or window",
+  screenOrWindowDescription: "Your system asks which one next",
   windowTipLead: "Sharing a window",
   windowTipLabel: "Sharing a window",
   windowTip:
@@ -124,6 +126,8 @@ export const screenShareMessages = {
   onlyThisCall: "Only people in this call can watch.",
   pickerNextDevice: "The stream starts with the device you chose.",
   pickerNextSystem: "Next, your system asks which screen or window to share.",
+  pickerNextScreen: "Next, your system asks which screen to share.",
+  pickerNextWindow: "Next, your system asks which window to share.",
   includeSound: "Include sound",
   includeSoundHint: "All computer audio except Yappers",
   goLive: "Go live",

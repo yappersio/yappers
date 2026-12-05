@@ -756,17 +756,6 @@
   display: none;
 }
 
-.hub-exp-night .hub-scope-shell.hub-part-stage-header::after {
-  content: "";
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-end: -1px;
-  width: 220px;
-  height: 1px;
-  background: linear-gradient(90deg, var(--night-line, var(--hub-accent)), transparent);
-  opacity: 0.6;
-}
-
 /* The context column (`.peers`). */
 .hub-exp-night .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
   position: relative;

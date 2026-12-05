@@ -126,10 +126,6 @@
     clip-path: var(--hub-cut-clip);
   }
 
-  .hub-scope-onboarding.hub-part-choice[data-kind="create"] {
-    box-shadow: var(--hub-shadow-skins-onboarding-relay-3);
-  }
-
   .hub-scope-onboarding.hub-part-choice-icon {
     border-radius: 0;
     background: var(--hub-accent-soft);

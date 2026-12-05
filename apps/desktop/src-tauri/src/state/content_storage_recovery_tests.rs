@@ -356,3 +356,172 @@ async fn network_initialization_does_not_wait_for_a_slow_pin_audit() {
     let _ = state.shutdown_network().await;
     state.shutdown_content_storage().await.unwrap();
 }
+
+/// SD-1: files held before a move-aside do not stay marked held without bytes.
+#[tokio::test]
+async fn files_held_before_a_move_aside_do_not_stay_marked_held_without_bytes() {
+    use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
+    let directory = tempfile::tempdir().unwrap();
+    let dm_content = ContentId::from_bytes([71; 32]);
+    let space_content = ContentId::from_bytes([72; 32]);
+    let (dm, space) = {
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+        state.initialize_content_storage().await.unwrap();
+        let blobs = state.content_blobs.lock().await.clone().unwrap();
+
+        let source = directory.path().join("dm.bin");
+        std::fs::write(&source, [73_u8; 40_000]).unwrap();
+        let dm = blobs
+            .import_pinned_ciphertext(&source, dm_content)
+            .await
+            .unwrap();
+        state
+            .app
+            .store()
+            .content_pins()
+            .add_reference(
+                dm_content,
+                dm.hash,
+                dm.ciphertext_size,
+                ContentPinReference {
+                    owner_id: ContentPinOwnerId::from_bytes([74; 16]),
+                    reason: ContentPinReason::User,
+                    created_at_ms: 1,
+                    expires_at_ms: None,
+                    retain_until_ms: 1,
+                },
+                1,
+            )
+            .unwrap();
+
+        let bytes = [75_u8; 40_000];
+        let source = directory.path().join("space.bin");
+        std::fs::write(&source, bytes).unwrap();
+        let hash = hub_core::ids::CiphertextBlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
+        let space = blobs
+            .import_pinned_scoped_attachment_ciphertext(
+                &source,
+                space_content,
+                hash,
+                bytes.len() as u64,
+            )
+            .await
+            .unwrap();
+        state
+            .app
+            .store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*space.hash.as_bytes()),
+                space.ciphertext_size,
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(space_content),
+                },
+                1,
+            )
+            .unwrap();
+
+        state.app.wake_content_reconciliation();
+        tokio::time::timeout(START_WAIT, async {
+            loop {
+                let record = state
+                    .app
+                    .store()
+                    .content_pins()
+                    .get(dm_content)
+                    .unwrap()
+                    .unwrap();
+                if state
+                    .app
+                    .store()
+                    .content_pins()
+                    .content_pin_verified(&record)
+                    .unwrap()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        state.shutdown_content_storage().await.unwrap();
+        (dm, space)
+    };
+
+    let root = directory.path().join(CONTENT_BLOB_DIRECTORY);
+    std::fs::write(root.join("pin-journal-v1.redb"), b"not a redb journal").unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    assert!(state.initialize_content_storage().await.is_err());
+    let mut retry = super::read_content_store_retry(directory.path()).unwrap();
+    retry.runs.insert(7);
+    super::write_content_store_retry(directory.path(), &retry).unwrap();
+    state.initialize_content_storage().await.unwrap();
+    let blobs = state.content_blobs.lock().await.clone().unwrap();
+    let drained = tokio::time::timeout(START_WAIT, async {
+        while state
+            .app
+            .store()
+            .content_pins()
+            .reconciliation_pending()
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        drained.is_ok(),
+        "reconciliation never drained: audit {:?}, space held {:?}, dm pin {:?}",
+        state.app.store().content_pins().content_pin_audit_cursor(),
+        state
+            .app
+            .store()
+            .physical_blobs()
+            .is_held(PhysicalBlobKey::from_bytes(*space.hash.as_bytes())),
+        state.app.store().content_pins().get(dm_content),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    for hash in [dm.hash, space.hash] {
+        assert_eq!(
+            blobs.ciphertext_status(hash).await.unwrap(),
+            hub_net::CiphertextBlobStatus::Missing
+        );
+    }
+    assert!(
+        !state
+            .app
+            .store()
+            .physical_blobs()
+            .is_held(PhysicalBlobKey::from_bytes(*space.hash.as_bytes()))
+            .unwrap(),
+        "a Space file with no bytes behind still reads Available and refuses a fetch"
+    );
+    let record = state
+        .app
+        .store()
+        .content_pins()
+        .get(dm_content)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !(record.has_live_reference(2)
+            && state
+                .app
+                .store()
+                .content_pins()
+                .content_pin_verified(&record)
+                .unwrap()),
+        "a DM file with no bytes behind still reads as held and refuses a fetch"
+    );
+}

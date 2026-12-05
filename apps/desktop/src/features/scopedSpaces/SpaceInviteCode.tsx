@@ -38,6 +38,15 @@ function endsAt(code: SpaceShortCode): number {
 }
 
 /**
+ * When the code on screen stops working (pure), `null` for never: the short code's own end while
+ * a short code is shown (picking a new lifetime makes a new short code, the code behind it keeps
+ * its own end), else the code's.
+ */
+export function shownExpiry(code: SpaceShortCode): number | null {
+  return code.shortCode === null ? code.expiresAtMs : code.shortCodeExpiresAtMs;
+}
+
+/**
  * The join-link code this device already shares for a Space (pure): a live
  * code for the join link (no invite behind it), the one that lasts longest.
  */
@@ -322,8 +331,10 @@ export function SpaceInviteCode({
   // The code runs out while the dialog is open: say so and offer a new one.
   const shownCode = state.phase === "ready" ? state.code : null;
   useEffect(() => {
-    if (shownCode === null || shownCode.expiresAtMs === null) return undefined;
-    const expiresAtMs = shownCode.expiresAtMs;
+    // A shown short code ends on its own (`SpaceCodeForms` then shows the code behind it); only a
+    // code with no short code on screen runs the dialog out.
+    const expiresAtMs = shownCode === null || shownCode.shortCode !== null ? null : shownCode.expiresAtMs;
+    if (shownCode === null || expiresAtMs === null) return undefined;
     const timer = setTimeout(
       () =>
         setState((current) =>
@@ -418,7 +429,7 @@ export function SpaceInviteCode({
   return (
     <InviteCodeView
       code={shared}
-      works={codeWorks(text, code.expiresAtMs, localeTag)}
+      works={codeWorks(text, shownExpiry(code), localeTag)}
       uses={text.uses(policy)}
       copyState={copy.state}
       problem={copy.state === "failed" ? text.copyFailed : note}

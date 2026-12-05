@@ -466,15 +466,6 @@ export function ScopedVoiceStageView({
                 fallback={<Volume2 size={18} />}
               />
             </span>
-            <span data-scope="voice-stage" data-part="kicker" aria-hidden="true"
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker"
-            >
-              <span data-scope="voice-stage" data-part="kicker-kind"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-kind"
-              >
-                {text.kickerVoice}
-              </span>
-            </span>
             <h1
               ref={headingRef}
               id={titleId}

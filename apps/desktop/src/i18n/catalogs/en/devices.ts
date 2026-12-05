@@ -266,6 +266,15 @@ export const deviceMessages = {
     confirmHolds: "Holds",
     holds: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces`,
     notNow: "Not now",
+    // RT-12: a found copy older than a backup the restore learned of.
+    olderCopy: (newer: string) =>
+      `A newer backup of this account exists (version ${newer}). This copy is older: installing it brings back an earlier state.`,
+    // RT-2: the holders that answered the restore as friends, before any friend request.
+    answered: {
+      title: "These people answered as your friends",
+      lead: "Check the people you want back as friends. Only they get a friend request; the rest get nothing.",
+      send: "Send friend requests",
+    },
     unused: (count: number) =>
       count === 1
         ? "1 device hasn't been seen for a while and can still read new messages."

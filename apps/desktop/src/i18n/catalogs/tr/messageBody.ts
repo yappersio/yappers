@@ -36,6 +36,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // The card under a message that holds a Space invitation link.
   invite: {
     title: "Space daveti",
+    sent: "Davet gönderildi",
     kind: (kind) =>
       kind === "invite" ? "Kişisel davet bağlantısı" : kind === "join" ? "Space katılım bağlantısı" : "Space kodu bağlantısı",
     waiting: "Davet yükleniyor…",
@@ -102,7 +103,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     groupTitle: "Bağlantı önizlemeleri",
     groupDescription: "Gönderdiğin ve aldığın bağlantıların önizlemeleri.",
     previews: "Bağlantı önizlemelerini kullan",
-    previewsDescription: "Gönderdiğin bağlantılara Yappers sunucularından geçen bir önizleme eklenir: site yalnızca sunucuyu görür, adresini asla. Okuyanlar siteye hiç bağlanmaz. Başkalarının gönderdiği önizlemeleri de görürsün.",
+    previewsDescription: "Gönderdiğin bağlantılara Yappers sunucularından geçen bir önizleme eklenir: site yalnızca sunucuyu görür, adresini asla. Sunucu, bağlantıyı sen gönderirken görür. Okuyanlar siteye hiç bağlanmaz. Başkalarının gönderdiği önizlemeleri de görürsün.",
     previewsPrivate: "Gizli modda bağlantılarına önizleme hazırlanmaz. Başkalarının gönderdiklerini yine görürsün.",
     previewsUnavailable: "Bağlantı önizleme ayarları okunamadı.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("tr", code),

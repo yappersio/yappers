@@ -248,7 +248,12 @@ fn persisting_a_peer_authority_drops_its_cached_entries() {
     member_rooms
         .persist_peer_account_authority(&owner_authority)
         .unwrap();
-    member_rooms.local_account_authority(room_id).unwrap();
+    // NW-16: the local authority is kept for a Space this device holds.
+    let member_room = member_rooms
+        .create_space(member.device(), "Own Space", 1_000)
+        .unwrap()
+        .room_id;
+    member_rooms.local_account_authority(member_room).unwrap();
     let cache = member.app.scoped_room_runtime.authority_cache();
     for room in [room_id, other_room_id] {
         member_rooms
@@ -267,7 +272,7 @@ fn persisting_a_peer_authority_drops_its_cached_entries() {
         );
     }
     assert!(
-        cache.holds(room_id, member.account_id()),
+        cache.holds(member_room, member.account_id()),
         "another account's entry stays"
     );
 
@@ -307,7 +312,7 @@ fn resolve_through(
 ) {
     let account_id = authority.account_id();
     cache
-        .resolve(room_id, account_id, stamp.clone(), || {
+        .resolve(room_id, account_id, stamp.clone(), true, || {
             Ok(Some(AcceptedRoomAccountAuthority::new(
                 room_id,
                 account_id,

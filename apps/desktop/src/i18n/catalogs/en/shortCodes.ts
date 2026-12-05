@@ -57,7 +57,7 @@ export const shortCodesMessages = {
   friendFieldRequired: "Enter a friend code or paste an invite.",
   wrongKindInFriendField: "That's a Space code. Use it in Join with a code or link.",
   spaceFieldLabel: "Invite code or link",
-  spaceFieldHint: "A code starts with YAPPERS:. A long invite or join link works too.",
+  spaceFieldHint: "Paste a short code like 4XH2K-9MQ7R, a code starting with YAPPERS:, or a join link.",
   wrongKindInSpaceField: "That's a friend code. Use it in Add person.",
   memberRequestSent: (name: string) => `Friend request sent to ${name}.`,
   memberRequestFailed: (name: string) => `Couldn't send a friend request to ${name}`,

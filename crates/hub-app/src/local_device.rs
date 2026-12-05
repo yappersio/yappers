@@ -877,14 +877,20 @@ fn bounded_addresses(
                 port: address.port(),
             },
         })
+        .filter(|address| address.is_unicast())
         .collect::<Vec<_>>();
     values.sort_unstable();
     values.dedup();
     DeviceRouteDirectAddresses::new(values)
 }
 
+/// NW-8: a relay the signed route may not name (a user's plain-`http` relay on this computer)
+/// is left out of it; the endpoint still uses it.
 fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, LimitError> {
     let mut values = values
+        .filter(|relay| {
+            !relay.starts_with("http://") || hub_core::manifest::route_relay_url_allowed(relay)
+        })
         .map(BoundedString::new)
         .collect::<Result<Vec<_>, _>>()?;
     values.sort_by(|left, right| left.as_str().cmp(right.as_str()));

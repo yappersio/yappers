@@ -271,26 +271,26 @@ fn one_endpoint_holds_at_most_two_unauthenticated_operations() {
     let held: Vec<_> = (0..crate::mailbox::policy::MAX_ENDPOINT_OPERATIONS)
         .map(|_| {
             admission
-                .acquire_from(Source::Relayed, spammer, Class::Signup, false)
+                .acquire_from(Source::Relayed, spammer, Class::Signup, false, false)
                 .unwrap()
         })
         .collect();
     assert!(
         admission
-            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .acquire_from(Source::Relayed, spammer, Class::Public, false, false)
             .is_err()
     );
     let other = admission
-        .acquire_from(Source::Relayed, [8; 32], Class::Signup, false)
+        .acquire_from(Source::Relayed, [8; 32], Class::Signup, false, false)
         .unwrap();
     let session = admission
-        .acquire_from(Source::Relayed, spammer, Class::Ordinary, true)
+        .acquire_from(Source::Relayed, spammer, Class::Ordinary, true, false)
         .unwrap();
     drop((held, other, session));
     assert!(admission.0.lock().unwrap().endpoints.is_empty());
     assert!(
         admission
-            .acquire_from(Source::Relayed, spammer, Class::Public, false)
+            .acquire_from(Source::Relayed, spammer, Class::Public, false, false)
             .is_ok()
     );
 }
@@ -394,7 +394,7 @@ fn the_last_quarter_of_the_ordinary_lane_is_kept_for_established_users() {
             admission
                 .acquire(Source::Relayed, Class::Ordinary, true)
                 .unwrap()
-                .bind_with(Some(id), false)
+                .bind_with(Some(id), false, false)
                 .unwrap(),
         );
     }
@@ -403,7 +403,7 @@ fn the_last_quarter_of_the_ordinary_lane_is_kept_for_established_users() {
         admission
             .acquire(Source::Relayed, Class::Ordinary, true)
             .unwrap()
-            .bind_with(Some(fresh), false),
+            .bind_with(Some(fresh), false, false),
         Err(StoreError::RetryLater)
     ));
     let owner = AllocationId::from_bytes([201; 32]);
@@ -411,7 +411,95 @@ fn the_last_quarter_of_the_ordinary_lane_is_kept_for_established_users() {
         admission
             .acquire(Source::Relayed, Class::Ordinary, true)
             .unwrap()
-            .bind_with(Some(owner), true)
+            .bind_with(Some(owner), true, false)
             .unwrap(),
     );
+}
+
+/// MBX-02 A: relayed strangers must not hold every Control lane; a signed-in user's Auth
+/// or Ack still finds one.
+#[test]
+fn relayed_strangers_never_hold_every_control_lane() {
+    let admission = Admission::default(); // 4-core profile: control = 4
+    let mut held = Vec::new();
+    for endpoint in [[0xa1; 32], [0xa2; 32]] {
+        for _ in 0..policy::MAX_ENDPOINT_OPERATIONS {
+            if let Ok(lease) =
+                admission.acquire_from(Source::Relayed, endpoint, Class::Control, false, false)
+            {
+                held.push(lease);
+            }
+        }
+    }
+    assert!(
+        admission
+            .acquire_from(direct(7), [0x07; 32], Class::Control, true, false)
+            .is_ok(),
+        "a signed-in user's Ack is refused while {} stranger frames hold the lanes",
+        held.len()
+    );
+}
+
+/// MBX-02 B: unsigned frames that merely name a victim must not refuse its friends.
+#[test]
+fn unsigned_frames_naming_a_victim_never_refuse_its_friends() {
+    let admission = Admission::default();
+    let victim = AllocationId::from_bytes([9; 32]);
+    let mut held = Vec::new();
+    for endpoint in [[0xa1; 32], [0xa2; 32]] {
+        for _ in 0..policy::MAX_ENDPOINT_OPERATIONS {
+            if let Ok(lease) =
+                admission.acquire_from(Source::Relayed, endpoint, Class::Control, false, false)
+                && let Ok(lease) = lease.bind_with(Some(victim), false, true)
+            {
+                held.push(lease);
+            }
+        }
+    }
+    // A friend on another mailbox delivers with its grant signature, not a session.
+    assert!(
+        admission
+            .acquire_from(direct(3), [0x03; 32], Class::Ordinary, false, false)
+            .unwrap()
+            .bind_with(Some(victim), false, false)
+            .is_ok(),
+        "{} unsigned frames naming the victim refuse its friends",
+        held.len()
+    );
+}
+
+/// MBX-02: a claimed binding never lends the named allocation's places, and an unsigned
+/// plain sign-in (a read) is charged to no allocation at all.
+#[test]
+fn claimed_bindings_are_counted_apart_and_released() {
+    // Enough Control lanes that only the per-allocation claimed bound can refuse.
+    let admission = Admission::new(policy::Limits::for_cores(16));
+    let victim = AllocationId::from_bytes([9; 32]);
+    let claimed = |endpoint: u8, read: bool| {
+        admission
+            .acquire_from(Source::Relayed, [endpoint; 32], Class::Control, false, read)
+            .and_then(|lease| lease.bind_with(Some(victim), false, true))
+    };
+    let first = claimed(1, false).unwrap();
+    let second = claimed(2, true).unwrap();
+    let third = claimed(3, false).unwrap();
+    assert!(
+        claimed(4, false).is_err(),
+        "at most MAX_ALLOCATION_CLAIMED claimed mutations per allocation"
+    );
+    // The victim's own session still has all of its places.
+    let own: Vec<_> = (0..policy::MAX_ALLOCATION_OPERATIONS)
+        .map(|_| {
+            admission
+                .acquire_from(Source::Relayed, [0x55; 32], Class::Ordinary, true, true)
+                .unwrap()
+                .bind_with(Some(victim), true, false)
+                .unwrap()
+        })
+        .collect();
+    drop((first, second, third, own));
+    let counts = admission.0.lock().unwrap();
+    assert!(counts.claimed.is_empty());
+    assert!(counts.allocations.is_empty());
+    assert_eq!(counts.unauthenticated_control, 0);
 }

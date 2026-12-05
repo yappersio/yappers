@@ -84,6 +84,7 @@ function render({
   offersScreen = true,
   devices = null,
   ownPicker,
+  picksKind = false,
 }: {
   caps?: ScreenShareCapabilities;
   choice?: GoLiveChoiceState;
@@ -98,6 +99,7 @@ function render({
   offersScreen?: boolean;
   devices?: VideoInput[] | null;
   ownPicker?: { value: string | null; onChange(id: string | null): void };
+  picksKind?: boolean;
 } = {}): string {
   return inLocale(
     locale,
@@ -113,6 +115,7 @@ function render({
       offersScreen={offersScreen}
       devices={devices}
       {...(ownPicker === undefined ? {} : { ownPicker })}
+      picksKind={picksKind}
       loading={loading}
       working={working}
       denied={denied}
@@ -173,6 +176,26 @@ describe("GoLiveDialogView", () => {
     expect(isChecked(window, "Window")).toBe(true);
     expect(isChecked(window, "Screen")).toBe(false);
     expect(byRole(window, "status", "Choose a window")).not.toBeNull();
+  });
+
+  // Mac QA 2026-12-04: macOS' picker opens for one kind of source, so the app asks the kind and a
+  // window can be shared; no source list shows, and the note names the kind asked for.
+  it("asks Screen or Window with no source list where the system's picker lists one kind", () => {
+    const html = render({ picksKind: true });
+    expect(byRole(html, "radio", "Screen")).not.toBeNull();
+    expect(byRole(html, "radio", "Window")).not.toBeNull();
+    expect(isChecked(html, "Screen")).toBe(true);
+    expect(byRole(html, "status", "Choose a screen")).toBeNull();
+    expect(byRole(html, "button", "Go live")?.attrs["aria-disabled"]).not.toBe("true");
+    expect(words(html)).toContain("Next, your system asks which screen to share.");
+    const window = render({ picksKind: true, choice: { ...CHOICE, surface: "window" } });
+    expect(isChecked(window, "Window")).toBe(true);
+    expect(byRole(window, "status", "Choose a window")).toBeNull();
+    expect(words(window)).toContain("Next, your system asks which window to share.");
+    expect(byRole(window, "button", "Sharing a window")).not.toBeNull();
+    const withDevice = render({ picksKind: true, offersDevice: true });
+    expect(byRole(withDevice, "radio", "Video device")).not.toBeNull();
+    expect(byRole(withDevice, "radio", "Screen or window")).toBeNull();
   });
 
   it("says the system asks which screen or window next, and says it once", () => {
@@ -342,8 +365,12 @@ describe("GoLiveDialogView", () => {
     expect(byRole(render(), "radio", "Video device")).toBeNull();
     const html = render({ offersDevice: true });
     expect(byRole(html, "radio", "Video device")).not.toBeNull();
+    // Mac QA 2026-12-04: the video device is never the only card beside the system picker's path.
+    expect(byRole(html, "radio", "Screen or window")).not.toBeNull();
+    expect(isChecked(html, "Screen or window")).toBe(true);
     expect(byRole(html, "radio", "Screen")).toBeNull();
     expect(byRole(html, "radio", "Window")).toBeNull();
+    expect(byRole(render(), "radio", "Screen or window")).toBeNull();
     expect(byRole(render({ offersDevice: true, locale: "tr" }), "radio", "Video cihazı")).not.toBeNull();
     const own = render({ offersDevice: true, ownPicker: OWN_PICKER });
     expect(byRole(own, "radio", "Video device")).not.toBeNull();
@@ -399,7 +426,7 @@ describe("submitGoLive", () => {
     const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
     const pending = submitGoLive(
       { ...CHOICE, surface: "window" },
-      { capabilities: capabilities(), ownPicker: false, streamAudio: true },
+      { capabilities: capabilities(), picker: "system", streamAudio: true },
       null,
       "m:0:0",
       start,
@@ -423,7 +450,7 @@ describe("submitGoLive", () => {
     const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
     const pending = submitGoLive(
       { ...CHOICE, surface: "window" },
-      { capabilities: capabilities(), ownPicker: true, streamAudio: false },
+      { capabilities: capabilities(), picker: "list", streamAudio: false },
       null,
       "w:101",
       start,
@@ -436,12 +463,26 @@ describe("submitGoLive", () => {
     expect(request?.sound).toBe(false);
   });
 
+  it("keeps the window kind with no source id where the system's picker lists one kind", async () => {
+    const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
+    await submitGoLive(
+      { ...CHOICE, surface: "window" },
+      { capabilities: capabilities(), picker: "kind", streamAudio: false },
+      null,
+      "w:101",
+      start,
+    );
+    const request = start.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ surface: "window" });
+    expect(request?.sourceId).toBeUndefined();
+  });
+
   it("makes no start when this device offers no quality", () => {
     const start = vi.fn(async (_request: StartRequest) => ({ ok: true } as const));
     expect(
       submitGoLive(
         { ...CHOICE, quality: null },
-        { capabilities: capabilities(), ownPicker: false, streamAudio: false },
+        { capabilities: capabilities(), picker: "system", streamAudio: false },
         null,
         null,
         start,
