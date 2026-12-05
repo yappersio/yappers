@@ -327,12 +327,31 @@ impl DesktopState {
                 gates.before_network.clone()
             })
             .await;
+            // A file carries the DM history too (owner decision 2026-12-05); the device key
+            // opens the rows it holds. A buddy-only backup is the state part alone.
+            let device = match destination {
+                Some(_) => Some(
+                    self.app
+                        .unlock_local_device_platform_user()
+                        .await
+                        .map_err(|_| error("account_export_waiting_unlock"))?,
+                ),
+                None => None,
+            };
             // Source rebuild, encryption, staging and sync run without operations.
             let staged = hub_app::run_store_work(|| {
-                let pending = self
-                    .app
-                    .export_account_state(Some(&root), preferences, &mut OsEntropy)
-                    .map_err(map_export_error)?;
+                let pending = match &device {
+                    Some(device) => self.app.export_account_backup_file(
+                        Some(&root),
+                        device.signing_device(),
+                        preferences,
+                        &mut OsEntropy,
+                    ),
+                    None => self
+                        .app
+                        .export_account_state(Some(&root), preferences, &mut OsEntropy),
+                }
+                .map_err(map_export_error)?;
                 // Every sealed backup is also the newest copy handed to backup buddies. A file
                 // export still saves when that copy cannot be kept.
                 let now = now_ms();
@@ -346,7 +365,11 @@ impl DesktopState {
                         .map(|_| None)
                         .map_err(|_| error("account_export_write_failed")),
                 }
-            })?;
+            });
+            if let Some(device) = device {
+                device.lock();
+            }
+            let staged = staged?;
             let Some(staged) = staged else {
                 return Ok(None);
             };

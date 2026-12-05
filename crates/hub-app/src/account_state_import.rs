@@ -16,8 +16,10 @@
 //! backup this device knows (comparable apps restore settings from the newest backup only).
 mod freeze_openings;
 mod friends;
+mod history;
 mod merge;
 
+pub use history::{AccountBackupFile, AccountHistoryImport, read_account_backup_file};
 pub use merge::{AccountBackupMergePreview, BackupMergeFriend};
 
 use crate::{
@@ -40,11 +42,7 @@ use hub_core::{
 use hub_crypto::{RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupSignedFloor, PendingAccountBackupAdoption};
 use hub_viewbase::{CompleteGovernance, DocumentCatalog, ManifestCatalog};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How a backup's signed version compares with the newest one this device knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +98,8 @@ pub enum AccountBackupImportError {
 
     #[error("account backup conflicts with the known backup of the same version")]
     Conflict,
+    #[error("account backup history could not be written on this device")]
+    History,
     #[error(transparent)]
     Crypto(#[from] hub_crypto::account_backup::AccountBackupCryptoError),
     #[error(transparent)]
@@ -124,21 +124,6 @@ fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImpo
         AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
         AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
     }
-}
-
-/// Opens the exact file and admits its length before allocating. The bounded read also catches
-/// a file that grows or shrinks while it is read.
-pub fn read_account_backup_file(path: &Path) -> Result<Vec<u8>, AccountBackupImportError> {
-    let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
-    if length > MAX_ACCOUNT_BACKUP_BYTES as u64 {
-        return Err(AccountBackupImportError::TooLarge);
-    }
-    let bytes = read_exact_admitted_blob(&mut file, length as usize)?;
-    if file.metadata()?.len() != length {
-        return Err(AccountBackupImportError::Changed);
-    }
-    Ok(bytes)
 }
 
 impl HubApp {
@@ -1342,32 +1327,6 @@ fn version_relation(
         }
         Some(_) => AccountBackupVersionRelation::Current,
     }
-}
-
-fn read_exact_admitted_blob(
-    reader: &mut impl Read,
-    length: usize,
-) -> Result<Vec<u8>, AccountBackupImportError> {
-    if length > MAX_ACCOUNT_BACKUP_BYTES {
-        return Err(AccountBackupImportError::TooLarge);
-    }
-    let mut bytes = vec![0; length];
-    match reader.read_exact(&mut bytes) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-            return Err(AccountBackupImportError::Changed);
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let mut extra = [0_u8; 1];
-    if reader.read(&mut extra)? != 0 {
-        return Err(if length == MAX_ACCOUNT_BACKUP_BYTES {
-            AccountBackupImportError::TooLarge
-        } else {
-            AccountBackupImportError::Changed
-        });
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

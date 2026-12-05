@@ -111,10 +111,15 @@ impl DesktopState {
         }
         // The OS dialog has finished. Reject a stale picker before touching its path; the
         // bounded file read and journal selection share this ownership check/operations gate.
-        let blob = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
+        let file = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
             .map_err(map_import_error)?;
-        let pending = hub_app::run_store_work(|| self.app.stage_account_backup_for_restore(&blob))
-            .map_err(map_import_error)?;
+        // The file's DM history waits in the store until the restored account imports it.
+        let pending = hub_app::run_store_work(|| {
+            self.app.stage_account_backup_history(&file.history)?;
+            self.app.stage_account_backup_for_restore(&file.state)
+        })
+        .map_err(map_import_error)?;
+        let blob = file.state;
         let verified = hub_crypto::account_backup::verify_account_backup(&blob, binding.account_id)
             .map_err(|_| error("account_import_invalid"))?;
         let picked_version = verified.envelope().unsigned.metadata.backup_version;

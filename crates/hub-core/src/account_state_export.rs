@@ -2,9 +2,10 @@
 use crate::{
     bounded::{BoundedString, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, canonical_body,
         decode_canonical_body, private,
     },
+    dm_history::DmHistoryEntry,
     document::RelationshipDocumentIdBody,
     governance::SignedOp,
     ids::{AccountId, OperationId, RoomId},
@@ -427,6 +428,55 @@ impl CanonicalBody for AccountStateExport {
         Ok(())
     }
 }
+/// The payload schema of a history part of an account backup file (owner decision
+/// 2026-12-05): the account's own DM history, sealed in parts after the state part.
+pub const ACCOUNT_HISTORY_EXPORT_SCHEMA: u32 = 2;
+/// bound: object -- the size of one item; nothing accumulates.
+pub const MAX_ACCOUNT_HISTORY_PART_ENTRIES: usize = 1 << 20;
+
+/// One part of the account's own DM history in a backup file: rows of the sealing device's
+/// history log in log order, each as a sibling's history sync carries it (text, edits,
+/// deletes, reactions, reads, pins, polls, mini app updates; files by reference only, their
+/// bytes are fetched again). Parts are numbered from 0 and the last one says so; every part of
+/// one file is sealed under the state part's backup version. Never friendship authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountHistoryPart {
+    pub version: WireVersion,
+    pub owner: AccountId,
+    /// When the sealing device read its log (its wall clock, milliseconds): the history covers
+    /// every conversation up to here.
+    pub exported_at_ms: u64,
+    pub index: u32,
+    pub last: bool,
+    pub entries: BoundedVec<DmHistoryEntry, MAX_ACCOUNT_HISTORY_PART_ENTRIES>,
+    pub ext: OpaqueExtensions,
+}
+
+impl AccountHistoryPart {
+    /// A part names its owner, holds at least one row, and its rows rise in log order.
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let entries = self.entries.as_slice();
+        if self.owner.as_bytes() == &[0; 32]
+            || entries.is_empty()
+            || entries
+                .iter()
+                .any(|entry| entry.peer.as_bytes() == &[0; 32])
+            || !entries.windows(2).all(|pair| pair[0].seq < pair[1].seq)
+        {
+            return Err(CanonicalShapeError::new("invalid account-history-part-v1"));
+        }
+        Ok(())
+    }
+}
+
+canonical_body!(
+    AccountHistoryPart,
+    "account-history-part-v1",
+    MAX_ACCOUNT_STATE_EXPORT_BYTES,
+    AccountHistoryPart::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
+);
+
 #[cfg(test)]
 #[path = "account_state_export_tests.rs"]
 mod tests;
