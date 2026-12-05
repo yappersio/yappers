@@ -618,7 +618,7 @@ fn canonical_relay_url(value: &str) -> bool {
 
 /// Whether `url` is an `http` relay on a loopback host, taken by test builds alone.
 #[cfg(any(test, feature = "swarm-hooks"))]
-fn loopback_http_allowed(url: &Url) -> bool {
+pub(crate) fn loopback_http_allowed(url: &Url) -> bool {
     url.scheme() == "http"
         && match url.host() {
             Some(url::Host::Domain(name)) => name == "localhost",
@@ -629,7 +629,7 @@ fn loopback_http_allowed(url: &Url) -> bool {
 }
 
 #[cfg(not(any(test, feature = "swarm-hooks")))]
-const fn loopback_http_allowed(_url: &Url) -> bool {
+pub(crate) const fn loopback_http_allowed(_url: &Url) -> bool {
     false
 }
 
