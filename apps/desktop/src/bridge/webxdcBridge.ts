@@ -10,6 +10,7 @@ import { parseSpaceAttachmentSelection, type SpaceAttachmentSelection } from "./
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 import type { Locale } from "../i18n/locale";
+import type { YappSetupValues } from "./yappSetupBridge";
 
 const HEX_ID = /^[0-9a-f]{32}(?:[0-9a-f]{32})?$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -428,10 +429,15 @@ export async function answerYappStorageQuota(bundleHash: string, bytes: number):
 }
 
 /** Send one verified `.xdc` into a DM as a new instance. */
-export async function webxdcSendInstance(peerAccountId: string, fileName: string, bundle: Uint8Array): Promise<string> {
+export async function webxdcSendInstance(
+  peerAccountId: string,
+  fileName: string,
+  bundle: Uint8Array,
+  setup: YappSetupValues | null = null,
+): Promise<string> {
   assertScopedId(peerAccountId, "peerAccountId");
   const response = record(
-    await invoke<unknown>("webxdc_send_instance", { request: { peerAccountId, fileName, bundle: Array.from(bundle) } }),
+    await invoke<unknown>("webxdc_send_instance", { request: { peerAccountId, fileName, bundle: Array.from(bundle), setup } }),
     "Mini app send",
   );
   assertHexId(response.instance, "Mini app sent instance");
@@ -471,11 +477,12 @@ export async function webxdcSetChannelApp(
   fileName: string,
   bundle: Uint8Array,
   options: { resetState: boolean },
+  setup: YappSetupValues | null = null,
 ): Promise<string> {
   assertScopedId(roomId, "roomId");
   assertScopedId(channelId, "channelId");
   const operation = await invoke<unknown>("webxdc_set_channel_app", {
-    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState },
+    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState, setup },
   });
   assertScopedId(operation, "App room pin operation");
   return operation;
@@ -487,12 +494,13 @@ export async function webxdcSendChannelInstance(
   channelId: string,
   fileName: string,
   bundle: Uint8Array,
+  setup: YappSetupValues | null = null,
 ): Promise<string> {
   assertScopedId(roomId, "roomId");
   assertScopedId(channelId, "channelId");
   const response = record(
     await invoke<unknown>("webxdc_send_channel_instance", {
-      request: { roomId, channelId, fileName, bundle: Array.from(bundle) },
+      request: { roomId, channelId, fileName, bundle: Array.from(bundle), setup },
     }),
     "Mini app channel send",
   );
@@ -508,11 +516,12 @@ export async function webxdcOpen(
   rect: WebxdcRect,
   selfName: string,
   expectedBundleHash: string,
+  deployerName = "",
 ): Promise<WebxdcStatus> {
   assertHexId(instance, "instance");
   if (!SHA256.test(expectedBundleHash)) throw new BridgeValidationError("Mini app expected hash is invalid");
   return parseWebxdcStatus(await invoke<unknown>("webxdc_open", {
-    request: { ...rect, instance, selfName, expectedBundleHash },
+    request: { ...rect, instance, selfName, deployerName, expectedBundleHash },
   }));
 }
 

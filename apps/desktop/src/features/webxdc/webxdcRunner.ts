@@ -67,11 +67,11 @@ export async function openRunner(runner: WebxdcRunner, rect: WebxdcRect): Promis
   // One app per window: whatever ran before (the app this one replaces) closes first.
   await webxdcClose();
   try {
-    return await webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash);
+    return await webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash, runner.senderName);
   } catch (error) {
     if (commandErrorCode(error) !== "webxdc_bundle_missing") throw error;
     await ensureWebxdcBundle(runner);
-    return webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash);
+    return webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash, runner.senderName);
   }
 }
 

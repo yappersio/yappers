@@ -162,6 +162,7 @@ impl XdcArchive {
                 .map(|manifest| manifest.metadata.clone())
                 .unwrap_or_default(),
             bundle_hash: hub_core::webxdc::app_bundle_hash(bytes),
+            setup: manifest.map_or(Ok(Vec::new()), |manifest| manifest.setup),
         })
     }
 }
@@ -175,6 +176,9 @@ pub(crate) struct XdcSummary {
     pub(crate) metadata: ManifestMetadata,
     /// BLAKE3 of the plaintext bundle: the same hash an app room pin names.
     pub(crate) bundle_hash: [u8; 32],
+    /// `[[yappers.setup]]` (ADR 0069), or `Err` when the declaration cannot be read whole: such a
+    /// Yapp needs a newer version and is never sent.
+    pub(crate) setup: Result<Vec<super::setup::SetupField>, super::setup::InvalidSetupDeclaration>,
 }
 
 /// What a Yapp says about itself in `[yappers]`. Every value is hostile text:
@@ -222,6 +226,7 @@ struct MiniAppManifest {
     name: Option<String>,
     metadata: ManifestMetadata,
     needs_newer_app: bool,
+    setup: Result<Vec<super::setup::SetupField>, super::setup::InvalidSetupDeclaration>,
 }
 
 /// Parse `manifest.toml` with the workspace TOML reader. An absent, oversized
@@ -251,11 +256,14 @@ fn parse_manifest(entries: &BTreeMap<String, Vec<u8>>) -> Option<MiniAppManifest
         },
         |yappers| manifest_metadata(yappers, entries),
     );
-    let needs_newer_app = table.get("yappers").is_some_and(yappers_needs_newer_app);
+    let setup = super::setup::parse_setup(yappers.and_then(|yappers| yappers.get("setup")));
+    let needs_newer_app =
+        table.get("yappers").is_some_and(yappers_needs_newer_app) || setup.is_err();
     Some(MiniAppManifest {
         name,
         metadata,
         needs_newer_app,
+        setup,
     })
 }
 
@@ -420,7 +428,7 @@ fn bounded_manifest_text(value: &str, max_chars: usize, max_bytes: usize) -> Opt
     (!out.is_empty()).then_some(out)
 }
 
-fn manifest_language(value: &str) -> bool {
+pub(super) fn manifest_language(value: &str) -> bool {
     let bytes = value.as_bytes();
     (2..=35).contains(&bytes.len())
         && bytes[0].is_ascii_alphabetic()
@@ -1707,6 +1715,23 @@ mod tests {
             "name = \"A\"\n[yappers]\nrequired = true\n"
         ));
         assert!(manifest_refused("name = \"A\"\nyappers = 4\n"));
+    }
+
+    #[test]
+    fn a_setup_declaration_rides_the_summary_and_a_broken_one_refuses() {
+        let good = "name = \"Poll\"\n[[yappers.setup]]\nid = \"question\"\ntype = \"text\"\nlabel = \"Question\"\nrequired = true\n";
+        assert!(!manifest_refused(good));
+        let entries = [
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", good.as_bytes(), None),
+        ];
+        let summary = XdcArchive::summary(&zip_with(&entries)).expect("summarizes");
+        let fields = summary.setup.expect("the declaration reads");
+        assert_eq!(fields.len(), 1);
+        assert!(fields[0].required);
+        assert!(manifest_refused(
+            "name = \"Poll\"\n[[yappers.setup]]\nid = \"question\"\ntype = \"slider\"\nlabel = \"Q\"\n"
+        ));
     }
 
     #[test]

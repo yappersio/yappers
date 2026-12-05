@@ -780,6 +780,7 @@ pub fn run() {
             webxdc::reminders::yapp_reminders_ack,
             webxdc::theme::webxdc_set_theme,
             webxdc::webxdc_send_instance,
+            webxdc::webxdc_bundle_setup,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,
             webxdc::webxdc_app_room,

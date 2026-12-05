@@ -979,3 +979,44 @@
   padding-block-start: var(--hub-space-3);
   border-block-start: 1px solid var(--hub-border-subtle);
 }
+
+/* The send-time setup form (ADR 0069): the fields a Yapp declares, laid out like the poll form. */
+.hub-scope-yapp-setup.hub-part-form {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-yapp-setup.hub-part-intro {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-yapp-setup.hub-part-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hub-scope-yapp-setup.hub-part-list > legend {
+  margin-block-end: 4px;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-yapp-setup.hub-part-list-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-yapp-setup.hub-part-list-error {
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-yapp-setup.hub-part-switch {
+  display: flex;
+  align-items: start;
+}
