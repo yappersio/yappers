@@ -34,6 +34,7 @@ import { createContext, useContext, useCallback, useEffect, useLayoutEffect, use
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
+import { startPinSettle } from "./pinSettle";
 import {
   INITIAL_STICK,
   PIN_THRESHOLD_PX,
@@ -561,6 +562,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     followFrame.current = requestAnimationFrame(step);
   }, [reduced.motion, scrollToBottom, stopFollow, syncEngine]);
 
+  /** The open-time settle loop (`pinSettle.ts`): while it runs, the timeline's own scroll writes never read as the reader. */
+  const settleStop = useRef<(() => void) | null>(null);
+  const stopSettle = useCallback(() => {
+    settleStop.current?.();
+    settleStop.current = null;
+  }, []);
+
   const stopGeometryRestore = useCallback(() => {
     if (geometryTarget.current === null && geometryFrame.current === null) return;
     if (geometryFrame.current !== null) cancelAnimationFrame(geometryFrame.current);
@@ -652,7 +660,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     }
     let metrics = metricsOf(viewport);
     const wasPinned = stick.current.pinned;
-    const byReader = performance.now() - intentAt.current <= READER_INTENT_MS;
+    const byReader = settleStop.current === null && performance.now() - intentAt.current <= READER_INTENT_MS;
     stick.current = stickOnScroll(stick.current, metrics, byReader);
     // Content shrank under a pinned reader (a group back at its placeholder height): back to the
     // newest, before anything decides from a scroll position nobody chose.
@@ -760,13 +768,16 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       intentAt.current = performance.now();
       stopGeometryRestore();
       stopFollow();
+      stopSettle();
     };
     for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
       timeline?.addEventListener(kind, intent, { capture: true, passive: true });
     }
     // A navigation key scrolls the last scroller clicked even while the focus is elsewhere.
     const navigation = (event: KeyboardEvent) => {
-      if (isNavigationKey(event)) intentAt.current = performance.now();
+      if (!isNavigationKey(event)) return;
+      intentAt.current = performance.now();
+      stopSettle();
     };
     window.addEventListener("keydown", navigation, { capture: true, passive: true });
     // Groups that arrived or grew while the timeline was hidden are measured again now that it
@@ -774,9 +785,31 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (virtualizer.options.enabled) {
       for (const element of elements.current.values()) virtualizer.measureElement(element);
     }
+    // A key that opened this timeline (arrows in a channel list) is not the reader scrolling it.
+    intentAt.current = Number.NEGATIVE_INFINITY;
+    stopSettle();
     if (stick.current.pinned) {
       scrollToBottom();
       reachNewest.current?.();
+      // Keep the newest message in view while rows, images and the composer settle after the open.
+      settleStop.current = startPinSettle(
+        {
+          bottom: () => bottomTop(metricsOf(viewport)),
+          scrollTop: () => viewport.scrollTop,
+          write: (top) => {
+            viewport.scrollTop = top;
+            syncEngine(viewport.scrollTop);
+            stick.current = { ...stick.current, lastTop: viewport.scrollTop };
+          },
+          pinned: () => stick.current.pinned,
+          visible: () => viewport.clientHeight > 0,
+          schedule: (step) => requestAnimationFrame(step),
+          cancel: (handle) => cancelAnimationFrame(handle),
+        },
+        () => {
+          settleStop.current = null;
+        },
+      );
     } else {
       viewport.scrollTop = lastTop.current;
       syncEngine(viewport.scrollTop);
@@ -786,6 +819,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       anchorDirty.current = true;
       stopGeometryRestore();
       stopFollow();
+      stopSettle();
       for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
         timeline?.removeEventListener(kind, intent, true);
       }
@@ -801,6 +835,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observeGeometryScope,
     stopGeometryRestore,
     stopFollow,
+    stopSettle,
     reportReader,
     requestOlder,
   ]);
