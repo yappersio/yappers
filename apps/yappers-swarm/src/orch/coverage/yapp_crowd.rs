@@ -574,18 +574,35 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let botted = async {
         join(exec, &bot, &owner.devices[0], &space_id).await?;
         control(&bot, ControlCommand::Start).await?;
-        let posted = bot
-            .account
-            .send_yapp(
-                space_id.clone(),
-                channel_id.clone(),
-                YappSource::Package {
-                    path: bundle_path(),
-                },
-                Some("Watch together".to_owned()),
-            )
-            .await
-            .map_err(|error| format!("the bot could not post the Yapp: {}", error.code))?;
+        // The join answers before the bot's own store holds its membership; under
+        // load it posted too early (`scoped_not_member`, 2026-12-05), so it tries
+        // again for a minute as a bot's script would.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let posted = loop {
+            match bot
+                .account
+                .send_yapp(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    YappSource::Package {
+                        path: bundle_path(),
+                    },
+                    Some("Watch together".to_owned()),
+                )
+                .await
+            {
+                Ok(posted) => break posted,
+                Err(error)
+                    if error.code == "scoped_not_member"
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(error) => {
+                    return Err(format!("the bot could not post the Yapp: {}", error.code));
+                }
+            }
+        };
         let mut all_ids = ids.clone();
         all_ids.push(bot.account.account_id().ok_or("bot account")?);
         let round = Round {
