@@ -140,6 +140,14 @@ fn queue_kind(
         })
         .unwrap();
     events.push(event.clone());
+    // The proof's shape takes the lane's events in (epoch, sequence) order; the store loads
+    // them by event id.
+    events.sort_by_key(|event| {
+        (
+            event.unsigned.id_body.lane_epoch(),
+            event.unsigned.id_body.lane_seq,
+        )
+    });
     let lane = reduce_relationship_lane(RelationshipLaneInput {
         selector,
         governance: governance.complete_governance(),

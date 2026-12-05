@@ -206,12 +206,16 @@ async fn a_re_friended_peer_reaches_the_sibling_that_did_not_accept() {
         .expect("the ended pair retires");
     sync_from(&second, &second_server, &first_server).await;
     assert_eq!(state(&second, local, peer), None);
-    // The sibling's own network runtime takes the synced retirement, as the first one's did.
-    second
-        .friend_private_decisions()
-        .retire_ended(second_server.node.signing_device(), peer, now_ms())
-        .unwrap()
-        .expect("the synced retirement applies here too");
+    // L11: the sibling's view refresh folded the synced RETIRE already, so there is nothing
+    // left here for its own runtime to retire.
+    assert_eq!(
+        second
+            .friend_private_decisions()
+            .retire_ended(second_server.node.signing_device(), peer, now_ms())
+            .unwrap(),
+        None,
+        "the synced retirement applies here too"
+    );
     assert!(
         second
             .store()

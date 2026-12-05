@@ -13,7 +13,6 @@ use hub_core::{
         RelationshipEventUnsigned, derive_relationship_event_id,
     },
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
-    relationship_smt::RelationshipLaneFreezeOpening,
     wire::{
         AccountOperationKind, DeviceOperationKind, GovernanceActionKind, RelationshipEventKind,
         WireVersion,
@@ -646,17 +645,18 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         .unwrap()
         .unwrap();
     let mut document = RelationshipDocument::load(descriptor.id_body, &snapshot.bytes).unwrap();
-    let opening = document
-        .records()
-        .unwrap()
-        .into_iter()
-        .find(|record| record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING)
-        .map(|record| {
-            decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice()).unwrap()
-        })
-        .unwrap();
-    assert_eq!(opening.revoke_governance_op_id, report.governance_op_id);
-    assert_eq!(opening.lane_head.event_id, event.unsigned.event_id);
+    // ADR 0065 (548b534fc): the revoke's write holds the lane's freeze, and right after it the
+    // frozen lane goes whole: this pair holds no live request, so nothing pins the lone removal
+    // and nothing of the revoked device's lane -- event or opening -- stays here.
+    let records = document.records().unwrap();
+    assert!(
+        records.iter().all(|record| {
+            record.record_kind != RelationshipDocumentRecordKind::FREEZE_OPENING
+                && record.event_id != Some(event.unsigned.event_id)
+        }),
+        "the frozen lane of an ended pair is pruned whole after the revoke"
+    );
+    assert_eq!(report.device_id, target.device_id());
     drop(app);
     Store::open(Some(directory.path())).unwrap();
 }
