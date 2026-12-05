@@ -142,29 +142,15 @@ impl Round<'_> {
         .await
     }
 
-    /// One update, at the pace an honest device keeps: the app refuses an update past
-    /// its lane's pace before signing it (`scoped_send_paced`, contract 4.5) and the
-    /// Yapp's page sends it again once the pace allows, as this does for a minute.
     async fn write(&self, account: &PlanAccount, payload: &Value) -> Result<Value, String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let result = call(
-                self.exec,
-                &account.devices[0],
-                "webxdc_channel_update",
-                json!({"spaceId": self.space, "channelId": self.channel,
-                    "operationId": self.message, "payload": payload.to_string()}),
-            )
-            .await;
-            match result {
-                Err(code)
-                    if code == "scoped_send_paced" && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                other => return other,
-            }
-        }
+        call(
+            self.exec,
+            &account.devices[0],
+            "webxdc_channel_update",
+            json!({"spaceId": self.space, "channelId": self.channel,
+                "operationId": self.message, "payload": payload.to_string()}),
+        )
+        .await
     }
 
     async fn holds(&self, account: &PlanAccount) -> Result<(), String> {
@@ -379,6 +365,13 @@ impl Round<'_> {
     async fn pace(&self) -> Result<(), String> {
         let (honest, flooder) = (self.members[5], self.members[6]);
         let mark = format!("{}-pace-honest", self.name);
+        // The honest member's own controls from the round still count in its lane's
+        // window; a burst from an empty window is what the pace grants (2026-12-05
+        // intensive run: the burst's last update was refused `scoped_send_paced`).
+        tokio::time::sleep(Duration::from_millis(
+            hub_core::webxdc_records::APP_UPDATE_PACE.window_ms() + 2_000,
+        ))
+        .await;
         for index in 0..BURST {
             self.write(honest, &control_payload(&format!("{mark}-{index}"), 1.0))
                 .await?;

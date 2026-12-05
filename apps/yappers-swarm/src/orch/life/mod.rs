@@ -3941,14 +3941,18 @@ fn classify_life_result(
         }
         // The app answered that the device had no network (a link flap or an
         // outage the intensive run made): what a person sees and retries later.
-        Err(detail) if detail.contains("network_unavailable") => (
+        // Or the device's process ended under the call (a restart the intensive run
+        // made, or the life loop's own churn).
+        Err(detail) if detail.contains("network_unavailable") || detail == "bot_exited" => (
             "skipped".to_owned(),
             Some(soft(
                 "life_action_offline",
                 None,
                 None,
                 None,
-                format!("{kind} was refused while the device had no network: {detail}"),
+                format!(
+                    "{kind} was refused while the device had no network or was restarting: {detail}"
+                ),
             )),
         ),
         // A required decision on a friend request that was never sent (the request
