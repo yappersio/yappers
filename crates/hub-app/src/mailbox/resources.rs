@@ -74,6 +74,10 @@ pub(crate) struct AccountResources {
     pub(crate) control_send_after: Mutex<Option<hub_store::mailbox::MailboxScanCursor>>,
     /// Existing coalesced receipt selector shares the same account and send lane.
     pub(crate) receipts: Mutex<super::receipts::ReceiptCoordinator>,
+    /// The account's failing contact copies and the wait before each one's next attempt.
+    pub(crate) send_backoff: super::send::attempt::backoff::SendBackoff,
+    /// Whether the last send pass found due work, so the routes are told only of a change.
+    pub(crate) sends_due: AtomicBool,
     next_stores: AtomicUsize,
 }
 impl AccountResources {
@@ -168,6 +172,8 @@ impl AccountResourceRegistry {
             semantic_after: Mutex::new(None),
             control_send_after: Mutex::new(None),
             receipts: Mutex::new(super::receipts::ReceiptCoordinator::new(account)),
+            send_backoff: Default::default(),
+            sends_due: AtomicBool::new(false),
             next_stores: AtomicUsize::new(0),
         });
         rows.insert(account, Arc::clone(&resources));

@@ -254,6 +254,8 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
+    /// The installed mailbox configuration and the own mailbox rows' revisions the poll
+    /// last took ([`Self::replace_mailbox_destinations`]).
     mailbox_configuration: Option<(
         Arc<hub_net::mailbox_catalog::MailboxCatalog>,
         crate::mailbox::account_fetch::ReceiveSource,
@@ -1390,7 +1392,13 @@ impl AccountNetworkRuntime {
         if account_id != self.identity().account_id() {
             return false;
         }
-        let source = self.app.mailbox_catalog().and_then(|catalog| {
+        // The catalog the mailbox poll reads is rebuilt on every read from the installed
+        // configuration and the account's own mailbox rows; a fresh `Arc` alone is no change.
+        // The installed configuration's own `Arc` and the rows' revisions are: comparing the
+        // rebuilt one by pointer called every route refresh a mailbox change and forced a
+        // fetch each time (tester log 2026-12-05).
+        let source = self.app.mailbox_catalog().and_then(|_| {
+            let catalog = self.app.configured_mailbox_catalog()?;
             let control = self
                 .app
                 .store()

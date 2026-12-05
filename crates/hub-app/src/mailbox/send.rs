@@ -297,6 +297,23 @@ pub fn cancel(row: &ClientSendRow) -> MailboxResult<ClientSendRow> {
     };
     Ok(next)
 }
+/// Ends the optional protection of a message that already reached its recipient, as
+/// [`expire`] does at the deadline, once its mailbox copy kept failing
+/// ([`attempt::backoff::SOFT_PROTECTION_GIVE_UP_MS`]); `None` for any other row, whose
+/// work runs to its own deadline.
+pub(crate) fn give_up_protection(row: &ClientSendRow) -> Option<ClientSendRow> {
+    if !row.hard_complete
+        || row.progress == DeliveryProgress::SENDING
+        || terminal(row)
+        || row.phase == SendPhase::CANCEL_PENDING
+    {
+        return None;
+    }
+    let mut next = row.clone();
+    next.soft_pending = 0;
+    next.phase = SendPhase::PROTECTION_INCOMPLETE;
+    Some(next)
+}
 fn terminal(row: &ClientSendRow) -> bool {
     matches!(
         row.phase,

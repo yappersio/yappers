@@ -287,6 +287,7 @@ impl DeliveryRetry<'_> {
             client: &resources.client,
             endpoint,
             catalog: &catalog,
+            backoff: &resources.send_backoff,
         };
         let db = self.app.shared_store();
         let facts = SendOpportunity {
@@ -318,6 +319,8 @@ impl DeliveryRetry<'_> {
         }
         let mut committed = false;
         let mut refused = false;
+        // Why the last store did not keep the copy, for the log line below (no ids).
+        let mut not_stored = "no answer".to_owned();
         let began = Instant::now();
         for (index, action) in actions.iter().copied().enumerate() {
             target.validate_current(self.app)?;
@@ -343,6 +346,9 @@ impl DeliveryRetry<'_> {
                 Ok(report) => {
                     committed |= report.observation == Some(ContactObservation::Committed);
                     refused |= report.observation.is_none();
+                    if report.observation == Some(ContactObservation::Gone) {
+                        "the mailbox holds no copy".clone_into(&mut not_stored);
+                    }
                     if report.reconcile.is_some() {
                         self.app.wake_account_sync_for_unverified_copy(key.account);
                         let _ = self.app.publish_state_invalidation(
@@ -352,7 +358,8 @@ impl DeliveryRetry<'_> {
                     }
                 }
                 Err(error) => {
-                    tracing::debug!(?error, "current contact mailbox attempt remains pending")
+                    tracing::debug!(?error, "current contact mailbox attempt remains pending");
+                    not_stored = error.to_string();
                 }
             }
         }
@@ -379,6 +386,7 @@ impl DeliveryRetry<'_> {
         } else {
             tracing::info!(
                 stores = actions.len(),
+                reason = %not_stored,
                 "mailbox copy: not stored yet; will retry"
             );
         }

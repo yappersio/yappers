@@ -10,6 +10,7 @@ impl ContactAttemptRuntime<'_> {
         deadline: Instant,
         began: Instant,
     ) -> Result<ContactAttemptReport, ContactAttemptError> {
+        let retry_ms = self.retry_delay_ms(prepared.key);
         let check = Arc::clone(&prepared);
         let device = Arc::clone(&self.device);
         let endpoint = *self.endpoint.id().as_bytes();
@@ -74,7 +75,7 @@ impl ContactAttemptRuntime<'_> {
                     error => return Err(ContactAttemptError::Client(Box::new(error))),
                 };
                 self.disk(deadline, move |store| {
-                    let refused = prepared.refuse(store, &refusal, observed_at, 2000)?;
+                    let refused = prepared.refuse(store, &refusal, observed_at, retry_ms)?;
                     Ok(ContactAttemptReport {
                         progress: refused.row.progress,
                         copy,
