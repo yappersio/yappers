@@ -373,6 +373,20 @@ impl Exec {
             .unwrap_or_else(PoisonError::into_inner) = accounts;
     }
 
+    /// Accounts that befriended a person outside the plan (the observer), so
+    /// the busy Space's owner hooks DM and call that person too.
+    pub(super) fn add_friend_code_accounts(&self, accounts: &[String]) {
+        let mut known = self
+            .friend_code_accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for account in accounts {
+            if !known.contains(account) {
+                known.push(account.clone());
+            }
+        }
+    }
+
     /// The accounts that requested the `--friend-code`.
     #[must_use]
     pub fn friend_code_accounts(&self) -> Vec<String> {
@@ -1689,6 +1703,13 @@ impl Exec {
             return Err("join_link: no linkText".to_owned());
         }
         Ok((link, made.device))
+    }
+
+    /// A reusable join link of `space` that needs no approval (made once by an
+    /// owner device, which hosts the joins through it), for a person outside
+    /// the plan joining the run (`--observer-dir`).
+    pub(super) async fn open_join_link(&self, space: &PlanSpace) -> Result<String, String> {
+        self.join_link(space, false).await.map(|(link, _)| link)
     }
 
     /// Writes the reusable join link of every plan Space to the

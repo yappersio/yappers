@@ -174,6 +174,9 @@ pub struct BotSlot {
     clock_offset: AtomicI64,
     /// A ready event named a command API this runner must not drive.
     api_refused: AtomicBool,
+    /// Handed over for good (the observer's store, now a person's app's):
+    /// never started again by the run, its supervisor or its quiesce.
+    retired: AtomicBool,
 }
 
 /// Where a stopped bot's files are, for the probes that act on them as a person's machine
@@ -427,6 +430,20 @@ impl LaunchConfig {
     }
 }
 
+/// Local devices whose data directory the run names itself (the observer's
+/// slot in a desktop accounts root, `--observer-dir`), by device.
+static DATA_DIR_OVERRIDES: std::sync::Mutex<BTreeMap<String, PathBuf>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Has local device `device` keep its data in `data_dir` instead of the run's
+/// `bots/<device>/data`. Set before the fleet is made.
+pub fn set_data_dir_override(device: &str, data_dir: PathBuf) {
+    DATA_DIR_OVERRIDES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(device.to_owned(), data_dir);
+}
+
 pub struct Fleet {
     launch: LaunchConfig,
     bots: BTreeMap<String, Arc<BotSlot>>,
@@ -494,8 +511,17 @@ impl Fleet {
                             },
                         )
                 };
+                let overridden = (!host.is_ssh())
+                    .then(|| {
+                        DATA_DIR_OVERRIDES
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&id)
+                            .cloned()
+                    })
+                    .flatten();
                 let (data_dir, work_dir, log) = (
-                    local_root.join("data"),
+                    overridden.unwrap_or_else(|| local_root.join("data")),
                     local_root.join("work"),
                     local_root.join("bot.log"),
                 );
@@ -519,6 +545,7 @@ impl Fleet {
                     build_commit: Mutex::new(None),
                     clock_offset: AtomicI64::new(0),
                     api_refused: AtomicBool::new(false),
+                    retired: AtomicBool::new(false),
                 };
                 (id, Arc::new(slot))
             })
@@ -574,6 +601,9 @@ impl Fleet {
 
     /// Spawns `slot`'s bot (a restart reuses its data directory).
     pub async fn start(self: &Arc<Self>, slot: &Arc<BotSlot>) -> Result<(), String> {
+        if slot.retired.load(Ordering::Acquire) {
+            return Err("retired".to_owned());
+        }
         let mut running = slot.running.lock().await;
         if running.is_some() {
             return Ok(());
@@ -1082,6 +1112,12 @@ impl Fleet {
 
     /// Asks `slot`'s bot to shut its network down and exit; kills it when it
     /// has not within `grace`.
+    /// Quits `slot` cleanly and never starts it again in this run.
+    pub async fn retire(&self, slot: &BotSlot, grace: Duration) {
+        slot.retired.store(true, Ordering::Release);
+        self.quit(slot, grace).await;
+    }
+
     pub async fn quit(&self, slot: &BotSlot, grace: Duration) {
         slot.expected_exit.store(true, Ordering::Release);
         let _ = self

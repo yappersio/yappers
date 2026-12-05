@@ -253,6 +253,15 @@ impl Hosts {
         self.hosts.iter().any(HostConfig::is_remote)
     }
 
+    /// The first host that runs bots on this machine.
+    #[must_use]
+    pub fn first_local(&self) -> Option<String> {
+        self.hosts
+            .iter()
+            .find(|host| !host.is_ssh())
+            .map(|host| host.name.clone())
+    }
+
     /// The hosts' names in the hosts file's order.
     #[must_use]
     pub fn names(&self) -> Vec<String> {

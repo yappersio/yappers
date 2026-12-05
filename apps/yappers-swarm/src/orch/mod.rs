@@ -17,6 +17,7 @@ mod ledger;
 mod life;
 mod mirror;
 mod moderation;
+mod observer;
 mod plan;
 pub(crate) mod procs;
 pub mod relay_route_role;
@@ -259,6 +260,14 @@ pub struct SwarmArgs {
     /// so the link works.
     #[arg(long, value_name = "PATH")]
     pub share_links: Option<PathBuf>,
+    /// Prepares an account for the operator to open in the real desktop app:
+    /// this folder becomes a desktop accounts root (`HUB_DATA_DIR`) whose one
+    /// account, "Owner (watching)", befriends the owner-hook bots and joins
+    /// every Space with its whole history, then its bot quits for good and the
+    /// run prints `OBSERVER-READY <path>`. The folder must be empty or new;
+    /// the bot runs on this machine with the OS keystore, as the app does.
+    #[arg(long, value_name = "PATH")]
+    pub observer_dir: Option<PathBuf>,
     /// Makes three random bots send a friend request to this code at setup,
     /// so the operator can accept them in the app and DM the swarm.
     #[arg(long, value_name = "CODE")]
@@ -489,6 +498,9 @@ struct Run {
     intensive: Option<Arc<intensive::Intensive>>,
     /// The busy Space, when `busy.enabled`.
     busy: Option<Arc<busy::Busy>>,
+    /// The operator's account (`--observer-dir`) and what its setup did.
+    observer: Option<Arc<observer::Observer>>,
+    observer_result: Mutex<Option<Value>>,
 }
 
 /// A cross-version run's per-device bot binaries (`--bot-exe-map`).
@@ -893,7 +905,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     // A shared link needs a join policy other than invite-only; the owner
     // opens the Space for the run, as a person sharing a link would.
-    if args.share_links.is_some() {
+    if args.share_links.is_some() || args.observer_dir.is_some() {
         for space in &mut plan.spaces {
             space.join_policy = "open".to_owned();
         }
@@ -988,6 +1000,45 @@ async fn run(args: SwarmArgs) -> ExitCode {
             pins.entry(device).or_insert(host);
         }
     }
+    // The observer is a local bot outside the plan, its data in the operator's
+    // accounts root.
+    let observer = match &args.observer_dir {
+        Some(root) if !args.plan_only => {
+            if config.local_only() {
+                eprintln!("yappers-swarm: --observer-dir needs --network public");
+                return ExitCode::from(2);
+            }
+            let Some(local) = hosts.first_local() else {
+                eprintln!("yappers-swarm: --observer-dir needs a local host in the hosts file");
+                return ExitCode::from(2);
+            };
+            match observer::Observer::prepare(root) {
+                Ok(observer) => {
+                    procs::set_data_dir_override(observer::DEVICE, observer.slot_dir.clone());
+                    all_devices.push(observer::DEVICE.to_owned());
+                    pins.insert(observer::DEVICE.to_owned(), local);
+                    if config.network.pkarr == "local" {
+                        println!(
+                            "observer: warning: the run's own pkarr relay is on loopback; add \
+                             --pkarr public so the app finds the bots"
+                        );
+                    }
+                    if config.network.mailbox == "local" {
+                        println!(
+                            "observer: warning: --mailbox local dies with the run; the account \
+                             keeps working peer to peer, without its mailbox"
+                        );
+                    }
+                    Some(observer)
+                }
+                Err(error) => {
+                    eprintln!("yappers-swarm: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        _ => None,
+    };
     if let Err(error) = hosts.place(&all_devices, &pins, config.seed) {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
@@ -1486,6 +1537,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .iter()
                 .flat_map(mirror::plan::MirrorPlan::devices),
         )
+        .chain(observer.iter().map(|_| observer::DEVICE.to_owned()))
         .map(|device| {
             let root = run_dir.join("bots").join(&device);
             (device, root)
@@ -1525,7 +1577,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     let ledger: SharedLedger = Arc::new(Mutex::new(Ledger {
         started_at: started,
-        allow_outside_accounts: args.share_links.is_some() || args.friend_code.is_some(),
+        allow_outside_accounts: args.share_links.is_some()
+            || args.friend_code.is_some()
+            || args.observer_dir.is_some(),
         ..Ledger::default()
     }));
     ledger::spawn_recorder(Arc::clone(&ledger), events, log.clone());
@@ -1625,6 +1679,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         life: life_step,
         intensive: intensive_step,
         busy: busy_step,
+        observer: observer.map(Arc::new),
+        observer_result: Mutex::new(None),
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     if let Some(links) = share_links {
@@ -1761,6 +1817,23 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     phase("spaces");
     exec.spaces_setup().await;
     exec.share_plan_spaces().await;
+    // The operator's account gets ready beside the activity.
+    let observer_run = run.observer.as_ref().map(|observer| {
+        let observer = Arc::clone(observer);
+        let exec = Arc::clone(exec);
+        let hooks: Vec<String> = match &run.busy {
+            Some(busy) => busy.plan.owner_hooks(),
+            None => run
+                .plan
+                .accounts
+                .iter()
+                .filter(|account| !run.plan.deferred_accounts.contains(&account.id))
+                .take(3)
+                .map(|account| account.id.clone())
+                .collect(),
+        };
+        tokio::spawn(async move { observer.run(&exec, &hooks).await })
+    });
     phase("activity");
     // The fault schedule runs beside the activity, on its own clock from
     // the same start, and may outlast it.
@@ -1840,6 +1913,33 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         let _ = setup.await;
         phase("spam");
         spam.run().await;
+    }
+    if let Some(observer_run) = observer_run {
+        let outcome = observer_run
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        let value = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("[{}] observer: {error}", clock());
+                run.outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extra
+                    .push(Finding {
+                        category: "observer_failed".to_owned(),
+                        hard: true,
+                        device: Some(observer::DEVICE.to_owned()),
+                        account: None,
+                        item: None,
+                        detail: error.clone(),
+                    });
+                json!({ "error": error })
+            }
+        };
+        *run.observer_result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
     }
     phase("quiesce");
     let online = exec.ensure_all_online().await;
@@ -2803,6 +2903,15 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
                 episode.verdict
             );
         }
+    }
+    if let Some(observer) = run
+        .observer_result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
+        write_json(&run.run_dir.join("observer.json"), &observer);
+        json_report["observer"] = observer;
     }
     write_json(&run.run_dir.join("ledger.json"), &*ledger);
     let seen: BTreeMap<String, BTreeMap<String, u64>> =
