@@ -224,7 +224,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under another version read differently. A room whose meta row names
 /// any other version, or none, rebuilds before this device serves another
 /// read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION: u32 = 1;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.

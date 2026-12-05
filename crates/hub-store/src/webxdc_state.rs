@@ -45,10 +45,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 /// Update rows carry the carry flag (compaction).
-const ROW_VERSION: u8 = 2;
-/// Instance rows carry the plaintext app hash and the instance's mode (Yapps 0.0.2); an older
-/// row is quarantined rather than migrated.
-const INSTANCE_ROW_VERSION: u8 = 2;
+const ROW_VERSION: u8 = 1;
+/// Instance rows carry the plaintext app hash and the instance's mode (Yapps 0.0.2).
+const INSTANCE_ROW_VERSION: u8 = 1;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 /// What one causal entry (account, device and sequence) counts against its author's share.
 const SEEN_ENTRY_CHARGE: u64 = 80;
