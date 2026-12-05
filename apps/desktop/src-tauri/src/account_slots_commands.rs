@@ -238,12 +238,14 @@ pub async fn accounts_set_auto_open(
 }
 
 /// Removes a slot. An inactive ready account is refused; the active one is
-/// swapped away from first. Answers the new list, or nothing when the removed
-/// slot was active (the page reloads).
+/// swapped away from first. A slot with data Start fresh kept aside is refused
+/// with `account_remove_has_old_data` unless `discard_old_data` (SD-14). Answers
+/// the new list, or nothing when the removed slot was active (the page reloads).
 #[tauri::command]
 pub async fn accounts_remove(
     slot: String,
     force: Option<bool>,
+    discard_old_data: Option<bool>,
     app: AppHandle,
 ) -> Result<Option<AccountSlotsResponse>, CommandError> {
     let slot = parse_slot(&slot)?;
@@ -252,7 +254,12 @@ pub async fn accounts_remove(
         crate::webxdc::close_for_account_change(&app).await;
     }
     let removed_active = host
-        .remove_account(&app, slot, force.unwrap_or(false))
+        .remove_account(
+            &app,
+            slot,
+            force.unwrap_or(false),
+            discard_old_data.unwrap_or(false),
+        )
         .await?;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if !host.any_push_on() {

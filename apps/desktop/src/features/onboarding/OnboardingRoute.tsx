@@ -321,11 +321,11 @@ export function OnboardingRoute({
       return (
         <ExperienceStep
           onContinue={() => setExperiencePicked(true)}
-          back={returnLabel === null ? undefined : {
+          back={returnEntry === null || returnLabel === null ? undefined : {
             label: accountText.onboarding.back(returnLabel),
             onBack: () => {
               const slot = currentSlot();
-              if (slot !== null) void leaveAddedAccount(slot, returnLabel, locale);
+              if (slot !== null) void leaveAddedAccount(slot, returnEntry.slot, returnLabel, locale);
             },
           }}
         />

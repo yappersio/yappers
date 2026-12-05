@@ -210,10 +210,18 @@ describe("the account commands", () => {
 
     vi.mocked(invoke).mockResolvedValueOnce({ accounts: [entry()] });
     await expect(accountsRemove(SLOT_B)).resolves.toHaveLength(1);
-    expect(invoke).toHaveBeenLastCalledWith("accounts_remove", { slot: SLOT_B, force: false });
+    expect(invoke).toHaveBeenLastCalledWith("accounts_remove", {
+      slot: SLOT_B,
+      force: false,
+      discardOldData: false,
+    });
     vi.mocked(invoke).mockResolvedValueOnce(null);
-    await expect(accountsRemove(SLOT_A, true)).resolves.toBeNull();
-    expect(invoke).toHaveBeenLastCalledWith("accounts_remove", { slot: SLOT_A, force: true });
+    await expect(accountsRemove(SLOT_A, true, true)).resolves.toBeNull();
+    expect(invoke).toHaveBeenLastCalledWith("accounts_remove", {
+      slot: SLOT_A,
+      force: true,
+      discardOldData: true,
+    });
 
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsAvatar(SLOT_A)).resolves.toBeNull();

@@ -50,6 +50,12 @@ export const accountsMessages = {
     inactive: "Passe à ce compte pour le retirer.",
     offline: "Impossible de désactiver ses notifications. Le retirer quand même ?",
     toast: "Compte retiré",
+    oldData: {
+      title: (label: string): string => `Supprimer aussi les anciennes données mises de côté pour ${label} ?`,
+      body:
+        "Repartir de zéro a mis de côté sur cet ordinateur les données précédentes de ce compte. Retirer le compte supprime aussi ces anciennes données et leurs clés, et Récupérer les données ne pourra plus les lire.",
+      ok: "Supprimer aussi les anciennes données",
+    },
   },
   section: "Comptes",
   whileInactive: {

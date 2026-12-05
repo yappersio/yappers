@@ -50,6 +50,12 @@ export const accountsMessages = {
     inactive: "Kaldırmak için önce bu hesaba geç.",
     offline: "Bildirimleri kapatılamadı. Yine de kaldırılsın mı?",
     toast: "Hesap kaldırıldı",
+    oldData: {
+      title: (label: string): string => `${label} için kenara alınan eski veriler de silinsin mi?`,
+      body:
+        "Baştan başla, bu hesabın önceki verilerini bu bilgisayarda kenara aldı. Hesabı kaldırmak o eski verileri ve anahtarlarını da siler; Verileri kurtar onları artık okuyamaz.",
+      ok: "Eski verileri de sil",
+    },
   },
   section: "Hesaplar",
   whileInactive: {
