@@ -173,6 +173,13 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
             quota::release(&mut usage, row.charged_bytes)?;
         }
         tables::put(tx, schema::USAGE, &scope.key(), &usage)?;
+        // MBX-14: the last copy of a removed grant takes its usage row along.
+        if let Scope::Grant(id) = scope
+            && !adding
+            && usage.items == 0
+        {
+            crate::grants::forget_scope_tx(tx, id)?;
+        }
     }
     counters::put_allocation_usage(tx, row.allocation, &allocation)
 }
@@ -327,7 +334,12 @@ pub(crate) fn terminalize_copy_tx(
 }
 
 /// Releases one replay fence of `allocation`. A fence that outlived its
-/// reclaimed allocation releases only the store-wide count.
+/// reclaimed allocation releases only the store-wide count. MBX-16: an
+/// allocation reclaimed and enrolled again starts a fresh count, so a fence of
+/// its earlier life finds no charge of its own left and releases nothing of it.
+/// While both lives' fences coexist its own count may read low by at most the
+/// earlier life's fences (bounded by its fence ceiling, all gone within one
+/// `not_after` window); the store-wide count stays exact either way.
 pub(crate) fn release_terminal(tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
     let mut global = counters::global(tx)?;
     global.terminal_entries = global
@@ -343,10 +355,7 @@ pub(crate) fn release_terminal(tx: &WriteTransaction, allocation: AllocationId) 
         schema::ALLOCATION_USAGE,
         allocation.as_bytes(),
     )? {
-        own.terminal_entries = own
-            .terminal_entries
-            .checked_sub(1)
-            .ok_or(StoreError::Integrity)?;
+        own.terminal_entries = own.terminal_entries.saturating_sub(1);
         counters::put_allocation_usage(tx, allocation, &own)?;
     }
     counters::put_global(tx, &global)

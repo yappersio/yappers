@@ -84,6 +84,10 @@ pub(super) fn clear_turn(
             )?;
             crate::slot_counts::forget(tx, allocation, slot, row.bitmap_position)?;
             crate::audit::forget(tx, allocation, slot)?;
+            // MBX-14: a removed device's rate counters go with it.
+            let own = crate::quota::Scope::Own(allocation, slot);
+            crate::rate::forget_scope(tx, own)?;
+            tables::delete(tx, schema::USAGE, &own.key())?;
         }
     } else {
         tables::put(tx, schema::MAINTENANCE, &key, &progress)?;

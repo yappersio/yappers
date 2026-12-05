@@ -29,6 +29,7 @@
 //! private mailbox never reclaims. One job runs at a time and survives
 //! restart.
 
+use crate::rate::CATEGORIES as RATE_CATEGORIES;
 use crate::transaction::WriteTransaction;
 use crate::{
     ClockSample, Result, Store, StoreError, counters, data,
@@ -53,9 +54,6 @@ const DAILY_RECLAIMS: u64 = 64;
 const JOB: &[u8] = b"reclaim";
 /// Reclaims started on one service day: day and count.
 const STARTED: &[u8] = b"reclaims_started";
-/// Every rate counter category (`rate.rs` callers), for removing an
-/// allocation's rate rows.
-const RATE_CATEGORIES: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 /// Rows one turn removes at most.
 const TURN_ROWS: usize = 128;
 const FULL: u8 = 0;
@@ -80,6 +78,13 @@ impl Store {
         today: u64,
         pressure: bool,
     ) -> Result<Option<u8>> {
+        // MBX-01: only inbox bodies under pressure are relieved by deleting
+        // copies; another full budget never costs anyone their waiting mail.
+        let bodies_pressure = crate::fair::budget_under_pressure(
+            &self.config,
+            &counters::global(tx)?,
+            crate::fair::Budget::Bodies,
+        );
         if !self.config.is_public()
             || tables::raw_get(tx, schema::ALLOCATIONS, allocation.as_bytes())?.is_none()
         {
@@ -100,7 +105,9 @@ impl Store {
         }
         let bulk = counters::allocation_usage(tx, allocation)?.resident_items > 0;
         Ok(
-            (pressure && bulk && today.saturating_sub(standing.active) >= PRESSURE_IDLE_DAYS)
+            (bodies_pressure
+                && bulk
+                && today.saturating_sub(standing.active) >= PRESSURE_IDLE_DAYS)
                 .then_some(BULK),
         )
     }
