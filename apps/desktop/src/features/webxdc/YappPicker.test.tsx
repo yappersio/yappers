@@ -7,7 +7,7 @@ import { trCatalog } from "../../i18n/catalogs/tr";
 import { formatBytes } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 
-import { YappPickerView, type YappPickerModel } from "./YappPicker";
+import { YappPickerView, type YappPickerModel, type YappPickerTab } from "./YappPicker";
 
 const OFFICIAL = { id: "e".repeat(64), name: "Checklist", description: "A shared list", fileName: "checklist.xdc", size: 62_743 };
 const MINE = {
@@ -58,47 +58,56 @@ function model(overrides: Partial<YappPickerModel> = {}): YappPickerModel {
 
 function render(input: YappPickerModel, {
   selected = null,
-  columns = true,
+  tab = "official",
   addLabel,
   locale = "en",
 }: {
   selected?: Parameters<typeof YappPickerView>[0]["selected"];
-  columns?: boolean;
+  tab?: YappPickerTab;
   addLabel?: string;
   locale?: "en" | "tr";
 } = {}) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <YappPickerView model={input} selected={selected} columns={columns} addLabel={addLabel} />
+      <YappPickerView model={input} selected={selected} initialTab={tab} addLabel={addLabel} />
     </I18nProvider>,
   );
 }
 
 describe("YappPickerView", () => {
-  it("shows the catalog column and the file column, with both sources", () => {
+  it("shows three tabs and only the Official list at first", () => {
     const html = render(model());
-    expect(html).toContain("Pick from the catalog");
-    expect(html).toContain("Your .xdc file");
-    expect(html).toContain('data-layout="columns"');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain("Yapp sources");
     expect(html).toContain("Official");
-    expect(html).toContain("Checklist");
     expect(html).toContain("My Yapps");
+    expect(html).toContain(">Add<");
+    expect(html).toContain("Checklist");
+    expect(html).toContain("A shared list");
+    expect(html).not.toContain("Sticky board");
+    expect(html).not.toContain("Browse the catalog");
+  });
+
+  it("lists My Yapps on the Mine tab", () => {
+    const html = render(model(), { tab: "mine" });
     expect(html).toContain("Sticky board");
+    expect(html).toContain("Remove from My Yapps");
+  });
+
+  it("offers the catalog and the .xdc file on the Add tab", () => {
+    const html = render(model(), { tab: "add" });
     expect(html).toContain("Browse the catalog");
     expect(html).toContain("An app file you already have");
     expect(html).toContain("or drop a .xdc file here");
     expect(html).toContain("Choose a .xdc file");
   });
 
-  it("holds the source geometry with skeleton rows while My Yapps loads", () => {
+  it("holds the list geometry with skeleton rows while My Yapps loads", () => {
     const html = render(model({ yapps: null }));
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('data-state="loading"');
     expect(html).toContain('data-part="skeleton-row"');
     expect(html).toContain("Checking the catalog");
-    expect(html).toContain("Official");
-    expect(html).toContain("My Yapps");
-    expect(html).toContain("Add more");
   });
 
   it("marks the chosen official Yapp and names it above the columns", () => {
@@ -117,20 +126,21 @@ describe("YappPickerView", () => {
   });
 
   it("shows the signed catalog's GitHub notice before the list", () => {
-    const html = render(model({ step: { kind: "privacy" } }));
+    const html = render(model({ step: { kind: "privacy" } }), { tab: "add" });
     expect(html).toContain("Open the app catalog?");
     expect(html).toContain("yappers.io will see your IP address");
     expect(html).toContain("Open catalog");
   });
 
   it("shows the catalog list and one app's signed details", () => {
-    const list = render(model({ step: { kind: "list", catalog: CATALOG } }));
+    const list = render(model({ step: { kind: "list", catalog: CATALOG } }), { tab: "add" });
     expect(list).toContain("App catalog");
     expect(list).toContain("Checklist");
     expect(list).toContain("A shared list");
 
     const details = render(model({ step: { kind: "details", catalog: CATALOG, app: CATALOG_APP } }), {
       addLabel: "Use this Yapp",
+      tab: "add",
     });
     expect(details).toContain("Checksum");
     expect(details).toContain("a".repeat(64));
@@ -142,10 +152,11 @@ describe("YappPickerView", () => {
       text: trCatalog.webxdc,
       catalogText: (value) => value.tr ?? value.en,
       bytes: (value) => formatBytes(value, "tr", trCatalog.common.units),
-    }), { locale: "tr" });
-    expect(html).toContain("Katalogdan seç");
-    expect(html).toContain(".xdc dosyan");
-    expect(html).toContain("Daha fazla ekle");
-    expect(html).not.toContain("Pick from the catalog");
+    }), { locale: "tr", tab: "add" });
+    expect(html).toContain("Resmi");
+    expect(html).toContain("Yapp&#x27;lerim");
+    expect(html).toContain("Ekle");
+    expect(html).toContain("Kataloğa göz at");
+    expect(html).not.toContain("Browse the catalog");
   });
 });
