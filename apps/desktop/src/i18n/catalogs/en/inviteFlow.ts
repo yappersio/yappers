@@ -125,7 +125,6 @@ export const inviteFlowMessages = {
   // The Link or code tab: the Space's own code.
   share: {
     policyLoading: "Checking who this Space lets in…",
-    preparing: "Making an invite code…",
     retry: "Try again",
     works: (remaining: Remaining, until: string): string => {
       switch (remaining.unit) {

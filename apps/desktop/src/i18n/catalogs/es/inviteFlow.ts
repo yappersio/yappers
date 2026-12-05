@@ -135,7 +135,6 @@ export const inviteFlowMessages = {
   // The Link or code tab: the Space's own code.
   share: {
     policyLoading: "Comprobando a quién deja entrar este Space…",
-    preparing: "Creando un código de invitación…",
     retry: "Reintentar",
     works: (remaining: Remaining, until: string): string => {
       const rules = new Intl.PluralRules("es-ES");

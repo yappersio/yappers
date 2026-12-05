@@ -3,8 +3,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import { CodeLoader } from "../../shared/network/CodeLoader";
 import { showsNetworkLoader } from "../../shared/network/networkPhase";
+import { useCodeProgress } from "../../shared/network/useCodeProgress";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -100,6 +101,13 @@ export function FriendCodeCard({
     if (masked) setQrOpen(false);
   }, [masked]);
 
+  const waiting =
+    entry === null ||
+    entry.phase === "loading" ||
+    (entry.phase === "failed" && showsNetworkLoader(network, entry));
+  const [tries, setTries] = useState(0);
+  const step = useCodeProgress(waiting && !masked, network, tries);
+
   let body: ReactNode;
   if (masked) {
     body = (
@@ -110,20 +118,12 @@ export function FriendCodeCard({
         <span>{messages.shell.identity.friendCodeHidden}</span>
       </p>
     );
-  } else if (
-    entry === null ||
-    entry.phase === "loading" ||
-    (entry.phase === "failed" && showsNetworkLoader(network, entry))
-  ) {
-    const connecting = network === "connecting";
+  } else if (waiting) {
     body = (
       <div data-scope="short-code" data-part="loading"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-loading"
       >
-        <NetworkLoader
-          label={connecting ? text.connecting : text.friendCodePreparing}
-          caption={connecting ? text.connecting : null}
-        />
+        <CodeLoader step={step} onRetry={() => { setTries((n) => n + 1); void loadFriendCode(accountId, true); }} />
       </div>
     );
   } else if (entry.phase === "failed") {

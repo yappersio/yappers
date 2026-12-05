@@ -15,6 +15,8 @@ import { useAppLockPhase } from "../features/lock/appLockStore";
 import { friendCodeMasked, useFriendCodeMasked } from "../features/people/friendCodeMask";
 import { shareLinkFor } from "../features/shortCodes/shortCode";
 import { useI18n } from "../i18n/I18nProvider";
+import { CodeLoader } from "../shared/network/CodeLoader";
+import { useCodeProgress } from "../shared/network/useCodeProgress";
 import { useNetworkPhase } from "../shared/network/useNetworkPhase";
 import { showsNetworkLoader } from "../shared/network/networkPhase";
 import { useConfirm } from "../shared/ui/overlay/useConfirm";
@@ -89,11 +91,13 @@ export function MobileFriendCode({ accountId, titled = true }: { accountId: stri
   const text = messages.shortCodes;
   const { entry, network, masked, waiting, current, copyCode, changeCode } = useMobileFriendCode(accountId);
   const [qrOpen, setQrOpen] = useState(false);
+  const [tries, setTries] = useState(0);
+  const step = useCodeProgress(waiting && !masked, network, tries);
   useEffect(() => { if (masked) setQrOpen(false); }, [masked]);
   return <section className="mobile-home-code" aria-labelledby={titled ? "mobile-friend-code-title" : undefined}>
     {titled && <h2 id="mobile-friend-code-title">{text.friendCodeTitle}</h2>}
     {masked ? <p className="mobile-home-code-placeholder mobile-home-caption"><EyeOff aria-hidden="true" size={18} />{messages.shell.identity.friendCodeHidden}</p>
-      : waiting ? <p className="mobile-home-code-placeholder" role="status">{network === "connecting" ? text.connecting : text.friendCodePreparing}</p>
+      : waiting ? <div className="mobile-home-code-placeholder"><CodeLoader step={step} onRetry={() => { setTries((n) => n + 1); void loadFriendCode(accountId, true); }} /></div>
       : entry?.phase === "failed" ? <><p role="alert">{messages.people.error(entry.errorCode)}</p><HubButton variant="secondary" onClick={() => void loadFriendCode(accountId, true)}>{text.friendCodeRetry}</HubButton></>
       : entry?.phase === "ready" ? <>
         <p className="mobile-home-code-value" translate="no">{entry.code}</p>

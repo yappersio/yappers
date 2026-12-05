@@ -135,7 +135,6 @@ export const inviteFlowMessages = {
   // The Link or code tab: the Space's own code.
   share: {
     policyLoading: "Verificando quem este Space deixa entrar…",
-    preparing: "Criando um código de convite…",
     retry: "Tentar de novo",
     works: (remaining: Remaining, until: string): string => {
       if (remaining.unit === "expired") return "Este código expirou.";
