@@ -3356,14 +3356,13 @@ fn mark_caught_up(device: &Device, room_id: RoomId) {
     device.app.scoped_room_runtime.note_room_opened(room_id);
 }
 
-/// ADR 0062 R1/R2/R3, C1: the builder exception is gone. A removed device's rename signed after
-/// the removal, which an unaware sibling built on, is refused where no fix names it (its builder
-/// waits, nothing is released) -- the remover's fix among them, as the remover never held it.
-/// Once the unaware sibling learns of the removal and fixes too, naming the rename it holds,
-/// both are stored -- nothing is wedged -- and the rename has no effect: the sibling's fix came
-/// after the remover's, and a later fix keeps nothing new.
+/// ADR 0062 R1/R2/R3, C1, amended by GOV-03: a removed device's rename signed after the removal,
+/// which an unaware sibling built on, is released by its builder in the same batch and stored
+/// with it -- nothing is stranded, and a device catching up later stores the same --, while
+/// the fixes alone decide its effect: the remover never held it, so its fix names no top for
+/// it and the rename has no effect; the unaware sibling's later fix keeps nothing new.
 #[tokio::test(start_paused = true)]
-async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases_nothing() {
+async fn a_record_built_on_a_removed_devices_record_is_stored_and_kept_only_by_the_fixes() {
     let seed = fresh_seed();
     let first = Device::import("devloss-built-first", &seed).await;
     let second = Device::import("devloss-built-second", &seed).await;
@@ -3408,8 +3407,17 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     let report = rooms
         .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
         .expect("admit the rename and its builder");
-    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
-    assert!(!report.admitted.contains(&rename), "{report:?}");
+    assert!(report.admitted.contains(&revoked_rename), "{report:?}");
+    assert!(report.admitted.contains(&rename), "{report:?}");
+    // Alone, with nothing built on it, the same rename is refused (R1).
+    let alone = Device::create("devloss-built-alone").await;
+    register(&alone, &first, room_id);
+    import_scope(&first, &alone, room_id, space);
+    let report = alone
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![revoked.clone()], Vec::new())
+        .expect("admit the rename alone");
     assert!(report.rejected.iter().any(|rejection| {
         rejection.operation_id == revoked_rename
             && rejection.reason
@@ -3420,7 +3428,7 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
                 }
     }));
 
-    // The remover never held the rename: its fix names no top for it, so it stays refused.
+    // The remover never held the rename: its fix names no top for it, so it has no effect.
     mark_caught_up(&first, room_id);
     let fixes = first
         .app
@@ -3432,7 +3440,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     let report = rooms
         .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
         .expect("admit them again");
-    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
+    let _ = report;
+    assert!(!space_state(&member, room_id).is_effective(revoked_rename));
     // The fix is the memo: no second fix by the same device, across restarts too (C1).
     assert_eq!(
         first
@@ -3444,8 +3453,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     );
 
     // N2: the sibling that built on it learns of the removal and fixes too. Its fix names only
-    // records signed before the removal and rests on none signed after it, so the rename stays
-    // refused everywhere and has no effect on the sibling either.
+    // records signed before the removal and rests on none signed after it, so the rename keeps
+    // no effect anywhere, the sibling included.
     merge_governance(&third, &first);
     register(&third, &member, room_id);
     import_scope(&first, &third, room_id, space);
@@ -3462,7 +3471,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
         authoring::fetch_scope_operations(third.app.store(), space).expect("read the Space scope");
     import_operations_report(&third, &member, room_id, operations);
     let state = space_state(&member, room_id);
-    assert!(!state.is_admitted(revoked_rename));
+    assert!(state.is_admitted(revoked_rename));
+    assert!(!state.is_effective(revoked_rename));
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 

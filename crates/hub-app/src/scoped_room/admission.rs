@@ -29,7 +29,7 @@
 //!    after the removal ([`hub_room::verify_signed_before_device_removal`]),
 //!    is [`ScopedAdmissionRejectReason::SignedAfterDeviceRemoval`] -- the
 //!    local account's own included -- unless a verified candidate by an
-//!    active device of a member rests on it, through any candidate of the call
+//!    active device rests on it (GOV-03), through any candidate of the call
 //!    or the pending buffer: what another member already built on stays, so
 //!    nothing it admitted is stranded. One dated before the removal is the
 //!    device's past and is judged like any other. An operation whose
@@ -240,7 +240,7 @@ pub enum ScopedAdmissionRejectReason {
     StaleAuthorityExpired { account_id: AccountId },
     /// ADR 0062: the operation is signed by a device its author's account
     /// removed, at or after the removal, and no verified candidate of an
-    /// active member device rests on it. Never stored.
+    /// active device rests on it (GOV-03). Never stored.
     SignedAfterDeviceRemoval {
         account_id: AccountId,
         device_id: DeviceId,
@@ -1034,6 +1034,83 @@ fn signed_before_removal(
     operation: &SignedRoomScopedOperation,
 ) -> bool {
     hub_room::verify_signed_before_device_removal(operation, authority).is_ok()
+}
+
+/// What `operation` rests on (ADR 0062, GOV-03): its previous operation, its causal parents
+/// and, for an acceptance, the invite it accepts.
+fn rests_on(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut dependencies = body.causal_parents.as_slice().to_vec();
+    dependencies.extend(body.previous_operation_id);
+    if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) =
+        decode_room_scoped_control_action(operation)
+    {
+        dependencies.push(acceptance.invite_operation_id);
+    }
+    dependencies
+}
+
+/// GOV-03 (ADR 0062 R1 "rests on"): `removed`, the candidates refused as a removed device's,
+/// less each one refused only as signed at or after the removal that a builder rests on,
+/// through any verified candidate of the call (the pending buffer's included). A builder is a
+/// verified candidate signed by a device its account never removed. A removal's instant is its account's word alone and may name any time
+/// before the device's records; what another active device already built on is that
+/// device's past on every holder, so a device that admitted it long ago and one catching up
+/// today keep the same Space. Only content names what a record rests on, and only a verified
+/// builder starts the walk, so no fabricated record stands in it. A device holding the
+/// removed one could date a record before the removal anyway; the fixes of the device's past
+/// (R2, R3) bound it either way.
+fn released_by_builders(
+    signature_passed: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    authorities: &BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
+    removed: Vec<(RoomOperationId, ScopedAdmissionRejectReason)>,
+) -> Vec<(RoomOperationId, ScopedAdmissionRejectReason)> {
+    let after_removal: BTreeSet<RoomOperationId> = removed
+        .iter()
+        .filter(|(_, reason)| {
+            matches!(
+                reason,
+                ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
+            )
+        })
+        .map(|(operation_id, _)| *operation_id)
+        .collect();
+    if after_removal.is_empty() {
+        return removed;
+    }
+    let refused: BTreeSet<RoomOperationId> = removed
+        .iter()
+        .map(|(operation_id, _)| *operation_id)
+        .collect();
+    let mut walk: Vec<RoomOperationId> = signature_passed
+        .iter()
+        .filter(|(operation_id, operation)| {
+            !refused.contains(operation_id)
+                && authorities
+                    .get(&operation.unsigned.id_body.author_account_id)
+                    .is_some_and(|authority| {
+                        let (_, device, generation) = signer_of(operation);
+                        authority.device_removed_at(device, generation).is_none()
+                    })
+        })
+        .flat_map(|(_, operation)| rests_on(operation))
+        .collect();
+    let mut reached = BTreeSet::new();
+    while let Some(operation_id) = walk.pop() {
+        // A candidate refused on other grounds (above a fix's cut) is no builder's past here.
+        if reached.insert(operation_id)
+            && (!refused.contains(&operation_id) || after_removal.contains(&operation_id))
+            && let Some(operation) = signature_passed.get(&operation_id)
+        {
+            walk.extend(rests_on(operation));
+        }
+    }
+    removed
+        .into_iter()
+        .filter(|(operation_id, _)| {
+            !(after_removal.contains(operation_id) && reached.contains(operation_id))
+        })
+        .collect()
 }
 
 /// Why an operation of a device its author's account removed is refused here (ADR 0062), if
@@ -1955,6 +2032,7 @@ impl ScopedRoomUseCases {
                 removed.push((*operation_id, reason));
             }
         }
+        let removed = released_by_builders(&signature_passed, &resolved_authorities, removed);
         for (operation_id, reason) in removed {
             let operation = signature_passed
                 .remove(&operation_id)
@@ -1968,7 +2046,16 @@ impl ScopedRoomUseCases {
                 ?reason,
                 "scoped admission: refusing an operation of a removed device"
             );
-            refused_removed.push(operation);
+            // GOV-03: a governance record refused only as signed after the removal is not
+            // remembered: a builder arriving later asks for it again and releases it then.
+            let releasable = matches!(
+                reason,
+                ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
+            ) && operation.unsigned.id_body.scope.kind
+                != RoomScopeKind::WRITER_LANE;
+            if !releasable {
+                refused_removed.push(operation);
+            }
             report.rejected.push(ScopedAdmissionRejection {
                 operation_id,
                 reason,

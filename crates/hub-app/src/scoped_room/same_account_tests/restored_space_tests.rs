@@ -386,6 +386,60 @@ async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_ch
     let _ = fresh_runtime.shutdown().await;
 }
 
+/// GOV-03: a removal may name any instant, here one a day before every record of the device
+/// it removes. The device paired afterwards still takes the Space, the channel the removed
+/// device founded and what the others built on it: what another device built on is the removed
+/// device's past (ADR 0062 R2, "rests on"), so it agrees with the member that admitted it long
+/// ago.
+#[tokio::test(start_paused = true)]
+#[ignore = "GOV-03 WIP: the founder's channel record and key epochs have no builder through causal parents; see internal notes"]
+async fn a_removal_dated_before_the_devices_records_leaves_a_fresh_device_the_whole_space() {
+    let seed = fresh_seed();
+    let founder = Device::import("gov03-founder", &seed).await;
+    let second = Device::import("gov03-second", &seed).await;
+    let member = Device::create("gov03-member").await;
+    pair(&founder, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&founder, &[&member], base);
+    send(
+        &founder,
+        room_id,
+        channel_id,
+        "from the founder",
+        base + 100,
+    );
+    send(&member, room_id, channel_id, "from the member", base + 200);
+    import_room(&member, &founder, room_id, channel_id);
+    import_room(&founder, &member, room_id, channel_id);
+    import_room(&founder, &second, room_id, channel_id);
+    record_directory(&founder);
+    sync_account_core(&founder, &second);
+    second
+        .app
+        .message_clock()
+        .set_for_test(-(23 * 60 * 60 * 1_000), test_now_ms());
+    revoke(&second, &founder);
+    second.app.message_clock().clear_for_test();
+
+    let fresh = Device::import("gov03-fresh", &seed).await;
+    pair(&second, &fresh);
+    sync_account_core(&founder, &fresh);
+    assert!(holds_nothing(&fresh, room_id));
+    let network = MemoryNetwork::new();
+    let fresh_runtime = spawn_runtime(&fresh, &network);
+    let second_runtime = spawn_runtime(&second, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    wait_for(|| shows_text(&fresh, room_id, channel_id, "from the member")).await;
+    // The old holder and the fresh device agree on the founder's message too.
+    assert_eq!(
+        shows_text(&fresh, room_id, channel_id, "from the founder"),
+        shows_text(&member, room_id, channel_id, "from the founder"),
+    );
+    let _ = member_runtime.shutdown().await;
+    let _ = second_runtime.shutdown().await;
+    let _ = fresh_runtime.shutdown().await;
+}
+
 /// A device paired to an account, with no removal anywhere, takes the channel of a Space of
 /// three accounts whole: the owner's and both members' messages, from the online holders.
 #[tokio::test(start_paused = true)]

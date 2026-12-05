@@ -33,6 +33,7 @@ struct Fixture {
     operations: Vec<GovernanceEnvelope>,
     historical: DeviceManifest,
     current: DeviceManifest,
+    removal: GovernanceOpId,
 }
 impl Fixture {
     fn new() -> Self {
@@ -79,6 +80,7 @@ impl Fixture {
                 revoked_at_ms,
             )
             .unwrap();
+        let removal = revoke.unsigned.governance_op_id;
         let mut operations = vec![a, b, revoke];
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let current = validate_complete_governance(root.account_id(), &operations)
@@ -93,6 +95,7 @@ impl Fixture {
             operations,
             historical,
             current,
+            removal,
         }
     }
     fn authority(&self, room: RoomId, historical: bool) -> AcceptedRoomAccountAuthority {
@@ -590,4 +593,55 @@ fn a_checkpoint_only_and_a_full_history_holder_agree_on_an_old_space_operation()
     assert_eq!(full.device_removed_at(first, 1), Some(5_000));
     assert_eq!(pruned.device_removed_at(first, 1), Some(5_000));
     assert_eq!(pruned.device_removed_at(device(6, 1).device_id(), 1), None);
+}
+
+/// GOV-03: a second removal of an already removed device, dated before its records, restates
+/// the first and never moves the removal's instant back: the records the first left valid stay
+/// valid, on a holder that adopts the newer authority and on one that starts from it.
+#[test]
+fn a_second_removal_dated_earlier_never_reaches_back_over_the_first() {
+    let f = Fixture::removed_at(5_000);
+    let held = f.authority(ROOM, true);
+    let first_removal = f.removal;
+    let empty = hub_core::relationship_smt::RelationshipLaneMap::from_heads(&[]).unwrap();
+    let again = f
+        .root
+        .revoke_device_with_lanes(
+            f.first.device_id(),
+            1,
+            0,
+            None,
+            empty.root(),
+            None,
+            GovernanceRefs::new(vec![first_removal]).unwrap(),
+            3,
+            1,
+        )
+        .unwrap();
+    let mut operations = f.operations.clone();
+    operations.push(again);
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let current = validate_complete_governance(f.root.account_id(), &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let newer = AcceptedRoomAccountAuthority::new(
+        ROOM,
+        f.root.account_id(),
+        ManifestAuthorityCommitment::from_manifest_and_envelopes(&current, &operations).unwrap(),
+        operations,
+        vec![f.historical.clone()],
+    )
+    .unwrap();
+    assert_eq!(newer.device_removed_at(f.first.device_id(), 1), Some(5_000));
+    let adopted = held.extended_by(&newer).unwrap();
+    assert_eq!(
+        adopted.device_removed_at(f.first.device_id(), 1),
+        Some(5_000)
+    );
+    let past = f.operation_at(&f.first, f.historical.manifest_id, 4_999);
+    judged(&past, &newer).unwrap();
+    judged(&past, &adopted).unwrap();
 }

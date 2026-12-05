@@ -538,8 +538,10 @@ fn verifies(
         scope: space,
         operation_id: op.unsigned.operation_id,
     };
+    // GOV-03: a removed device's record signed after its removal is staged like any other;
+    // admission refuses it unless a verified record of the batch rests on it (ADR 0062 R2), so
+    // a device catching up keeps the Space an older holder admitted.
     hub_room::verify_scoped_support_signature(&record, op, authority).is_ok()
-        && hub_room::verify_signed_before_device_removal(op, authority).is_ok()
 }
 
 /// Whether `op` is a target invite, which every ticket carries whole: no proof of history.
