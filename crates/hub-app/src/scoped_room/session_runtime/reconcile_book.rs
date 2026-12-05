@@ -13,6 +13,13 @@ const RETRY_KEYS_CAP: usize = 65_536;
 /// local posts start ([`RetryBook::rearm_after_post`]), so a burst of posts
 /// during a partition that still holds restarts their backoff only once.
 const POST_REARM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// The least wait before a route change rearms a parked pair a second time; each later
+/// rearm that brought no session doubles it up to [`ROUTE_REARM_CAP`], with jitter. A route
+/// invalidation also comes for changes that heal nothing (a mailbox pass, a local refresh):
+/// rearming every parked pair on each of them redialed an unreachable peer about every 30 s
+/// for days (tester log 2026-12-05). The first rearm after a pair parks is never held.
+const ROUTE_REARM_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+const ROUTE_REARM_CAP: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 pub(super) struct RoomWork {
@@ -135,6 +142,9 @@ pub(super) struct RetryBook {
     /// When a local post last rearmed each room's parked pairs, kept only for
     /// [`POST_REARM_INTERVAL`].
     post_rearms: BTreeMap<RoomId, Instant>,
+    /// Each tracked pair's route-change rearms since it last connected, and the earliest
+    /// time the next may come ([`ROUTE_REARM_FIRST`]); only pairs in `states`.
+    route_rearms: BTreeMap<SessionKey, (u32, Instant)>,
 }
 pub(super) trait RetryStore {
     fn get(&self, key: &SessionKey) -> Option<&RetryState>;
@@ -190,6 +200,7 @@ impl RetryStore for RetryBook {
 }
 impl RetryBook {
     pub(super) fn note_connected(&mut self, key: SessionKey) {
+        self.route_rearms.remove(&key);
         if let Some(state) = self.states.get_mut(&key) {
             self.deadlines.remove(&(state.next_attempt_at, key));
             if state.attempts >= super::MAX_REDIAL_FAILURES {
@@ -207,21 +218,26 @@ impl RetryBook {
         }
     }
 
-    pub(super) fn rearm(
-        &mut self,
-        mut matches: impl FnMut(&SessionKey) -> bool,
-    ) -> BTreeSet<RoomId> {
-        let mut rooms = BTreeSet::new();
+    pub(super) fn rearm(&mut self, matches: impl FnMut(&SessionKey) -> bool) -> BTreeSet<RoomId> {
+        self.rearm_keys(matches)
+            .into_iter()
+            .map(|key| key.0)
+            .collect()
+    }
+
+    /// The parked pairs `matches` takes, rearmed.
+    fn rearm_keys(&mut self, mut matches: impl FnMut(&SessionKey) -> bool) -> Vec<SessionKey> {
+        let mut rearmed = Vec::new();
         for (key, state) in &mut self.states {
             if state.attempts >= super::MAX_REDIAL_FAILURES && matches(key) {
                 super::log_sibling_window_reset(*key, state.attempts);
                 state.attempts = 0;
                 state.next_attempt_at = Instant::now();
                 self.deadlines.insert((state.next_attempt_at, *key));
-                rooms.insert(key.0);
+                rearmed.push(*key);
             }
         }
-        rooms
+        rearmed
     }
     /// C3-05: rearms `room`'s pairs that used up their redials once a local
     /// user posts there, since nothing else need tell this device a healed
@@ -275,9 +291,32 @@ impl RetryBook {
             self.route_cursor = Some(*last);
         }
         let selected: BTreeSet<_> = rooms.iter().copied().collect();
-        self.rearm(|key| selected.contains(&key.0));
+        let now = Instant::now();
+        let states = &self.states;
+        self.route_rearms.retain(|key, _| states.contains_key(key));
+        let held: BTreeSet<SessionKey> = self
+            .route_rearms
+            .iter()
+            .filter(|(key, (_, not_before))| selected.contains(&key.0) && *not_before > now)
+            .map(|(key, _)| *key)
+            .collect();
+        let rearmed = self.rearm_keys(|key| selected.contains(&key.0) && !held.contains(key));
+        for key in rearmed {
+            let rearms = self
+                .route_rearms
+                .get(&key)
+                .map_or(1, |(count, _)| count.saturating_add(1));
+            let wait = crate::backoff::jittered(ROUTE_REARM_FIRST, ROUTE_REARM_CAP, rearms);
+            self.route_rearms.insert(key, (rearms, now + wait));
+        }
         self.overflow_floor = None;
         rooms
+    }
+
+    /// Tracked route-change rearm entries (test only).
+    #[cfg(test)]
+    pub(super) fn route_rearm_len(&self) -> usize {
+        self.route_rearms.len()
     }
 
     pub(super) fn next_due(&self) -> Option<Instant> {
@@ -851,6 +890,62 @@ mod tests {
         );
         assert_eq!(book.get(&key).unwrap().attempts, 3);
     }
+    /// Tester log 2026-12-05: route invalidations every few seconds rearmed an unreachable
+    /// sibling and four members each time they parked, so each was dialed about every 30 s
+    /// for two days. A storm of route changes now rearms a parked pair once, then only after
+    /// a growing wait; a connection starts it over, and the bookkeeping stays one entry per
+    /// tracked pair however many failures and route changes come.
+    #[tokio::test(start_paused = true)]
+    async fn a_route_change_storm_rearms_a_parked_pair_once_per_growing_wait() {
+        let mut book = RetryBook::default();
+        let sibling = (
+            room(1),
+            SessionPeer::Sibling(hub_core::ids::DeviceId::from_bytes([7; 32])),
+        );
+        let park = |book: &mut RetryBook| {
+            for _ in 0..super::super::MAX_REDIAL_FAILURES {
+                super::super::schedule_retry(book, sibling, Instant::now(), None);
+            }
+            assert!(!book.get(&sibling).unwrap().ready(Instant::now()));
+        };
+        park(&mut book);
+        book.route_changed_rooms();
+        assert!(
+            book.get(&sibling).unwrap().ready(Instant::now()),
+            "first rearm"
+        );
+        let mut rearms = 1;
+        // Five route changes a minute for two days, the pair failing each dial it gets.
+        for _ in 0..(2 * 24 * 60 * 5) {
+            tokio::time::advance(Duration::from_secs(12)).await;
+            if book.get(&sibling).unwrap().ready(Instant::now()) {
+                park(&mut book);
+            }
+            book.route_changed_rooms();
+            if book.get(&sibling).unwrap().attempts == 0 {
+                rearms += 1;
+            }
+        }
+        // Waits of 30 s doubling to 30 min: a few dozen rearms in two days, not thousands.
+        assert!(rearms < 2 * 24 * 4, "{rearms} rearms");
+        assert!(
+            rearms > 10,
+            "a parked pair is still tried now and then: {rearms}"
+        );
+        assert!(book.route_rearm_len() <= 1);
+
+        park(&mut book);
+        book.note_connected(sibling);
+        assert_eq!(
+            book.route_rearm_len(),
+            0,
+            "a connection starts the waits over"
+        );
+        park(&mut book);
+        book.route_changed_rooms();
+        assert!(book.get(&sibling).unwrap().ready(Instant::now()));
+    }
+
     #[test]
     fn p8_failed_pairs_park_without_timers_and_only_meaningful_changes_rearm() {
         let mut book = RetryBook::default();
