@@ -1138,6 +1138,7 @@ fn poll_change_after_the_end_gives_one_tally_in_any_arrival_order() {
 /// The poll `target` of `peer` after `options` were defined at 20_000 and this account voted
 /// `choices` at 30_000, with `later` (a second definition of the same message, signed at
 /// 15_000) admitted last; returns the second definition's outcome.
+#[allow(clippy::too_many_arguments)]
 fn redefine_after_a_vote(
     store: &Store,
     device: &DeviceKeyBundle,

@@ -470,11 +470,11 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
     assert!(widest.iter().all(|emoji| emoji.len() == 64));
     let mut maximum = reaction;
     maximum.emojis = set(&widest.iter().map(String::as_str).collect::<Vec<_>>());
+    // REL-9: a revision past the bound is refused; the widest record at the bound fits.
     maximum.revision = u64::MAX;
-    assert_eq!(
-        encode_canonical_body(&maximum).unwrap().len(),
-        DIRECT_MESSAGE_REACTION_BYTES
-    );
+    assert!(encode_canonical_body(&maximum).is_err());
+    maximum.revision = hub_core::direct_message::MAX_REACTION_REVISION;
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_REACTION_BYTES);
 }
 
 /// #142: a pin record names its target and carries the pin flag, pinned or
