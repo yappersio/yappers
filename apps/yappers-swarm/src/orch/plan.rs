@@ -234,6 +234,10 @@ pub struct PlanFile {
     pub name: String,
     pub size: u64,
     pub seed: u64,
+    /// A typed payload (`jpg`, `txt`, `json`; `files::kinds`); random bytes
+    /// when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -292,6 +296,23 @@ pub struct PlanSpaceMsg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_device_pref: Option<u32>,
     pub reactions: Vec<PlanReaction>,
+    /// The key of the message this one replies to (the busy Space's
+    /// conversations); sent as a plain message when the author's device does
+    /// not show the target yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Plan accounts the text mentions as `@<display name>`; sent as the
+    /// composer sends a picked mention (the account list and a reference).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    /// How long the author shows "typing" before the send.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub typing_ms: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -401,6 +422,7 @@ pub fn files(rng: &mut Rng, config: &Config, nonce: &str, probability: f64) -> V
                 config.dms.attachment_size_skew,
             ),
             seed: rng.next_u64(),
+            kind: None,
         })
         .collect()
 }
@@ -976,6 +998,9 @@ pub fn generate(config: &Config) -> Plan {
                 delete_at_ms,
                 delete_device_pref: None,
                 reactions,
+                reply_to: None,
+                mentions: Vec::new(),
+                typing_ms: 0,
             });
         }
     }

@@ -73,10 +73,14 @@ pub mod coverage;
 pub mod faults;
 pub mod features;
 mod soundboard_log;
+mod synthetic_video;
 mod synthetic_voice;
 pub use hub_app::swarm_hooks as modified_client;
 pub use hub_app::{PhotoStrip, strip_photo_metadata};
 pub use soundboard_log::{install_soundboard_log, soundboard_counters};
+pub use synthetic_video::{
+    video_start, video_stats, video_stop, video_streams, video_tree, video_unwatch, video_watch,
+};
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::command_error::CommandError;

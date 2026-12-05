@@ -1688,6 +1688,9 @@ impl Timeline<'_> {
             delete_at_ms: None,
             delete_device_pref: None,
             reactions: Vec::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+            typing_ms: 0,
         });
         Some(self.action(
             "space_message",

@@ -80,6 +80,24 @@ struct Shared {
     stats: Mutex<Option<std::fs::File>>,
     next_session: AtomicU64,
     epoch: Instant,
+    /// Process-wide totals for live reads (`SyntheticVoice::totals`): voiced
+    /// frames sent, frames played and loud ones, and the receive totals of
+    /// finished sessions plus the running one's latest.
+    totals: Totals,
+}
+
+#[derive(Default)]
+struct Totals {
+    sent: AtomicU64,
+    played: AtomicU64,
+    loud: AtomicU64,
+    done_rx: AtomicU64,
+    done_lost: AtomicU64,
+    done_late: AtomicU64,
+    live_rx: AtomicU64,
+    live_lost: AtomicU64,
+    live_late: AtomicU64,
+    max_jitter_ms: AtomicU64,
 }
 
 impl SyntheticVoice {
@@ -96,6 +114,7 @@ impl SyntheticVoice {
             stats: Mutex::new(file),
             next_session: AtomicU64::new(1),
             epoch: Instant::now(),
+            totals: Totals::default(),
         });
         state.set_voice_audio_backend(Arc::new(SyntheticBackend {
             shared: Arc::clone(&shared),
@@ -112,6 +131,24 @@ impl SyntheticVoice {
     #[must_use]
     pub fn is_speaker(&self) -> bool {
         self.shared.speaker.load(Ordering::Acquire)
+    }
+
+    /// Cumulative counters over every voice session of this process:
+    /// `(sent, played, loud, received, lost, late, max_jitter_ms)`.
+    #[must_use]
+    pub fn totals(&self) -> serde_json::Value {
+        let t = &self.shared.totals;
+        let get = |value: &AtomicU64| value.load(Ordering::Acquire);
+        serde_json::json!({
+            "speaker": self.is_speaker(),
+            "sent": get(&t.sent),
+            "played": get(&t.played),
+            "loud": get(&t.loud),
+            "received": get(&t.done_rx) + get(&t.live_rx),
+            "lost": get(&t.done_lost) + get(&t.live_lost),
+            "late": get(&t.done_late) + get(&t.live_late),
+            "maxJitterMs": get(&t.max_jitter_ms),
+        })
     }
 }
 
@@ -287,6 +324,7 @@ fn run(
                 MediaQueuePush::Queued => {
                     if voiced {
                         counters.sent += 1;
+                        shared.totals.sent.fetch_add(1, Ordering::AcqRel);
                         if index_in_period == 0 {
                             counters.segments.push(now_ms());
                         }
@@ -302,9 +340,11 @@ fn run(
         }
         while let Some(played) = media.try_next_playout() {
             counters.played += 1;
+            shared.totals.played.fetch_add(1, Ordering::AcqRel);
             if frame_rms(played.pcm()) >= LOUD_RMS {
                 let at = now_ms();
                 counters.loud += 1;
+                shared.totals.loud.fetch_add(1, Ordering::AcqRel);
                 match counters.last_loud_ms {
                     Some(last) => {
                         let gap = at.saturating_sub(last);
@@ -341,6 +381,25 @@ fn write_line(
     end: bool,
 ) {
     let totals = media.receive_totals();
+    let live = &shared.totals;
+    if end {
+        live.done_rx
+            .fetch_add(totals.received_frames, Ordering::AcqRel);
+        live.done_lost
+            .fetch_add(totals.lost_frames, Ordering::AcqRel);
+        live.done_late
+            .fetch_add(totals.late_frames, Ordering::AcqRel);
+        live.live_rx.store(0, Ordering::Release);
+        live.live_lost.store(0, Ordering::Release);
+        live.live_late.store(0, Ordering::Release);
+    } else {
+        live.live_rx
+            .store(totals.received_frames, Ordering::Release);
+        live.live_lost.store(totals.lost_frames, Ordering::Release);
+        live.live_late.store(totals.late_frames, Ordering::Release);
+    }
+    live.max_jitter_ms
+        .fetch_max(u64::from(totals.max_jitter_ms), Ordering::AcqRel);
     let line = serde_json::json!({
         "t": now_ms(),
         "pid": std::process::id(),

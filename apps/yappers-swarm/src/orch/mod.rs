@@ -3,6 +3,7 @@
 //! ([`verify`]) and writes `target/swarm/<run-id>/` with the report.
 
 mod bloat;
+mod busy;
 mod chaos;
 mod coverage;
 mod cross_version;
@@ -145,9 +146,33 @@ pub struct SwarmArgs {
         ]
     )]
     pub intensive: bool,
-    /// The intensive run's activity window: `2h`, `90m`, `600s` or seconds
-    /// (default 2h). Under 30 minutes it takes the smoke profile.
-    #[arg(long, requires = "intensive", value_parser = parse_duration)]
+    /// The busy Space: one or two crowded Spaces of 25-40 people with
+    /// personalities -- conversation bursts, replies, mentions, reaction
+    /// storms, threads, polls, stickers, link previews, files, a Yapp,
+    /// channels made and renamed, moderation, newcomers through the link, a
+    /// voice lounge of several channels people hop between and talk in turns,
+    /// synthetic streams to watch, DMs, groups and calls -- while a census
+    /// compares what members show. Alone, or beside `--intensive`'s waves;
+    /// `--duration 10m` is the smoke.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "smoke",
+            "life",
+            "spam_smoke",
+            "faults",
+            "chaos",
+            "bloat",
+            "bloat_quick",
+            "mirror_smoke",
+            "cross_version",
+            "infra_off"
+        ]
+    )]
+    pub busy: bool,
+    /// The intensive or busy run's activity window: `2h`, `90m`, `600s` or
+    /// seconds (default 2h). Under 30 minutes it takes the smoke profile.
+    #[arg(long, value_parser = parse_duration)]
     pub duration: Option<u64>,
     /// The bloat preset: one Space with 10 channels grows for an hour under
     /// heavy realistic use (about 5 msg/s, 30% with files up to 50 MB, each
@@ -462,6 +487,8 @@ struct Run {
     life: Option<Arc<life::Life>>,
     /// The intensive step, when `intensive.enabled`.
     intensive: Option<Arc<intensive::Intensive>>,
+    /// The busy Space, when `busy.enabled`.
+    busy: Option<Arc<busy::Busy>>,
 }
 
 /// A cross-version run's per-device bot binaries (`--bot-exe-map`).
@@ -700,6 +727,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let [before, after] = args.compare_scaling.as_slice() {
         return compare_scaling(before, after);
     }
+    if args.duration.is_some() && !args.intensive && !args.busy {
+        eprintln!("yappers-swarm: --duration needs --intensive or --busy");
+        return ExitCode::from(2);
+    }
     let overrides = match &args.config {
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|error| error.to_string())
@@ -724,7 +755,14 @@ async fn run(args: SwarmArgs) -> ExitCode {
     } else if args.chaos {
         Config::merged(Config::chaos(), overrides)
     } else if args.intensive {
-        Config::merged(Config::intensive(args.duration.unwrap_or(7_200)), overrides)
+        let duration = args.duration.unwrap_or(7_200);
+        let mut base = Config::intensive(duration);
+        if args.busy {
+            base.with_busy(duration);
+        }
+        Config::merged(base, overrides)
+    } else if args.busy {
+        Config::merged(Config::busy(args.duration.unwrap_or(7_200)), overrides)
     } else if args.life {
         let base = if args.smoke {
             Config::life_smoke()
@@ -888,6 +926,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
         intensive::governance::extend_plan(&mut plan);
         intensive::plan::generate(&config.intensive, config.seed, plan.activity_ms)
     });
+    // The busy Space's people, Spaces and conversations come last, so the
+    // life loop never acts on them.
+    let busy_plan = config
+        .busy
+        .enabled
+        .then(|| busy::plan::extend_plan(&config, &mut plan));
     // The chaos schedule writes its actions into the main plan.
     let chaos_plan = config
         .chaos
@@ -936,6 +980,14 @@ async fn run(args: SwarmArgs) -> ExitCode {
             }
         }
     }
+    // The busy crowd mixes the machines in every room.
+    if let Some(busy_plan) = &busy_plan
+        && hosts.configured()
+    {
+        for (device, host) in busy::plan::spread_hosts(&busy_plan.people, &hosts.names()) {
+            pins.entry(device).or_insert(host);
+        }
+    }
     if let Err(error) = hosts.place(&all_devices, &pins, config.seed) {
         eprintln!("yappers-swarm: {error}");
         return ExitCode::from(2);
@@ -964,11 +1016,14 @@ async fn run(args: SwarmArgs) -> ExitCode {
         } else if args.chaos {
             "chaos"
         } else if args.intensive {
-            if config.intensive.profile == "intensive-smoke" {
-                "intensive-smoke"
-            } else {
-                "intensive"
+            match (config.intensive.profile == "intensive-smoke", args.busy) {
+                (true, true) => "intensive-busy-smoke",
+                (true, false) => "intensive-smoke",
+                (false, true) => "intensive-busy",
+                (false, false) => "intensive",
             }
+        } else if args.busy {
+            config.busy.profile.as_str()
         } else if args.life {
             if args.smoke { "life-smoke" } else { "life" }
         } else if args.mirror_smoke {
@@ -1087,6 +1142,25 @@ async fn run(args: SwarmArgs) -> ExitCode {
             intensive_plan.activity_ms / 1_000,
             intensive_plan.warmup_ms / 1_000,
             config.intensive.coverage_ranks
+        );
+    }
+    if let Some(busy_plan) = &busy_plan {
+        write_json(&run_dir.join("busy-plan.json"), busy_plan);
+        println!(
+            "busy: profile `{}`, {} people, {} Spaces, {} channel messages and {} DMs in the plan, \
+             {} voice stays; timeline {}",
+            busy_plan.profile,
+            busy_plan.people.len(),
+            busy_plan.spaces.len(),
+            busy_plan.messages,
+            busy_plan.dms,
+            busy_plan.stays.len(),
+            busy_plan
+                .counts()
+                .iter()
+                .map(|(kind, count)| format!("{count} {kind}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     if let Some(bloat_plan) = &bloat_plan {
@@ -1505,6 +1579,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
             mailbox_endpoints,
         )
     });
+    let busy_owner_hooks = busy_plan
+        .as_ref()
+        .map(busy::plan::BusyPlan::owner_hooks)
+        .unwrap_or_default();
+    let busy_step = busy_plan.map(|busy_plan| busy::Busy::new(config.clone(), busy_plan));
     let bloat = bloat_plan.map(|bloat_plan| {
         bloat::Bloat::new(
             config.clone(),
@@ -1545,6 +1624,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         mirror,
         life: life_step,
         intensive: intensive_step,
+        busy: busy_step,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     if let Some(links) = share_links {
@@ -1552,6 +1632,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(code) = &args.friend_code {
         exec.install_friend_code(code.trim().to_owned());
+        exec.set_friend_code_candidates(busy_owner_hooks);
     }
     let interrupted = tokio::select! {
         () = flow(&run, &exec) => false,
@@ -1700,6 +1781,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .life
         .as_ref()
         .map(|life| tokio::spawn(Arc::clone(life).run(Arc::clone(exec))));
+    // And the busy Space's timeline.
+    let busy_run = run
+        .busy
+        .as_ref()
+        .map(|step| tokio::spawn(Arc::clone(step).run(Arc::clone(exec))));
     // And the intensive step: waves, samplers, restarts, coverage rotation.
     let intensive_run = run
         .intensive
@@ -1737,6 +1823,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     if let Some(intensive_run) = intensive_run {
         phase("intensive");
         let _ = intensive_run.await;
+    }
+    if let Some(busy_run) = busy_run {
+        phase("busy");
+        let _ = busy_run.await;
     }
     if let Some(moderation_run) = moderation_run {
         phase("moderation");
@@ -2520,6 +2610,25 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some((_, own)) = &intensive_report {
         extra.extend(own.iter().cloned());
     }
+    // The busy Space's own findings, crashes of its bots with their logs' last lines.
+    let busy_report = run.busy.as_ref().map(|step| {
+        let logs: BTreeMap<String, String> = run
+            .fleet
+            .slots()
+            .filter_map(|slot| {
+                let text = if slot.is_remote() {
+                    collected_bot_log(run, &slot.id)?
+                } else {
+                    std::fs::read_to_string(&slot.log).ok()?
+                };
+                Some((slot.id.clone(), text))
+            })
+            .collect();
+        step.analyze(&ledger, &logs)
+    });
+    if let Some((_, findings)) = &busy_report {
+        extra.extend(findings.iter().cloned());
+    }
     // Bloat findings use the same totals, category map/table and finding list as every
     // other stage. Its attachment below only adds the detailed section.
     let bloat_report = run.bloat.as_ref().map(|bloat| {
@@ -2670,6 +2779,16 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
                 verdict.verdict,
                 verdict.summary
             );
+        }
+    }
+    if let (Some(step), Some((busy_report, findings))) = (&run.busy, &busy_report) {
+        write_json(&run.run_dir.join("busy.json"), busy_report);
+        write_json(&run.run_dir.join("busy-ledger.json"), &*step.records());
+        json_report["busy"] = busy_report.clone();
+        let section = busy::Busy::markdown(busy_report, findings);
+        match markdown.find("\n## Phases") {
+            Some(at) => markdown.insert_str(at, &format!("\n{section}")),
+            None => markdown.push_str(&section),
         }
     }
     if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
