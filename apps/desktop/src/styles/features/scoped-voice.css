@@ -604,12 +604,6 @@
   color: var(--hub-voice-live);
 }
 
-.hub-scope-voice-stage.hub-part-kicker {
-  display: none;
-  align-items: center;
-  gap: 7px;
-}
-
 /* The title keeps its room first: the facts beside it give way before it truncates. */
 .hub-scope-voice-stage.hub-part-title {
   flex: 0 1 auto;
@@ -1222,7 +1216,6 @@
   gap: 8px;
 }
 
-.hub-scope-voice-session.hub-part-kicker,
 .hub-scope-voice-session.hub-part-title-links,
 .hub-scope-voice-session.hub-part-count-connected,
 .hub-scope-voice-session.hub-part-heading-peers,

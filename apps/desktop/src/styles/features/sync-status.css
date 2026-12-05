@@ -132,8 +132,8 @@
   block-size: 6px;
   margin-block-start: 0.55em;
   border-radius: 50%;
-  background: var(--hub-text-tertiary);
-  opacity: 0.45;
+  /* Only the connection row's mark carries state (its tone); other rows keep the column, no dot. */
+  background: transparent;
 }
 
 .hub-scope-sync-status.hub-part-row[data-kind="connection"] .hub-part-mark {

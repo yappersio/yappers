@@ -26,7 +26,6 @@
   .mobile-voice-summary-copy > p { margin:0 0 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); text-transform:none; }
   .mobile-voice-summary-copy :is(h1,h2) { margin:0; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); color:var(--hub-text-body); text-transform:none; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .mobile-voice-summary-status { display:flex; align-items:center; gap:6px; min-inline-size:0; white-space:nowrap; margin-block-start:8px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); }
-  .mobile-voice-status-dot { flex:none; inline-size:6px; block-size:6px; border-radius:50%; background:var(--hub-text-secondary); }
   .mobile-voice-summary-art { display:grid; place-items:center; inline-size:88px; block-size:72px; overflow:hidden; }
   .mobile-voice-summary-art .mobile-space-art { inline-size:100%; block-size:100%; }
   .mobile-voice-section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:20px 0 12px; }

@@ -51,8 +51,8 @@ export const relayPack = definePack({
   voiceContext: "session",
   memberPanel: {
     kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none",
-    metrics: { row: 46, head: 32, gap: 0, avatar: 38 }, count: "padded-caps",
-    kicker: true, waitingNote: true, paddedCounts: true,
+    metrics: { row: 46, head: 32, gap: 0, avatar: 38 }, count: "online-of-total",
+    waitingNote: true,
   },
   activityTrafficSlots: 8,
   bubbleRadiusMax: 12,

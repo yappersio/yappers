@@ -5,7 +5,6 @@
 import type {
   BotCallCode,
   BotEmbed,
-  BotEmbedColor,
   BotInteractionResponse,
   BotSelect,
 } from "../../../bridge/scopedBotMessagesBridge";
@@ -73,23 +72,6 @@ export function selectReady(select: BotSelect, chosen: readonly string[]): boole
     chosen.length <= select.max &&
     chosen.every((value) => select.options.some((option) => option.value === value))
   );
-}
-
-/** The CSS colour of an embed's edge: an accent index the look maps, or the bot's RGB. */
-export function embedEdge(color: BotEmbedColor | undefined): string | undefined {
-  if (color === undefined) return undefined;
-  if (color.kind === "rgb") return color.hex;
-  const palette = [
-    "var(--hub-accent-primary)",
-    "var(--hub-state-info)",
-    "var(--hub-state-success)",
-    "var(--hub-state-warning)",
-    "var(--hub-state-danger)",
-    "var(--hub-accent-strong)",
-    "var(--hub-state-pending)",
-    "var(--hub-border-strong)",
-  ];
-  return palette[color.index] ?? palette[0];
 }
 
 /** Inline fields share a row three at a time; any other field takes a row of its own. */

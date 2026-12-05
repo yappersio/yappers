@@ -5,19 +5,11 @@
 
 export const experienceRelayMessages = {
   doors: {
-    /** The door column's head: "SPACES 04". */
-    head: "Spaces",
-    /** The vertical tag along the column's foot; the word in brackets is lime. */
-    tag: "[Yappers]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
     create: "Neu",
     join: "Beitreten",
-    /** The column's foot, under the seeded barcode: "Build 0.0.1" (the app's own version). */
-    build: (version: string) => `Build ${version}`,
   },
   place: {
-    /** The place card's chip: "NODE 01 // TKY". */
-    node: (index: string) => `Node ${index}`,
     refreshing: "Wird aktualisiert",
     refreshFailed: "Aktualisierung fehlgeschlagen",
   },
@@ -72,10 +64,5 @@ export const experienceRelayMessages = {
     resolving: "Löse {name} auf",
     /** One segment of the tape: "RELAY JUMP > TKY -> IST > ". */
     tape: (from: string, to: string) => `Relay-Sprung ▸ ${from} → ${to} ▸ `,
-  },
-  home: {
-    /** The Home poster's chip: "NODE // HOME". */
-    node: "Node",
-    home: "Start",
   },
 } as const;

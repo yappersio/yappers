@@ -1,5 +1,5 @@
 // A bot's embeds and components under its message (docs/design/bot-accounts.md, "Embeds and
-// components"): cards in the active look's own dialect (a coloured edge, the title, the
+// components"): cards in the active look's own dialect (the title, the
 // description in the message markup, a grid of fields, the footer and time, and a thumbnail that
 // is one of the message's own attachments), then rows of buttons or a select menu. Nothing here
 // loads anything remote: a card's link and a link button open only through the external-link
@@ -7,7 +7,7 @@
 // message, shown busy while it waits; the bot's private answer shows only to this reader, and a
 // bot that does not answer within five seconds reads "<bot> didn't respond".
 
-import { Component, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, useMemo, useState, type ReactNode } from "react";
 
 import {
   scopedPressBotComponent,
@@ -26,7 +26,6 @@ import { useMessageBody } from "../../messageBody/useMessageBody";
 import {
   IDLE,
   dismissEphemeral,
-  embedEdge,
   fieldRows,
   finishPress,
   selectReady,
@@ -68,18 +67,13 @@ export function BotEmbedCard({ embed, accountId, renderThumbnail }: BotEmbedCard
   const { messages, localeTag } = useI18n();
   const text = messages.botMessages;
   const openLink = useLinkOpener(accountId);
-  const edge = embedEdge(embed.color);
   const thumbnail = embed.thumbnail === undefined ? null : renderThumbnail?.(embed.thumbnail) ?? null;
   const at = embed.timestampMs === undefined ? null : new Date(embed.timestampMs);
   const time = at === null || !Number.isFinite(at.getTime())
     ? null
     : new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(at);
   return (
-    <section
-      {...part("embed", { "data-edge": edge === undefined ? undefined : "" })}
-      aria-label={embed.title ?? text.card}
-      style={edge === undefined ? undefined : ({ "--bot-embed-edge": edge } as CSSProperties)}
-    >
+    <section {...part("embed")} aria-label={embed.title ?? text.card}>
       <div {...part("embed-main")}>
         {embed.title !== undefined && (
           <h3 {...part("embed-title")}>

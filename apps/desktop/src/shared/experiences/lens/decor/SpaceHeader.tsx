@@ -50,7 +50,7 @@ export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps)
   if (online !== null) {
     known.push(
       <span key="here" data-scope="space-header" data-part="here" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-here">
-        <i data-scope="space-header" data-part="here-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-here-dot" />
+        {online > 0 && <i data-scope="space-header" data-part="here-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-here-dot" />}
         {text.here(format.format(online))}
       </span>,
     );

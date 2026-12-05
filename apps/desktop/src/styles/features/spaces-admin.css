@@ -100,14 +100,6 @@
   font-weight: inherit;
 }
 
-.hub-scope-space-members.hub-part-kicker {
-  display: none;
-}
-
-.hub-scope-space-members.hub-part-kicker-sep {
-  color: var(--hub-accent);
-}
-
 .hub-scope-space-members.hub-part-find {
   flex: none;
   padding: 0 12px 8px;

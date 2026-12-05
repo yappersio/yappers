@@ -600,7 +600,7 @@
 /* Relay: the Peers panel                                                                     */
 
 .hub-exp-relay {
-  /* .pp-hd: header-h 64, 0 16, a line below; kicker micro, PEERS 700 22 at 87.5 %, count right */
+  /* .pp-hd: header-h 64, 0 16, a line below; PEERS 700 22 at 87.5 %, count right */
   .hub-scope-space-members.hub-part-header {
     min-height: var(--hub-layout-header-h);
     padding: 0 16px;
@@ -610,34 +610,12 @@
   .hub-scope-space-members.hub-part-heading {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
+    align-items: center;
     gap: 0 10px;
-  }
-
-  /* "SPACE // <name>" (ScopedMemberPanel's SpaceKicker): <name> is the Space's
-     own name. Below 1.15, this row's line box can clip a Turkish capital's
-     dot (I) or cedilla (C, S) on the name span; padding-block widens the
-     row's own clip box instead, with a cancelling negative margin-block so
-     the header's layout is unchanged (the [data-truncate] trick, styles/base/type.css). */
-  .hub-scope-space-members.hub-part-kicker {
-    display: flex;
-    grid-column: 1;
-    gap: 6px;
-    margin: 0;
-    overflow: hidden;
-    color: var(--hub-text-tertiary);
-    font: var(--hub-type-kicker);
-    font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: var(--hub-type-kicker-tracking);
-    text-transform: var(--hub-type-kicker-case);
-    white-space: nowrap;
-    padding-block: 0.14em;
-    margin-block: -0.14em;
   }
 
   .hub-scope-space-members.hub-part-title {
     grid-column: 1;
-    margin-top: 6px;
     font: var(--hub-type-panel-title);
     font-stretch: var(--hub-type-panel-title-stretch);
     letter-spacing: var(--hub-type-panel-title-tracking);
@@ -646,7 +624,6 @@
 
   .hub-scope-space-members.hub-part-count {
     grid-column: 2;
-    grid-row: 1 / span 2;
     align-self: center;
     color: var(--hub-text-tertiary);
     font: var(--hub-type-micro);
@@ -654,19 +631,6 @@
     letter-spacing: var(--hub-type-micro-tracking);
     text-transform: var(--hub-type-micro-case);
     text-align: end;
-  }
-
-  .hub-scope-space-members.hub-part-count b {
-    display: block;
-    margin-bottom: 4px;
-    color: var(--hub-accent);
-    font: var(--hub-type-panel-title);
-    font-stretch: var(--hub-type-panel-title-stretch);
-    letter-spacing: var(--hub-type-panel-title-tracking);
-  }
-
-  .hub-scope-space-members.hub-part-count b span {
-    color: var(--hub-text-tertiary);
   }
 
   /* .linkmap: the pack's link map carries its own 14 16 2 margin and 158 px height */
@@ -684,7 +648,6 @@
     margin: 12px 16px 4px;
     padding: 11px 12px;
     background: var(--hub-surface-reading-solid, var(--hub-surface-sunken));
-    box-shadow: var(--hub-shadow-skins-spaces-admin-2);
     color: var(--hub-text-secondary);
     font: var(--hub-type-caption);
     font-stretch: var(--hub-type-caption-stretch);

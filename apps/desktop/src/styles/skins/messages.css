@@ -125,20 +125,11 @@
     --hub-author-color: var(--hub-accent);
   }
 
-  /* The current row as a channel's: the selected wash, a 3 px lime bar 8 px outside the row. */
+  /* The current row as a channel's: the selected wash. */
   .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     background: var(--hub-surface-selected);
     box-shadow: none;
     color: var(--hub-text-primary);
-  }
-
-  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: -8px;
-    inline-size: 3px;
-    background: var(--hub-accent);
   }
 
   .hub-scope-messages-chooser.hub-part-card {

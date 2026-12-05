@@ -133,7 +133,6 @@
 
 :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox)[data-highlighted] {
   background: var(--hub-menu-item-hover);
-  box-shadow: var(--hub-shadow-components-overlays-1);
 }
 
 /* When any row of a level has an icon, every row reserves the 16 px icon slot. */

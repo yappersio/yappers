@@ -98,10 +98,6 @@ function spaceIdGroups(spaceId: string): string {
   return (spaceId.slice(0, 12).toUpperCase().match(/.{1,4}/g) ?? []).join(" ");
 }
 
-function pad2(count: number): string {
-  return String(count).padStart(2, "0");
-}
-
 /**
  * A Space's members in the context column beside a text channel
  * (design-system 10.4, plan 7.10), drawn as the applied experience's
@@ -464,7 +460,6 @@ export function ScopedMemberPanel({
     >
       <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
         <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">
-          {dialect.kicker === true && spaceName !== "" && <SpaceKicker name={spaceName} />}
           <h2 data-scope="space-members" data-part="title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title">
             {title}
           </h2>
@@ -622,20 +617,6 @@ export function ScopedMemberPanel({
   );
 }
 
-/** Relay's kicker above the title: "SPACE, a middle dot, <name>". */
-function SpaceKicker({ name }: { name: string }) {
-  const { messages } = useI18n();
-  return (
-    <p data-scope="space-members" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker">
-      <span>{messages.spaceAdmin.spaceKicker}</span>
-      <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-        {"\u00b7"}
-      </span>
-      <span data-user-text="">{name}</span>
-    </p>
-  );
-}
-
 /** The count's hover breakdown, or null when the Space has no bots to name. */
 export function memberCountBreakdown(total: number, bots: number, admin: MessageCatalog["spaceAdmin"]): string | null {
   if (bots <= 0) return null;
@@ -662,23 +643,6 @@ function MembersCount({ panel, tally, bots }: { panel: MemberPanelTrait; tally: 
         ) : (
           <>
             <b data-numeric="">{online}</b> {admin.ofTotalOnline(total)}
-          </>
-        );
-      break;
-    case "padded-caps":
-      content =
-        online === null ? (
-          <>
-            <b data-numeric="">{pad2(total)}</b>
-            {admin.membersCaps}
-          </>
-        ) : (
-          <>
-            <b data-numeric="">
-              {pad2(online)}
-              <span>/{total}</span>
-            </b>
-            {admin.onlineCaps}
           </>
         );
       break;
@@ -749,7 +713,7 @@ export function SectionHead({ panel, head }: { panel: MemberPanelTrait; head: Me
       </span>
       <span data-scope="space-members" data-part="head-rule" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-rule" />
       <span data-scope="space-members" data-part="head-count" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-count">
-        {panel.paddedCounts === true ? pad2(count) : count}
+        {count}
       </span>
     </>
   );

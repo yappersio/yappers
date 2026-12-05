@@ -273,12 +273,8 @@
 }
 
 /* ------------------------------------------------------------------------
- * A held message in the timeline: the row is marked, and the note sits under its text.
+ * A held message in the timeline: the note sits under its text.
  */
-.hub-scope-message-row.hub-part-row[data-review] {
-  border-inline-start: var(--hub-space-0-5) dashed var(--hub-warning);
-}
-
 .hub-scope-review-note.hub-part-root {
   display: grid;
   gap: var(--hub-space-1);

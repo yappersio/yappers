@@ -25,7 +25,7 @@
   --hub-surface-nav-hover: #21251e;
   --hub-surface-pressed: #2b3027;
   --hub-surface-selected: linear-gradient(90deg, rgba(212, 255, 0, 0.11), rgba(212, 255, 0, 0.02) 80%);
-  --hub-surface-selected-edge: inset 3px 0 0 #d4ff00;
+  --hub-surface-selected-edge: inset 0 0 0 1px rgba(212, 255, 0, 0.28);
   --hub-text-primary: #edf0e6;
   --hub-text-body: #dde1d5;
   --hub-text-secondary: #a7ad9d;

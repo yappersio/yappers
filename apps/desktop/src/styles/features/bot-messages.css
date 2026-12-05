@@ -20,8 +20,6 @@
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-raised);
   color: var(--hub-text-primary);
-  /* The bot's colour is only ever a thin edge, so any value reads in any look. */
-  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-line-subtle));
   min-inline-size: 0;
 }
 

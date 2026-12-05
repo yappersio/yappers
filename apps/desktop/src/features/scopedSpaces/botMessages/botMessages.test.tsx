@@ -25,7 +25,6 @@ import {
   IDLE,
   MAX_EPHEMERALS,
   dismissEphemeral,
-  embedEdge,
   fieldRows,
   finishPress,
   selectReady,
@@ -171,9 +170,6 @@ describe("bot interaction state", () => {
     expect(selectReady(select, ["a", "a"])).toBe(false);
     expect(selectReady(select, ["z"])).toBe(false);
     expect(fieldRows(RICH.embeds[0].fields).map((row) => row.length)).toEqual([2, 1]);
-    expect(embedEdge({ kind: "rgb", hex: "#abcdef" })).toBe("#abcdef");
-    expect(embedEdge({ kind: "accent", index: 2 })).toBe("var(--hub-state-success)");
-    expect(embedEdge(undefined)).toBeUndefined();
   });
 });
 
@@ -272,7 +268,7 @@ describe("bot card and buttons", () => {
   it("draws the card's parts and never loads anything remote", () => {
     const html = view();
     expect(html).toContain('data-part="embed"');
-    expect(html).toContain("--bot-embed-edge:var(--hub-state-success)");
+    expect(html).not.toContain("--bot-embed-edge");
     expect(html).toContain('aria-label="Open link: https://example.com/poll"');
     expect(html).toMatch(/<strong[^>]*>one<\/strong>/u);
     expect(html).toContain('data-columns="2"');

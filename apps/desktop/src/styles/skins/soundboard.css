@@ -53,10 +53,6 @@
   border-color: var(--hub-line-default);
 }
 
-.hub-exp-relay .soundboard-tile[data-state="playing"] {
-  border-inline-start-width: 3px;
-}
-
 .hub-exp-terminal .soundboard-tile,
 .hub-exp-terminal .soundboard-chip,
 .hub-exp-terminal .sound-trim-strip,

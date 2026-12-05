@@ -1,10 +1,5 @@
 /* Scoped recipes consumed by styles/components/overlays.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
 
-:is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox)[data-highlighted] {
-
-    --hub-shadow-components-overlays-1: inset var(--hub-row-bar, 2px) 0 0 var(--hub-accent);
-}
-
 .hub-scope-combobox.hub-part-input[data-invalid]:focus-visible {
 
     --hub-shadow-components-overlays-2: inset 0 0 0 2px var(--hub-danger);

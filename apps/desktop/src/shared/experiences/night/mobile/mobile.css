@@ -36,13 +36,13 @@
     .mobile-night-platform-sign { position:relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; background:transparent; }
     .mobile-night-platform-sign .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
     .mobile-night-platform-sign h1 { font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
-    :is(.mobile-home-row,.mobile-home-dm,.mobile-home-request,.mobile-home-code) { border:1px solid var(--hub-line-default); border-inline-start:2px solid var(--hub-accent); border-radius:var(--mobile-radius-control); background:var(--hub-surface-reading-solid); }
-    .mobile-menu-sheet { border:1px solid var(--hub-line-strong); border-block-start:2px solid var(--hub-accent); border-radius:var(--mobile-radius-control) var(--mobile-radius-control) 0 0; }
+    :is(.mobile-home-row,.mobile-home-dm,.mobile-home-request,.mobile-home-code) { border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-control); background:var(--hub-surface-reading-solid); }
+    .mobile-menu-sheet { border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control) var(--mobile-radius-control) 0 0; }
     .mobile-night-voice-stage { position:absolute; inset:0; overflow:hidden; }
     .mobile-night-voice-stage canvas { inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-night-voice-veil { position:absolute; inset:0; background:linear-gradient(180deg,color-mix(in srgb,var(--hub-surface-reading-solid) 40%,transparent),var(--hub-surface-reading-solid) 90%); }
     .mobile-voice-view[data-kit-stage] { background:var(--hub-surface-chrome-solid); }
-    .mobile-voice-summary { padding:12px; border:1px solid var(--hub-line-strong); border-inline-start:3px solid var(--hub-accent); border-radius:var(--mobile-radius-control); background:var(--hub-surface-chrome-solid); }
+    .mobile-voice-summary { padding:12px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); background:var(--hub-surface-chrome-solid); }
     .mobile-voice-section-heading { padding:8px; background:var(--hub-surface-chrome-solid); border-block-end:1px solid var(--hub-line-strong); }
     /* Every person is a station card (F31): one sign-board card each, the line running through the
        stations across the row, down the rows past the card cap (dashed where the link is relayed). */
@@ -62,5 +62,5 @@
   .hub-exp-night .mobile-night-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
   .hub-exp-night .mobile-night-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; opacity:.6; }
   .hub-exp-night .mobile-night-switch-ring { position:absolute; inset:0 auto auto 0; inline-size:80px; block-size:80px; border:3px solid var(--hub-accent); border-radius:50%; box-shadow:var(--hub-shadow-shared-experiences-night-mobile-mobile-4); }
-  .hub-exp-night .mobile-night-switch-title { position:absolute; inset-inline:24px; inset-block-start:62%; padding:12px 16px; border-inline-start:3px solid var(--hub-accent); border-radius:var(--mobile-radius-control); background:var(--hub-surface-chrome-solid); color:var(--hub-text-primary); overflow-wrap:anywhere; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
+  .hub-exp-night .mobile-night-switch-title { position:absolute; inset-inline:24px; inset-block-start:62%; padding:12px 16px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); background:var(--hub-surface-chrome-solid); color:var(--hub-text-primary); overflow-wrap:anywhere; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
 }

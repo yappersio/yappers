@@ -52,7 +52,7 @@ export function SpaceHeader({ space, status, facts, onRetry }: SpaceHeaderProps)
         )}
         {online !== null && (
           <span data-scope="space-header" data-part="online" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online">
-            <span data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />
+            {online > 0 && <span data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />}
             {shellText.online(format.format(online))}
           </span>
         )}

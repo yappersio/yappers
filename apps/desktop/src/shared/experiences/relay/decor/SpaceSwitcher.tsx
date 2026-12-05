@@ -18,17 +18,16 @@ import { anatomyProps } from "../../../ui/anatomy";
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
 // button. More doors than the column holds scroll (owner 2026-09-29,
-// useSwitcherScroller): the doors scroll down under the head and over the
+// useSwitcherScroller): the doors scroll down from the column's top and over the
 // two buttons, the column's ends fade where there are more, the marker rides
-// with its door, and the current door scrolls into view. The foot's tag and
-// barcode give way first, when the doors would not all fit with them (a pure
-// model of the column's rows, `doorLayout.ts`). The column's head, marker and
+// with its door, and the current door scrolls into view. The foot's
+// barcode gives way first, when the doors would not all fit with them (a pure
+// model of the column's rows, `doorLayout.ts`). The column's marker and
 // foot are decoration (`aria-hidden`).
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
 import { createRef, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
@@ -44,8 +43,6 @@ import { portalStore } from "../../../ui/portal/portalStore";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { markedWord } from "../catalogParts";
-import { doorIndex } from "../doorIndex";
 import { DOOR_FLICKER_MS, DOOR_GLITCH_KEYS, DOOR_GLITCH_MS, EASE, MARKER_MS } from "../portal/curves";
 import { DOOR_COLUMN, doorColumnOverflow, type DoorColumnEntry } from "./doorLayout";
 import { Barcode } from "./Texture";
@@ -105,12 +102,10 @@ function SpaceDoor({
   props,
   index,
   item,
-  position,
 }: {
   props: SpaceSwitcherProps;
   index: number;
   item: SwitcherSpaceItem;
-  position: number;
 }) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
@@ -137,11 +132,6 @@ function SpaceDoor({
         <span data-scope="relay-door" data-part="code" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">
           {item.code}
         </span>
-        {position >= 1 && position <= 9 && (
-          <span data-scope="relay-door" data-part="index" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-index">
-            {doorIndex(position)}
-          </span>
-        )}
       </span>
       <DoorArt item={item} still={active || !shown} />
       <span data-scope="relay-door" data-part="name" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">
@@ -283,7 +273,7 @@ interface Entity {
   index: number;
 }
 
-function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; entity: Entity; position: number }) {
+function EntityEntry({ props, entity }: { props: SpaceSwitcherProps; entity: Entity }) {
   const { item, index } = entity;
   return (
     <li
@@ -294,7 +284,7 @@ function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; e
       data-door-entry="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
     >
       {item.kind === "space" ? (
-        <SpaceDoor props={props} index={index} item={item} position={position} />
+        <SpaceDoor props={props} index={index} item={item} />
       ) : (
         <FolderDoor props={props} index={index} />
       )}
@@ -305,24 +295,18 @@ function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; e
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.doors;
-  const tag = markedWord(text.tag);
   const column = useRef<HTMLDivElement>(null);
   const doors = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const marker = useRef<HTMLSpanElement>(null);
   const { items, currentId, status } = props;
-  const spaces = items.filter((item): item is SwitcherSpaceItem => item.kind === "space");
   const entities: Entity[] = items.map((item, index) => ({ item, index })).filter(({ item }) => !isAction(item));
   const actions = items.map((item, index) => ({ item, index })).filter(({ item }) => isAction(item));
   const kinds = entities.map((): DoorColumnEntry => "door");
   useSwitcherScroller(doors, { orientation: "vertical", currentId });
 
-  // Each door's position, also its Ctrl+1..9 shortcut, in switcher order.
-  const positions = new Map<string, number>();
-  spaces.forEach((item, position) => positions.set(item.id, position + 1));
-
-  // The foot's tag and barcode give way when the doors would not all fit with them
-  // (`data-compact`), from the room alone: the column's height less its head and foot.
+  // The foot's barcode gives way when the doors would not all fit with them
+  // (`data-compact`), from the room alone: the column's height less its foot.
   const layout = useRef({ kinds, entities, currentId, actions: actions.length > 0 });
   layout.current = { kinds, entities, currentId, actions: actions.length > 0 };
   useLayoutEffect(() => {
@@ -331,11 +315,10 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     const extra = root.querySelector<HTMLElement>('[data-part="foot-extra-inner"]');
     const measure = () => {
       const current = layout.current;
-      const head = root.querySelector<HTMLElement>(':scope > [data-part="head"]');
       const hazard = root.querySelector<HTMLElement>('[data-part="foot"] > [data-part="hazard"]');
       const actions = root.querySelector<HTMLElement>(':scope > [data-part="actions"]');
       // The list starts one gap above its first row (every row carries its gap).
-      const room = root.clientHeight - (head?.offsetHeight ?? 0) - (hazard?.offsetHeight ?? 0) + DOOR_COLUMN.gap;
+      const room = root.clientHeight - (hazard?.offsetHeight ?? 0) + DOOR_COLUMN.gap;
       const currentEntry = current.entities.findIndex(({ item }) => item.id === current.currentId);
       const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.actions,
         { ...DOOR_COLUMN, actions: actions?.offsetHeight ?? 0 });
@@ -406,14 +389,10 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   }, [currentId, items]);
 
   const entry = (entity: Entity) => (
-    <EntityEntry key={entity.item.id} props={props} entity={entity} position={positions.get(entity.item.id) ?? 0} />
+    <EntityEntry key={entity.item.id} props={props} entity={entity} />
   );
   return (
     <div ref={column} data-scope="relay-doors" data-part="column" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-column">
-      <div data-scope="relay-doors" data-part="head" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-head">
-        <span>{text.head}</span>
-        <b>{doorIndex(spaces.length)}</b>
-      </div>
       <div ref={doors} data-scope="relay-doors" data-part="doors" data-orientation="vertical" data-scroller="" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-doors">
         <span ref={marker} data-scope="relay-doors" data-part="marker" data-state="hidden" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-marker" />
         <ul ref={list} data-scope="switcher" data-part="list" data-orientation="vertical" data-status={status} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list">
@@ -448,16 +427,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       <div data-scope="relay-doors" data-part="foot" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot">
         <div data-scope="relay-doors" data-part="foot-extra" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot-extra">
           <div data-scope="relay-doors" data-part="foot-extra-inner" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot-extra-inner">
-            <span data-scope="relay-doors" data-part="tag" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-tag">
-              {tag[0]}
-              <b>{tag[1]}</b>
-              {tag[2]}
-            </span>
             <Barcode seed={`relay-doors:${props.accountId}`} width={58} height={16} />
-            {/* An English-only UI word: "Build" never takes the Turkish dotted capital. */}
-            <span data-scope="relay-doors" data-part="build" lang="en" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-build">
-              {text.build(BUILD_VERSION)}
-            </span>
           </div>
         </div>
         <span data-scope="relay-doors" data-part="hazard" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-hazard" />

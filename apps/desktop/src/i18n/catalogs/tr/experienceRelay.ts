@@ -4,14 +4,10 @@ import type { MessageCatalog } from "../../types";
 
 export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
   doors: {
-    head: "Space'ler",
-    tag: "[Yappers]",
     create: "Yeni",
     join: "Katıl",
-    build: (version: string) => `Sürüm ${version}`,
   },
   place: {
-    node: (index: string) => `Düğüm ${index}`,
     refreshing: "Yenileniyor",
     refreshFailed: "Yenilenemedi",
   },
@@ -52,9 +48,5 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     resolving: "{name} çözülüyor",
     tape: (from: string, to: string) =>
       `Sunucu atlaması ▸ ${from} → ${to} ▸ `,
-  },
-  home: {
-    node: "Düğüm",
-    home: "Ev",
   },
 };

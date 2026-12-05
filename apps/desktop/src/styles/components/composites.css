@@ -515,10 +515,8 @@ button.hub-scope-message-group.hub-part-author:hover {
 }
 
 /* The message being edited (8.2 C, test 0.0.1 #146): the row's own band, tinted in the look's
- * editing colour, with a thin bar on its start edge, as comparable apps mark it; never a frame, so
- * nothing is left behind when the edit ends. */
+ * editing colour; never a frame or a start-edge bar, so nothing is left behind when the edit ends. */
 .hub-scope-message-row.hub-part-row[data-editing]::after {
-  border-inline-start: var(--hub-editing-bar, 2px) solid var(--hub-editing-ring);
   background: color-mix(in srgb, var(--hub-editing-ring) 12%, transparent);
   opacity: 1;
   transition-duration: 0s;

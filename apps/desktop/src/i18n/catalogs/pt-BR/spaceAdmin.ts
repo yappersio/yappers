@@ -92,7 +92,6 @@ export const spaceAdminMessages = {
   membersTitle: "Membros",
   hereNowTitle: "Aqui agora",
   peersTitle: "Conexões",
-  spaceKicker: "Space",
   membersCount: (total: number) => {
     const plural = new Intl.PluralRules("pt-BR");
     return `${total} ${plural.select(total) === "one" ? "membro" : "membros"}`;
@@ -101,8 +100,6 @@ export const spaceAdminMessages = {
   onlineOf: (online: number, total: number) => `${online} de ${total}`,
   onlineAndTotal: (online: number, total: number) => `${online} on-line · ${total} no total`,
   ofTotalOnline: (total: number) => `de ${total} on-line`,
-  onlineCaps: "On-line",
-  membersCaps: "Membros",
   sections: {
     all: "Membros",
     online: "On-line",

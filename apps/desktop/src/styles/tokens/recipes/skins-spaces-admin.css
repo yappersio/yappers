@@ -7,11 +7,3 @@
     --hub-shadow-skins-spaces-admin-1: inset 0 0 0 1px var(--hub-line-subtle);
   }
 }
-
-.hub-exp-relay {
-
-  .hub-scope-space-members.hub-part-note {
-
-    --hub-shadow-skins-spaces-admin-2: inset 2px 0 0 var(--hub-warning);
-  }
-}
