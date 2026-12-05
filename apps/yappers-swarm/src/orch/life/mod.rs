@@ -1324,6 +1324,9 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
+        // Already a member (a kicked member who rejoined by a newer link): a
+        // redeem lands in the Space whatever the owner decides about this link.
+        let member_before = self.member_current(&action.space, &action.actor);
         let link = self.lock().links.get(&action.item).cloned();
         let Some(link) = link else {
             if self.lock().link_skipped(&action.item) {
@@ -1570,7 +1573,7 @@ impl Life {
             device: Some(device),
             outcome,
             link_found: true,
-            expected_join: !action.approval || action.approve,
+            expected_join: member_before || !action.approval || action.approve,
             admin_decision,
             pre_join_nonce: pre_join.0,
             pre_join_visible: pre_join.1,

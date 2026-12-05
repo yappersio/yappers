@@ -88,7 +88,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or("bots root missing")?
-        .join("cov91-bots")
+        .join(format!("cov91-bots-{}", crate::now_ms()))
         .join("bots");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let ai = open_bot(&root, "ai-bot", "chess-bot").await?;
@@ -206,13 +206,25 @@ async fn probe(
             "the AI read a private channel by default: {answer}"
         ));
     }
-    let deleted = tool(
-        &engine,
-        &session,
-        "delete_message",
-        json!({"space": space, "channel": channel, "message_id": message_id}),
-    )
-    .await?;
+    // The bot holds its Space permissions from its own synced view of the Space:
+    // right after the join, under load, that view may not show them yet and the
+    // tool is refused `forbidden` without running (2026-12-05 intensive run). A
+    // person's bot would be asked again; for a minute, so does the probe.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let deleted = loop {
+        let answer = tool(
+            &engine,
+            &session,
+            "delete_message",
+            json!({"space": space, "channel": channel, "message_id": message_id}),
+        )
+        .await?;
+        if answer.as_ref().is_err_and(|code| code == "forbidden") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        break answer;
+    };
     match &deleted {
         Ok(answer) if answer["status"] == "pending_approval" => {}
         Ok(answer) => {

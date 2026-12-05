@@ -754,6 +754,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 &bot.state,
                 a.str("accountId")?,
                 &bot.work_dir.join("coverage.yappers-backup"),
+                root_password(),
             )
             .await
             .map_err(|e| CmdError::new("backup_export", e))?;

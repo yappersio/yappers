@@ -92,14 +92,19 @@ fn fold(updates: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// What a device's log says, comparable across devices: (sender address, payload) in order.
-fn shape(log: &Value) -> Vec<(Value, Value)> {
-    log["updates"]
+/// A device's update log as a multiset of (sender address, payload): each
+/// device numbers its updates in the order they reached it, so two devices hold
+/// the same log in different orders when updates cross (2026-12-05 intensive
+/// run, under load every round); the Yapp folds by its own `at`, not arrival.
+fn shape(log: &Value) -> Vec<String> {
+    let mut entries: Vec<String> = log["updates"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|update| (update["sender_addr"].clone(), update["payload"].clone()))
-        .collect()
+        .map(|update| format!("{}|{}", update["sender_addr"], update["payload"]))
+        .collect();
+    entries.sort();
+    entries
 }
 
 fn count_marker(log: &Value, marker: &str) -> usize {
@@ -554,7 +559,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or("bots root missing")?
-        .join("cov92-bots")
+        .join(format!("cov92-bots-{}", crate::now_ms()))
         .join("bots");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let bot = open_bot(&root, "crowd-bot", "echo").await?;

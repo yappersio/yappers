@@ -420,6 +420,7 @@ pub async fn backup_export(
     state: &DesktopState,
     account: String,
     path: &std::path::Path,
+    password: Option<String>,
 ) -> Result<(), String> {
     let documents: Vec<_> = [
         "appearance",
@@ -438,7 +439,7 @@ pub async fn backup_export(
         .await
         .map_err(|e| e.code.to_owned())?;
     state
-        .save_desktop_account_export(prepared, Some(path), None)
+        .save_desktop_account_export(prepared, Some(path), password.map(zeroize::Zeroizing::new))
         .await
         .map_err(|e| e.code.to_owned())?;
     Ok(())
