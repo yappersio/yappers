@@ -568,6 +568,14 @@ struct WatchStats {
     sharer: String,
     width: u64,
     height: u64,
+    bytes: u64,
+    last_frame_at: Option<u64>,
+    /// The longest wait between two frames, and how many waits were over a
+    /// second (stalls).
+    max_gap_ms: u64,
+    stalls: u64,
+    /// The encoding the publisher serves, when it said (`Serving`).
+    serving: Option<String>,
 }
 
 struct Watching {
@@ -609,7 +617,20 @@ fn share_json(share: &Share) -> Value {
 
 /// Goes live in this device's call with the test pattern, labelled `label`,
 /// at `fps` (1..=15).
-pub async fn video_start(state: &DesktopState, label: &str, fps: u8) -> Result<Value, String> {
+pub async fn video_start(
+    state: &DesktopState,
+    label: &str,
+    fps: u8,
+    upload_estimate_bps: Option<u64>,
+) -> Result<Value, String> {
+    // A smaller upload than the network gives makes the share place viewers
+    // under relaying viewers sooner: the relay tree under test.
+    if let Some(upload) = upload_estimate_bps {
+        let share = state.app().screen_share();
+        let mut settings = share.relay_settings();
+        settings.upload_estimate_bps = upload;
+        share.set_relay_settings(settings);
+    }
     if let Some(stats) = with_video(|video| video.share.as_ref().map(share_json))
         && stats["live"] == true
     {
@@ -787,11 +808,43 @@ fn watch_json(watching: &Watching) -> Value {
         "lastSequence": stats.last_sequence,
         "latencyP50Ms": quantile(0.5),
         "latencyP95Ms": quantile(0.95),
+        "bytes": stats.bytes,
+        "lastFrameMs": stats.last_frame_at,
+        "maxGapMs": stats.max_gap_ms,
+        "stalls": stats.stalls,
+        "serving": stats.serving,
         "notices": stats.notices,
         "ended": stats.ended,
         "width": stats.width,
         "height": stats.height,
     })
+}
+
+/// This device's share's relay tree: every viewer with its parent (`null`:
+/// fed by this device) and depth.
+#[must_use]
+pub fn video_tree(state: &DesktopState) -> Value {
+    let share = state.app().screen_share().state();
+    let viewers: Vec<Value> = share
+        .live
+        .get(&TrackKind::SCREEN)
+        .map(|live| {
+            live.viewers
+                .iter()
+                .map(|viewer| {
+                    json!({
+                        "accountId": encode_id(viewer.peer.account_id.as_bytes()),
+                        "deviceId": encode_id(viewer.peer.device_id.as_bytes()),
+                        "parentDeviceId": viewer
+                            .parent
+                            .map(|parent| encode_id(parent.device_id.as_bytes())),
+                        "depth": viewer.depth,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "live": share.live.contains_key(&TrackKind::SCREEN), "viewers": viewers })
 }
 
 /// Who streams in this device's call now: `[{accountId, deviceId}]`.
@@ -862,6 +915,16 @@ pub async fn video_watch(
                 match event {
                     ViewerEvent::Frame(frame) => {
                         stats.frames += 1;
+                        stats.bytes += frame.payload.len() as u64;
+                        let at = now_ms();
+                        if let Some(last) = stats.last_frame_at {
+                            let gap = at.saturating_sub(last);
+                            stats.max_gap_ms = stats.max_gap_ms.max(gap);
+                            if gap > 1_000 {
+                                stats.stalls += 1;
+                            }
+                        }
+                        stats.last_frame_at = Some(at);
                         decoded_since = decoded_since.saturating_add(1);
                         if frame.keyframe {
                             stats.keyframes += 1;
@@ -892,6 +955,12 @@ pub async fn video_watch(
                         }
                     }
                     ViewerEvent::Notice(_) => stats.notices += 1,
+                    ViewerEvent::Serving(serving) => {
+                        stats.serving = Some(format!(
+                            "encoding {:?} reason {}",
+                            serving.encoding, serving.reason
+                        ));
+                    }
                     ViewerEvent::Ended(end) => {
                         stats.ended = Some(format!("{end:?}"));
                         break;

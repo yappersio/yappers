@@ -1094,6 +1094,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state,
             &a.opt_str("label").unwrap_or_else(|| "BOT".to_owned()),
             u8::try_from(a.u64_or("fps", 10)).unwrap_or(10),
+            a.0.get("uploadBps").and_then(Value::as_u64),
         )
         .await
         .map_err(|error| CmdError::new("video_start", error)),
@@ -1114,6 +1115,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await
             .map_err(|error| CmdError::new("video_unwatch", error)),
         "video_stats" => Ok(swarm_hooks::video_stats()),
+        "video_tree" => Ok(swarm_hooks::video_tree(&bot.state)),
         "video_streams" => Ok(swarm_hooks::video_streams(&bot.state)),
         "video_streamers" => Ok(to_json(
             &bot.state
