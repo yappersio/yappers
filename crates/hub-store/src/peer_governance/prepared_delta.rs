@@ -633,6 +633,12 @@ fn union_or_adopt_pruned(
         .and_then(|union| union.pruned_to_base().map_err(|_| ()))
     {
         Ok(union) => union,
+        // GOV-04: a holder that has every parent of the incoming base missed nothing it covers,
+        // so the union's refusal is final: the incoming checkpoint contradicts the history the
+        // holder can check it against (G2), and adopting it would take that history back.
+        Err(()) if holds_base_parents(current, incoming) => {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        }
         // The stored and the incoming closures were both verified: adopting reduces once more,
         // without checking signatures again.
         Err(()) => current
@@ -661,6 +667,40 @@ fn keeps_root_floor(
     };
     proposed.operation_ids().contains(&root)
         || pruned_root(proposed).is_some_and(|(proposed_height, _)| proposed_height > height)
+}
+
+/// GOV-04: whether `current` holds every parent of the operation `incoming` stands on
+/// without its parents (its pruned base). Only a holder missing one of them may adopt the
+/// incoming closure over a failed union (F1).
+fn holds_base_parents(
+    current: &ValidatedGovernanceClosure,
+    incoming: &ValidatedGovernanceClosure,
+) -> bool {
+    let held = incoming
+        .operation_ids()
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let stored = current
+        .operation_ids()
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    incoming
+        .operations()
+        .iter()
+        .find(|operation| {
+            let parents = operation.unsigned.id_body.parents.as_slice();
+            !parents.is_empty() && parents.iter().all(|parent| !held.contains(parent))
+        })
+        .is_some_and(|base| {
+            base.unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .all(|parent| stored.contains(parent))
+        })
 }
 
 /// The height and id of the checkpoint `closure` stands on without its parents, if it was
