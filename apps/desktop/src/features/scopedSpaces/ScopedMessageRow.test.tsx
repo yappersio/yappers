@@ -602,11 +602,12 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       expect(html.match(/aria-label="Preview link-preview\.jpg"/gu)).toHaveLength(1);
     });
 
-    it("hides an orphan picture of a dropped preview, and still lists a real file of that name", () => {
+    it("lists an orphan picture of a dropped preview as a normal file, like any real file of that name", () => {
+      // MEDIA-M2 part A: no hiding rule; an undownloaded preview picture is just a file.
       const html = render({ message: previewed("an edit removed the link", undefined) });
       expect(card(html)).toHaveLength(0);
-      expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(0);
-      expect(html).not.toContain("link-preview.jpg");
+      expect(part(html, "message-row", "attachments")[0]?.children).toHaveLength(1);
+      expect(html).toContain("link-preview.jpg");
       const other = render({
         message: previewed("files", undefined, [{ ...THUMBNAIL, mediaType: "image/png" }]),
       });
