@@ -44,6 +44,17 @@ pub struct OwnAccountBackupVersionState {
     pub adopted_floor: Option<AccountBackupVersion>,
 }
 
+impl OwnAccountBackupVersionState {
+    /// RT-12: the newest backup version of the account this device knows: the higher of its
+    /// signed floor and the version its state builds on.
+    #[must_use]
+    pub fn newest_known(&self) -> Option<AccountBackupVersion> {
+        self.signed_floor
+            .map(|floor| floor.version)
+            .max(self.adopted_floor)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnAccountBackupObserveOutcome {
     Advanced,

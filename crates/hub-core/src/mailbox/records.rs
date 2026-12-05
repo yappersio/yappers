@@ -113,6 +113,10 @@ crate::codec::extensions! {
             crate::space_recovery::SpaceRecoveryDirectory,
             { crate::space_recovery::SPACE_RECOVERY_DIRECTORY_BYTES },
         >,
+        /// RT-12: the newest backup version of the account its publishing device knew, so a
+        /// restore from the words alone holds an older copy a holder serves for the person's
+        /// confirmation. At most 43 bytes of the 4 KiB headroom.
+        6 => newest_backup: crate::account_backup::AccountBackupVersion,
     }
 }
 

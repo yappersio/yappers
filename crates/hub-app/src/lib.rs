@@ -344,7 +344,8 @@ pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
     AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
     AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, BackupMergeReview,
-    RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview, RestoreBackupSearchStatus,
+    RestoreAnsweredFriend, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
+    RestoreBackupSearchStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};

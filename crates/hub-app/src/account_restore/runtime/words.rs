@@ -269,10 +269,17 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     let candidate = current_candidate
                         .current(holder)
                         .unwrap_or(candidate);
-                    // REC-11: a proven friend is re-linked once the account network runs.
+                    // REC-11: a proven friend is re-linked once the account network runs and
+                    // the person keeps it (RT-2 fix 3).
                     app.account_restore
                         .proven_holders
                         .note(app.store().data_dir(), candidate.clone(), holder);
+                    // RT-12: the grant it answers under may name a newer backup than it holds.
+                    if let Some(version) = current_candidate.newest_backup() {
+                        app.account_restore
+                            .backup_anchor
+                            .raise(app.store().data_dir(), version);
+                    }
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history
                     // cannot free admission while its backup still receives bytes.

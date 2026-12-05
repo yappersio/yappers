@@ -122,6 +122,7 @@ fn root_signed_restore_grants_and_profile_carriers_use_existing_friend_rules() {
             holder_secret: [72; 32],
             expires_at_ms: 20_000,
             generation: 0,
+            newest_backup: None,
             ext: Default::default(),
         })
         .unwrap();

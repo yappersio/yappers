@@ -180,6 +180,12 @@ fn metadata(
         contacts: BoundedVec::new(contacts).map_err(|_| AuthorityError::Capacity)?,
         ext: hub_core::mailbox::records::RecoveryMetadataExtensions {
             spaces: spaces.map(CanonicalBytes::from_value).transpose()?,
+            // RT-12: a restore from the words refuses an older copy a holder serves.
+            newest_backup: store
+                .own_account_backup_versions()
+                .state(account)
+                .ok()
+                .and_then(|state| state.newest_known()),
             ..Default::default()
         },
     })
@@ -215,5 +221,32 @@ mod tests {
         let authority = app.current_manifest_authority(account).unwrap();
         let data = metadata(app.store(), state, authority.manifest(), None).unwrap();
         assert!(data.contacts.is_empty());
+    }
+
+    /// RT-12: the recovery record names the newest backup version this device knows, so a
+    /// restore from the words alone refuses an older copy a holder serves.
+    #[tokio::test]
+    async fn recovery_metadata_names_the_newest_own_backup() {
+        let service = crate::service_test_support::CurrentService::new(None).await;
+        let (_directory, app, node) = service.account().await;
+        let identity = node.identity();
+        let account = identity.account_id();
+        let newest = hub_core::account_backup::AccountBackupVersion {
+            counter: 29,
+            author_device_id: identity.device_id(),
+        };
+        app.store()
+            .own_account_backup_versions()
+            .observe_adopted(account, newest)
+            .unwrap();
+        let state = app
+            .store()
+            .mailbox()
+            .current_sync_state(account)
+            .unwrap()
+            .unwrap();
+        let authority = app.current_manifest_authority(account).unwrap();
+        let data = metadata(app.store(), state, authority.manifest(), None).unwrap();
+        assert_eq!(data.ext.newest_backup, Some(newest));
     }
 }

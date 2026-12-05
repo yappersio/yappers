@@ -1013,6 +1013,67 @@ async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none());
 }
 
+/// RT-12: every grant the owner's root signs names the newest backup version the owner's
+/// device knows, and the friend keeps it with the grant.
+#[tokio::test]
+async fn a_grant_names_the_owner_s_newest_backup_and_the_friend_keeps_it() {
+    let Friends { alice, bob } = friends().await;
+    let newest = hub_core::account_backup::AccountBackupVersion {
+        counter: 17,
+        author_device_id: alice.device.device_id(),
+    };
+    alice
+        .app
+        .store()
+        .own_account_backup_versions()
+        .observe_adopted(alice.account_id, newest)
+        .unwrap();
+    let root = alice_root(&alice);
+    let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+    assert!(
+        issuer
+            .pending
+            .iter()
+            .all(|signed| signed.grant.newest_backup == Some(newest)),
+        "the signed grant names the newest backup"
+    );
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert_eq!(
+        held_by_bob(&bob, &alice).unwrap().newest_backup,
+        Some(newest),
+        "the friend's held grant keeps it"
+    );
+}
+
+/// RT-12: a holder's hint carries its grant's newest backup version, under its proof, and the
+/// restore that admits it learns the version.
+#[test]
+fn a_holder_hint_carries_its_grants_newest_backup_anchor() {
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let claimant = endpoint_id(1);
+    let mut grant = owner.grant_for(peer(9)).unwrap();
+    grant.newest_backup = Some(hub_core::account_backup::AccountBackupVersion {
+        counter: 23,
+        author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+    });
+    let now = unix_now_ms_saturating();
+    let restore = locator(owner.account_id(), [0x42; 32], claimant, now);
+    let hint = holder_hint(&grant, &restore, endpoint_id(10), routes());
+    assert_eq!(hint.newest_backup, grant.newest_backup);
+    let mut stripped = hint.clone();
+    stripped.newest_backup = None;
+    assert_ne!(
+        stripped.proof_transcript(claimant),
+        hint.proof_transcript(claimant),
+        "a holder cannot strip the anchor under the same proof"
+    );
+    let (handler, _candidates) = RendezvousHandler::new([0x42; 32], claimant, Arc::clone(&owner));
+    assert_eq!(handler.newest_backup(), None);
+    assert!(handler.admit(&hint, endpoint_id(10), now).is_ok());
+    assert_eq!(handler.newest_backup(), grant.newest_backup);
+}
+
 /// A passwordless device, whose root the OS keystore seals, signs at its network's start the
 /// grant of a friend accepted since its last root operation (the restore probe's real-network
 /// finding: the grant never went). Once it went, a start opens no root at all.

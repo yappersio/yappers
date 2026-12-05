@@ -199,6 +199,12 @@ pub(super) async fn gather(
                         if locator.is_some_and(|locator| candidate.older_than(locator)) {
                             result.issues.push(RecoverySourceIssue::Replayed(*source));
                         } else {
+                            // RT-12: the newest backup the record names anchors this restore.
+                            if let Some(version) = candidate.newest_backup() {
+                                app.account_restore
+                                    .backup_anchor
+                                    .raise(app.store().data_dir(), version);
+                            }
                             result.candidates.push(candidate);
                         }
                         break;

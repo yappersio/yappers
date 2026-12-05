@@ -828,6 +828,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             bot.state.skip_restore_backup_search()?;
             Ok(json!({}))
         }
+        // RT-2 (fix 3): the holders that answered the restore as friends, waiting for a choice.
+        "restore_answered" => Ok(json!({
+            "friends": to_json(&bot.state.restore_answered_friends()?)?
+        })),
+        // RT-2 (fix 3): "Send friend requests" with one answered holder checked.
+        "restore_keep" => {
+            bot.state
+                .decide_restore_answered_friends(&[a.str("accountId")?], &[])?;
+            Ok(json!({}))
+        }
         "salvage_status" => {
             swarm_hooks::salvage_status(&bot.state).map_err(|e| CmdError::new("salvage_status", e))
         }

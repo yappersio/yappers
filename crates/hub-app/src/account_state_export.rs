@@ -646,6 +646,8 @@ impl HubApp {
         self.store()
             .own_account_backup_versions()
             .observe_export_signed_floor(&binding, &verified)?;
+        // RT-12: the recovery record names the newest backup; this one republishes it.
+        self.signal_mailbox_work(identity.account_id());
         Ok(PendingAccountStateExport { bytes, binding })
     }
     fn require_export_authority(

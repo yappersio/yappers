@@ -307,6 +307,15 @@ export const deviceMessages = {
       return `${contacts} ${plural.select(contacts) === "one" ? "amigo" : "amigos"}, ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"}`;
     },
     notNow: "Agora não",
+    // RT-12: a found copy older than a backup the restore learned of.
+    olderCopy: (newer: string) =>
+      `Existe um backup mais recente desta conta (versão ${newer}). Esta cópia é mais antiga: instalá-la traz de volta um estado anterior.`,
+    // RT-2: the holders that answered the restore as friends, before any friend request.
+    answered: {
+      title: "Estas pessoas responderam como seus amigos",
+      lead: "Marque quem você quer de volta como amigo. Só eles recebem uma solicitação de amizade; os demais, nada.",
+      send: "Enviar solicitações de amizade",
+    },
     unused: (count: number) => {
       const plural = new Intl.PluralRules("pt-BR");
       return plural.select(count) === "one"

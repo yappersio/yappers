@@ -28,6 +28,7 @@ use chacha20poly1305::{
 use data_encoding::BASE64URL_NOPAD;
 use hkdf::Hkdf;
 use hub_core::{
+    account_backup::AccountBackupVersion,
     codec::{CanonicalBody, OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, IrohEndpointId},
     restore_locator::{
@@ -195,19 +196,20 @@ impl RestoreRendezvousSecrets {
         expires_at_ms: u64,
         generation: u32,
     ) -> Result<RestoreRendezvousGrant, CryptoError> {
-        self.grants_until([holder], expires_at_ms, generation)
+        self.grants_until([holder], expires_at_ms, generation, None)
             .pop()
             .ok_or(CryptoError::InvalidProtocolBody)
     }
 
     /// The grants of every holder in `holders` until `expires_at_ms` at seal `generation`,
-    /// deriving the generation's seal key once; a holder that cannot hold a grant (the owner
-    /// itself, a zero id) is left out.
+    /// each naming `newest_backup` (RT-12), deriving the generation's seal key once; a holder
+    /// that cannot hold a grant (the owner itself, a zero id) is left out.
     pub fn grants_until(
         &self,
         holders: impl IntoIterator<Item = AccountId>,
         expires_at_ms: u64,
         generation: u32,
+        newest_backup: Option<AccountBackupVersion>,
     ) -> Vec<RestoreRendezvousGrant> {
         if expires_at_ms == 0 {
             return Vec::new();
@@ -225,6 +227,7 @@ impl RestoreRendezvousSecrets {
                 holder_secret: *self.holder_secret(holder, expires_at_ms, generation),
                 expires_at_ms,
                 generation,
+                newest_backup,
                 ext: OpaqueExtensions::default(),
             })
             .collect()
@@ -455,6 +458,8 @@ pub struct SealedRendezvousGrant {
     pub expires_at_ms: u64,
     /// The grant's seal generation.
     pub generation: u32,
+    /// RT-12: the newest backup version the owner's root signed into the grant.
+    pub newest_backup: Option<AccountBackupVersion>,
     pub device_id: DeviceId,
     pub device_generation: u32,
     /// The seal key, sealed: encapsulated key and ciphertext.
@@ -485,17 +490,29 @@ fn held_grant_aad(
     locator_key: &[u8; 32],
     expires_at_ms: u64,
     seal_generation: u32,
+    newest_backup: Option<AccountBackupVersion>,
     role: u8,
     device_id: DeviceId,
     generation: u32,
 ) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(HELD_GRANT_AAD.len() + 32 * 4 + 8 + 4 + 1 + 4);
+    let mut aad = Vec::with_capacity(
+        HELD_GRANT_AAD.len()
+            + 32 * 4
+            + 8
+            + 4
+            + hub_core::restore_locator::NEWEST_BACKUP_BYTES
+            + 1
+            + 4,
+    );
     aad.extend_from_slice(HELD_GRANT_AAD);
     aad.extend_from_slice(owner.as_bytes());
     aad.extend_from_slice(holder.as_bytes());
     aad.extend_from_slice(locator_key);
     aad.extend_from_slice(&expires_at_ms.to_be_bytes());
     aad.extend_from_slice(&seal_generation.to_be_bytes());
+    aad.extend_from_slice(&hub_core::restore_locator::newest_backup_bytes(
+        newest_backup,
+    ));
     aad.push(role);
     aad.extend_from_slice(device_id.as_bytes());
     aad.extend_from_slice(&generation.to_be_bytes());
@@ -519,6 +536,7 @@ pub fn seal_rendezvous_grant(
                 &grant.locator_key,
                 grant.expires_at_ms,
                 grant.generation,
+                grant.newest_backup,
                 role,
                 device.device_id(),
                 device.generation(),
@@ -534,6 +552,7 @@ pub fn seal_rendezvous_grant(
         locator_key: grant.locator_key,
         expires_at_ms: grant.expires_at_ms,
         generation: grant.generation,
+        newest_backup: grant.newest_backup,
         device_id: device.device_id(),
         device_generation: device.generation(),
         seal_key,
@@ -562,6 +581,7 @@ pub fn open_rendezvous_grant(
                 &sealed.locator_key,
                 sealed.expires_at_ms,
                 sealed.generation,
+                sealed.newest_backup,
                 role,
                 device.device_id(),
                 device.generation(),
@@ -579,6 +599,7 @@ pub fn open_rendezvous_grant(
         holder_secret: *holder_secret,
         expires_at_ms: sealed.expires_at_ms,
         generation: sealed.generation,
+        newest_backup: sealed.newest_backup,
         ext: OpaqueExtensions::default(),
     };
     grant
@@ -854,6 +875,28 @@ mod tests {
         assert!(open_rendezvous_grant(&device, &swapped).is_err());
     }
 
+    /// RT-12: a held grant keeps the newest backup version the owner's root signed into it,
+    /// bound to its sealed secrets.
+    #[test]
+    fn a_held_grant_keeps_its_newest_backup_anchor() {
+        let mut grant = secrets(WORDS)
+            .grant_for(AccountId::from_bytes([9; 32]))
+            .unwrap();
+        grant.newest_backup = Some(hub_core::account_backup::AccountBackupVersion {
+            counter: 12,
+            author_device_id: hub_core::ids::DeviceId::from_bytes([3; 32]),
+        });
+        let device = DeviceKeyBundle::generate(1, &mut Counter(10)).unwrap();
+        let sealed = seal_rendezvous_grant(&device, &grant, &mut Counter(40)).unwrap();
+        assert_eq!(open_rendezvous_grant(&device, &sealed).unwrap(), grant);
+        let mut lowered = sealed;
+        lowered.newest_backup = None;
+        assert!(
+            open_rendezvous_grant(&device, &lowered).is_err(),
+            "a held grant's anchor cannot be dropped on disk"
+        );
+    }
+
     /// A grant is bound to its expiry: the holder secret changes when it is
     /// renewed, an expired grant's hint is refused, and an old grant cannot be
     /// presented as a renewed one.
@@ -873,6 +916,7 @@ mod tests {
             restore_nonce: [0x77; 32],
             grant_expires_at_ms: first.expires_at_ms,
             grant_generation: 0,
+            newest_backup: None,
             holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             expires_at_ms: 300_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -918,6 +962,7 @@ mod tests {
                 restore_nonce: [0x77; 32],
                 grant_expires_at_ms: grant.expires_at_ms,
                 grant_generation: grant.generation,
+                newest_backup: None,
                 holder_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
                 expires_at_ms: 2_000,
                 direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -1054,6 +1099,7 @@ mod tests {
             restore_nonce: [0x77; 32],
             grant_expires_at_ms: grant.expires_at_ms,
             grant_generation: grant.generation,
+            newest_backup: None,
             holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             expires_at_ms: 300_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),

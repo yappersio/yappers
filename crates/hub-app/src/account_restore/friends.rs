@@ -254,6 +254,8 @@ pub(crate) struct RendezvousHandler {
     /// RT-2: the seal generation this restore's locator went out at
     /// ([`super::runtime::publish_locator`]); a hint of a grant below it is refused.
     sealed: Arc<std::sync::atomic::AtomicU32>,
+    /// RT-12: the newest backup version an admitted hint's grant named.
+    newest_backup: Arc<Mutex<Option<hub_core::account_backup::AccountBackupVersion>>>,
 }
 
 /// One friend's queued candidate: the newest proved address and whether a hint newer than the
@@ -286,6 +288,7 @@ impl RendezvousHandler {
                 candidates,
                 holders: Arc::default(),
                 sealed: Arc::default(),
+                newest_backup: Arc::default(),
             },
             receiver,
         )
@@ -330,6 +333,15 @@ impl RendezvousHandler {
             })
     }
 
+    /// RT-12: the newest backup version any hint proven so far named; the restore raises its
+    /// anchor to it for each candidate it takes.
+    pub(crate) fn newest_backup(&self) -> Option<hub_core::account_backup::AccountBackupVersion> {
+        *self
+            .newest_backup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn holders_full(&self) -> bool {
         self.holders
             .lock()
@@ -361,6 +373,14 @@ impl RendezvousHandler {
             .verify_holder_hint(hint, self.claimant, now_ms, sealed)
         {
             return Err("restore hint proof");
+        }
+        // RT-12: the proof binds the anchor to the root-signed grant the holder answers under.
+        if let Some(version) = hint.newest_backup {
+            let mut newest = self
+                .newest_backup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *newest = (*newest).max(Some(version));
         }
         let destination = hub_net::endpoint_addr_from_hints(
             hint.holder_endpoint_id,
@@ -462,6 +482,7 @@ pub(crate) fn holder_hint(
         restore_nonce: locator.nonce,
         grant_expires_at_ms: grant.expires_at_ms,
         grant_generation: grant.generation,
+        newest_backup: grant.newest_backup,
         holder_endpoint_id: holder_endpoint,
         expires_at_ms: locator.expires_at_ms,
         direct_addresses,
@@ -1084,8 +1105,15 @@ impl GrantIssuer {
         {
             let _ = app.store().keep_restore_parked_packet(generation, &packet);
         }
+        // RT-12: every grant names the newest backup this device knows of.
+        let newest_backup = app
+            .store()
+            .own_account_backup_versions()
+            .state(local)
+            .ok()
+            .and_then(|state| state.newest_known());
         let pending = secrets
-            .grants_until(holders, expires_at_ms, generation)
+            .grants_until(holders, expires_at_ms, generation, newest_backup)
             .into_iter()
             .filter_map(|grant| root.root().sign_restore_rendezvous_grant(grant).ok())
             .collect::<Vec<_>>();

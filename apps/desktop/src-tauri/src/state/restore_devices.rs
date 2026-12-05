@@ -37,7 +37,8 @@ pub enum RestoreBackupSearchResponse {
         version: String,
     },
     NeedsUnlock,
-    /// After "continue without backup": a friend's copy waits for `confirm_restore_backup`.
+    /// After "continue without backup", or for a copy older than a known newer backup: a
+    /// friend's copy waits for `confirm_restore_backup`.
     ConfirmInstall {
         holder_account: Option<String>,
         holder_name: Option<String>,
@@ -45,6 +46,9 @@ pub enum RestoreBackupSearchResponse {
         found_at_ms: u64,
         /// #64: when the copy was made and what it holds; `null` when unreadable here.
         preview: Option<RestoreBackupPreviewResponse>,
+        /// RT-12: the version of a newer backup of this account the restore learned of; this
+        /// copy is older.
+        newer_known: Option<String>,
     },
     /// #59: the person asked a friend directly; `phase` is connecting, found or restoring.
     Asking {
@@ -86,6 +90,15 @@ impl From<RestoreBackupPreview> for RestoreBackupPreviewResponse {
             spaces: preview.spaces,
         }
     }
+}
+
+/// RT-2 (fix 3): one holder that answered the restore as a friend, for the person to keep.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreAnsweredFriendResponse {
+    account_id: String,
+    /// The friend's verified profile name, when it is a contact here.
+    name: Option<String>,
 }
 
 /// #59: what a direct ask of a friend for the backup ended with, and the search after it.
@@ -196,12 +209,14 @@ impl DesktopState {
                 version,
                 found_at_ms,
                 preview,
+                newer_known,
             }) => RestoreBackupSearchResponse::ConfirmInstall {
                 holder_account: holder_account.map(|account| encode_id(account.as_bytes())),
                 holder_name,
                 version: version.to_string(),
                 found_at_ms,
                 preview: preview.map(Into::into),
+                newer_known: newer_known.map(|version| version.to_string()),
             },
             Some(RestoreBackupSearchStatus::Asking { holder_name, phase }) => {
                 RestoreBackupSearchResponse::Asking {
@@ -469,6 +484,41 @@ impl DesktopState {
     pub fn skip_restore_backup_search(&self) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         self.app.skip_restore_backup_search();
+        Ok(())
+    }
+
+    /// RT-2 (fix 3): the holders that answered the restore as friends and wait for the
+    /// person's choice; none is sent a friend request until it is kept.
+    pub fn restore_answered_friends(
+        &self,
+    ) -> Result<Vec<RestoreAnsweredFriendResponse>, DesktopStateError> {
+        self.require_app_unlocked()?;
+        Ok(self
+            .app
+            .restore_answered_friends()
+            .into_iter()
+            .map(|friend| RestoreAnsweredFriendResponse {
+                account_id: encode_id(friend.account.as_bytes()),
+                name: friend.name,
+            })
+            .collect())
+    }
+
+    /// RT-2 (fix 3): "Send friend requests": each of `keep` is re-linked, each of `skip` is
+    /// never sent anything.
+    pub fn decide_restore_answered_friends(
+        &self,
+        keep: &[String],
+        skip: &[String],
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        let parse = |ids: &[String]| {
+            ids.iter()
+                .map(|id| super::parse_account_id(id))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let (keep, skip) = (parse(keep)?, parse(skip)?);
+        self.app.decide_restore_answered_friends(&keep, &skip);
         Ok(())
     }
 

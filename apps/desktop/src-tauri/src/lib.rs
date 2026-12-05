@@ -899,6 +899,8 @@ pub fn run() {
             commands::keep_unused_device,
             commands::restore_backup_search,
             commands::skip_restore_backup_search,
+            commands::restore_answered_friends,
+            commands::decide_restore_answered_friends,
             commands::confirm_restore_backup,
             commands::ask_friend_for_restore_backup,
             commands::merge_friend_backup,
