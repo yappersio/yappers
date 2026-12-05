@@ -72,10 +72,14 @@ pub(super) fn named_precedence(graph: &Graph, node: NodeId) -> Precedence {
 }
 
 /// Whether a loss's verdict lets it be ranked: admitted, or held for a
-/// channel record.
+/// channel record. A denial of the owner it faces is no loss of anyone's
+/// (GOV-08): an ex-owner's counter-kick naming the genesis it founded would
+/// otherwise rank `Owner` and suppress the owner's own kick of it.
 fn rankable(graph: &Graph, node: NodeId) -> bool {
     let verdict = &graph.nodes[node].verdict;
-    verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+    (verdict.is_admitted()
+        && *verdict != GovernanceVerdict::NoEffect(ScopedRejectReason::OwnerCannotBeDenied))
+        || *verdict == GovernanceVerdict::Held
 }
 
 /// The key of a self-loss (OWN-7): one subject's leave of itself, or one of

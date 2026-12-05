@@ -213,6 +213,10 @@ pub(super) struct Node {
     /// `stub_delta`: the next checkpoint's delta weighs these and what it
     /// newly covers, not the whole history (round 8, W1b).
     pub(super) stub_open: OnceLock<Vec<RoomOperationId>>,
+    /// GOV-05: whether this record, of its device's own Space chain, saw a record of another
+    /// account that its own previous record had not ([`Graph::bucket_witnessed`]). Fixed once
+    /// present: its causal past and its previous record's are.
+    pub(super) bucket_witness: OnceLock<bool>,
     /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
     /// checkpoint's due check subtracts and its "had seen" answers read.
@@ -322,6 +326,10 @@ pub(super) struct Chain {
     /// channel creation is never dated before its device's own Space records its anchor holds,
     /// pruned or not.
     pub(super) stub_signed: BTreeMap<u64, u64>,
+    /// GOV-05: the sequences of this chain's stubs that open a creation bucket (their stub
+    /// says so: an effective Space-chain record that saw another account's record its own
+    /// previous record had not).
+    pub(super) stub_opening: BTreeSet<u64>,
     /// Whether any two records or stubs share a sequence: a chain is linear
     /// by sequence only until it forks.
     pub(super) forked: bool,
@@ -1366,9 +1374,9 @@ impl Graph {
         let opening = chain
             .nodes
             .iter()
-            .filter(|own| effective(**own))
+            .filter(|own| effective(**own) && self.bucket_witnessed(**own))
             .map(|own| self.nodes[*own].seq())
-            .chain(chain.stub_signed.keys().copied());
+            .chain(chain.stub_opening.iter().copied());
         let mut start = 0;
         let mut above = Vec::new();
         for seq in opening {
@@ -1384,6 +1392,94 @@ impl Graph {
             .min()
             .unwrap_or(u64::MAX);
         (start, end)
+    }
+
+    /// GOV-05: whether the present record `node`, of its device's own Space chain, saw a
+    /// record of another account that its own previous record had not: some other account's
+    /// chain stands higher in `node`'s causal past than in its previous record's (or that one
+    /// holds none of it). Only such a record opens a creation bucket, so a quiet Space allows
+    /// one burst per sign of anyone else's activity, never one per hour the device dates its
+    /// own records back over. Structural (the two causal pasts), so every holder, full or
+    /// past a checkpoint, agrees; a pruned record's stub keeps the answer.
+    pub(super) fn bucket_witnessed(&self, node: NodeId) -> bool {
+        *self.nodes[node]
+            .bucket_witness
+            .get_or_init(|| self.derive_bucket_witness(node))
+    }
+
+    fn derive_bucket_witness(&self, node: NodeId) -> bool {
+        let record = &self.nodes[node];
+        let account = self.chains[record.chain].account;
+        let tops = self.frontier_tops(&self.causal_frontier(node));
+        let previous: BTreeMap<ChainRef, u64> = match record.body().previous_operation_id {
+            None => BTreeMap::new(),
+            Some(previous) => match self.get(previous) {
+                Some(previous) if self.nodes[previous].is_present() => self
+                    .frontier_tops(&self.causal_frontier(previous))
+                    .into_iter()
+                    .map(|(chain, (seq, _))| (self.chains[chain].chain_ref, seq))
+                    .collect(),
+                _ => self
+                    .stubs
+                    .get(&previous)
+                    .map_or_else(BTreeMap::new, |stub| {
+                        stub.frontier
+                            .iter()
+                            .map(|(chain, seq, _)| (*chain, *seq))
+                            .collect()
+                    }),
+            },
+        };
+        tops.iter().any(|(chain, (seq, _))| {
+            let chain = &self.chains[*chain];
+            chain.account != account && previous.get(&chain.chain_ref).is_none_or(|held| held < seq)
+        })
+    }
+
+    /// GOV-05: whether a record of the Space chain `chain` (of `account`) signed now, over
+    /// every record this graph holds, would open a creation bucket: some other account's chain
+    /// of its scope stands higher here than in the causal past of the chain's newest record.
+    pub(super) fn bucket_would_open(&self, chain: &ChainRef, account: AccountId) -> bool {
+        let index = self.chain_by_ref.get(chain).copied();
+        let scope = index.map(|index| self.chains[index].scope);
+        // The newest own record's past, read as its stub keeps it or derived.
+        let mut seen: BTreeMap<ChainRef, u64> = BTreeMap::new();
+        if let Some(index) = index {
+            let own = &self.chains[index];
+            let newest_present = own
+                .nodes
+                .iter()
+                .copied()
+                .filter(|node| self.nodes[*node].is_present())
+                .max_by_key(|node| (self.nodes[*node].seq(), self.nodes[*node].id()));
+            let newest_stub = self
+                .stubs
+                .iter()
+                .filter(|(_, stub)| stub.chain == index)
+                .max_by_key(|(id, stub)| (stub.seq, **id));
+            match (newest_present, newest_stub) {
+                (Some(node), stub)
+                    if stub.is_none_or(|(_, stub)| stub.seq <= self.nodes[node].seq()) =>
+                {
+                    for (other, (seq, _)) in self.frontier_tops(&self.causal_frontier(node)) {
+                        seen.insert(self.chains[other].chain_ref, seq);
+                    }
+                }
+                (_, Some((_, stub))) => {
+                    for (other, seq, _) in &stub.frontier {
+                        seen.insert(*other, *seq);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.chains.iter().any(|other| {
+            other.account != account
+                && scope.is_none_or(|scope| other.scope == scope)
+                && self.chain_top(&other.chain_ref).is_some_and(|(top, _)| {
+                    seen.get(&other.chain_ref).is_none_or(|held| *held < top)
+                })
+        })
     }
 
     /// The static creation buckets of `device` keyed in `[start, end)`.
@@ -1536,6 +1632,7 @@ impl Graph {
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
             stub_delta: OnceLock::new(),
             stub_open: OnceLock::new(),
+            bucket_witness: OnceLock::new(),
             coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
@@ -1694,6 +1791,7 @@ impl Graph {
             monotonic_seq: true,
             stub_positions: BTreeMap::new(),
             stub_signed: BTreeMap::new(),
+            stub_opening: BTreeSet::new(),
             forked: false,
             roots: BTreeSet::new(),
         });
@@ -1982,6 +2080,7 @@ impl Graph {
         record.coverage = OnceLock::new();
         record.stub_delta = OnceLock::new();
         record.stub_open = OnceLock::new();
+        record.bucket_witness = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();

@@ -715,6 +715,11 @@ pub enum ScopedRejectReason {
     AuthorTimedOut,
     #[error("issuer lacks manage_space permission for the join guard")]
     JoinGuardPermissionDenied,
+    /// GOV-06: a join guard raises the invite generation by at most one
+    /// over the effective guards in its causal past, so the generation is
+    /// never spent at once and every later lockdown still has a raise.
+    #[error("the join guard raises the invite generation by more than one")]
+    JoinGuardGenerationJump,
     /// Moderation pack: an invite whose issuer had seen the Space's lockdown
     /// admits nobody.
     #[error("the invite was signed while the Space was not accepting new members")]

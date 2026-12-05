@@ -195,12 +195,13 @@ impl AcceptedRoomAccountAuthority {
             envelopes,
             historical,
         )?;
-        // Never a downgrade: every removal held stays, at no later instant.
+        // Never a downgrade: every removal held stays, at the same instant (GOV-03: a later
+        // removal or restatement never moves a held instant back over records already judged).
         let keeps_removals = self.removals.iter().all(|(device, at)| {
             extended
                 .removals
                 .get(device)
-                .is_some_and(|extended_at| extended_at <= at)
+                .is_some_and(|extended_at| extended_at == at)
         });
         let keeps_manifests = std::iter::once(&self.current_manifest)
             .chain(&self.historical_manifests)
@@ -212,7 +213,8 @@ impl AcceptedRoomAccountAuthority {
     }
 
     /// ADR 0062: when the account removed `device_id` at `device_generation`, if it did -- the
-    /// earliest `revoked_at_ms` of its accepted removals, 0 for one that names no instant.
+    /// `revoked_at_ms` of its first accepted removal (GOV-03: a later removal or restatement of
+    /// the same generation never moves it back).
     #[must_use]
     pub fn device_removed_at(&self, device_id: DeviceId, device_generation: u32) -> Option<u64> {
         self.removals.get(&(device_id, device_generation)).copied()
@@ -264,23 +266,30 @@ impl AcceptedRoomAccountAuthority {
     }
 }
 
-/// Every device generation a removal of `governance` freezes, at the earliest instant one
-/// names. Read from the reduction, which states the removals a base checkpoint covers as well
-/// as those above it.
+/// Every device generation a removal of `governance` freezes, at the instant its first removal
+/// names (GOV-03): a later removal, which restates the first, never reaches back over what the
+/// first left valid, whatever instant it names. Read from the reduction, which states the
+/// removals a base checkpoint covers as well as those above it.
 fn removals_of(governance: &CompleteGovernance) -> BTreeMap<(DeviceId, u32), u64> {
     let mut removals = BTreeMap::new();
     for device in &governance.reduction().devices {
         for generation in &device.generations {
-            for freeze in generation.freezes.iter().chain(
-                generation
-                    .restatements
-                    .iter()
-                    .map(|restatement| &restatement.freeze),
-            ) {
-                removals
-                    .entry((device.device_id, generation.device_generation))
-                    .and_modify(|at: &mut u64| *at = (*at).min(freeze.revoked_at_ms))
-                    .or_insert(freeze.revoked_at_ms);
+            // The first removals (none restates another; concurrent ones at the earliest of
+            // their instants) set it; a restatement never moves it.
+            let first = generation
+                .freezes
+                .iter()
+                .map(|freeze| freeze.revoked_at_ms)
+                .min()
+                .or_else(|| {
+                    generation
+                        .restatements
+                        .iter()
+                        .map(|restatement| restatement.freeze.revoked_at_ms)
+                        .min()
+                });
+            if let Some(at) = first {
+                removals.insert((device.device_id, generation.device_generation), at);
             }
         }
     }

@@ -12984,6 +12984,15 @@ fn anchored_creation(
 /// B1.3: the record by which `author`'s device leaves its full creation bucket: a
 /// `CREATION_BUCKET_OPENED` of its own Space chain.
 fn open_creation_bucket(story: &mut Story<'_>, author: usize) -> RoomOperationId {
+    open_creation_bucket_over(story, author, Vec::new())
+}
+
+/// [`open_creation_bucket`] naming `parents` as its causal parents (GOV-05: what it saw).
+fn open_creation_bucket_over(
+    story: &mut Story<'_>,
+    author: usize,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
     story.tick();
     let control = RoomScopedControlAction::creation_bucket_opened(
         &hub_core::room_scoped_control::RoomCreationBucketOpenedAction {
@@ -12992,7 +13001,7 @@ fn open_creation_bucket(story: &mut Story<'_>, author: usize) -> RoomOperationId
         },
     )
     .unwrap();
-    story.space_record(author, &control, Vec::new())
+    story.space_record(author, &control, parents)
 }
 
 /// Each verdict of `records` after inserting `inputs` in their order and reversed, asserting
@@ -13076,7 +13085,9 @@ fn the_space_founder_is_never_bucketed() {
 
 /// Hostile audit review of land/c2 (B1.3, review MAJOR 4): a holder that pruned a device's
 /// own bucket records to stubs keys that device's creations in the buckets a full holder
-/// does: a burst each under two bucket records, whichever holds what.
+/// does: a burst each under two bucket records, whichever holds what. GOV-05: each bucket
+/// record follows a record of another account (the owner's invite) its previous record had
+/// not seen, and a third with nothing new opens no bucket, on either holder.
 #[test]
 fn a_stub_holder_keys_creation_buckets_as_a_full_holder_does() {
     let cast = cast();
@@ -13087,8 +13098,12 @@ fn a_stub_holder_keys_creation_buckets_as_a_full_holder_does() {
     let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
     let mut created = Vec::new();
     let mut opened = Vec::new();
-    for _ in 0..2 {
-        let bucket = open_creation_bucket(&mut story, 2);
+    let mut seen = Vec::new();
+    for round in 0..3_u8 {
+        if round < 2 {
+            seen = vec![story.invite(0, AccountId::from_bytes([0xc5 + round; 32]), seen)];
+        }
+        let bucket = open_creation_bucket_over(&mut story, 2, seen.clone());
         opened.push(bucket);
         for _ in 0..burst + 5 {
             story.builder.step += spacing;
@@ -13127,8 +13142,38 @@ fn a_stub_holder_keys_creation_buckets_as_a_full_holder_does() {
             .filter(|verdict| **verdict == GovernanceVerdict::Effective)
             .count(),
         2 * burst,
-        "each bucket record opens its own bucket of a burst"
+        "each witnessed bucket record opens its own bucket of a burst, the third none"
     );
+}
+
+/// GOV-05: a device's standing says whether a bucket record signed now would open a bucket:
+/// not while nobody else signed anything its newest own record had not seen, yes after another
+/// account's record.
+#[test]
+fn the_creation_standing_knows_whether_a_bucket_would_open() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 465, member_bits());
+    let (member, third) = join_both(&mut story);
+    let joined = story
+        .inputs()
+        .into_iter()
+        .find(|input| input.operation.unsigned.operation_id == member)
+        .unwrap();
+    let chain = chain_ref_of(&joined.operation);
+    let body = &joined.operation.unsigned.id_body;
+    let author = (
+        body.author_account_id,
+        body.author_device_id,
+        body.author_device_generation,
+    );
+    let at = story.builder.clock() + 1;
+    let _ = third;
+    let bucket = open_creation_bucket_over(&mut story, 2, vec![third]);
+    let quiet = evaluate(&story.inputs());
+    assert!(!quiet.own_creation_standing(&chain, author, at).bucket_opens);
+    story.invite(0, AccountId::from_bytes([0xc9; 32]), vec![bucket]);
+    let after = evaluate(&story.inputs());
+    assert!(after.own_creation_standing(&chain, author, at).bucket_opens);
 }
 
 /// Review M1 (land/c2): the judgments ten override changes of a role the onboarding offers
@@ -13435,10 +13480,12 @@ fn a_stub_holder_reads_the_creation_floor_as_a_full_holder_does() {
 }
 
 /// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device), and hostile audit
-/// review of land/c2 (B1.3): a member's device in a quiet Space -- nobody else signs anything
-/// -- creates 2,100 channels spread over time, opening a new creation bucket with a record of
-/// its own Space chain whenever its bucket is about to fill, as the client does, and every one
-/// keeps its effect, in both arrival orders.
+/// review of land/c2 (B1.3): a member's device creates 2,100 channels spread over time,
+/// opening a new creation bucket with a record of its own Space chain whenever its bucket is
+/// about to fill, as the client does, and every one keeps its effect, in both arrival orders.
+/// GOV-05: a bucket record opens a bucket only after some sign of another account's activity
+/// its previous record had not seen (here the owner's invite before each); a quiet Space --
+/// nobody else signs anything -- allows no more than one burst per such sign.
 #[test]
 fn channel_creations_spread_over_time_never_run_out() {
     let cast = cast();
@@ -13448,11 +13495,15 @@ fn channel_creations_spread_over_time_never_run_out() {
         2 * usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS / 100).unwrap();
     let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
     let mut head = third;
+    let mut owner_head = third;
     let mut in_bucket = 0;
     let mut created = Vec::new();
     for _ in 0..2_100 {
         if in_bucket + 1 >= burst {
-            head = open_creation_bucket(&mut story, 2);
+            let mut target = [0xc7; 32];
+            target[1..9].copy_from_slice(&(created.len() as u64).to_be_bytes());
+            owner_head = story.invite(0, AccountId::from_bytes(target), vec![owner_head]);
+            head = open_creation_bucket_over(&mut story, 2, vec![owner_head]);
             in_bucket = 0;
         }
         story.builder.step += spacing;
@@ -16238,4 +16289,136 @@ fn covers_and_banners_match_the_fold() {
     assert!(!model.is_effective(no_access));
     assert!(model.is_effective(clear));
     let _ = third_incarnation;
+}
+
+/// GOV-09: MEMBER accepted the rules and invited THIRD. Later MEMBER leaves and joins again.
+/// The old invite is judged under the incarnation it was signed under, so it and THIRD's join
+/// through it keep their effect, in every arrival order.
+#[test]
+fn an_inviters_rejoin_leaves_its_old_invite_and_the_join_through_it() {
+    use hub_core::room_onboarding::{RoomOnboardingAcceptedAction, RoomOnboardingSetAction};
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_701, member_bits());
+    let genesis = story.genesis;
+    let set = RoomScopedControlAction::onboarding_set(&RoomOnboardingSetAction {
+        version: WireVersion::new(),
+        enabled: true,
+        required_version: 1,
+        applies_from_ms: 0,
+        welcome: BoundedString::new("Welcome".to_owned()).unwrap(),
+        rules: BoundedVec::new(Vec::new()).unwrap(),
+        questions: BoundedVec::new(Vec::new()).unwrap(),
+        self_roles: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let onboarding = story.space_record(0, &set, vec![genesis]);
+    let invite_member = story.invite(0, MEMBER, vec![onboarding]);
+    let first = story.accept(2, invite_member, vec![invite_member, onboarding]);
+    story.tick();
+    let accept = RoomScopedControlAction::onboarding_accepted(&RoomOnboardingAcceptedAction {
+        version: WireVersion::new(),
+        membership_operation_id: first,
+        accepted_version: 1,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let accepted = story.space_record(2, &accept, Vec::new());
+    let invite_third = story.invite(2, THIRD, vec![accepted]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let before = evaluate(&story.inputs());
+    assert_eq!(verdict(&before, invite_third), GovernanceVerdict::Effective);
+    assert_eq!(before.membership(THIRD), Some(third));
+
+    // 310 s later (past the skew) MEMBER leaves and joins again.
+    story.builder.step += 620_000;
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(first),
+        vec![third],
+    );
+    let reinvite = story.invite(0, MEMBER, vec![left]);
+    let _second = story.accept(2, reinvite, vec![reinvite]);
+    let after = assert_order_independent(&story, 9_701);
+    assert_eq!(verdict(&after, invite_third), GovernanceVerdict::Effective);
+    assert_eq!(after.membership(THIRD), Some(third));
+}
+
+/// GOV-05: a member device signs, in one go, a burst of channels for each hour its own Space
+/// chain was quiet: a bucket record dated in the past, then a burst dated inside that hour.
+/// Bucket records nobody else witnessed open no bucket beyond the first.
+#[test]
+fn a_quiet_device_cannot_sign_a_burst_per_past_hour_at_once() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_301, member_bits());
+    join_both(&mut story);
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    // Story steps are half milliseconds: one creation every window / burst ms, rounded up.
+    let spacing = 2 * (window / burst + 1);
+    let hours = 6;
+    let mut created = Vec::new();
+    for _ in 0..hours {
+        let bucket = open_creation_bucket(&mut story, 2);
+        for _ in 0..burst {
+            story.builder.step += spacing;
+            created.push(anchored_creation(&mut story, 2, vec![bucket]));
+        }
+    }
+    // The evaluator's clock is the story's end: all of it arrives as one batch "now".
+    let verdicts = verdicts_in_both_orders(&story, &created);
+    assert_eq!(created.len(), hours * burst);
+    let effective = verdicts
+        .iter()
+        .filter(|verdict| **verdict == GovernanceVerdict::Effective)
+        .count();
+    assert!(effective <= 2 * burst, "{effective} channels had effect");
+}
+
+/// GOV-07: forty checkpoints by forty chains of one account, each over its own frontier and
+/// none having seen another, do not cost forty whole replays.
+#[test]
+#[ignore = "GOV-07 open: proof of the finding, fails until checkpoint digests are judged lazily"]
+fn concurrent_checkpoints_over_distinct_frontiers_do_not_each_cost_a_replay() {
+    const CHECKPOINTS: usize = 40;
+    let mut cast = cast();
+    let manifest = cast[2].manifest;
+    for seed in 21_u8..21 + CHECKPOINTS as u8 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: MEMBER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 9_501, member_bits());
+    join_both(&mut story);
+    let mut frontiers = Vec::new();
+    for index in 0..255 + CHECKPOINTS {
+        let mut target = [0xa9; 32];
+        target[1] = index as u8;
+        target[2] = (index >> 8) as u8;
+        let invite = story.invite(0, AccountId::from_bytes(target), vec![]);
+        if index >= 255 {
+            frontiers.push(invite);
+        }
+    }
+    let drafting = evaluate(&story.inputs());
+    let mut written = Vec::new();
+    for (offset, frontier) in frontiers.iter().enumerate() {
+        let digest = drafting
+            .checkpoint_digest_at(story.space(), &[*frontier])
+            .unwrap();
+        let control = checkpoint_control(&digest, None);
+        let (_, id) =
+            sign_drafted_checkpoint(&mut story, &drafting, 5 + offset, &control, vec![*frontier]);
+        written.push(id);
+    }
+    let evaluator = evaluate(&story.inputs());
+    for id in &written {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    let fresh = evaluator.measurements().digest_fresh_builds as usize;
+    assert!(fresh <= 4, "{fresh} fresh digest builds");
 }

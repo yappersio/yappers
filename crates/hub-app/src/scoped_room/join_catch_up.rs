@@ -527,7 +527,7 @@ impl Pulled {
     }
 }
 
-/// Whether `op` is signed by a device of `authority` and carries its loss provenance.
+/// Whether `op` is signed by a device of `authority`.
 fn verifies(
     space: RoomScopeIdBody,
     op: &SignedRoomScopedOperation,
@@ -538,8 +538,9 @@ fn verifies(
         scope: space,
         operation_id: op.unsigned.operation_id,
     };
+    // GOV-03: a removed device's governance record is staged whatever its date (ADR 0062 R1
+    // amended), so a device catching up keeps the Space an older holder admitted.
     hub_room::verify_scoped_support_signature(&record, op, authority).is_ok()
-        && hub_room::verify_signed_before_device_removal(op, authority).is_ok()
 }
 
 /// Whether `op` is a target invite, which every ticket carries whole: no proof of history.

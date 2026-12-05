@@ -526,6 +526,10 @@ crate::codec::extensions! {
         /// The pruned root carrier's own root epoch number, beside
         /// [`Self::root_id`].
         6 => root_epoch: u32,
+        /// GOV-05: present (true) when the stub stands for an effective record of a device's
+        /// own Space chain that saw a record of another account its own previous record had
+        /// not: such a record opens a channel-creation bucket. Absent for every other stub.
+        8 => opens_creation_bucket: bool,
     }
 }
 

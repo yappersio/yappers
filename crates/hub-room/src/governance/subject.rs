@@ -253,6 +253,20 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     )
 }
 
+/// Whether `action` is dated no earlier than its author's previous record on its chain and
+/// than what it names, as a loss is (ADR 0066 section 7): a loss, and a setting judged by
+/// signed time against records signed after it -- a join guard version (GOV-01) or an
+/// onboarding version (GOV-10) -- so none reaches back past what its author already signed.
+#[must_use]
+pub fn is_clock_bounded(action: &DecodedRoomScopedControlAction) -> bool {
+    is_loss(action)
+        || matches!(
+            action,
+            DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
+                | DecodedRoomScopedControlAction::OnboardingSet(_)
+        )
+}
+
 /// Hostile audit GV-1: whether `action` removes content -- a purge or a prune -- which the
 /// owner may void like a loss, though it takes no grant from anyone.
 pub fn is_content_removal(action: &DecodedRoomScopedControlAction) -> bool {
@@ -264,9 +278,17 @@ pub fn is_content_removal(action: &DecodedRoomScopedControlAction) -> bool {
 }
 
 /// Whether the Space owner may void `action` (ADR 0066 section 7): any loss but a member's own
-/// leave and an ownership acceptance, and a purge or prune (hostile audit GV-1).
+/// leave and an ownership acceptance, a purge or prune (hostile audit GV-1), and a setting or
+/// fix that reaches back over records signed before it: a join guard version (GOV-01), an
+/// onboarding version (GOV-10) and a fix of a removed device's past (GOV-02).
 pub fn is_voidable(action: &DecodedRoomScopedControlAction) -> bool {
     is_content_removal(action)
+        || matches!(
+            action,
+            DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
+                | DecodedRoomScopedControlAction::OnboardingSet(_)
+                | DecodedRoomScopedControlAction::DevicePastFixed(_)
+        )
         || (is_loss(action)
             && !matches!(action, DecodedRoomScopedControlAction::OwnershipAccepted(_))
             && !matches!(

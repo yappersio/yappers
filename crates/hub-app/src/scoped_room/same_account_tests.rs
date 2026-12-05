@@ -3356,14 +3356,13 @@ fn mark_caught_up(device: &Device, room_id: RoomId) {
     device.app.scoped_room_runtime.note_room_opened(room_id);
 }
 
-/// ADR 0062 R1/R2/R3, C1: the builder exception is gone. A removed device's rename signed after
-/// the removal, which an unaware sibling built on, is refused where no fix names it (its builder
-/// waits, nothing is released) -- the remover's fix among them, as the remover never held it.
-/// Once the unaware sibling learns of the removal and fixes too, naming the rename it holds,
-/// both are stored -- nothing is wedged -- and the rename has no effect: the sibling's fix came
-/// after the remover's, and a later fix keeps nothing new.
+/// ADR 0062 R1/R2/R3, C1, amended by GOV-03: a removed device's rename signed after the removal,
+/// which an unaware sibling built on, is stored with its builder -- nothing is stranded, and a
+/// device catching up later stores the same, with or without the builder --, while the fixes
+/// alone decide its effect: the remover never held it, so its fix names no top for
+/// it and the rename has no effect; the unaware sibling's later fix keeps nothing new.
 #[tokio::test(start_paused = true)]
-async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases_nothing() {
+async fn a_record_built_on_a_removed_devices_record_is_stored_and_kept_only_by_the_fixes() {
     let seed = fresh_seed();
     let first = Device::import("devloss-built-first", &seed).await;
     let second = Device::import("devloss-built-second", &seed).await;
@@ -3408,19 +3407,21 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     let report = rooms
         .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
         .expect("admit the rename and its builder");
-    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
-    assert!(!report.admitted.contains(&rename), "{report:?}");
-    assert!(report.rejected.iter().any(|rejection| {
-        rejection.operation_id == revoked_rename
-            && rejection.reason
-                == admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
-                    account_id: first.account_id(),
-                    device_id: second.device_id(),
-                    device_generation: second.device.generation(),
-                }
-    }));
+    assert!(report.admitted.contains(&revoked_rename), "{report:?}");
+    assert!(report.admitted.contains(&rename), "{report:?}");
+    // Alone, with nothing built on it, the same rename is stored too: its date refuses no
+    // governance record (R1 amended).
+    let alone = Device::create("devloss-built-alone").await;
+    register(&alone, &first, room_id);
+    import_scope(&first, &alone, room_id, space);
+    let report = alone
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![revoked.clone()], Vec::new())
+        .expect("admit the rename alone");
+    assert!(report.admitted.contains(&revoked_rename), "{report:?}");
 
-    // The remover never held the rename: its fix names no top for it, so it stays refused.
+    // The remover never held the rename: its fix names no top for it, so it has no effect.
     mark_caught_up(&first, room_id);
     let fixes = first
         .app
@@ -3432,7 +3433,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     let report = rooms
         .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
         .expect("admit them again");
-    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
+    let _ = report;
+    assert!(!space_state(&member, room_id).is_effective(revoked_rename));
     // The fix is the memo: no second fix by the same device, across restarts too (C1).
     assert_eq!(
         first
@@ -3444,8 +3446,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     );
 
     // N2: the sibling that built on it learns of the removal and fixes too. Its fix names only
-    // records signed before the removal and rests on none signed after it, so the rename stays
-    // refused everywhere and has no effect on the sibling either.
+    // records signed before the removal and rests on none signed after it, so the rename keeps
+    // no effect anywhere, the sibling included.
     merge_governance(&third, &first);
     register(&third, &member, room_id);
     import_scope(&first, &third, room_id, space);
@@ -3462,7 +3464,8 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
         authoring::fetch_scope_operations(third.app.store(), space).expect("read the Space scope");
     import_operations_report(&third, &member, room_id, operations);
     let state = space_state(&member, room_id);
-    assert!(!state.is_admitted(revoked_rename));
+    assert!(state.is_admitted(revoked_rename));
+    assert!(!state.is_effective(revoked_rename));
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
@@ -3681,10 +3684,12 @@ async fn an_unsigned_title_record_is_refused_at_admission() {
 }
 
 /// OWN-5: a fork of a removed device's chain below its root-signed title
-/// record is refused, while the title record's real chain is admitted, in one
-/// batch or in an earlier batch than the offer.
+/// record leaves the title record alone: the real chain and the offer are
+/// admitted in one batch or in an earlier batch than the offer, and the fork,
+/// stored like any governance record of the device (GOV-03), takes nothing
+/// from the offer.
 #[tokio::test(start_paused = true)]
-async fn a_fork_below_a_title_record_of_a_removed_device_is_refused() {
+async fn a_fork_below_a_title_record_of_a_removed_device_leaves_the_title_alone() {
     use hub_core::room_scoped_operation::{
         RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
     };
@@ -3759,15 +3764,13 @@ async fn a_fork_below_a_title_record_of_a_removed_device_is_refused() {
     assert!(space_state(&peer, room_id).is_effective(offer));
     let report = import_operations_report(&second, &peer, room_id, vec![fork]);
     assert!(
-        report.rejected.iter().any(|rejection| {
-            rejection.operation_id == fork_id
-                && matches!(
-                    rejection.reason,
-                    admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
-                )
-        }),
+        !report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == fork_id),
         "{report:?}"
     );
+    assert!(space_state(&peer, room_id).is_effective(offer));
 
     let later = Device::create("title-chain-later").await;
     register(&later, &first, room_id);
@@ -3872,10 +3875,11 @@ async fn f6_a_double_acceptance_leaves_the_old_owners_earlier_content_standing()
     }
 }
 
-/// R1/OWN-5: storing a title record forgets what the room refused below it,
-/// so the records on its real chain admitted then are offered again cleanly.
+/// GOV-03: a removed device's chain signed after its removal, and the title
+/// record on it, are stored in any batch order: the chain first, then the
+/// title record with the rest of its signer chain.
 #[tokio::test(start_paused = true)]
-async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
+async fn a_removed_devices_later_chain_and_its_title_record_are_stored_in_any_order() {
     let seed = fresh_seed();
     let first = Device::import("title-forget-first", &seed).await;
     let second = Device::import("title-forget-second", &seed).await;
@@ -3940,13 +3944,9 @@ async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
         report.rejected.is_empty() && report.pending.is_empty(),
         "{report:?}"
     );
-    let report = import_operations_report(&second, &peer, room_id, refused.clone());
-    assert_eq!(report.rejected.len(), 3, "{report:?}");
+    let report = import_operations_report(&second, &peer, room_id, refused);
     assert!(
-        report.rejected.iter().all(|rejection| matches!(
-            rejection.reason,
-            admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
-        )),
+        report.rejected.is_empty() && chain.iter().all(|id| report.admitted.contains(id)),
         "{report:?}"
     );
     // Store the title record with its own signer chain.
@@ -3956,13 +3956,6 @@ async fn storing_a_title_record_forgets_what_the_room_refused_below_it() {
         "{report:?}"
     );
     assert!(space_state(&peer, room_id).is_effective(offer));
-    // The chain alone, without the offer, now passes on the forgotten
-    // refusals.
-    let report = import_operations_report(&second, &peer, room_id, refused);
-    assert!(
-        report.rejected.is_empty() && chain.iter().all(|id| report.admitted.contains(id)),
-        "{report:?}"
-    );
 }
 
 /// ADR 0063 sweep rule: the owner's device closes its own open offer when
@@ -4030,7 +4023,8 @@ async fn the_sweep_closes_an_offer_to_a_kicked_heir() {
 /// ADR 0062 N2: a removed device's ownership transfer signed after its removal, which an
 /// unaware sibling admitted before it learned of the removal, has no effect anywhere once that
 /// sibling learns and fixes: the fix names only records signed before the removal and rests on
-/// none signed after it, and every member refuses the transfer.
+/// none signed after it. Every member stores the transfer (GOV-03: governance is never refused
+/// by its date) and gives it no effect.
 #[tokio::test(start_paused = true)]
 async fn a_post_removal_transfer_an_unaware_sibling_held_has_no_effect_anywhere() {
     let seed = fresh_seed();
@@ -4076,19 +4070,9 @@ async fn a_post_removal_transfer_an_unaware_sibling_held_has_no_effect_anywhere(
     let operations =
         authoring::fetch_scope_operations(third.app.store(), space).expect("read the Space scope");
     let report = import_operations_report(&third, &member, room_id, operations);
-    assert!(
-        report
-            .rejected
-            .iter()
-            .any(|rejection| rejection.operation_id == transfer
-                && matches!(
-                    rejection.reason,
-                    admission::ScopedAdmissionRejectReason::SignedAfterDeviceRemoval { .. }
-                )),
-        "{report:?}"
-    );
+    assert!(report.admitted.contains(&transfer), "{report:?}");
     let state = space_state(&member, room_id);
-    assert!(!state.is_admitted(transfer));
+    assert!(state.is_admitted(transfer) && !state.is_effective(transfer));
     assert_eq!(state.owner_account_id(), Some(first.account_id()));
 }
 

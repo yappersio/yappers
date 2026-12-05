@@ -1089,3 +1089,34 @@ fn the_state_shows_open_offers_and_disputes() {
         );
     }
 }
+
+/// GOV-08: the new owner kicks the founder; the founder's other device, lagging, kicks the new
+/// owner naming the genesis. The counter-kick has no effect of its own, and it voids nothing.
+#[test]
+fn an_ex_owners_counter_kick_leaves_the_owners_kick_of_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_601, member_bits());
+    let (member, third) = join_both(&mut story);
+    let genesis = story.genesis;
+    let handover = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    let owner_kick = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        OWNER,
+        Some(genesis),
+        vec![handover],
+    );
+    assert_eq!(evaluate(&story.inputs()).membership(OWNER), None);
+    let counter = story.deny(
+        1,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, third],
+    );
+    let evaluator = assert_order_independent(&story, 9_601);
+    without_effect(&evaluator, counter, ScopedRejectReason::OwnerCannotBeDenied);
+    effective(&evaluator, owner_kick);
+    assert_eq!(evaluator.membership(OWNER), None);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+}

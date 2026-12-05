@@ -268,10 +268,6 @@ pub struct GovernanceState {
     /// acceptances each stand and had seen no other: while two or more do,
     /// the Space has no owner.
     ownership_dispute: Vec<AccountId>,
-    /// ADR 0063 F7: each device chain's highest Space-scope title record,
-    /// by (account, device, generation): what lies at or below it there no
-    /// device removal takes.
-    title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
     /// The Space-wide GIPHY rating the current `SPACE_UPDATED` sets, `None`
@@ -448,7 +444,6 @@ impl GovernanceState {
             owner: None,
             ownership_offers: Vec::new(),
             ownership_dispute: Vec::new(),
-            title_tops: BTreeMap::new(),
             name: None,
             description: None,
             giphy_rating: None,
@@ -565,7 +560,6 @@ impl GovernanceState {
             owner,
             ownership_offers,
             ownership_dispute,
-            title_tops,
             name,
             description,
             archived,
@@ -1552,20 +1546,6 @@ impl GovernanceState {
     #[must_use]
     pub fn ownership_dispute(&self) -> &[AccountId] {
         &self.ownership_dispute
-    }
-
-    /// ADR 0063 F7: the position and id of the highest title record the
-    /// device chain (account, device, generation) signed in the Space scope,
-    /// which vouches for its own chain at and below it against any device
-    /// removal.
-    #[must_use]
-    pub fn title_top(
-        &self,
-        account: AccountId,
-        device: DeviceId,
-        generation: u32,
-    ) -> Option<(u64, RoomOperationId)> {
-        self.title_tops.get(&(account, device, generation)).copied()
     }
 
     /// The Space's current name, its genesis name while no rename stands.

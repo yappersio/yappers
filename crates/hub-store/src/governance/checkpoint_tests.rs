@@ -648,3 +648,58 @@ fn a_peer_never_rolls_back_below_its_stored_checkpoint() {
     );
     assert_eq!(ids(&held()), ids(&pruned[1]));
 }
+
+/// GOV-04: a peer that holds the covered history refuses a checkpoint that lies about it, and
+/// keeps what it held.
+#[test]
+fn a_peer_holding_the_covered_history_refuses_a_lying_checkpoint() {
+    let peer_dir = tempfile::tempdir().unwrap();
+    let peer = Store::open(Some(peer_dir.path())).unwrap();
+    let local_peer = hub_core::ids::AccountId::from_bytes([77; 32]);
+    let root = root();
+    let account = root.account_id();
+    let first = hub_crypto::DeviceKeyBundle::generate(1, &mut Fixed(3)).unwrap();
+    let genesis = root
+        .authorize_device(
+            &first,
+            hub_core::ids::IrohEndpointId::from_bytes([5; 32]),
+            GovernanceRefs::new(vec![]).unwrap(),
+            0,
+        )
+        .unwrap();
+    let revoke = removal(&root, &[genesis.unsigned.governance_op_id], 1);
+    let full = vec![genesis.clone(), revoke.clone()];
+    peer.peer_governance()
+        .merge_verified_closure(local_peer, account, &full)
+        .unwrap();
+    let truth = validate_complete_governance(account, &full).unwrap();
+    assert!(!truth.reduction().removed_generations.is_empty());
+
+    // A checkpoint over the true heads stating the table of the history without the removal.
+    let without = validate_complete_governance(account, std::slice::from_ref(&genesis)).unwrap();
+    let mut payload = governance_checkpoint_payloads(&without).unwrap().remove(0);
+    payload.base_accepted_count = 2;
+    let lie = root
+        .sign_governance_checkpoint(
+            &payload,
+            GovernanceRefs::new(vec![revoke.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let lie_id = lie.unsigned.governance_op_id;
+    let seen = seen_over(&root, &first, lie_id, vec![lie_id], 3);
+    let lying = vec![lie, seen];
+
+    assert!(
+        peer.peer_governance()
+            .merge_verified_closure(local_peer, account, &lying)
+            .is_err()
+    );
+    let held = peer
+        .peer_governance()
+        .snapshot(local_peer, account)
+        .unwrap()
+        .unwrap()
+        .operations;
+    assert_eq!(ids(&held), ids(&full));
+}

@@ -1832,8 +1832,8 @@ fn sign_with_pending(
     let stamp = now_ms.max(floor_ms);
     // Review G2: a loss is never dated before what it names, beyond the
     // slack, which every member refuses; never-brick SP-1: nor is a channel
-    // creation.
-    let stamp = if has_frontier(&action)
+    // creation; GOV-01/GOV-10: nor a join guard or onboarding version.
+    let stamp = if hub_room::is_clock_bounded(&action)
         || matches!(action, DecodedRoomScopedControlAction::ChannelCreated(_))
     {
         let anchor: Vec<RoomOperationId> = control

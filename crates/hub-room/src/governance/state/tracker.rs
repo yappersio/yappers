@@ -766,31 +766,6 @@ impl Book {
             .into_iter()
             .map(|acceptance| graph.nodes[acceptance].author())
             .collect();
-        let mut title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)> =
-            BTreeMap::new();
-        for title in ctx.subject(super::super::subject::OWNER) {
-            let record = &graph.nodes[*title];
-            if !matches!(
-                record.action,
-                Action::OwnershipOffered(_)
-                    | Action::OwnershipAccepted(_)
-                    | Action::OwnershipOfferClosed(_)
-            ) {
-                continue;
-            }
-            let body = record.body();
-            let top = title_tops
-                .entry((
-                    body.author_account_id,
-                    body.author_device_id,
-                    body.author_device_generation,
-                ))
-                .or_insert((0, record.id()));
-            if (body.author_seq, record.id()) > *top {
-                *top = (body.author_seq, record.id());
-            }
-        }
-        state.title_tops = title_tops;
         state.archived = !effective_of(ctx, SubjectId::SpaceArchived).is_empty();
         state.critical_unknown_authors = ctx
             .bucket(Watch::CriticalUnknown)

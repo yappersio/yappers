@@ -357,9 +357,9 @@ pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
-pub use subject::is_voidable;
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys, limited_link};
+pub use subject::{is_clock_bounded, is_voidable};
 pub use view::GovernanceSnapshot;
 
 use cuts::Cuts;
@@ -757,6 +757,10 @@ pub struct OwnCreationStanding {
     /// Whether the device made a burst of creations within the signed-time window before then:
     /// a creation now would have no effect.
     pub rate_reached: bool,
+    /// GOV-05: whether a record of the device's own Space chain signed now, over everything
+    /// held, would open a new bucket: it would see a record of another account its newest own
+    /// record had not. A full bucket with none to open is a refusal.
+    pub bucket_opens: bool,
 }
 
 impl GovernanceEvaluator {
@@ -1583,6 +1587,7 @@ impl GovernanceEvaluator {
             newest_space_signed_ms: top.map(|(_, signed)| signed),
             bucket_creations,
             rate_reached,
+            bucket_opens: self.graph.bucket_would_open(space_chain, account),
         }
     }
 
