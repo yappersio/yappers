@@ -612,6 +612,7 @@ permissions = [
   "allow-web-storage-purge-ack",
   "allow-web-storage-purge-pending",
   "allow-webxdc-app-room",
+  "allow-webxdc-bundle-setup",
   "allow-webxdc-catalog-fetch",
   "allow-webxdc-channel-instance",
   "allow-webxdc-close",

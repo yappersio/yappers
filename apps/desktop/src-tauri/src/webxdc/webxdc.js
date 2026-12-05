@@ -923,6 +923,9 @@
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
     deployer: initial.deployerAddr || null,
+    // ADR 0069: who sent this Yapp, as the opening chat names them. A hosted Yapp shows it when
+    // its host is away; plain text, never markup.
+    deployerName: typeof initial.deployerName === "string" ? initial.deployerName : "",
     get storageFull() {
       return storageFull;
     },

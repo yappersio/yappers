@@ -630,6 +630,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "my_yapps_add_catalog",
     "my_yapps_add_file",
     "my_yapps_bundle",
+    "webxdc_bundle_setup",
     "my_yapps_link_add",
     "my_yapps_link_preview",
     "my_yapps_list",

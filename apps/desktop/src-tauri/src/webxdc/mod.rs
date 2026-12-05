@@ -14,6 +14,7 @@ mod hints;
 mod realtime;
 pub(crate) mod reminders;
 mod runner;
+pub(crate) mod setup;
 pub(crate) mod theme;
 
 /// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
@@ -306,6 +307,10 @@ pub(crate) struct WebxdcOpenRequest {
     pub(crate) height: f64,
     pub(crate) instance: String,
     pub(crate) self_name: String,
+    /// The display name of the person (or bot) who sent this Yapp, as the chat shows it: the
+    /// `webxdc.yappers.deployerName` a hosted Yapp names when its host is away (ADR 0069).
+    #[serde(default)]
+    pub(crate) deployer_name: String,
     /// The plaintext app hash the UI trusted before this open. Another row hash is refused.
     pub(crate) expected_bundle_hash: String,
 }
@@ -630,10 +635,14 @@ pub(crate) struct WebxdcSendChannelInstanceRequest {
     pub(crate) channel_id: String,
     pub(crate) file_name: String,
     pub(crate) bundle: Vec<u8>,
+    /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
+    #[serde(default)]
+    pub(crate) setup: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Webxdc S5: send one `.xdc` into a group or Space text channel as a mini app message.
-/// The bundle is verified by the runner's reader before it is staged, as in a DM.
+/// The bundle is verified by the runner's reader before it is staged, as in a DM. A Yapp with
+/// setup fields has its values checked first and sent as the sender's first update.
 #[tauri::command]
 pub(crate) async fn webxdc_send_channel_instance(
     state: Active,
@@ -641,8 +650,9 @@ pub(crate) async fn webxdc_send_channel_instance(
 ) -> Result<crate::state::ScopedSendAttachmentsResponse, CommandError> {
     let summary = archive::XdcArchive::summary(&request.bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
-    state
+    let sent = state
         .scoped_send_app(
             &request.room_id,
             &request.channel_id,
@@ -650,6 +660,60 @@ pub(crate) async fn webxdc_send_channel_instance(
             request.bundle,
             Some((manifest_name, summary.icon_hash, summary.bundle_hash)),
         )
+        .await
+        .map_err(CommandError::from)?;
+    if let Some(payload) = setup {
+        let record = state
+            .webxdc_channel_instance(&request.room_id, &request.channel_id, &sent.operation_id)
+            .await
+            .map_err(CommandError::from)?
+            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+        send_setup(&state, record.instance_hex(), payload).await?;
+    }
+    Ok(sent)
+}
+
+/// The setup fields of a picked bundle (ADR 0069), for the picker's form. A declaration this
+/// host cannot read whole answers `webxdc_needs_newer_app`.
+#[tauri::command]
+pub(crate) fn webxdc_bundle_setup(bundle: Vec<u8>) -> Result<Vec<setup::SetupField>, CommandError> {
+    archive::XdcArchive::summary(&bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?
+        .setup
+        .map_err(|_| CommandError::from_code("webxdc_needs_newer_app"))
+}
+
+/// The setup update's payload, or `None` for a Yapp without setup fields. Checked before
+/// anything is sent, so a refused value sends nothing.
+fn checked_setup(
+    summary: &archive::XdcSummary,
+    values: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Result<Option<String>, CommandError> {
+    let fields = summary
+        .setup
+        .as_ref()
+        .map_err(|_| CommandError::from_code("webxdc_needs_newer_app"))?;
+    if fields.is_empty() {
+        return if values.is_some_and(|values| !values.is_empty()) {
+            Err(CommandError::from_code("webxdc_setup_invalid"))
+        } else {
+            Ok(None)
+        };
+    }
+    let empty = serde_json::Map::new();
+    setup::setup_payload(fields, values.unwrap_or(&empty))
+        .map(Some)
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// The sender's setup values as its first signed update of `instance`: an ordinary update.
+async fn send_setup(state: &Active, instance: String, payload: String) -> Result<(), CommandError> {
+    let key = state
+        .webxdc_device_key()
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+    state
+        .webxdc_send_update(instance, &key, payload, String::new())
         .await
         .map_err(CommandError::from)
 }
@@ -768,6 +832,9 @@ pub(crate) struct WebxdcSetChannelAppRequest {
     pub(crate) bundle: Vec<u8>,
     /// Start empty state (a new epoch) instead of keeping the room's.
     pub(crate) reset_state: bool,
+    /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
+    #[serde(default)]
+    pub(crate) setup: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Webxdc S6: set or change an app room's app: the bundle, verified by the runner's
@@ -780,13 +847,14 @@ pub(crate) async fn webxdc_set_channel_app(
 ) -> Result<String, CommandError> {
     let summary = archive::XdcArchive::summary(&request.bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let setup = checked_setup(&summary, request.setup.as_ref())?;
     let name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
     let name = if name.trim().is_empty() {
         request.file_name.trim_end_matches(".xdc").to_owned()
     } else {
         name
     };
-    state
+    let pin = state
         .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
             room_id: &request.room_id,
             channel_id: &request.channel_id,
@@ -797,7 +865,17 @@ pub(crate) async fn webxdc_set_channel_app(
             reset_state: request.reset_state,
         })
         .await
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    if let Some(payload) = setup {
+        let instance = state
+            .webxdc_app_room(&request.room_id, &request.channel_id)
+            .await
+            .map_err(CommandError::from)?
+            .instance
+            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+        send_setup(&state, instance.instance_hex(), payload).await?;
+    }
+    Ok(pin)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -806,6 +884,9 @@ pub(crate) struct WebxdcSendInstanceRequest {
     pub(crate) peer_account_id: String,
     pub(crate) file_name: String,
     pub(crate) bundle: Vec<u8>,
+    /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
+    #[serde(default)]
+    pub(crate) setup: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -825,6 +906,7 @@ pub(crate) async fn webxdc_send_instance(
 ) -> Result<WebxdcSendInstanceResponse, CommandError> {
     let summary = archive::XdcArchive::summary(&request.bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
     let (instance, delivery) = state
         .dm_send_app(
@@ -837,6 +919,9 @@ pub(crate) async fn webxdc_send_instance(
         )
         .await
         .map_err(CommandError::from)?;
+    if let Some(payload) = setup {
+        send_setup(&state, instance.clone(), payload).await?;
+    }
     Ok(WebxdcSendInstanceResponse {
         instance,
         delivery_id: delivery.delivery_id().to_owned(),
@@ -869,6 +954,7 @@ pub(crate) async fn webxdc_open(
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
     validate_self_name(&request.self_name)?;
+    validate_self_name(&request.deployer_name)?;
     let expected_bundle_hash = parse_bundle_hash(&request.expected_bundle_hash)?;
     let account = state
         .event_account_id()
@@ -880,7 +966,7 @@ pub(crate) async fn webxdc_open(
     {
         return Err(CommandError::from_code("chat_locked"));
     }
-    let input = open_input(
+    let mut input = open_input(
         &app,
         &state,
         request.x,
@@ -893,6 +979,7 @@ pub(crate) async fn webxdc_open(
         Some(expected_bundle_hash),
     )
     .await?;
+    input.deployer_name = request.deployer_name;
     open_impl(&app, &state, input).await
 }
 
@@ -954,6 +1041,7 @@ async fn open_input(
         height,
         instance: prepared.record.instance_hex(),
         self_name,
+        deployer_name: String::new(),
         context,
         can_write: prepared.can_write,
         batch: prepared,
@@ -1146,6 +1234,7 @@ pub(crate) struct OpenInput {
     pub(crate) height: f64,
     pub(crate) instance: String,
     pub(crate) self_name: String,
+    pub(crate) deployer_name: String,
     pub(crate) context: WebxdcContext,
     pub(crate) can_write: bool,
     pub(crate) batch: crate::state::webxdc::WebxdcPreparedStorage,
@@ -1424,6 +1513,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
             height: request.height,
             instance,
             self_name: "Hostile probe".to_owned(),
+            deployer_name: String::new(),
             context: WebxdcContext::Dm,
             can_write: true,
             batch: prepared,

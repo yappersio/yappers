@@ -26,6 +26,9 @@ pub(crate) struct InitialData {
     /// The instance deployer's per-instance keyed address, when this host knows it: the only
     /// update author a referee-style app accepts (docs/design/bot-accounts.md).
     pub(crate) deployer_addr: String,
+    /// The deployer's display name as the opening chat shows it, for a hosted Yapp's "host is
+    /// away" line (ADR 0069). Plain text; the page shows it with `textContent`.
+    pub(crate) deployer_name: String,
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
@@ -51,6 +54,7 @@ impl InitialData {
             context,
             can_write,
             deployer_addr: String::new(),
+            deployer_name: String::new(),
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
@@ -61,8 +65,9 @@ impl InitialData {
 
     /// Names the deployer whose updates this app should treat as authoritative, as the same
     /// per-instance keyed address every delivered sender carries.
-    pub(crate) fn with_deployer(mut self, deployer_addr: String) -> Self {
+    pub(crate) fn with_deployer(mut self, deployer_addr: String, deployer_name: String) -> Self {
         self.deployer_addr = deployer_addr;
+        self.deployer_name = deployer_name;
         self
     }
 }
@@ -183,9 +188,10 @@ mod tests {
 
     #[test]
     fn the_deployer_address_rides_the_read_only_yappers_extension() {
-        let initial = initial().with_deployer("b".repeat(64));
+        let initial = initial().with_deployer("b".repeat(64), "Ada </script>".to_owned());
         let data = json_for_script(&initial);
         assert!(data.contains("\"deployerAddr\":\""));
+        assert!(data.contains("\"deployerName\":\"Ada \\u003c/script\\u003e\""));
         assert!(data.contains(&"b".repeat(64)));
         let prelude = prelude(&initial);
         assert!(prelude.contains("deployerAddr"));
@@ -274,6 +280,7 @@ mod tests {
             "context: initial.context",
             "canWrite: Boolean(initial.canWrite)",
             "deployer: initial.deployerAddr || null",
+            "deployerName: typeof initial.deployerName === \"string\" ? initial.deployerName : \"\"",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",

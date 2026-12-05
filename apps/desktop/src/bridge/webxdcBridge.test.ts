@@ -203,7 +203,7 @@ describe("mini app bridge in channels (S5)", () => {
     await expect(webxdcSendChannelInstance("1".repeat(64), "2".repeat(64), "app.xdc", new Uint8Array([1, 2])))
       .resolves.toBe("6".repeat(64));
     expect(invoke).toHaveBeenCalledWith("webxdc_send_channel_instance", {
-      request: { roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "app.xdc", bundle: [1, 2] },
+      request: { roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "app.xdc", bundle: [1, 2], setup: null },
     });
     vi.mocked(invoke).mockResolvedValueOnce({ messageId: "5".repeat(64), operationId: "6".repeat(64), extra: 1 });
     await expect(webxdcSendChannelInstance("1".repeat(64), "2".repeat(64), "app.xdc", new Uint8Array([1])))
@@ -257,7 +257,7 @@ describe("mini app bridge in app rooms (S6)", () => {
     })).resolves.toBe("4".repeat(64));
     expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", {
       request: {
-        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true,
+        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true, setup: null,
       },
     });
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
@@ -272,9 +272,9 @@ describe("mini app open", () => {
       available: true, reasonCode: null, open: true, visible: true, instance: "a".repeat(32),
       manifestName: "Checklist", storageBytes: 1, storageError: false,
     });
-    await webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "b".repeat(64));
+    await webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "b".repeat(64), "Ada");
     expect(invoke).toHaveBeenCalledWith("webxdc_open", {
-      request: { x: 1, y: 2, width: 300, height: 400, instance: "a".repeat(32), selfName: "Deniz", expectedBundleHash: "b".repeat(64) },
+      request: { x: 1, y: 2, width: 300, height: 400, instance: "a".repeat(32), selfName: "Deniz", deployerName: "Ada", expectedBundleHash: "b".repeat(64) },
     });
     await expect(webxdcOpen("a".repeat(32), { x: 1, y: 2, width: 300, height: 400 }, "Deniz", "not-a-hash")).rejects.toThrow();
   });

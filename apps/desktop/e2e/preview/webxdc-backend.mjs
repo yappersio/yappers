@@ -493,6 +493,8 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       const instance = hexId(`webxdc:sent:${instances.length}`).slice(0, 32);
       return { instance, deliveryId: hexId(`delivery:sent:${instance}`).slice(0, 32), packetId: hexId(`packet:${instance}`) };
     },
+    // ADR 0069: the preview's stand-in bundles declare no setup fields.
+    webxdc_bundle_setup: () => [],
     webxdc_catalog_fetch: async ({ request }) => {
       if (!ipConfirmed && request.acknowledgeIp !== true) refuse("webxdc_catalog_privacy_required");
       ipConfirmed = true;
