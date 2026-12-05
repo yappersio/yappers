@@ -800,7 +800,8 @@ mod run_table_tests {
         );
         for index in 0..2_000_u32 {
             let mut run = [0_u8; 16];
-            run[..4].copy_from_slice(&index.to_le_bytes());
+            run[..4].copy_from_slice(&(index + 1).to_le_bytes());
+            run[15] = 1;
             let play = attacker
                 .sign_soundboard_play(SoundboardPlayUnsigned {
                     version: WireVersion::new(),

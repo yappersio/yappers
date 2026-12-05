@@ -510,7 +510,10 @@ impl VoiceEngine {
 
     /// The accounts of every speaker in the session, a forwarded one included.
     pub(super) fn speaker_accounts(&self) -> std::collections::BTreeSet<AccountId> {
-        self.speakers.keys().map(|speaker| speaker.account_id).collect()
+        self.speakers
+            .keys()
+            .map(|speaker| speaker.account_id)
+            .collect()
     }
 
     /// Whether `speaker` has a receiver in the session.

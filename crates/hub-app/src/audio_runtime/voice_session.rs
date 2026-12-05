@@ -1593,8 +1593,12 @@ fn ingest_bundle(
         };
         if directed.heard {
             let frame = entry_datagram(&entry, arrival.binding);
-            let created =
-                engine.ingest_forwarded(arrival.link, directed.speaker, frame, arrival.arrival_us)?;
+            let created = engine.ingest_forwarded(
+                arrival.link,
+                directed.speaker,
+                frame,
+                arrival.arrival_us,
+            )?;
             if created {
                 // A speaker heard through a forwarder plays at the volume its person has here.
                 let account_id = directed.speaker.account_id;
