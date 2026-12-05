@@ -119,7 +119,7 @@ async fn restored_friendship(via_buddy: bool) {
     } else {
         let path = target_dir.path().join("friendship.backup");
         std::fs::write(&path, backup.bytes()).unwrap();
-        crate::read_account_backup_file(&path).unwrap()
+        crate::read_account_backup_file(&path).unwrap().state
     };
     let adopted = target
         .adopt_account_backup(Some(&target_root), &bytes)

@@ -50,6 +50,12 @@ export const accountsMessages = {
     inactive: "Switch to this account to remove it.",
     offline: "Couldn't turn off its notifications. Remove anyway?",
     toast: "Account removed",
+    oldData: {
+      title: (label: string): string => `Also delete the old data kept aside for ${label}?`,
+      body:
+        "Start fresh kept this account's earlier data aside on this computer. Removing the account deletes that old data and its keys too, and Recover data can no longer read it.",
+      ok: "Delete old data too",
+    },
   },
   section: "Accounts",
   whileInactive: {

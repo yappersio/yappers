@@ -69,7 +69,8 @@ impl ContentPinAuditCursor {
         [vec![1, self.phase], self.cursor.clone()].concat()
     }
     fn decode(value: &[u8]) -> Result<Self, ContentPinStoreError> {
-        if value.len() < 2 || value[0] != 1 || value[1] > 2 || ![0, 32].contains(&(value.len() - 2))
+        // Phases: 0 pins, 1 blob-store pins, 2 blob inventory, 3 Space custody (SD-1).
+        if value.len() < 2 || value[0] != 1 || value[1] > 3 || ![0, 32].contains(&(value.len() - 2))
         {
             return Err(invalid());
         }
@@ -429,6 +430,32 @@ impl ContentPinRepository<'_> {
                     .as_slice(),
                 )?;
             }
+        }
+        write.commit()?;
+        Ok(())
+    }
+    /// SD-1: the blob store was replaced (moved aside, removed): no verified mark of any epoch
+    /// so far stands for bytes on disk any more. Starts a new epoch and the audit from its first
+    /// phase, even over an audit still under way, so every pin and Space owner is checked against
+    /// the new store.
+    pub fn restart_content_pin_audit_for_new_blob_store(&self) -> Result<(), ContentPinStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::CONTENT_PIN_RECONCILIATION)?;
+            let (clean, epoch) = metadata(table.get(META)?.as_ref().map(|v| v.value()))?;
+            table.insert(
+                META,
+                meta_value(clean, epoch.checked_add(1).ok_or_else(invalid)?).as_slice(),
+            )?;
+            table.insert(
+                FULL,
+                ContentPinAuditCursor {
+                    phase: 0,
+                    cursor: Vec::new(),
+                }
+                .encode()
+                .as_slice(),
+            )?;
         }
         write.commit()?;
         Ok(())

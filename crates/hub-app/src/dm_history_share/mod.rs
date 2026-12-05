@@ -35,6 +35,8 @@ pub use pull::DmHistoryShareRuntime;
 mod serve;
 pub use serve::DmHistoryShareHandler;
 #[cfg(test)]
+mod backup_tests;
+#[cfg(test)]
 mod requester_tests;
 #[cfg(test)]
 mod serve_tests;

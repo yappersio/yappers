@@ -1,5 +1,6 @@
 //! Live sibling history admission revalidates its authenticated context before effects.
-//! Mailbox own-history uses its separate atomic repository receiver.
+//! Mailbox own-history uses its separate atomic repository receiver. A backup file's history
+//! (owner decision 2026-12-05) is the account's own log too and lands here the same way.
 use hub_core::{
     codec::CanonicalWireError,
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry},
@@ -13,10 +14,16 @@ use hub_store::{CopiedArchiveMessage, LocalIdentity};
 use super::DmHistoryError;
 use crate::{HubApp, sync::AuthorizedPeerContext};
 
-/// Live copied history retains the authenticated sibling session's current authority.
+/// Live copied history retains the authenticated sibling session's current authority; a
+/// backup's history names the device that sealed it, whose root-signed part this account's
+/// root opened.
 #[derive(Clone, Copy)]
-pub(super) enum CopySource<'a> {
+pub(crate) enum CopySource<'a> {
     Session(&'a AuthorizedPeerContext),
+    Backup {
+        device_id: DeviceId,
+        generation: u32,
+    },
 }
 
 impl CopySource<'_> {
@@ -24,6 +31,10 @@ impl CopySource<'_> {
     fn sibling(self) -> (DeviceId, u32) {
         match self {
             Self::Session(context) => (context.peer_device_id(), context.peer_device_generation()),
+            Self::Backup {
+                device_id,
+                generation,
+            } => (device_id, generation),
         }
     }
 
@@ -38,6 +49,8 @@ impl CopySource<'_> {
             Self::Session(context) => {
                 super::authorization::revalidate(app, identity, device, context)
             }
+            // The account's root signed the part and opened it; no session can lapse.
+            Self::Backup { .. } => Ok(()),
         }
     }
 }
@@ -291,7 +304,7 @@ fn friend_target_admits(
     Ok(author != identity.account_id() || message.is_friend_copy())
 }
 
-pub(super) async fn apply_entry(
+pub(crate) async fn apply_entry(
     app: &HubApp,
     identity: LocalIdentity,
     device: &std::sync::Arc<DeviceKeyBundle>,

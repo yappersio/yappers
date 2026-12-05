@@ -1,0 +1,299 @@
+//! Owner decision 2026-12-05: a backup file brings the account's own DM history back, split in
+//! parts under the one-part ceiling, and every restore asks each restored friend once.
+use hub_core::{
+    account_backup::{MAX_ACCOUNT_BACKUP_BYTES, split_account_backup_file},
+    account_state_export::{ACCOUNT_STATE_EXPORT_SCHEMA, ExportPreferences},
+    bounded::{BoundedString, BoundedVec},
+    dm_history::DmHistoryDelete,
+    dm_history_share::DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
+    ids::AccountId,
+    wire::ActivityDirection,
+};
+use hub_crypto::{OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind};
+use hub_store::VaultKey;
+
+use super::serve_tests::{
+    FRIEND_WORDS, REQUESTER_WORDS, TestDevice, account, archive_edit_and_reactions,
+    archive_message_at, befriend, now_ms,
+};
+use crate::{AccountBackupFile, account_state_export::HISTORY_PART_ROW_BYTES};
+
+const OTHER_FRIEND_WORDS: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
+const DAY_MS: u64 = 86_400_000;
+
+fn preferences() -> ExportPreferences {
+    ExportPreferences {
+        language: BoundedString::new("en".to_owned()).unwrap(),
+        theme: BoundedString::new("dark".to_owned()).unwrap(),
+        requests_with_code: None,
+        requests_from_spaces: None,
+        protect_trusted_friends: None,
+        nicknames: BoundedVec::new(Vec::new()).unwrap(),
+        spaces: BoundedVec::new(Vec::new()).unwrap(),
+        desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    }
+}
+
+fn root(device: &TestDevice) -> RootVaultSession {
+    device
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(device.account, VaultRecordKind::Root),
+            &VaultPassword::new("dm-history-share-serving-test"),
+            1_000,
+        )
+        .unwrap()
+}
+
+const MESSAGES: u8 = 6;
+const EDITED: u8 = 2;
+const DELETED: u8 = 4;
+
+/// `MESSAGES` DMs to `peer` on `device`, the second one edited and reacted to twice, the fourth
+/// deleted for everyone.
+fn write_history(device: &TestDevice, peer: AccountId) {
+    let start = now_ms().saturating_sub(DAY_MS);
+    for marker in 1..=MESSAGES {
+        archive_message_at(device, peer, marker, start + u64::from(marker) * 1_000);
+    }
+    archive_edit_and_reactions(device, peer, EDITED, start + u64::from(EDITED) * 1_000);
+    let (deleted, _) = device
+        .app
+        .store()
+        .message_archive()
+        .admit_copied_delete_and_cancel_pending(
+            device.account,
+            peer,
+            &DmHistoryDelete {
+                target: hub_store::dm_id_fixtures::bound_id(device.account, DELETED),
+                direction: ActivityDirection::SENT,
+                deleted_at_ms: start + 50_000,
+                ext: Default::default(),
+            },
+            now_ms(),
+        )
+        .unwrap();
+    assert!(deleted);
+}
+
+/// What `device` shows of its conversation with `peer`: each DM's marker id, text, whether
+/// edited, and its reaction count, oldest first.
+fn shown(device: &TestDevice, peer: AccountId) -> Vec<(hub_core::ids::DeliveryId, String, bool, usize)> {
+    let page = device
+        .app
+        .message_history()
+        .page(&device.device, device.account, peer, None, 100)
+        .unwrap();
+    let mut shown: Vec<_> = page
+        .messages
+        .into_iter()
+        .map(|message| {
+            (
+                message.delivery_id,
+                message.text,
+                message.edited_at_ms.is_some(),
+                message.reactions.len(),
+            )
+        })
+        .collect();
+    shown.reverse();
+    shown
+}
+
+/// Exports `old`'s file with history parts of at most `part_row_bytes` rows, restores it on
+/// `restored` (the same account's other device, empty), and returns the file's parts.
+async fn round_trip(old: &TestDevice, restored: &TestDevice, part_row_bytes: usize) -> Vec<Vec<u8>> {
+    let old_root = root(old);
+    let pending = old
+        .app
+        .export_account_backup_file_in_parts(
+            Some(&old_root),
+            &old.device,
+            preferences(),
+            part_row_bytes,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    old_root.lock();
+    let file = AccountBackupFile::parse(&pending.file_bytes()).unwrap();
+    assert_eq!(file.state, pending.bytes(), "the state part comes first");
+    assert_eq!(file.history, pending.history_parts());
+    let restored_root = root(restored);
+    restored
+        .app
+        .stage_account_backup_history(&file.history)
+        .unwrap();
+    restored
+        .app
+        .adopt_account_backup(Some(&restored_root), &file.state)
+        .unwrap();
+    let report = restored
+        .app
+        .import_staged_backup_history(&restored_root, &restored.device)
+        .await
+        .unwrap();
+    assert!(!report.incomplete);
+    assert_eq!(report.parts, file.history.len());
+    assert!(report.imported > 0);
+    assert!(
+        !restored.app.store().has_staged_backup_history().unwrap(),
+        "imported parts are dropped"
+    );
+    // Importing the same file again changes nothing: every row dedupes.
+    restored
+        .app
+        .stage_account_backup_history(&file.history)
+        .unwrap();
+    let again = restored
+        .app
+        .import_staged_backup_history(&restored_root, &restored.device)
+        .await
+        .unwrap();
+    assert_eq!(again.imported, 0);
+    restored_root.lock();
+    file.history
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_file_round_trip_brings_dms_edits_deletes_and_reactions_back() {
+    let mut devices = account(REQUESTER_WORDS, &[81, 82]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[83]).await.pop().unwrap();
+    write_history(&old, friend.account);
+    let before = shown(&old, friend.account);
+    assert_eq!(before.len(), usize::from(MESSAGES - 1));
+    assert!(shown(&restored, friend.account).is_empty());
+
+    let parts = round_trip(&old, &restored, HISTORY_PART_ROW_BYTES).await;
+
+    assert_eq!(parts.len(), 1, "a small history is one part");
+    let after = shown(&restored, friend.account);
+    assert_eq!(after, before, "the restored device shows the same conversation");
+    let edited = hub_store::dm_id_fixtures::bound_id(old.account, EDITED);
+    assert!(after.iter().any(|(id, text, was_edited, reactions)| {
+        *id == edited && text == "edited share message" && *was_edited && *reactions == 2
+    }));
+    let deleted = hub_store::dm_id_fixtures::bound_id(old.account, DELETED);
+    assert!(after.iter().all(|(id, ..)| *id != deleted));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_over_cap_history_splits_into_parts_that_restore_in_order_and_buddies_get_one_part() {
+    let mut devices = account(REQUESTER_WORDS, &[84, 85]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[86]).await.pop().unwrap();
+    write_history(&old, friend.account);
+    let before = shown(&old, friend.account);
+
+    // A part's ceiling of a few rows stands in for 16 MiB of history.
+    let parts = round_trip(&old, &restored, 512).await;
+
+    assert!(parts.len() > 2, "the history split into {} parts", parts.len());
+    assert!(parts.iter().all(|part| part.len() <= MAX_ACCOUNT_BACKUP_BYTES));
+    assert_eq!(
+        shown(&restored, friend.account),
+        before,
+        "edits, reactions and the delete still land after the rows they change"
+    );
+
+    // The copy a backup buddy holds is the state part alone, whatever the history.
+    let old_root = root(&old);
+    let pending = old
+        .app
+        .export_account_backup_file_in_parts(
+            Some(&old_root),
+            &old.device,
+            preferences(),
+            512,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    old_root.lock();
+    assert!(pending.history_parts().len() > 2);
+    let buddy_copy = pending.bytes();
+    assert!(buddy_copy.len() <= MAX_ACCOUNT_BACKUP_BYTES);
+    assert_eq!(split_account_backup_file(buddy_copy).unwrap().len(), 1);
+    assert_eq!(
+        hub_crypto::account_backup::verify_account_backup(buddy_copy, old.account)
+            .unwrap()
+            .envelope()
+            .unsigned
+            .metadata
+            .payload_schema,
+        ACCOUNT_STATE_EXPORT_SCHEMA
+    );
+    old.app.keep_own_backup_for_buddies(buddy_copy, now_ms()).unwrap();
+    let (_, held) = old
+        .app
+        .store()
+        .backup_buddies()
+        .held_file(old.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held, buddy_copy);
+}
+
+fn history_requests(device: &TestDevice) -> Vec<AccountId> {
+    let (pending, _) = device
+        .app
+        .store()
+        .outbox()
+        .pending_account_page(device.account, None, 100)
+        .unwrap();
+    pending
+        .iter()
+        .filter(|delivery| {
+            delivery.envelope.content_type.as_str() == DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE
+        })
+        .map(|delivery| delivery.envelope.to_account)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_backup_ends() {
+    let restored = account(REQUESTER_WORDS, &[87]).await.pop().unwrap();
+    let covered = account(FRIEND_WORDS, &[88]).await.pop().unwrap();
+    let uncovered = account(OTHER_FRIEND_WORDS, &[89]).await.pop().unwrap();
+    befriend(&restored, &covered);
+    befriend(&restored, &uncovered);
+    let now = now_ms();
+    let app = &restored.app;
+
+    // A restored device's asks wait while its friends' backup may still bring history.
+    app.arm_restore_history_asks(now, false);
+    let waiting = app.ask_restored_friends_for_history(&restored.device, now);
+    assert_eq!(waiting.asked, 0);
+    assert!(waiting.settles_at_ms.is_some_and(|at| at > now));
+    assert!(history_requests(&restored).is_empty());
+
+    // The backup brought one conversation back, up to three days ago.
+    app.note_restored_history([(covered.account, now - 3 * DAY_MS)].into_iter().collect());
+    let pass = app.ask_restored_friends_for_history(&restored.device, now);
+    assert_eq!(pass.asked, 2);
+    let mut asked = history_requests(&restored);
+    asked.sort();
+    let mut friends = vec![covered.account, uncovered.account];
+    friends.sort();
+    assert_eq!(asked, friends, "one request per friend");
+    let days = |peer| {
+        app.store()
+            .dm_history_share_outgoing(restored.account, peer)
+            .unwrap()
+            .unwrap()
+            .days
+    };
+    assert_eq!(days(covered.account), 4, "from a day before the backup ends");
+    assert_eq!(days(uncovered.account), 0, "all of a conversation the backup lacked");
+
+    // Later passes never ask again, whatever else the restore notes.
+    assert_eq!(app.ask_restored_friends_for_history(&restored.device, now + 1).asked, 0);
+    app.note_restored_history(Default::default());
+    assert_eq!(app.ask_restored_friends_for_history(&restored.device, now + 2).asked, 0);
+    assert_eq!(history_requests(&restored).len(), 2);
+}

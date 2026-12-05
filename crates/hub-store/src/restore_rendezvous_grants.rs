@@ -34,7 +34,7 @@ use crate::{Store, StoreResult, schema};
 /// bound: live -- one per live contact; freed when the contact is removed.
 pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
-const HELD_VALUE_VERSION: u16 = 2;
+const HELD_VALUE_VERSION: u16 = 1;
 /// version(2), holder(32), device(32), generation(4), locator key(32), expiry(8),
 /// seal generation(4) and two sealed secrets, each an encapsulated key (32) and a
 /// ciphertext (48).

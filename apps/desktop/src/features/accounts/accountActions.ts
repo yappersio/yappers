@@ -98,10 +98,13 @@ export async function switchToAccount(
 /**
  * Leaves an empty added account with `Back to {label}`: the host swaps back to
  * the other account and drops the empty slot. Nothing is asked, because the
- * slot holds no account yet.
+ * slot holds no account yet. A slot whose earlier data Start fresh kept aside
+ * is not dropped (the host refuses with `account_remove_has_old_data`): this
+ * only switches back, so that old data stays for Recover data.
  */
 export async function leaveAddedAccount(
   slot: string,
+  returnSlot: string,
   label: string,
   locale: Locale,
 ): Promise<void> {
@@ -113,8 +116,19 @@ export async function leaveAddedAccount(
       endSwitching();
     }
   } catch (error) {
+    const code = commandErrorCode(error);
+    if (code === "account_remove_has_old_data") {
+      beginSwitching(returnSlot, label);
+      try {
+        await accountsSwitch(returnSlot, false);
+      } catch (switchError) {
+        endSwitching();
+        failureToast(locale, commandErrorCode(switchError));
+      }
+      return;
+    }
     endSwitching();
-    failureToast(locale, commandErrorCode(error));
+    failureToast(locale, code);
   }
 }
 
@@ -164,9 +178,10 @@ export async function renameAccount(
 }
 
 /**
- * Removes `entry` after the shared destructive confirm; a notification
- * unregister failure asks once more and then forces. Answers whether it was
- * removed (an active removal reloads the page).
+ * Removes `entry` after the shared destructive confirm. Data Start fresh kept
+ * aside for the slot is deleted only after a second confirm that names it; a
+ * notification unregister failure asks once more and then forces. Answers
+ * whether it was removed (an active removal reloads the page).
  */
 export async function removeAccount(
   entry: AccountSlotEntry,
@@ -183,50 +198,51 @@ export async function removeAccount(
     tone: "danger",
   });
   if (first.status !== "confirmed") return false;
-  beginSwitching(entry.slot, name);
-  try {
-    const remaining = await accountsRemove(entry.slot);
-    if (remaining !== null) {
-      applyAccounts(remaining);
+  let force = false;
+  let discardOldData = false;
+  for (;;) {
+    beginSwitching(entry.slot, name);
+    try {
+      const remaining = await accountsRemove(entry.slot, force, discardOldData);
+      if (remaining !== null) {
+        applyAccounts(remaining);
+        endSwitching();
+        toast.show({ tone: "positive", title: text.remove.toast, owner: "accounts" });
+      }
+      return true;
+    } catch (error) {
       endSwitching();
-      toast.show({ tone: "positive", title: text.remove.toast, owner: "accounts" });
-    }
-    return true;
-  } catch (error) {
-    const code = commandErrorCode(error);
-    if (code === "account_remove_unregister_failed") {
-      const again = await confirm({
-        title: text.remove.offline,
-        titleWrap: true,
-        description: text.remove.body,
-        confirmLabel: text.remove.ok,
-        tone: "danger",
-      });
-      if (again.status !== "confirmed") {
-        endSwitching();
-        return false;
+      const code = commandErrorCode(error);
+      if (code === "account_remove_has_old_data" && !discardOldData) {
+        const old = await confirm({
+          title: text.remove.oldData.title(name),
+          titleWrap: true,
+          description: text.remove.oldData.body,
+          confirmLabel: text.remove.oldData.ok,
+          tone: "danger",
+        });
+        if (old.status !== "confirmed") return false;
+        discardOldData = true;
+        continue;
       }
-      beginSwitching(entry.slot, name);
-      try {
-        const remaining = await accountsRemove(entry.slot, true);
-        if (remaining !== null) {
-          applyAccounts(remaining);
-          endSwitching();
-          toast.show({ tone: "positive", title: text.remove.toast, owner: "accounts" });
-        }
-        return true;
-      } catch (forced) {
-        endSwitching();
-        failureToast(locale, commandErrorCode(forced));
-        return false;
+      if (code === "account_remove_unregister_failed" && !force) {
+        const again = await confirm({
+          title: text.remove.offline,
+          titleWrap: true,
+          description: text.remove.body,
+          confirmLabel: text.remove.ok,
+          tone: "danger",
+        });
+        if (again.status !== "confirmed") return false;
+        force = true;
+        continue;
       }
+      if (code === "account_remove_inactive") {
+        toast.show({ tone: "info", title: text.remove.inactive, owner: "accounts" });
+      } else {
+        failureToast(locale, code);
+      }
+      return false;
     }
-    endSwitching();
-    if (code === "account_remove_inactive") {
-      toast.show({ tone: "info", title: text.remove.inactive, owner: "accounts" });
-    } else {
-      failureToast(locale, code);
-    }
-    return false;
   }
 }

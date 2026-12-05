@@ -359,6 +359,8 @@ impl HubApp {
             return;
         }
         let started_empty = self.account_restore.start_empty.requested();
+        // Owner decision 2026-12-05: this restore asks each restored friend for its history once.
+        self.arm_restore_history_asks(now_ms, false);
         let _ = write_window(
             self,
             SearchWindow {
@@ -529,6 +531,8 @@ impl HubApp {
             .unwrap_or_else(PoisonError::into_inner) = adoption
             .preferences
             .map(|preferences| (adoption.ciphertext_hash, preferences));
+        // A backup installed: the restore's history asks wait for no other one.
+        self.note_restored_history(std::collections::BTreeMap::new());
         // RS-2: the search stays open for its window; a higher version found later installs too.
         self.account_restore.clear_credentials();
         self.set_search_status(Some(RestoreBackupSearchStatus::Installed {
@@ -1011,6 +1015,41 @@ async fn install(
     }
 }
 
+/// Imports the DM history a picked backup file left in the store, under the root a retrieve or
+/// install signs with, then sends the restore's history asks that are due. Returns when the
+/// asks stop waiting for a backup, while they still wait. History that cannot be imported yet
+/// holds the asks back, so they still start where the backup ends.
+async fn restore_history(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: &Arc<hub_crypto::DeviceKeyBundle>,
+) -> Option<Instant> {
+    if app.store().has_staged_backup_history().unwrap_or(false) {
+        let root = SearchRoot::open(app, identity).await?;
+        let imported = app
+            .import_staged_backup_history(root.session(), device)
+            .await;
+        root.release();
+        if let Err(error) = imported {
+            tracing::warn!(
+                ?error,
+                "restore: the backup's DM history was not imported yet"
+            );
+            return None;
+        }
+    }
+    let now_ms = unix_now_ms_saturating();
+    let pass = app.ask_restored_friends_for_history(device, now_ms);
+    if pass.asked > 0 {
+        tracing::info!(
+            asked = pass.asked,
+            "restore: asked friends for the DM history"
+        );
+    }
+    pass.settles_at_ms
+        .map(|at| Instant::now() + Duration::from_millis(at.saturating_sub(now_ms)))
+}
+
 /// Whether `error` fails every adoption of the same copy on this build.
 fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
     matches!(
@@ -1350,6 +1389,14 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     &mut direct,
                     installed_version,
                 );
+                let Some(settles_at) =
+                    or_cancel(&cancel, restore_history(&app, search.identity, &search.device)).await
+                else {
+                    break;
+                };
+                if let Some(at) = settles_at {
+                    ask_friends_at = Some(at);
+                }
             }
             changed = async {
                 match invalidations.as_mut() {
@@ -1514,6 +1561,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         installed = true;
                         installed_version = Some(version);
                         found_from = None;
+                        ask_friends_at = Some(Instant::now());
                     }
                     Some(Ok(None)) => {}
                     Some(Err(())) => {

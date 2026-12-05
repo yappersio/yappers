@@ -2608,6 +2608,10 @@ impl DesktopState {
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
         let data_dir = self.app.store().data_dir().to_path_buf();
+        // SD-1: a content store that is not there (removed, or never made) starts empty; every
+        // pin and Space owner `hub.redb` still names must be checked against it, so the audit
+        // runs whether or not the last session closed cleanly.
+        let mut replaced = !root.exists();
         let blobs =
             match FilesystemBlobStore::load_with_key(&root, self.app.store().data_key()).await {
                 Ok(blobs) => {
@@ -2624,8 +2628,8 @@ impl DesktopState {
                         return Err(ContentPinReconciliationError::from(error).into());
                     }
                     // D4: a different app run found the same damage, or it has stayed for an hour;
-                    // move the folder aside and open an empty store. Reconciliation drops pins with
-                    // no blob behind.
+                    // move the folder aside and open an empty store. The forced audit below drops
+                    // pins and Space owners with no blob behind (SD-1).
                     clear_content_store_retry(&data_dir);
                     let moved = crate::startup_recovery::move_path_aside(
                         &root,
@@ -2645,12 +2649,20 @@ impl DesktopState {
                         moved = %moved.display(),
                         "the content store was damaged; opening an empty one"
                     );
+                    replaced = true;
                     FilesystemBlobStore::load_with_key(&root, self.app.store().data_key())
                         .await
                         .map_err(ContentPinReconciliationError::from)?
                 }
                 Err(error) => return Err(ContentPinReconciliationError::from(error).into()),
             };
+        if replaced {
+            self.app
+                .store()
+                .content_pins()
+                .restart_content_pin_audit_for_new_blob_store()
+                .map_err(ContentPinReconciliationError::from)?;
+        }
         let initialization = self
             .start_content_reconciliation(&blobs, reconciliation_now_ms)
             .await;

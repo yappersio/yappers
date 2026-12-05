@@ -223,7 +223,7 @@ pub(crate) async fn wipe_and_restart(
                     crate::restart_app(&app).await;
                     return;
                 }
-                let _ = host.remove_inactive_slot(&active).await;
+                let _ = host.remove_inactive_slot_and_old_data(&active).await;
             });
             let _ = swap.await;
             return Ok(());
