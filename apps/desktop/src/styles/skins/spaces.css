@@ -1152,7 +1152,7 @@
     }
 
     /* .m: the text column's rows, margin 0 -10, padding 10 inline (the shared 1 px block
-       rhythm), radius 8, at most 700 wide */
+       rhythm), radius 8, the full timeline width */
     .hub-scope-message-group.hub-part-rows {
       margin-inline: 40px -10px;
     }
@@ -1160,7 +1160,6 @@
     .hub-scope-message-row.hub-part-row {
       grid-template-columns: minmax(0, 1fr);
       column-gap: 0;
-      max-inline-size: 700px;
       padding-inline: 10px;
       border-radius: var(--hub-radius-sm);
     }
@@ -2026,7 +2025,6 @@
     }
 
     .hub-scope-message-row.hub-part-body {
-      max-inline-size: 700px;
       font: var(--hub-type-body);
       font-stretch: var(--hub-type-body-stretch);
       letter-spacing: var(--hub-type-body-tracking);
@@ -2480,7 +2478,6 @@
 
 
     .hub-scope-message-row.hub-part-body {
-      max-inline-size: 640px;
       font: var(--hub-type-body);
       font-stretch: var(--hub-type-body-stretch);
       letter-spacing: var(--hub-type-body-tracking);
