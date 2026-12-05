@@ -35,7 +35,7 @@ use hub_audio::{
 use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
-    ids::{AccountId, DeviceId},
+    ids::DeviceId,
     soundboard::{SoundPackRef, SoundRef, SoundboardPlay, SoundboardRunId, SoundboardScope},
     voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
     voice_state::VoiceJoinId,
