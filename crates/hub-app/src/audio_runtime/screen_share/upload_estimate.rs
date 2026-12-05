@@ -17,9 +17,21 @@ use hub_core::{
 use hub_net::HubTransportPath;
 use tokio::time::Instant;
 
-use super::{RelaySettings, sender::UploadSnapshot};
+use super::{
+    RelaySettings,
+    rate::{LOSS_MIN_SENT_BYTES, LOSS_PERCENT, PACKET_BYTES},
+    sender::UploadSnapshot,
+};
 
-const CLEAN_RAISE: Duration = Duration::from_secs(10);
+/// How long clean, utilized service lasts before an estimate at or above its
+/// seed grows one step ([`GROWTH_PERCENT`]).
+const CLEAN_RAISE: Duration = Duration::from_secs(5);
+/// How much one growth step above the seed adds, in percent.
+const GROWTH_PERCENT: u64 = 20;
+/// How long clean service lasts before an estimate a congestion lowered below
+/// its seed doubles back toward it: the seed is what the device assumes of a
+/// normal home upload, so a transient never keeps it down for minutes.
+const RECOVER_RAISE: Duration = Duration::from_secs(2);
 /// How long an estimate below its seed waits, feeding no child and lowered no
 /// more, before it starts from its seed again.
 const IDLE_RESTART: Duration = Duration::from_secs(10);
@@ -93,6 +105,10 @@ pub(super) struct UploadWindow {
     pub drops: u64,
     pub stalls: u64,
     pub transport_losses: u64,
+    /// What the links that lost those packets sent meanwhile, link-wide.
+    /// Loss below [`LOSS_PERCENT`] of it is the Internet's background loss,
+    /// not congestion: it neither lowers nor blocks the estimate.
+    pub transport_sent_bytes: u64,
     pub backlog: bool,
     pub local_errors: bool,
     pub active_children: usize,
@@ -103,6 +119,18 @@ pub(super) struct UploadWindow {
     pub receiver_unfed: bool,
     pub reset: bool,
     pub invalidate_proof: bool,
+}
+
+impl UploadWindow {
+    /// The links lost at least [`LOSS_PERCENT`] of the packets they sent:
+    /// congestion. A lost packet now and then on an Internet path is not; a
+    /// loss with too little sent to tell is not either.
+    fn congested_loss(&self) -> bool {
+        self.transport_losses > 0
+            && self.transport_sent_bytes >= LOSS_MIN_SENT_BYTES
+            && u128::from(self.transport_losses) * u128::from(PACKET_BYTES) * 100
+                > u128::from(self.transport_sent_bytes) * u128::from(LOSS_PERCENT)
+    }
 }
 
 pub(super) struct UploadEstimate {
@@ -206,7 +234,7 @@ impl UploadEstimate {
         let negative = window.failures > 0
             || window.drops > 0
             || window.stalls > 0
-            || window.transport_losses > 0
+            || window.congested_loss()
             || window.backlog
             || window.receiver_unfed;
         if negative {
@@ -267,19 +295,36 @@ impl UploadEstimate {
         // A static/below-utilized screen does not erase previously supported
         // service on this epoch, nor manufacture more capacity from idle.
         self.proven_video_bps = self.proven_video_bps.max(bps);
-        let utilized = u128::from(bps) * 100 >= u128::from(self.admission_bps) * 40;
-        if !utilized || self.admission_bps == 0 {
+        if self.admission_bps == 0 {
             self.clean_since = None;
             return false;
         }
+        // Below its seed the estimate recovers on any clean service: a
+        // congestion lowered it, the congestion is over. Past the seed it
+        // grows only on service that uses a good part of it.
+        let recovering = self.admission_bps < self.seed_bps;
+        let utilized = u128::from(bps) * 100 >= u128::from(self.admission_bps) * 40;
+        if !recovering && !utilized {
+            self.clean_since = None;
+            return false;
+        }
+        let wait = if recovering {
+            RECOVER_RAISE
+        } else {
+            CLEAN_RAISE
+        };
         let since = *self.clean_since.get_or_insert(now - elapsed);
-        if now.duration_since(since) < CLEAN_RAISE
-            || now.duration_since(self.last_raise) < CLEAN_RAISE
-        {
+        if now.duration_since(since) < wait || now.duration_since(self.last_raise) < wait {
             return false;
         }
         let previous = self.admission_bps;
-        self.admission_bps = previous.saturating_add((previous / 10).max(1));
+        self.admission_bps = if recovering {
+            previous.saturating_mul(2).min(self.seed_bps)
+        } else {
+            let step = u64::try_from(u128::from(previous) * u128::from(GROWTH_PERCENT) / 100)
+                .unwrap_or(u64::MAX);
+            previous.saturating_add(step.max(1))
+        };
         self.last_raise = now;
         self.clean_since = Some(now);
         self.admission_bps != previous
@@ -518,6 +563,9 @@ impl UploadSampler {
                 window.transport_losses = window
                     .transport_losses
                     .saturating_add(after.lost_packets.saturating_sub(before.lost_packets));
+                window.transport_sent_bytes = window
+                    .transport_sent_bytes
+                    .saturating_add(after.sent_bytes.saturating_sub(before.sent_bytes));
             }
             window.offered_bytes = window.offered_bytes.saturating_add(offered);
             window.completed_bytes = window.completed_bytes.saturating_add(completed);

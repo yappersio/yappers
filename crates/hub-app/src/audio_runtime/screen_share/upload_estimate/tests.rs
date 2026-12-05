@@ -62,17 +62,93 @@ fn healthy(bytes: u64) -> UploadWindow {
 }
 
 #[test]
-fn sustained_utilized_service_raises_only_ten_percent_after_ten_seconds() {
+fn sustained_utilized_service_raises_twenty_percent_every_five_seconds() {
     let start = Instant::now();
     let mut estimate = UploadEstimate::new(4_000_000, start);
-    for second in 1..10 {
+    for second in 1..5 {
+        assert!(!estimate.record(healthy(312_500), start + Duration::from_secs(second)));
+    }
+    assert!(estimate.record(healthy(312_500), start + Duration::from_secs(5)));
+    assert_eq!(estimate.admission_bps(), 4_800_000);
+    assert_eq!(estimate.observed.map(|(bps, _)| bps), Some(2_500_000));
+    assert_ne!(estimate.observed.map(|(bps, _)| bps), Some(45_000_000));
+    assert!(!estimate.record(healthy(312_500), start + Duration::from_secs(6)));
+    for second in 7..10 {
         assert!(!estimate.record(healthy(312_500), start + Duration::from_secs(second)));
     }
     assert!(estimate.record(healthy(312_500), start + Duration::from_secs(10)));
-    assert_eq!(estimate.admission_bps(), 4_400_000);
-    assert_eq!(estimate.observed.map(|(bps, _)| bps), Some(2_500_000));
-    assert_ne!(estimate.observed.map(|(bps, _)| bps), Some(45_000_000));
-    assert!(!estimate.record(healthy(312_500), start + Duration::from_secs(11)));
+    assert_eq!(estimate.admission_bps(), 5_760_000);
+}
+
+#[test]
+fn an_unmeasured_device_assumes_the_advisory_upload() {
+    let start = Instant::now();
+    let estimate = UploadEstimate::new(
+        crate::audio_runtime::screen_share::rate::ADVISORY_UPLOAD_ESTIMATE_BPS,
+        start,
+    );
+    assert_eq!(estimate.admission_bps(), 6_000_000);
+    // A few Mbit/s: a 720p30 camera's main lane at its 2.5 Mbit/s target
+    // and a screen started at half of 1080p30 each feed one viewer more
+    // than a conservative single place; a camera's low encoding feeds the
+    // tree's whole fan-out.
+    assert_eq!(estimate.budget().children(1_250_000, 0, false), 3);
+    assert_eq!(estimate.budget().children(150_000, 0, false), 8);
+}
+
+#[test]
+fn background_internet_loss_neither_halves_nor_blocks_growth() {
+    let start = Instant::now();
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    // A packet or two lost a second out of 2.5 Mbit/s (about 260 packets):
+    // under 2%, the loss any Internet path has.
+    let lightly_lossy = UploadWindow {
+        transport_losses: 2,
+        transport_sent_bytes: 312_500,
+        ..healthy(312_500)
+    };
+    for second in 1..5 {
+        assert!(!estimate.record(lightly_lossy, start + Duration::from_secs(second)));
+    }
+    assert!(estimate.record(lightly_lossy, start + Duration::from_secs(5)));
+    assert_eq!(estimate.admission_bps(), 4_800_000);
+    // Loss with too little sent to tell is no congestion either.
+    let unknown = UploadWindow {
+        transport_losses: 3,
+        transport_sent_bytes: 1_000,
+        ..healthy(312_500)
+    };
+    assert!(!estimate.record(unknown, start + Duration::from_secs(6)));
+    assert_eq!(estimate.admission_bps(), 4_800_000);
+}
+
+#[test]
+fn congested_loss_halves_and_clean_service_restores_the_seed_within_seconds() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    let mut estimate = UploadEstimate::new(6_000_000, start);
+    // 10 of about 260 packets lost: congestion.
+    let congested = UploadWindow {
+        transport_losses: 10,
+        transport_sent_bytes: 312_500,
+        ..healthy(312_500)
+    };
+    assert!(estimate.record(congested, at(1)));
+    assert_eq!(estimate.admission_bps(), 3_000_000);
+    assert!(estimate.record(congested, at(2)));
+    assert_eq!(estimate.admission_bps(), 1_500_000);
+    // Clean service brings it back toward the seed, doubling every two
+    // seconds, never past it, then grows only on utilized service.
+    assert!(!estimate.record(healthy(150_000), at(3)));
+    assert!(estimate.record(healthy(150_000), at(4)));
+    assert_eq!(estimate.admission_bps(), 3_000_000);
+    assert!(!estimate.record(healthy(150_000), at(5)));
+    assert!(estimate.record(healthy(150_000), at(6)));
+    assert_eq!(estimate.admission_bps(), 6_000_000);
+    for second in 7..30 {
+        assert!(!estimate.record(healthy(150_000), at(second)));
+    }
+    assert_eq!(estimate.admission_bps(), 6_000_000);
 }
 
 #[test]
@@ -535,10 +611,19 @@ fn available_quic_loss_is_only_a_scoped_negative_while_unknown_or_regressed_coun
         start + Duration::from_secs(1),
     );
     assert_eq!(lost.transport_losses, 1);
+    assert_eq!(lost.transport_sent_bytes, 98_999_000);
     assert_eq!(lost.completed_bytes, 100);
     assert_eq!(lost.receivers_clean, None);
+    // One packet out of 99 MB is background loss, not congestion: it no
+    // longer halves the estimate.
     let mut estimate = UploadEstimate::new(4_000_000, start);
-    assert!(estimate.record(lost, start + Duration::from_secs(1)));
+    assert!(!estimate.record(lost, start + Duration::from_secs(1)));
+    assert_eq!(estimate.admission_bps(), 4_000_000);
+    let congested = UploadWindow {
+        transport_losses: 2_000,
+        ..lost
+    };
+    assert!(estimate.record(congested, start + Duration::from_secs(2)));
     assert_eq!(estimate.admission_bps(), 2_000_000);
     current.transport = Some(UploadTransportCounters {
         sent_bytes: 1,

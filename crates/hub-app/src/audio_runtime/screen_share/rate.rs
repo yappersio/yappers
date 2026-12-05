@@ -114,11 +114,11 @@ const MIN_TEXT_FPS: u8 = 5;
 const MIN_TEXT_RESOLUTION: ShareResolution = ShareResolution::P1080;
 /// Packets lost past this share of what a link sent since its last reading, in percent, mean
 /// congestion.
-const LOSS_PERCENT: u64 = 2;
+pub(super) const LOSS_PERCENT: u64 = 2;
 /// The packet size losses are counted in.
-const PACKET_BYTES: u64 = 1_200;
+pub(super) const PACKET_BYTES: u64 = 1_200;
 /// Less sent than this since the last reading tells no loss from noise.
-const LOSS_MIN_SENT_BYTES: u64 = 32 * 1_024;
+pub(super) const LOSS_MIN_SENT_BYTES: u64 = 32 * 1_024;
 /// A round trip this far past the link's quickest means a queue is building on the path.
 const RTT_GROWTH: Duration = Duration::from_millis(100);
 /// How fast the quickest round trip follows a path that stays slower: this share of the

@@ -59,13 +59,13 @@ describe("every tile state of the design's table", () => {
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)] })), "1:d")).toBe("connecting");
   });
 
-  it("shows the picture when live, and a paused mark when no video comes or a full refusal", () => {
+  it("shows the picture when live, a paused mark when no video comes, and why when full", () => {
     const key = "1:d:camera";
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
       media: new Map([[key, media(key, "camera")]]) })), "1:d")).toBe("live");
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
       media: new Map([[key, media(key, "camera", { phase: "idle", playing: false,
-        ended: { reason: "full", seq: 1 } })]]) })), "1:d")).toBe("paused");
+        ended: { reason: "full", seq: 1 } })]]) })), "1:d")).toBe("full");
     expect(stateOf(callStageTiles(input({ streams: [camera(AIKO)],
       media: new Map([[key, media(key, "camera", { playing: false, video: false })]]) })),
       "1:d")).toBe("paused");

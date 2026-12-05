@@ -254,9 +254,9 @@ describe("the subscription registry", () => {
   it("keeps the reason a watch ended for eight seconds, and a stop is no news", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);
-    subscription.handlers.onEnded("full");
+    subscription.handlers.onEnded("unavailable");
     await settle();
-    expect(h.registry.getState(CAMERA).ended?.reason).toBe("full");
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("unavailable");
     h.advance(8_000);
     expect(h.registry.getState(CAMERA).ended).toBeNull();
 
@@ -266,17 +266,24 @@ describe("the subscription registry", () => {
     expect(h.registry.getState(CAMERA).ended).toBeNull();
   });
 
-  it("asks a full sharer again after 15 s, then 30 s", async () => {
+  it("asks a full sharer again after 5 s, then 10 s, saying why it waits until then", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);
     subscription.handlers.onEnded("full");
     await settle();
-    h.advance(15_000);
+    h.advance(4_999);
+    await settle();
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("full");
+    expect(h.subscriptions).toHaveLength(1);
+    h.advance(1);
     await settle();
     expect(h.subscriptions).toHaveLength(2);
     h.subscriptions[1]!.handlers.onEnded("full");
     await settle();
-    h.advance(30_000);
+    h.advance(9_999);
+    await settle();
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("full");
+    h.advance(1);
     await settle();
     expect(h.subscriptions).toHaveLength(3);
   });
@@ -288,7 +295,7 @@ describe("the subscription registry", () => {
     const session = h.registry.getState(CAMERA).session;
     subscription.handlers.onEnded("full");
     await settle();
-    h.advance(15_000);
+    h.advance(5_000);
     await settle();
     expect(h.subscriptions).toHaveLength(2);
     expect(h.registry.getState(CAMERA).session).toBeGreaterThan(session);

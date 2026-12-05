@@ -205,5 +205,12 @@ it("tells why a screen watch ended once, while the stage shows", async () => {
     title: enCatalog.screenShare.watchEnded("full"),
     key: expect.stringContaining("watch-ended:full"),
   }));
+  // The watch asks again on its own and is refused again: the tile says why, no second toast.
+  const told = f.notify.mock.calls.length;
+  f.entries.set(key, { ...ws, phase: "idle", playing: false,
+    ended: { peer: AIKO, track: "screen", reason: "full", seq: 4 } });
+  f.lease.update(f.session);
+  await settle();
+  expect(f.notify).toHaveBeenCalledTimes(told);
   f.lease.release();
 });

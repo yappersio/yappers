@@ -24,6 +24,7 @@ export type CallTileState =
   | "connecting"
   | "live"
   | "paused"
+  | "full"
   | "reconnecting"
   | "cannot-play"
   | "screen-not-watched"
@@ -148,7 +149,7 @@ export function cameraTileState(media: StageMedia | undefined, announced: boolea
   if (ended !== null) {
     switch (ended.reason) {
       case "full":
-        return "paused";
+        return "full";
       case "unsupported_codec":
       case "decode_failed":
         return "cannot-play";
@@ -179,7 +180,7 @@ export function screenTileState(media: StageMedia | undefined, watched: boolean)
   if (ended !== null) {
     switch (ended.reason) {
       case "full":
-        return "paused";
+        return "full";
       case "unsupported_codec":
       case "decode_failed":
         return "cannot-play";

@@ -47,9 +47,9 @@ describe("camera consent and retry", () => {
     expect(cameraIntentStep(start.intent, null, true).intent).toBeNull();
   });
 
-  it("asks a full sharer again after 15 s, doubling to a minute", () => {
-    const delays = [null, 15_000, 30_000, 60_000].map(fullRetryDelay);
-    expect(delays).toEqual([15_000, 30_000, 60_000, 60_000]);
+  it("asks a full sharer again after 5 s, doubling to 20 s", () => {
+    const delays = [null, 5_000, 10_000, 20_000].map(fullRetryDelay);
+    expect(delays).toEqual([5_000, 10_000, 20_000, 20_000]);
   });
 });
 

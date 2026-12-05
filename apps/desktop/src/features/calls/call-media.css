@@ -808,6 +808,21 @@
     background:var(--hub-surface-overlay);
     pointer-events:none;
   }
+  /* Why a tile waits for its picture (the streamer's upload is full): a caption over the avatar,
+   * clear of the name at the bottom, while the watch asks again on its own. */
+  .call-tile-note {
+    position:absolute;
+    z-index:var(--hub-layer-local-overlay);
+    inset-block-start:var(--hub-space-2);
+    inset-inline:var(--hub-space-2);
+    padding:var(--hub-space-1) var(--hub-space-2);
+    border-radius:var(--hub-radius-control);
+    background:var(--hub-surface-overlay);
+    color:var(--hub-text-body);
+    font:var(--hub-type-caption);
+    text-align:center;
+    pointer-events:none;
+  }
   .call-tile-watch {
     position:absolute;
     z-index:var(--hub-layer-local-overlay);

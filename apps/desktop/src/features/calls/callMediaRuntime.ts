@@ -76,6 +76,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
   /** What this runtime has asked the registry for, and when a hidden one stops. */
   const wanted = new Map<string, { askKey: string }>();
   const announced = new Set<string>();
+  /** Media keys told "full" since they last played: the tile says why it waits while the watch
+   * asks again on its own, so the toast comes once, not at every ask. */
+  const toldFull = new Set<string>();
   const stops = new Map<string, ReturnType<typeof setTimeout>>();
   let page = 0;
   let pages = 1;
@@ -149,10 +152,15 @@ export function createCallMediaRuntime(deps: Dependencies = {
     if (!visible || session === null || !session.current()) return;
     for (const key of keys) {
       const state = deps.registry.getState(key);
+      if (state.playing) toldFull.delete(key);
       if (state.ended === null) continue;
       const tag = `${key}:${state.ended.seq}`;
       if (announced.has(tag)) continue;
       announced.add(tag);
+      if (state.ended.reason === "full") {
+        if (toldFull.has(key)) continue;
+        toldFull.add(key);
+      }
       const notice = watchEndedNotice(deps.text(), state.ended.reason);
       deps.notify({ ...notice, key: `${notice.key}:${tag}` });
     }
@@ -320,6 +328,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       pinnedKey = null;
       watched = null;
       ignored.clear();
+      toldFull.clear();
       tiles = [];
       update(next);
       startHealth();

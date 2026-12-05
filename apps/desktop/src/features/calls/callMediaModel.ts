@@ -34,9 +34,10 @@ export function cameraIntentStep(
   return { intent: { ...intent, consumed: true }, start: available && request.granted };
 }
 
-/** A full sharer may free a place: ask again after 15 s, doubling to a minute. */
+/** A full sharer frees a place when a viewer leaves or its upload proves more: ask again after
+ * 5 s, doubling to 20 s, for as long as the tile asks. */
 export const fullRetryDelay = (previous: number | null): number =>
-  previous === null ? 15_000 : Math.min(previous * 2, 60_000);
+  previous === null ? 5_000 : Math.min(previous * 2, 20_000);
 
 export const mediaPeerKey = (peer: StreamPeer): string => `${peer.accountId}:${peer.deviceId}`;
 

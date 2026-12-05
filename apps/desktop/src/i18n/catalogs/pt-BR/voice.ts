@@ -70,6 +70,7 @@ export const voiceMessages = {
   ownScreen: "Você está compartilhando sua tela",
   screenPaused: "Vídeo pausado para manter a chamada fluida",
   cannotPlay: "Este dispositivo não consegue reproduzir este vídeo",
+  streamerFull: "A conexão de quem transmite não aguenta mais espectadores agora. Tentando de novo…",
   shownInCallPanel: "Mostrado no painel da chamada",
   statsTitle: "Estatísticas da transmissão",
   statsReceived: (fps: number) => `Recebido: ${fps} fps`,
