@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, Lock, MicOff, Volume2 } from "lucide-react";
+import { AudioLines, HeadphoneOff, Lock, MicOff, Video, Volume2 } from "lucide-react";
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
@@ -30,6 +30,21 @@ import { voiceChannelLiveSince, voiceFirstName, voiceJoinOrder } from "./voiceSt
 type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } | null;
 
 const NOBODY_LIVE: ReadonlySet<string> = new Set();
+
+export type VoiceParticipantFlag = "camera" | "muted" | "deafened";
+
+const FLAG_TEXT = { camera: "cameraOn", muted: "muted", deafened: "deafened" } as const;
+
+/** The state icons a participant row shows, from the live voice state only (screen share is the LIVE badge). */
+export function voiceParticipantFlags(
+  participant: Pick<ScopedVoiceParticipant, "video" | "muted" | "deafened">,
+): VoiceParticipantFlag[] {
+  const flags: VoiceParticipantFlag[] = [];
+  if (participant.video) flags.push("camera");
+  if (participant.muted) flags.push("muted");
+  if (participant.deafened) flags.push("deafened");
+  return flags;
+}
 
 /**
  * One voice channel in the channel list (design-system 10.3): a button that
@@ -259,6 +274,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
   const { messages } = useI18n();
   const text = messages.voice;
   const notice = scopedVoiceLinkNotice(participant.link);
+  const flags = voiceParticipantFlags(participant);
   const ownName = useCanonicalStore((state) => {
     const account =
       state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
@@ -339,29 +355,26 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             <AudioLines size={14} />
           </span>
         )}
-        {participant.muted && (
-          <span
-            data-scope="voice-participant"
-            data-part="flag"
-            data-flag="muted"
-            role="img"
-            aria-label={text.muted} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
-          >
-            <MicOff aria-hidden="true" size={14} />
-          </span>
-        )}
+        {flags.map((flag) => (
+          <HubTooltip key={flag} kind="label" content={text[FLAG_TEXT[flag]]}>
+            <span
+              data-scope="voice-participant"
+              data-part="flag"
+              data-flag={flag}
+              role="img"
+              aria-label={text[FLAG_TEXT[flag]]} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
+            >
+              {flag === "camera" ? (
+                <Video aria-hidden="true" size={14} />
+              ) : flag === "muted" ? (
+                <MicOff aria-hidden="true" size={14} />
+              ) : (
+                <HeadphoneOff aria-hidden="true" size={14} />
+              )}
+            </span>
+          </HubTooltip>
+        ))}
         <VoiceLocalMuteFlag accountId={participant.accountId} scope="voice-participant" />
-        {participant.deafened && (
-          <span
-            data-scope="voice-participant"
-            data-part="flag"
-            data-flag="deafened"
-            role="img"
-            aria-label={text.deafened} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
-          >
-            <HeadphoneOff aria-hidden="true" size={14} />
-          </span>
-        )}
         {(notice === "connecting" || notice === "reconnecting") && (
           <span data-scope="voice-participant" data-part="pending" data-link={notice} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-pending">
             <HubVisuallyHidden>

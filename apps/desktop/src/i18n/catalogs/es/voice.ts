@@ -46,6 +46,7 @@ export const voiceMessages = {
   /** A card's state chip, where the room is one compact line. */
   mutedShort: "Micrófono silenciado",
   deafened: "Ensordecido",
+  cameraOn: "Cámara activada",
   listening: "Escuchando",
   linkConnecting: "Conectando\u2026",
   connectionLostReconnecting: "Conexión perdida, reconectando…",

@@ -32,6 +32,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   muted: "Mikrofon kapalı",
   mutedShort: "Mik. sessiz",
   deafened: "Ses kapalı",
+  cameraOn: "Kamera açık",
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
   connectionLostReconnecting: "Bağlantı koptu, yeniden bağlanıyor…",

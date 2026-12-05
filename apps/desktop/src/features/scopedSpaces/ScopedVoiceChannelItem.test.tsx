@@ -7,7 +7,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { byRole, countRole, hasPart } from "../../test/markup";
 
-import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
+import { ScopedVoiceChannelItem, voiceParticipantFlags } from "./ScopedVoiceChannelItem";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 
 const LOUNGE_ID = "1".repeat(64);
@@ -270,5 +270,38 @@ describe("ScopedVoiceChannelItem", () => {
     const html = render({ channel: { ...lounge, isPrivate: true }, locale: "tr" });
     expect(hasPart(html, "voice-channel", "lock")).toBe(true);
     expect(byRole(html, "button", "lounge ses kanal\u0131na kat\u0131l")).not.toBeNull();
+  });
+
+  describe("participant state icons", () => {
+    it("maps the voice state to icons in order, none when nothing is on", () => {
+      expect(voiceParticipantFlags({ video: false, muted: false, deafened: false })).toEqual([]);
+      expect(voiceParticipantFlags({ video: true, muted: true, deafened: true })).toEqual([
+        "camera",
+        "muted",
+        "deafened",
+      ]);
+    });
+
+    it("shows the camera icon, with its label, on a member whose camera is on", () => {
+      const html = render({
+        participants: [
+          participant(LOCAL_ACCOUNT_ID, 10, { isLocal: true, video: true }),
+          participant(FRIEND_ACCOUNT_ID, 20),
+        ],
+        connected: true,
+      });
+      expect(html.match(/data-flag="camera"/g)?.length).toBe(1);
+      expect(html).toContain('aria-label="Camera on"');
+    });
+
+    it("says the camera in Turkish and shows none when the camera is off", () => {
+      const on = render({
+        participants: [participant(FRIEND_ACCOUNT_ID, 20, { video: true })],
+        locale: "tr",
+      });
+      expect(on).toContain('aria-label="Kamera açık"');
+      const off = render({ participants: [participant(FRIEND_ACCOUNT_ID, 20)] });
+      expect(off).not.toContain('data-flag="camera"');
+    });
   });
 });
