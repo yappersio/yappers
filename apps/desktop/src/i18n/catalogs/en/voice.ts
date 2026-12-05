@@ -62,6 +62,7 @@ export const voiceMessages = {
   ownScreen: "You're sharing your screen",
   screenPaused: "Video paused to keep the call smooth",
   cannotPlay: "This device can't play this video",
+  streamerFull: "The streamer's connection can't take more viewers right now. Trying again…",
   shownInCallPanel: "Shown in the call panel",
   statsTitle: "Stream stats",
   statsReceived: (fps: number) => `Received: ${fps} fps`,

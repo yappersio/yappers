@@ -49,6 +49,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   ownScreen: "Ekranını paylaşıyorsun",
   screenPaused: "Arama akıcı kalsın diye video duraklatıldı",
   cannotPlay: "Bu cihaz bu videoyu oynatamıyor",
+  streamerFull: "Yayıncının bağlantısı şu an daha fazla izleyici kaldıramıyor. Tekrar deneniyor…",
   shownInCallPanel: "Arama panelinde gösteriliyor",
   statsTitle: "Yayın istatistikleri",
   statsReceived: (fps: number) => `Alınan: ${fps} fps`,

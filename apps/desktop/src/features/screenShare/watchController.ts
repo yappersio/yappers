@@ -26,7 +26,8 @@
 //     resumes at once, with a keyframe, when a stage holds it again.
 //   - A watch that ends with `link_lost` while the sharer is still live is made again once on its
 //     own after a random moment of up to 1.5 s; a second loss before a picture was drawn again is
-//     not chased. A `full` refusal asks again after 15 s, doubling to a minute while the ask stands.
+//     not chased. A `full` refusal asks again after 5 s, doubling to 20 s while the ask stands, and
+//     keeps `full` as why it waits until it asks again, so the tile says so the whole time.
 //   - A screen that ended (`stream_ended`, `not_live`) and starts again within `RESTART_WAIT_MS` is
 //     watched again on its own, after that random moment.
 //   - A notice ("Reconnecting" / "Catching up") stays at least `NOTICE_MIN_MS` and goes at the
@@ -808,6 +809,8 @@ export function createMediaRegistry(
       };
     }
     finish(entry, reason);
+    // A full sharer is asked again: why the tile waits stays until then, not `ENDED_LINGER_MS`.
+    if (reason === "full" && entry.retryTimer !== null) entry.endedTimer = clearTimer(entry.endedTimer);
   }
 
   const wait = (entry: Entry, ms: number) => new Promise<void>((resolve) => {

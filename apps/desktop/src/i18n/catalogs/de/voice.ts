@@ -66,6 +66,7 @@ export const voiceMessages = {
   ownScreen: "Du teilst deinen Bildschirm",
   screenPaused: "Video pausiert, damit der Anruf flüssig bleibt",
   cannotPlay: "Dieses Gerät kann dieses Video nicht abspielen",
+  streamerFull: "Die Verbindung der streamenden Person schafft gerade keine weiteren Zuschauer. Neuer Versuch läuft…",
   shownInCallPanel: "Im Anrufpanel angezeigt",
   statsTitle: "Stream-Statistik",
   statsReceived: (fps: number) => `Empfangen: ${fps} fps`,

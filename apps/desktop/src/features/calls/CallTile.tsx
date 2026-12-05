@@ -232,6 +232,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
           </span>
         </>;
       case "paused":
+      case "full":
       case "cannot-play":
       case "camera-off":
         return <span className="call-tile-avatar">
@@ -265,6 +266,11 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       {control.layer}
       {control.banner}
       {spinner && <span className="call-tile-spinner"><HubSpinner size={24} /></span>}
+      {tile.state === "full" && (
+        <span className="call-tile-note" data-part="full-note" role="status">
+          {voice.streamerFull}
+        </span>
+      )}
       {tile.state === "screen-not-watched" && tile.peer !== null && (
         <div className="call-tile-watch" data-card="">
           <HubButton size="sm" icon={<Eye size={15} aria-hidden="true" />}
@@ -322,8 +328,8 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
           <SelfCameraControls muted={false} muteDisabled onMute={() => undefined} />
         </div>
       )}
-      {(tile.state === "live" || tile.state === "paused" || tile.state === "camera-off" ||
-        tile.state === "cannot-play") &&
+      {(tile.state === "live" || tile.state === "paused" || tile.state === "full" ||
+        tile.state === "camera-off" || tile.state === "cannot-play") &&
         tile.peer !== null && (
         <button type="button" className="call-tile-pin" data-call-part="pin"
           aria-pressed={tile.pinned}
