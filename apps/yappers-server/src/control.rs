@@ -57,8 +57,6 @@ pub enum Request {
     BotAddPolicy { bot: String, policy: String },
     /// `bot set --kv-limit`: the bot's kv store total (`4G`, `unlimited`, or `default`).
     BotKvLimit { bot: String, limit: String },
-    /// `bot ai badge`: shows or hides the AI badge by the bot's name.
-    AiBadge { bot: String, on: bool },
     /// `bot ai consent`: posts the AI consent card in a Space.
     AiConsentAsk {
         bot: String,

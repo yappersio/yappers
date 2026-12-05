@@ -397,7 +397,7 @@ try {
 
   // Deleting the instance removes its encrypted row; a new instance starts
   // empty rather than reading the previous run's map.
-  await invoke(page, "webxdc_forget_instance", { instance: probeInstance });
+  await invoke(page, "webxdc_e2e_forget_instance", { instance: probeInstance });
   const opened3 = await openRun(page, viewPort, sink.origin);
   const view3 = await attachView(viewPort, app.child);
   viewBrowser = view3.browser;

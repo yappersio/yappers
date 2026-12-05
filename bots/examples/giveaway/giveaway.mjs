@@ -150,6 +150,41 @@ function upsertIndex(index, giveaway) {
   );
 }
 
+/** True when the index leaves no room for one more giveaway. */
+function indexIsFull(index) {
+  return (
+    index.items.length >= MAX_ITEMS ||
+    index.total_bytes + NEW_GIVEAWAY_BYTES > SOFT_LIMIT_BYTES
+  );
+}
+
+/**
+ * Makes room by forgetting the oldest ended giveaways (their state and entrant pages), so a
+ * member who starts and ends many cannot use the bot up for everyone: ended giveaways are
+ * history, never a reason to refuse a new one. Active giveaways are never touched.
+ */
+async function pruneEnded(index) {
+  const ended = index.items
+    .filter((item) => item.status !== "active")
+    .sort((a, b) => (a.ended_at_ms ?? 0) - (b.ended_at_ms ?? 0));
+  let changed = false;
+  for (const item of ended) {
+    if (!indexIsFull(index)) break;
+    await kvDelete(stateKey(item.id));
+    for (let page = 0; page < (item.pages ?? 0); page += 1) {
+      await kvDelete(pageKey(item.id, page));
+    }
+    index.items = index.items.filter((entry) => entry.id !== item.id);
+    index.total_bytes = index.items.reduce(
+      (sum, entry) => sum + (Number.isFinite(entry.bytes) ? entry.bytes : 0),
+      0
+    );
+    giveaways.delete(item.id);
+    changed = true;
+  }
+  if (changed) await saveIndex(index);
+}
+
 async function saveIndex(index) {
   index.total_bytes = index.items.reduce(
     (sum, entry) => sum + (Number.isFinite(entry.bytes) ? entry.bytes : 0),
@@ -513,10 +548,8 @@ async function startGiveaway(event, input) {
   }
 
   const index = await loadIndex();
-  if (
-    index.items.length >= MAX_ITEMS ||
-    index.total_bytes + NEW_GIVEAWAY_BYTES > SOFT_LIMIT_BYTES
-  ) {
+  if (indexIsFull(index)) await pruneEnded(index);
+  if (indexIsFull(index)) {
     await ephemeralReply(
       event,
       "The bot's storage is almost full. End old giveaways before starting another, or ask the operator to clear the bot's storage."

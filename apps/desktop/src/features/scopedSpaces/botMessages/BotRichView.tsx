@@ -90,7 +90,7 @@ export function BotEmbedCard({ embed, accountId, renderThumbnail }: BotEmbedCard
                 type="button"
                 {...part("embed-link")}
                 aria-label={text.openLink(embed.url)}
-                onClick={() => void openLink(embed.url as string, embed.title)}
+                onClick={() => void openLink(embed.url as string)}
               >
                 {embed.title}
               </button>
@@ -234,7 +234,7 @@ export function BotComponents({ rows, botName, accountId, live, onPress, state }
                 aria-label={button.style === "link" && button.url !== undefined ? text.openLink(button.url) : undefined}
                 onClick={() => {
                   if (button.style === "link") {
-                    if (button.url !== undefined) void openLink(button.url, button.label);
+                    if (button.url !== undefined) void openLink(button.url);
                     return;
                   }
                   if (button.customId !== undefined) onPress(button.customId, []);

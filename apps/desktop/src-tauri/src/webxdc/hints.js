@@ -391,6 +391,8 @@
   function inserter(original) {
     return function (command, showUi, value) {
       var name = Text(command);
+      // The engine's print command opens its print UI over the host, as window.print would.
+      if (sameAscii(name, 0, name.length, 'print')) return false;
       if (arguments.length > 2 && sameAscii(name, 0, name.length, 'inserthtml')) {
         return apply(original, this, [name, showUi, cleanMarkup(value)]);
       }

@@ -66,7 +66,18 @@ export const MAX_WEBXDC_DRAFT_TEXT = 16_000;
  */
 export function mergeWebxdcDraftText(current: string, added: string): string {
   if (added.length === 0) return current;
-  if (current.length === 0) return added.length > MAX_WEBXDC_DRAFT_TEXT ? current : added;
+  if (current.length === 0) return added.length > MAX_WEBXDC_DRAFT_TEXT ? current : neutralLead(added);
   if (current.length + 1 + added.length > MAX_WEBXDC_DRAFT_TEXT) return current;
   return `${current}\n${added}`;
+}
+
+/**
+ * An app's text that opens a message never opens it as a slash command: a bot host parses a
+ * message starting with "/" as a typed command with the sender's standing, and blank lines hide
+ * where the text starts. Leading blank space goes and a "/" gets a zero-width space before it.
+ */
+function neutralLead(text: string): string {
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0) return text;
+  return trimmed.startsWith("/") ? `​${trimmed}` : text;
 }

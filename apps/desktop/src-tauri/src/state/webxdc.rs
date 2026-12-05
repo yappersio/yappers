@@ -657,8 +657,8 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::Storage)
     }
 
-    /// Remove every stored value the instance owns; used when the instance
-    /// itself is deleted.
+    /// Remove every stored value the instance owns; the e2e probe's cleanup.
+    #[cfg(feature = "runtime-e2e")]
     pub(crate) fn webxdc_storage_forget(
         &self,
         account: AccountId,
@@ -698,20 +698,6 @@ impl DesktopState {
             return Err(WebxdcHostError::Corrupt);
         }
         Ok(Some(stored.local))
-    }
-
-    /// Remove `instance`'s storage for the account that is ready now. A delete
-    /// cascade calls this before the message or pin that named the instance
-    /// is gone.
-    pub(crate) fn webxdc_storage_forget_instance(
-        &self,
-        instance: &str,
-    ) -> Result<(), WebxdcHostError> {
-        let account = match self.ready_account() {
-            Ok(super::StartupAccount::Ready(identity)) => identity.account_id(),
-            _ => return Err(WebxdcHostError::DeviceUnavailable),
-        };
-        self.webxdc_storage_forget(account, instance)
     }
 
     /// Every instance this device holds for `account`.

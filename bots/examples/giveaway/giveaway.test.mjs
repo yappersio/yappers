@@ -452,7 +452,7 @@ test("a restarted bot resumes the timer and entrants from kv", async (t) => {
   );
 });
 
-test("a near-full kv index refuses a new giveaway with a clear reply", async (t) => {
+test("a near-full kv index of active giveaways refuses a new giveaway with a clear reply", async (t) => {
   const kv = new Map([
     [
       "giveaway:index",
@@ -462,7 +462,7 @@ test("a near-full kv index refuses a new giveaway with a clear reply", async (t)
           {
             id: "old",
             space: "space-1",
-            status: "ended",
+            status: "active",
             entries: 0,
             pages: 0,
             bytes: 900 * 1024,
@@ -470,6 +470,21 @@ test("a near-full kv index refuses a new giveaway with a clear reply", async (t)
           },
         ],
         total_bytes: 900 * 1024,
+      },
+    ],
+    [
+      "giveaway:old",
+      {
+        v: 1,
+        id: "old",
+        space: "space-1",
+        channel: "c",
+        message_id: "m",
+        prize: "x",
+        winners: 1,
+        status: "active",
+        ends_at_ms: Date.now() + 3_600_000,
+        creator: "a",
       },
     ],
   ]);
@@ -526,4 +541,36 @@ test("a rate-limited announcement is retried", async (t) => {
   const first = await server.next("send_message", (request) => !request.ephemeral);
   const second = await server.next("send_message", (request) => !request.ephemeral);
   assert.equal(first.text, second.text);
+});
+
+test("BM-8: ended giveaways are forgotten to make room, never a reason to refuse", async (t) => {
+  const kv = new Map([
+    [
+      "giveaway:index",
+      {
+        v: 1,
+        items: [
+          {
+            id: "old",
+            space: "space-1",
+            status: "ended",
+            entries: 0,
+            pages: 0,
+            bytes: 900 * 1024,
+            ended_at_ms: 1,
+          },
+        ],
+        total_bytes: 900 * 1024,
+      },
+    ],
+    ["giveaway:old", { v: 1, id: "old", status: "ended" }],
+  ]);
+  const server = new FakeServer({ kv });
+  t.after(() => server.close());
+  await handshake(server);
+
+  server.send(command("start", { prize: "Pizza", duration: "10m", winners: 1 }));
+  const announcement = await server.next("send_message", (request) => !request.ephemeral);
+  assert.match(announcement.text, /Pizza/);
+  assert.equal(kv.has("giveaway:old"), false, "the ended giveaway's state is deleted");
 });

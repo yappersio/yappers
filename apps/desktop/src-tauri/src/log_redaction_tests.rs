@@ -480,3 +480,20 @@ fn a_big_log_is_redacted_in_one_pass() {
     assert_eq!(redacted.matches("3f2a91bc...[redacted]").count(), 5_000);
     assert_eq!(redacted.lines().count(), 5_000);
 }
+
+/// DI-6: a data-folder path does not name the OS account.
+#[test]
+fn a_profile_path_loses_the_os_account_name() {
+    for line in [
+        r"WARN an account slot could not be read error=Access is denied. path=C:\Users\Jane Doe\AppData\Local\io.yappers.app\accounts\0123456789abcdef",
+        "WARN staging could not be swept path=/home/janedoe/.local/share/io.yappers.app/staging",
+        "WARN staging could not be swept path=/Users/janedoe/Library/Application Support/io.yappers.app/staging",
+    ] {
+        let out = redact_secrets(line);
+        assert!(
+            !out.contains("Jane Doe") && !out.contains("janedoe"),
+            "{out}"
+        );
+        assert!(out.contains("[user]"), "{out}");
+    }
+}

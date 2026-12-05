@@ -499,6 +499,8 @@ fn request_quit(app: &AppHandle) {
     if !app.state::<QuitCoordinator>().begin_shutdown() {
         return;
     }
+    // A copied recovery phrase must not outlive the process: its timed clear dies with it.
+    crate::recovery_clipboard::clear_now();
     let Some(state) = crate::account_host::current(app.app_handle()) else {
         // The startup picker has no open account, but inactive accounts may still run
         // their light runtimes; stop them, bounded, before the process exits.
@@ -837,5 +839,17 @@ mod tests {
         assert!(outcome.is_none());
         assert!(flushed.load(Ordering::Acquire));
         assert_eq!(coordinator.phase(), QuitPhase::ReadyToExit);
+    }
+
+    /// DI-5: a quit takes a copied recovery phrase off the clipboard.
+    #[test]
+    fn quitting_clears_a_copied_recovery_phrase() {
+        let source = include_str!("window_lifecycle.rs").replace("\r\n", "\n");
+        let request_quit = source.split_once("fn request_quit(").unwrap().1;
+        let body = request_quit.split_once("\n}\n").unwrap().0;
+        assert!(
+            body.contains("recovery_clipboard::clear_now()"),
+            "request_quit never clears the clipboard"
+        );
     }
 }

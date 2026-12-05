@@ -180,12 +180,14 @@ function register(record) {
         // Re-check under the same lock as finish: a vote never lands after it.
         if (record.finished || Date.now() >= record.closes_at) return "closed";
         const previous = await voter(record, account);
+        // The voter's own key is the ledger: it is stored first, and the counts change only once
+        // it is, so a refused write (rate limit, quota) never leaves a ballot counted twice.
+        await bot.kv.set(voterKey(record.id, account), { v: 1, option });
         if (previous && previous !== option) {
           record.counts[previous] = Math.max(0, (record.counts[previous] ?? 0) - 1);
         }
         if (!previous) record.total += 1;
         record.counts[option] = (record.counts[option] ?? 0) + 1;
-        await bot.kv.set(voterKey(record.id, account), { v: 1, option });
         await save(record);
         await schedulePublish(record);
         return "ok";

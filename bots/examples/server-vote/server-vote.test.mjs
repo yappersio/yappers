@@ -228,3 +228,28 @@ test("a restarted bot resumes the poll and keeps its ballots", async (t) => {
   assert.equal(state.payload.counts.o0, 1);
   assert.equal(state.payload.total, 2);
 });
+
+test("BM-9: a refused voter write does not count the ballot twice", async (t) => {
+  const server = new FakeServer({ env: { VOTE_BATCH_MS: "1", VOTE_CLOSE_MS: "30000" } });
+  t.after(() => server.close());
+  let refuse = true;
+  const answer = server._answer.bind(server);
+  server._answer = (request) => {
+    if (refuse && request.type === "kv_set" && request.key.includes(":v:")) {
+      refuse = false;
+      server.send({ v: 1, type: "reply", id: request.id, ok: false, error: "rate_limited",
+        message: "over 50 commands a second" });
+      return;
+    }
+    answer(request);
+  };
+  await startPoll(server, 30);
+  server.send(ballot(ADA, "o0", "1".repeat(32)));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  server.send(ballot(ADA, "o0", "2".repeat(32)));
+  await server.next("interaction_reply", (r) => r.call_id === "2".repeat(32));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const stored = server.kv.get("vote:i1");
+  assert.equal(stored.total, 1, "one member, one ballot");
+  assert.equal(stored.counts.o0, 1);
+});

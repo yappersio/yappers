@@ -511,6 +511,7 @@ release_binaries() {
     say "Fetching Yappers $RELEASE_TAG for $ARCH"
     fetch "https://github.com/$RELEASES_REPO/releases/download/$RELEASE_TAG/SHA256SUMS" \
         "$WORK_DIR/SHA256SUMS"
+    verify_sums_signature "$RELEASE_TAG"
     for name in iroh-relay iroh-dns-server hub-mailbox; do
         [[ $name == hub-mailbox && $WITH_MAILBOX != 1 ]] && continue
         binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH")

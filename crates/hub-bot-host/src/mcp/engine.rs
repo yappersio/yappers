@@ -2127,7 +2127,7 @@ impl McpEngine {
             return json!({"id": message["id"], "deleted": true});
         }
         message["edited"] = dto["edited"].clone();
-        message["thread"] = dto["threadAnchor"].clone();
+        message["thread"] = dto["threadId"].clone();
         session.untrust(&message)
     }
 
@@ -2545,7 +2545,7 @@ impl McpEngine {
                     let target = id(args, "message_id")?;
                     let dto = self.message_dto(&space.id, channel, target).await?;
                     body["reply_to"] = json!(target);
-                    if let Some(thread) = dto["threadAnchor"].as_str() {
+                    if let Some(thread) = dto["threadId"].as_str() {
                         body["thread"] = json!(thread);
                     }
                 } else {

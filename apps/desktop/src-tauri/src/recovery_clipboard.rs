@@ -136,7 +136,7 @@ mod platform {
     /// `CF_UNICODETEXT`, the standard text clipboard format.
     const CF_UNICODETEXT: u32 = 13;
     /// The three Windows 10+ hint formats that keep the copy out of history
-    /// and cloud sync. A missing one is skipped: older Windows has none.
+    /// and cloud sync. Registering a format name works on every Windows, so a failure is real.
     const HINTS: [PCWSTR; 3] = [
         w!("ExcludeClipboardContentFromMonitorProcessing"),
         w!("CanIncludeInClipboardHistory"),
@@ -152,16 +152,21 @@ mod platform {
         if unsafe { EmptyClipboard() }.is_err() {
             return false;
         }
-        let text_set = set_text(text);
-        if text_set {
-            for hint in HINTS {
-                let format = unsafe { RegisterClipboardFormatW(hint) };
-                if format != 0 {
-                    set_zero(format);
-                }
+        // The hints go first and the text last: a hint that cannot be set leaves nothing behind
+        // that history or cloud sync could take, and the copy answers `false`.
+        for hint in HINTS {
+            let format = unsafe { RegisterClipboardFormatW(hint) };
+            if format == 0 || !set_zero(format) {
+                let _ = unsafe { EmptyClipboard() };
+                return false;
             }
         }
-        text_set
+        if set_text(text) {
+            true
+        } else {
+            let _ = unsafe { EmptyClipboard() };
+            false
+        }
     }
 
     pub(super) fn clear_if(text: &str) -> bool {
@@ -216,20 +221,20 @@ mod platform {
     }
 
     /// Sets a hint format whose data is one `DWORD` holding zero.
-    fn set_zero(format: u32) {
+    fn set_zero(format: u32) -> bool {
         let Some(block) = allocate(std::mem::size_of::<u32>()) else {
-            return;
+            return false;
         };
         let locked = unsafe { GlobalLock(block) };
         if locked.is_null() {
             free(block);
-            return;
+            return false;
         }
         unsafe {
             locked.cast::<u32>().write_unaligned(0);
             let _ = GlobalUnlock(block);
         }
-        let _ = set_block(format, block);
+        set_block(format, block)
     }
 
     fn allocate(bytes: usize) -> Option<HGLOBAL> {
