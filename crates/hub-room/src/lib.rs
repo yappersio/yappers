@@ -26,7 +26,7 @@ pub use governance::{
     GovernanceState, GovernanceStub, GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart,
     GovernanceWordFilterVersion, InsertReport, MAX_VERDICT_CHANGES, OwnCreationStanding,
     REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref,
-    has_frontier, is_voidable,
+    has_frontier, is_clock_bounded, is_voidable,
 };
 /// The most operations one scoped admission or fold takes at once.
 ///

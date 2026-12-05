@@ -2080,10 +2080,8 @@ impl ScopedSpaceState {
     fn voided(&self, operation: &SignedRoomScopedOperation) -> bool {
         let id = operation.unsigned.operation_id;
         (self.voids.contains(&id) || self.enforced.voided.contains(&id))
-            && decode_room_scoped_control_action(operation).is_ok_and(|action| {
-                crate::governance::subject::is_loss(&action)
-                    || crate::governance::subject::is_content_removal(&action)
-            })
+            && decode_room_scoped_control_action(operation)
+                .is_ok_and(|action| crate::governance::subject::is_voidable(&action))
     }
 
     /// Test-only: the revocations the fold's last enforcement pass enforced
@@ -3326,6 +3324,8 @@ fn device_past(
         .into_iter()
         .chain(state.enforced.device_fixes.get(&device))
         .flat_map(|fixes| fixes.iter().map(|(id, fix)| (*id, fix)))
+        // GOV-02: a fix the owner voided cuts nothing.
+        .filter(|(id, _)| !state.voids.contains(id) && !state.enforced.voided.contains(id))
         .collect();
     if fixes.is_empty() {
         return None;
@@ -3374,7 +3374,7 @@ fn authorize_governance(
     // ADR 0066 section 7: a loss is never dated before its author's own
     // previous record on its chain.
     let body = &operation.unsigned.id_body;
-    if crate::governance::subject::is_loss(&decoded)
+    if crate::governance::subject::is_clock_bounded(&decoded)
         && body
             .previous_operation_id
             .and_then(|previous| state.admitted.get(&previous))
@@ -3384,7 +3384,7 @@ fn authorize_governance(
     }
     // Review G2: nor before, beyond the slack, any record it names or the
     // grant it removes; never-brick SP-1: nor is a channel creation.
-    if (crate::governance::subject::is_loss(&decoded)
+    if (crate::governance::subject::is_clock_bounded(&decoded)
         || matches!(decoded, DecodedRoomScopedControlAction::ChannelCreated(_)))
         && governance_named(operation, &decoded)
             .into_iter()
@@ -4092,9 +4092,12 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
-    if let Some(reason) =
-        join_refused_at(state, operation, &invite_generations_of(state, operation))
-    {
+    if let Some(reason) = join_refused_at(
+        state,
+        operation,
+        false,
+        &invite_generations_of(state, operation),
+    ) {
         return ScopedAuthorization::NoEffect(reason);
     }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
@@ -4110,12 +4113,15 @@ fn authorize_target_invite_created(
 /// Moderation pack: why `operation`, a join through an invite (and link)
 /// minted under `generations`, has no effect, as `Ctx::join_refused` reads
 /// it: of the join guards in force for it ([`guard_in_force`]) the latest
-/// is in lockdown, or one names a later invite generation; any other guard
-/// whose causal past does not hold it refuses it by its own lockdown or
-/// later generation.
+/// is in lockdown, or one names a later invite generation; for a `join` (an
+/// acceptance) any other guard whose causal past does not hold it refuses it
+/// by its own lockdown or later generation, unless a later guard that had
+/// seen both admits it by its own values (GOV-01). The evaluator's handover
+/// shield (GOV-01a) is not modelled here, as onboarding is not.
 fn join_refused_at(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
+    join: bool,
     generations: &[u32],
 ) -> Option<ScopedRejectReason> {
     let oldest = generations.iter().copied().min();
@@ -4123,8 +4129,10 @@ fn join_refused_at(
     let mut generation = 0_u32;
     let (mut unseen_lockdown, mut unseen_generation) = (false, false);
     let mut past = None;
-    for (id, guard) in join_guards(state) {
-        if guard_in_force(state, operation, id, &guard, &mut past) {
+    let guards = join_guards(state);
+    let operation_id = operation.unsigned.operation_id;
+    for (&id, guard) in &guards {
+        if guard_in_force(state, operation, id, guard, &mut past) {
             generation = generation.max(guard.invite_generation);
             let key = (guard.created_at_ms, id);
             if latest.is_none_or(|(latest, _)| key > latest) {
@@ -4133,7 +4141,23 @@ fn join_refused_at(
             continue;
         }
         let raises = oldest.is_some_and(|minted| minted < guard.invite_generation);
-        if (guard.lockdown || raises) && !guard.past.contains(&operation.unsigned.operation_id) {
+        // GOV-01: a later guard that had seen this one and the join, and
+        // admits the join by its own values, takes the unseen refusal back.
+        let taken_back = || {
+            guards.iter().any(|(later_id, later)| {
+                *later_id != id
+                    && !later.lockdown
+                    && oldest.is_none_or(|minted| minted >= later.invite_generation)
+                    && later.past.contains(&id)
+                    && later.past.contains(&operation_id)
+            })
+        };
+        // GOV-01a: only a join is refused by a guard it had not seen.
+        if join
+            && (guard.lockdown || raises)
+            && !guard.past.contains(&operation_id)
+            && !taken_back()
+        {
             unseen_lockdown |= guard.lockdown;
             unseen_generation |= raises;
         }
@@ -4300,9 +4324,12 @@ fn authorize_target_invite_accepted(
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
     }
-    if let Some(reason) =
-        join_refused_at(state, operation, &invite_generations_of(state, invitation))
-    {
+    if let Some(reason) = join_refused_at(
+        state,
+        operation,
+        true,
+        &invite_generations_of(state, invitation),
+    ) {
         return ScopedAuthorization::NoEffect(reason);
     }
     ScopedAuthorization::Admit

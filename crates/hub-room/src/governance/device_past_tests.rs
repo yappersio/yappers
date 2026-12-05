@@ -616,3 +616,54 @@ fn fixes_of_one_device_past_the_bound_have_no_effect() {
         );
     }
 }
+
+/// GOV-02: MEMBER's device 3 invited THIRD. The owner kicks MEMBER. MEMBER's other device then
+/// signs a fix of device 3 naming no top: the invite loses effect and THIRD with it. The owner
+/// voids the fix, and the invite and THIRD's join stand again.
+#[test]
+fn the_owner_voids_a_kicked_accounts_empty_fix() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_201, member_bits());
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let invite_third = story.invite(3, THIRD, vec![member]);
+    let third = story.accept(4, invite_third, vec![invite_third, member]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let fix = fix_past(&mut story, 2, 3, Vec::new(), vec![kick]);
+    let cut = evaluate(&story.inputs());
+    assert_eq!(cut.membership(THIRD), None);
+
+    story.tick();
+    let void = RoomScopedControlAction::loss_voided(
+        &hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id: fix,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    let owner_void = story.space_record(0, &void, vec![fix]);
+    let evaluator = assert_order_independent(&story, 9_201);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, owner_void, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        fix,
+        no_effect(ScopedRejectReason::LossVoided),
+    );
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        invite_third,
+        GovernanceVerdict::Effective,
+    );
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+}

@@ -5105,7 +5105,7 @@ impl<'a> Ctx<'a> {
         // previous record on its chain, so it cannot reach back past what
         // that chain already signed. Honest authoring never does
         // (`governance_step` in hub-app).
-        if subject::is_loss(&record.action)
+        if subject::is_clock_bounded(&record.action)
             && let Some(previous) = record.body().previous_operation_id
             && let Some(signed_at) = match self.lookup(previous) {
                 Some(previous) => Some(self.record(previous).body().created_at_ms),
@@ -5126,7 +5126,8 @@ impl<'a> Ctx<'a> {
         // subject's grant. Never-brick SP-1: so is a channel creation, so it
         // reaches back at most to the authority it names and cannot be dated
         // out of the creation rate's window.
-        if (subject::is_loss(&record.action) || matches!(record.action, Action::ChannelCreated(_)))
+        if (subject::is_clock_bounded(&record.action)
+            || matches!(record.action, Action::ChannelCreated(_)))
             && record
                 .named()
                 .into_iter()
@@ -5218,10 +5219,10 @@ impl<'a> Ctx<'a> {
             verdict
         };
         // ADR 0066 section 7: a loss the owner voided takes nothing, and a purge or prune it
-        // voided removes nothing (hostile audit GV-1).
+        // voided removes nothing (hostile audit GV-1); a voided guard, onboarding version or
+        // device past fix holds and cuts nothing (GOV-01, GOV-02, GOV-10).
         let verdict = if verdict.is_effective()
-            && (subject::is_loss(&self.record(node).action)
-                || subject::is_content_removal(&self.record(node).action))
+            && subject::is_voidable(&self.record(node).action)
             && self.voided(node)
         {
             no_effect(ScopedRejectReason::LossVoided)
@@ -5410,7 +5411,8 @@ impl<'a> Ctx<'a> {
     /// causal past ([`Ctx::guard_in_force`]): the latest of them has the
     /// Space in lockdown, or any of them names a later invite generation than
     /// one of `generations` (the generation never falls back: a version from
-    /// a view that had not seen a raise keeps it). Any other version -- signed
+    /// a view that had not seen a raise keeps it). For an acceptance (a
+    /// `joiner`), any other version -- signed
     /// after `node`'s claimed time and not seen by it -- that had not seen
     /// `node` either and refuses it by its own values (a lockdown, or a later
     /// generation) refuses it, so a join backdated under a lockdown gains
@@ -5418,7 +5420,20 @@ impl<'a> Ctx<'a> {
     /// owner decision 2026-11-20). Read from the guard's subject, so a guard
     /// arriving later judges the reader again; a causal walk only for a
     /// version signed after `node`'s claimed time.
-    fn join_refused(&self, node: NodeId, generations: &[u32]) -> Option<ScopedRejectReason> {
+    ///
+    /// GOV-01: such an unseen refusal is taken back by a later effective
+    /// version that had seen both the refusing version and `node` and does
+    /// not refuse `node` by its own values ([`Ctx::guard_taken_back`]: the
+    /// guard subject is latest-state, so a lift that saw the join ends a
+    /// lagging lockdown's hold on it), and it never takes the join an open
+    /// handover rests on (`joiner`, the accepting account; see
+    /// [`Ctx::handover_shields`]). The owner may also void a guard.
+    fn join_refused(
+        &self,
+        node: NodeId,
+        joiner: Option<AccountId>,
+        generations: &[u32],
+    ) -> Option<ScopedRejectReason> {
         let subject =
             SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
         let oldest = generations.iter().copied().min();
@@ -5440,8 +5455,16 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let raises = oldest.is_some_and(|minted| minted < set.invite_generation);
+            // GOV-01a: only a join (an acceptance) is refused by a guard it
+            // had not seen; an invite is judged by the guards in force for
+            // it, and its acceptance by both.
+            let Some(account) = joiner else {
+                continue;
+            };
             if (set.lockdown && !unseen_lockdown || raises && !unseen_generation)
                 && !self.graph.contains(self.graph.past_frontier(guard), node)
+                && !self.guard_taken_back(node, guard, oldest)
+                && !self.handover_shields(node, account, guard)
             {
                 unseen_lockdown |= set.lockdown;
                 unseen_generation |= raises;
@@ -5457,6 +5480,27 @@ impl<'a> Ctx<'a> {
             return Some(ScopedRejectReason::SpaceLockedDown);
         }
         unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+    }
+
+    /// GOV-01: whether a later effective join guard version had seen both
+    /// `guard` -- one that had not seen `node` -- and `node`, and admits
+    /// `node` by its own values (no lockdown, no generation above `oldest`,
+    /// the lowest generation `node` was minted under). Such a version
+    /// replaced `guard` for `node`: a guard that had seen a join never
+    /// refuses it.
+    fn guard_taken_back(&self, node: NodeId, guard: NodeId, oldest: Option<u32>) -> bool {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        self.effective_of(subject).any(|later| {
+            let Action::SpaceJoinGuardSet(set) = &self.record(later).action else {
+                return false;
+            };
+            later != guard
+                && !set.lockdown
+                && oldest.is_none_or(|minted| minted >= set.invite_generation)
+                && self.graph.contains(self.graph.past_frontier(later), guard)
+                && self.graph.contains(self.graph.past_frontier(later), node)
+        })
     }
 
     /// The invite generations a join through `invite`, a
@@ -5663,7 +5707,8 @@ impl<'a> Ctx<'a> {
                 // Moderation pack: no invite works in a lockdown, nor one
                 // minted under an older invite generation.
                 if verdict.is_effective()
-                    && let Some(reason) = self.join_refused(node, &self.invite_generations(node))
+                    && let Some(reason) =
+                        self.join_refused(node, None, &self.invite_generations(node))
                 {
                     return Ok(no_effect(reason));
                 }
@@ -5712,10 +5757,13 @@ impl<'a> Ctx<'a> {
                     .lookup(acceptance.invite_operation_id)
                     .map(|invite| self.invite_generations(invite))
                     .unwrap_or_default();
-                Ok(match self.join_refused(node, &generations) {
-                    Some(reason) => no_effect(reason),
-                    None => verdict,
-                })
+                Ok(
+                    match self.join_refused(node, Some(acceptance.target_account_id), &generations)
+                    {
+                        Some(reason) => no_effect(reason),
+                        None => verdict,
+                    },
+                )
             }
             Action::TargetInviteCancelled(cancellation) => {
                 self.invite_response(node, cancellation.invite_operation_id)
@@ -8776,9 +8824,17 @@ impl<'a> Ctx<'a> {
             return Ok(false);
         }
         let author = self.record(node).author();
+        // GOV-09: only an incarnation `node` had seen is the one it was
+        // signed under; a later rejoin never re-judges what an earlier
+        // incarnation signed (the genesis every record has seen).
+        let member = SubjectId::Member(author);
         let Some(incarnation) = self
             .incarnations_seen_by(node, author)
             .into_iter()
+            .filter(|incarnation| {
+                !self.is_acceptance_of(*incarnation, author)
+                    || self.dominates(node, member, *incarnation)
+            })
             .max_by_key(|incarnation| {
                 let record = self.record(*incarnation);
                 (record.body().created_at_ms, record.id())

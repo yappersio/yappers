@@ -16239,3 +16239,136 @@ fn covers_and_banners_match_the_fold() {
     assert!(model.is_effective(clear));
     let _ = third_incarnation;
 }
+
+/// GOV-09: MEMBER accepted the rules and invited THIRD. Later MEMBER leaves and joins again.
+/// The old invite is judged under the incarnation it was signed under, so it and THIRD's join
+/// through it keep their effect, in every arrival order.
+#[test]
+fn an_inviters_rejoin_leaves_its_old_invite_and_the_join_through_it() {
+    use hub_core::room_onboarding::{RoomOnboardingAcceptedAction, RoomOnboardingSetAction};
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_701, member_bits());
+    let genesis = story.genesis;
+    let set = RoomScopedControlAction::onboarding_set(&RoomOnboardingSetAction {
+        version: WireVersion::new(),
+        enabled: true,
+        required_version: 1,
+        applies_from_ms: 0,
+        welcome: BoundedString::new("Welcome".to_owned()).unwrap(),
+        rules: BoundedVec::new(Vec::new()).unwrap(),
+        questions: BoundedVec::new(Vec::new()).unwrap(),
+        self_roles: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let onboarding = story.space_record(0, &set, vec![genesis]);
+    let invite_member = story.invite(0, MEMBER, vec![onboarding]);
+    let first = story.accept(2, invite_member, vec![invite_member, onboarding]);
+    story.tick();
+    let accept = RoomScopedControlAction::onboarding_accepted(&RoomOnboardingAcceptedAction {
+        version: WireVersion::new(),
+        membership_operation_id: first,
+        accepted_version: 1,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let accepted = story.space_record(2, &accept, Vec::new());
+    let invite_third = story.invite(2, THIRD, vec![accepted]);
+    let third = story.accept(4, invite_third, vec![invite_third]);
+    let before = evaluate(&story.inputs());
+    assert_eq!(verdict(&before, invite_third), GovernanceVerdict::Effective);
+    assert_eq!(before.membership(THIRD), Some(third));
+
+    // 310 s later (past the skew) MEMBER leaves and joins again.
+    story.builder.step += 620_000;
+    let left = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(first),
+        vec![third],
+    );
+    let reinvite = story.invite(0, MEMBER, vec![left]);
+    let _second = story.accept(2, reinvite, vec![reinvite]);
+    let after = assert_order_independent(&story, 9_701);
+    assert_eq!(verdict(&after, invite_third), GovernanceVerdict::Effective);
+    assert_eq!(after.membership(THIRD), Some(third));
+}
+
+/// GOV-05: a member device signs, in one go, a burst of channels for each hour its own Space
+/// chain was quiet: a bucket record dated in the past, then a burst dated inside that hour.
+/// Bucket records nobody else witnessed open no bucket beyond the first.
+#[test]
+#[ignore = "GOV-05 open: proof of the finding, fails until the creation rate needs a witness"]
+fn a_quiet_device_cannot_sign_a_burst_per_past_hour_at_once() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_301, member_bits());
+    join_both(&mut story);
+    let burst = hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+    let window = usize::try_from(hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS).unwrap();
+    // Story steps are half milliseconds: one creation every window / burst ms, rounded up.
+    let spacing = 2 * (window / burst + 1);
+    let hours = 6;
+    let mut created = Vec::new();
+    for _ in 0..hours {
+        let bucket = open_creation_bucket(&mut story, 2);
+        for _ in 0..burst {
+            story.builder.step += spacing;
+            created.push(anchored_creation(&mut story, 2, vec![bucket]));
+        }
+    }
+    // The evaluator's clock is the story's end: all of it arrives as one batch "now".
+    let verdicts = verdicts_in_both_orders(&story, &created);
+    assert_eq!(created.len(), hours * burst);
+    let effective = verdicts
+        .iter()
+        .filter(|verdict| **verdict == GovernanceVerdict::Effective)
+        .count();
+    assert!(effective <= 2 * burst, "{effective} channels had effect");
+}
+
+/// GOV-07: forty checkpoints by forty chains of one account, each over its own frontier and
+/// none having seen another, do not cost forty whole replays.
+#[test]
+#[ignore = "GOV-07 open: proof of the finding, fails until checkpoint digests are judged lazily"]
+fn concurrent_checkpoints_over_distinct_frontiers_do_not_each_cost_a_replay() {
+    const CHECKPOINTS: usize = 40;
+    let mut cast = cast();
+    let manifest = cast[2].manifest;
+    for seed in 21_u8..21 + CHECKPOINTS as u8 {
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: MEMBER,
+            manifest,
+        });
+    }
+    let mut story = Story::new(&cast, 9_501, member_bits());
+    join_both(&mut story);
+    let mut frontiers = Vec::new();
+    for index in 0..255 + CHECKPOINTS {
+        let mut target = [0xa9; 32];
+        target[1] = index as u8;
+        target[2] = (index >> 8) as u8;
+        let invite = story.invite(0, AccountId::from_bytes(target), vec![]);
+        if index >= 255 {
+            frontiers.push(invite);
+        }
+    }
+    let drafting = evaluate(&story.inputs());
+    let mut written = Vec::new();
+    for (offset, frontier) in frontiers.iter().enumerate() {
+        let digest = drafting
+            .checkpoint_digest_at(story.space(), &[*frontier])
+            .unwrap();
+        let control = checkpoint_control(&digest, None);
+        let (_, id) =
+            sign_drafted_checkpoint(&mut story, &drafting, 5 + offset, &control, vec![*frontier]);
+        written.push(id);
+    }
+    let evaluator = evaluate(&story.inputs());
+    for id in &written {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    let fresh = evaluator.measurements().digest_fresh_builds as usize;
+    assert!(fresh <= 4, "{fresh} fresh digest builds");
+}

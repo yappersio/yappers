@@ -672,3 +672,204 @@ fn creator_renames_of_one_thread_cost_linear_judgments() {
         "thread rename judgments grew faster than 2.5x: {few} -> {many}"
     );
 }
+
+/// GOV-01: FOURTH joins honestly. Much later a `manage_space` holder signs a lockdown whose
+/// causal parents leave that join out. A later guard that has seen both the lagging guard and
+/// the join, and does not refuse it by its own values, takes the refusal back.
+#[test]
+fn a_lagging_lockdown_voids_no_honest_join_for_good() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(
+        &cast,
+        9_101,
+        member_bits()
+            .union(RoomPermissions::INVITE)
+            .union(RoomPermissions::MANAGE_SPACE),
+    );
+    let (member, third) = join_both(&mut story);
+    let invite = invite_under(&mut story, 0, FOURTH, 0, vec![member, third]);
+    let joined = story.accept(5, invite, vec![invite]);
+    assert_eq!(evaluate(&story.inputs()).membership(FOURTH), Some(joined));
+
+    // Well past the allowed skew: the join is old news.
+    story.builder.step += PHASE;
+    // MEMBER (device 2) names only the invite, never the join it has long held.
+    let lagging = guard_record(&mut story, 2, true, 0, vec![invite]);
+    story.builder.step += PHASE;
+    let lifted = guard_record(&mut story, 0, false, 0, vec![lagging, joined]);
+
+    let evaluator = assert_order_independent(&story, 9_101);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, lagging, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, lifted, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, joined, GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(FOURTH), Some(joined));
+}
+
+/// GOV-01a: after a handover to THIRD, a lagging lockdown by another `manage_space` holder
+/// that had not seen THIRD's join leaves the new owner's own join, and its ownership, alone.
+#[test]
+fn a_lagging_lockdown_leaves_the_heirs_join_alone() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(
+        &cast,
+        9_102,
+        member_bits()
+            .union(RoomPermissions::INVITE)
+            .union(RoomPermissions::MANAGE_SPACE),
+    );
+    let (member, third) = join_both(&mut story);
+    story.builder.step += PHASE;
+    let handover = story.hand_over(0, 4, THIRD, third, vec![third]);
+    story.builder.step += PHASE;
+    let lagging = guard_record(&mut story, 2, true, 0, vec![member]);
+    // The fold oracle does not model the handover shield (as it models no
+    // onboarding): the evaluator alone, in every order.
+    let evaluator = assert_order_independent(&story, 9_102);
+    for effective in [lagging, handover, third] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.owner(), Some(THIRD));
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+}
+
+/// GOV-06: a guard may raise the invite generation by one step only; one jumping to the last
+/// generation has no effect, so a later lockdown still kills the invites minted before it.
+#[test]
+#[ignore = "GOV-06 open: proof of the finding (today the evaluator oscillates on it)"]
+fn a_guard_at_the_last_generation_leaves_no_raise_for_a_lockdown() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(
+        &cast,
+        9_401,
+        member_bits()
+            .union(RoomPermissions::INVITE)
+            .union(RoomPermissions::MANAGE_SPACE),
+    );
+    let (member, third) = join_both(&mut story);
+    let jumped = guard_record(&mut story, 2, false, u32::MAX, vec![member, third]);
+    story.builder.step += PHASE;
+    let invite = invite_under(&mut story, 0, FOURTH, u32::MAX, vec![jumped]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![invite]);
+    story.builder.step += PHASE;
+    let lifted = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    let joined = story.accept(5, invite, vec![invite, lifted]);
+    let evaluator = assert_order_independent(&story, 9_401);
+    let state = fold(&story);
+    assert!(!verdict(&evaluator, jumped).is_effective());
+    for effective in [lockdown, lifted] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        joined,
+        no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+}
+
+fn onboarding_on() -> RoomScopedControlAction {
+    use hub_core::room_onboarding::RoomOnboardingSetAction;
+    RoomScopedControlAction::onboarding_set(&RoomOnboardingSetAction {
+        version: WireVersion::new(),
+        enabled: true,
+        required_version: 1,
+        applies_from_ms: 0,
+        welcome: BoundedString::new("Welcome".to_owned()).unwrap(),
+        rules: BoundedVec::new(Vec::new()).unwrap(),
+        questions: BoundedVec::new(Vec::new()).unwrap(),
+        self_roles: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap()
+}
+
+/// GOV-10: an Admin's onboarding version is never dated before its author's own previous
+/// record: one backdated past it is refused, and THIRD's invite from between the two and
+/// FOURTH's join through it keep their effect.
+#[test]
+fn an_onboarding_version_reaches_back_no_further_than_its_chain() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 9_901, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    let claimed = story.builder.step;
+    story.builder.step += PHASE;
+    let invite = story.invite(4, FOURTH, vec![third]);
+    let joined = story.accept(5, invite, vec![invite]);
+    // MEMBER's own chain moves on after the invite.
+    let own = invite_under(
+        &mut story,
+        2,
+        AccountId::from_bytes([0xb7; 32]),
+        0,
+        vec![appointment],
+    );
+    let now = story.builder.step;
+    story.builder.step = claimed;
+    story.tick();
+    let backdated = story.space_record(2, &onboarding_on(), vec![appointment]);
+    story.builder.step = now;
+    let evaluator = assert_order_independent(&story, 9_901);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, own, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        backdated,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::ClockBeforeParent,
+        )),
+    );
+    assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(FOURTH), Some(joined));
+}
+
+/// GOV-10, GOV-01: the owner voids a backdated onboarding version of an Admin and a lagging
+/// guard that raised the invite generation over a join it had not seen: what they held
+/// stands again.
+#[test]
+fn the_owner_voids_a_reaching_back_onboarding_version_and_guard() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 9_902, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    let claimed = story.builder.step;
+    story.builder.step += PHASE;
+    let invite = story.invite(4, FOURTH, vec![third]);
+    let joined = story.accept(5, invite, vec![invite]);
+    let now = story.builder.step;
+    story.builder.step = claimed;
+    story.tick();
+    let backdated = story.space_record(2, &onboarding_on(), vec![appointment]);
+    story.builder.step = now + PHASE;
+    let held = evaluate(&story.inputs());
+    assert_eq!(verdict(&held, backdated), GovernanceVerdict::Effective);
+    let raise = guard_record(&mut story, 2, false, 1, vec![backdated]);
+
+    let void = |target| {
+        RoomScopedControlAction::loss_voided(&hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id: target,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    story.tick();
+    let first = story.space_record(0, &void(backdated), vec![raise, joined]);
+    story.tick();
+    let second = story.space_record(0, &void(raise), vec![first]);
+    let evaluator = assert_order_independent(&story, 9_902);
+    for effective in [first, second, invite, joined] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    for voided in [backdated, raise] {
+        assert_eq!(
+            verdict(&evaluator, voided),
+            no_effect(ScopedRejectReason::LossVoided)
+        );
+    }
+    assert_eq!(evaluator.membership(FOURTH), Some(joined));
+}
