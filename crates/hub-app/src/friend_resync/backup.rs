@@ -224,7 +224,7 @@ async fn request(
         .profile()
         .map(|profile| profile.display_name.as_str().to_owned())
         .unwrap_or_else(|| "Restored account".to_owned());
-    let authored = app.friend_authoring().request(
+    let authored = app.friend_authoring().resync_request(
         device,
         authority,
         local_card.card(),

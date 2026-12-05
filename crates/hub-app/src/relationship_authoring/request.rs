@@ -67,8 +67,74 @@ impl FriendRequestAuthoring<'_> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
-        let device = device.borrow();
-        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
+        self.author_request(
+            device.borrow(),
+            local_manifest_authority.into(),
+            RequestPeer {
+                local_hub_card,
+                peer_hub_card,
+                display_name,
+            },
+            work,
+            renew,
+            false,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// A restored device's re-sync request to a friend its backup brought back accepted
+    /// (`friend_resync/backup.rs`): the friend still needs this device's current authority, so
+    /// the friendship does not refuse it (a person's request to a friend is refused,
+    /// `AlreadyFriends`). It renews the accepted request (rule 2.1, L11: same incarnation), so
+    /// the acceptance keeps counting and the friend answers it as a re-sync.
+    pub fn resync_request<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_hub_card: &HubCard,
+        display_name: FriendDisplayName,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
+        self.author_request(
+            device,
+            local_manifest_authority.into(),
+            RequestPeer {
+                local_hub_card,
+                peer_hub_card,
+                display_name,
+            },
+            None,
+            false,
+            true,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "existing friend action binds both account authorities"
+    )]
+    fn author_request<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: LocalManifestAuthority,
+        peer: RequestPeer<'_>,
+        work: Option<crate::FriendRequestWork>,
+        renew: bool,
+        resync: bool,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
+        let RequestPeer {
+            local_hub_card,
+            peer_hub_card,
+            display_name,
+        } = peer;
+        let local = validate_local_manifest_authority(local_manifest_authority)?;
         validate_local_device(&local, device)?;
         let account = local.manifest.id_body.account_id;
         let verified = verify_hub_card(local_hub_card, &local)?;
@@ -90,14 +156,17 @@ impl FriendRequestAuthoring<'_> {
             .lock()
             .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
         let (view, _) = self.app.friend_view(account, crate::SettleWait::Wait)?;
-        if view
-            .checkpoint()
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED)
+        if !resync
+            && view
+                .checkpoint()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| {
+                    contact.peer_account == peer && contact.state == ContactState::ACCEPTED
+                })
         {
             return Err(AcceptFriendRequestError::AlreadyFriends);
         }
@@ -326,6 +395,13 @@ impl FriendRequestAuthoring<'_> {
             checkpoint,
         })
     }
+}
+
+/// The two cards and the name a request is authored with.
+struct RequestPeer<'cards> {
+    local_hub_card: &'cards HubCard,
+    peer_hub_card: &'cards HubCard,
+    display_name: FriendDisplayName,
 }
 
 #[cfg(test)]
