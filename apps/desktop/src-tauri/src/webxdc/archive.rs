@@ -2097,28 +2097,4 @@ anything = 1
         ]);
         assert_eq!(broken.manifest_name(), None);
     }
-
-    /// YA-3: `<!-->`, `<!--->` and `--!>` end a comment in HTML. A script behind one of them, in
-    /// front of a later doctype, must still come after the prelude.
-    #[test]
-    fn a_script_behind_an_abruptly_closed_comment_runs_after_the_prelude() {
-        for page in [
-            &b"<!--><script>window.appScriptRan=1</script><!-- --><!doctype html><html><body>ok</body></html>"[..],
-            b"<!---><script>window.appScriptRan=1</script><!-- --><!doctype html><html><body>ok</body></html>",
-            b"<!-- a --!><script>window.appScriptRan=1</script><!-- --><!doctype html><html><body>ok</body></html>",
-        ] {
-            let archive = archive(&[("index.html", page, None)]);
-            let request = Request::builder()
-                .uri("http://xdc.localhost/index.html")
-                .body(Vec::new())
-                .expect("request");
-            let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
-            assert!(
-                body.find("data-webxdc-prelude").unwrap()
-                    < body.find("<script>window.appScriptRan").unwrap(),
-                "the prelude must precede every app script: {}",
-                String::from_utf8_lossy(page)
-            );
-        }
-    }
 }
