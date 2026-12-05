@@ -587,6 +587,23 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "poll_vote" => poll_vote(bot, &a).await,
         "poll_end" => poll_end(bot, &a).await,
         "poll_read" => poll_read(bot, &a).await,
+        // The busy Space's polls carry no item marker: they name the card by its message id.
+        "poll_vote_id" => to_json(
+            &bot.state
+                .scoped_set_poll_vote(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    a.str("messageId")?,
+                    u16::try_from(a.u64_or("choices", 0))
+                        .map_err(|_| CmdError::bad_args("choices out of range"))?,
+                )
+                .await?,
+        ),
+        "poll_end_id" => to_json(
+            &bot.state
+                .scoped_end_poll(a.str("spaceId")?, a.str("channelId")?, a.str("messageId")?)
+                .await?,
+        ),
         "dm_poll_create" => dm_poll_create(bot, &a).await,
         "dm_poll_vote" => dm_poll_vote(bot, &a).await,
         "dm_poll_end" => dm_poll_end(bot, &a).await,
@@ -1070,6 +1087,47 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "voice_state" => Ok(to_json(&bot.state.scoped_voice_state().await?)?),
+        // The busy Space (`orch::busy`): live voice counters, the synthetic
+        // screen share and a counting viewer, and who the channel shows live.
+        "voice_totals" => Ok(bot.voice.totals()),
+        "video_start" => swarm_hooks::video_start(
+            &bot.state,
+            &a.opt_str("label").unwrap_or_else(|| "BOT".to_owned()),
+            u8::try_from(a.u64_or("fps", 10)).unwrap_or(10),
+        )
+        .await
+        .map_err(|error| CmdError::new("video_start", error)),
+        "video_stop" => swarm_hooks::video_stop(&bot.state)
+            .await
+            .map_err(|error| CmdError::new("video_stop", error)),
+        "video_watch" => swarm_hooks::video_watch(&bot.state, a.opt_str("sharer").as_deref())
+            .await
+            .map_err(|error| {
+                let code = if error == "video_no_stream" {
+                    "video_no_stream"
+                } else {
+                    "video_watch"
+                };
+                CmdError::new(code, error)
+            }),
+        "video_unwatch" => swarm_hooks::video_unwatch(&bot.state)
+            .await
+            .map_err(|error| CmdError::new("video_unwatch", error)),
+        "video_stats" => Ok(swarm_hooks::video_stats()),
+        "video_streams" => Ok(swarm_hooks::video_streams(&bot.state)),
+        "video_streamers" => Ok(to_json(
+            &bot.state
+                .screen_share_streamers(a.str("spaceId")?, a.str("channelId")?)?,
+        )?),
+        "delete_space_op" => to_json(
+            &bot.state
+                .scoped_delete_message(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    a.str("operationId")?,
+                )
+                .await?,
+        ),
         "voice_participants" => Ok(to_json(
             &bot.state
                 .scoped_voice_participants(a.str("spaceId")?, a.str("channelId")?)
@@ -2175,13 +2233,23 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
         ),
         None => None,
     };
+    // A reply names its target's item nonce; a target this device does not show (yet) sends a
+    // plain message, as a person would.
+    let mut reply_to = None;
+    if let Some(target) = a.opt_str("replyTo")
+        && let Ok(message) =
+            view::find_space_message(bot, &a.str("spaceId")?, &a.str("channelId")?, &target).await
+    {
+        reply_to = str_field(&message, "createOperationId").map(str::to_owned);
+    }
+    let replied = reply_to.is_some();
     let mut sent = to_json(
         &bot.state
             .scoped_send_text_for_request(
                 a.str("spaceId")?,
                 a.str("channelId")?,
                 a.str("text")?,
-                None,
+                reply_to,
                 None,
                 a.strings("mentions"),
                 references,
@@ -2190,6 +2258,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
             .await?,
     )?;
     signed_space_time(bot, &a.str("spaceId")?, &mut sent);
+    sent["replied"] = json!(replied);
     Ok(sent)
 }
 
