@@ -36,21 +36,20 @@ export function joinPreviewInput(value: string): string | null {
   return detectSpaceInviteLinkMessage(text)?.link ?? text;
 }
 
-/** How long a typed or pasted code rests before the automatic look goes out. */
-export const JOIN_PREVIEW_DEBOUNCE_MS = 400;
+/** How long a typed or pasted code rests before the look goes out. */
+export const JOIN_PREVIEW_DEBOUNCE_MS = 300;
 
 /**
- * One dialog opening. The preview is a p2p look at the link's device. Two kinds of look exist:
- * the automatic one (`setAuto(true)`: a pasted or deep-linked code is looked at once it rests for
- * `JOIN_PREVIEW_DEBOUNCE_MS`) is never `userAsked`, so the backend answers needsClick for anything
- * that is not M-06-safe and the dialog offers Load preview; the reader's own `refresh` (Load
- * preview, Try again) is `userAsked`. With the automatic look off (previews off, Private mode)
- * nothing dials by itself. Joining never waits for either. Input changes invalidate any look
- * under way at once, before the next React effect.
+ * One dialog opening. The preview is a p2p look at the link's device. Whatever the reader types,
+ * pastes, scans or opens by deep link into the dialog is the reader asking: it is looked at once
+ * it parses and rests for `JOIN_PREVIEW_DEBOUNCE_MS`, as `userAsked`, dialing the same way joining
+ * would (joining reveals the same to the host). A link merely seen in a chat message never goes
+ * through here; its card keeps the unasked rules. Joining never waits for the look. Input changes
+ * invalidate any look under way at once, before the next React effect.
  */
 export function createScopedJoinPreview(session: Pick<InvitePreviewSession, "cache" | "current">, input: string) {
   let state: JoinPreviewState = { input, phase: "idle", answer: null, errorCode: null };
-  let active = false, generation = 0, auto = false, lastAsked = true;
+  let active = false, generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const listeners = new Set<() => void>();
   const publish = (next: JoinPreviewState) => { state = next; for (const listener of listeners) listener(); };
@@ -61,19 +60,18 @@ export function createScopedJoinPreview(session: Pick<InvitePreviewSession, "cac
   const disarm = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
   const arm = () => {
     disarm();
-    if (!auto || !active || state.phase !== "idle" || joinPreviewInput(state.input) === null) return;
-    timer = setTimeout(() => { timer = null; if (state.phase === "idle") void refresh(false); }, JOIN_PREVIEW_DEBOUNCE_MS);
+    if (!active || state.phase !== "idle" || joinPreviewInput(state.input) === null) return;
+    timer = setTimeout(() => { timer = null; if (state.phase === "idle") void refresh(); }, JOIN_PREVIEW_DEBOUNCE_MS);
   };
-  async function refresh(userAsked = true) {
+  async function refresh() {
     const link = joinPreviewInput(state.input);
     if (!active || !session.current() || link === null) return;
     disarm();
-    lastAsked = userAsked;
     generation += 1;
     const current = capture();
     publish({ ...state, phase: "loading", answer: null, errorCode: null });
     try {
-      const answer = await session.cache.load(link, true, userAsked);
+      const answer = await session.cache.load(link, true, true);
       if (current()) publish({ ...state, phase: "ready", answer, errorCode: null });
     } catch (error) {
       if (current()) publish({ ...state, phase: "failed", answer: null, errorCode: commandErrorCode(error) });
@@ -89,10 +87,6 @@ export function createScopedJoinPreview(session: Pick<InvitePreviewSession, "cac
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     start() { active = true; setInput(state.input); },
     stop() { active = false; generation += 1; disarm(); },
-    /** Turn the automatic, unasked look on or off (off: previews off, Private mode). */
-    setAuto(on: boolean) { auto = on; if (on) arm(); else disarm(); },
-    /** Look again the way the last look went (a failure while the network started). */
-    retryLast() { return refresh(lastAsked); },
     setInput, refresh, capture,
   };
 }

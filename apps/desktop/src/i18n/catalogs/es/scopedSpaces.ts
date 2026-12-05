@@ -655,13 +655,11 @@ export const scopedSpacesMessages = {
   joinPreviewInviteOnly: "Este Space requiere una invitación personal.",
   // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
   joinPreviewNotice: {
-    notLoaded: "Carga la vista previa para ver el nombre y los miembros del Space, o únete ya.",
-    loading: "Cargando la vista previa. Puedes unirte sin esperar.",
+    loading: "Cargando Space…",
     failed: "No se pudo cargar la vista previa. Aun así puedes unirte.",
     previewsOff: "Las vistas previas de enlaces están desactivadas en Ajustes, así que no se cargan los detalles del Space. Aun así puedes unirte.",
     privateMode: "El modo privado está activado, así que no se carga ninguna vista previa. Aun así puedes unirte.",
     stillJoin: "Aun así puedes unirte.",
-    load: "Cargar vista previa",
     retry: "Reintentar",
   },
   spaceFull: "Este Space está lleno",

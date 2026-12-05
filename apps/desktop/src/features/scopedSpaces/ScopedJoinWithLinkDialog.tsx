@@ -39,8 +39,7 @@ import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
 import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
-import { usePreviewAccess } from "../messageBody/linkPreviewsSettingsStore";
-import { ScopedJoinPreviewView, type JoinPreviewAccess } from "./ScopedJoinPreviewView";
+import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
 import { JOIN_HISTORY_DEFAULT } from "./JoinHistoryField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { refreshScopedJoins } from "./useScopedJoinsOwner";
@@ -243,11 +242,10 @@ export async function attemptScopedJoin(
  * Space opens with its portal's route. A request that waits for approval
  * closes the dialog with a toast: it waits in the Spaces list (#35). An empty
  * field and a code's own failures sit in the field's own line, every other
- * error in the feedback slot. The preview is a p2p look that goes out by itself,
- * unasked and M-06-safe, once a code rests (`scopedJoinPreview.ts`), or on the reader's own Load
- * preview (`userAsked`); Join never waits for it, and
- * the preview region says what holds it back (previews off, Private mode, a
- * failure). While the network starts, the preview of a code
+ * error in the feedback slot. What the reader types, pastes, scans or opens by deep link is the
+ * reader asking: the preview, a p2p look, goes out by itself as `userAsked` once the input
+ * parses and rests (`scopedJoinPreview.ts`); Join never waits for it, and the preview region
+ * shows a spinner while it loads and a Try again on a failure. While the network starts, the preview of a code
  * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
  * While the redemption runs, the dialog becomes the shared status stage (#184):
  * the look's large animation, one "Joining…" line and its locked actions.
@@ -320,19 +318,12 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
   const close = () => { query.stop(); onClose(); };
   // A preview that failed while the network started is read again once it runs.
   const network = useNetworkPhase();
-  const previewAccess = usePreviewAccess();
-  // A pasted or deep-linked code is looked at on its own (unasked, M-06-safe, debounced) unless
-  // previews are off or Private mode is on.
-  useEffect(() => {
-    query.setAuto(previewAccess === "allowed");
-    return () => query.setAuto(false);
-  }, [query, previewAccess]);
   const wasConnecting = useRef(network === "connecting");
   useEffect(() => {
     const was = wasConnecting.current;
     wasConnecting.current = network === "connecting";
     if (was && network !== "connecting" && query.getSnapshot().phase === "failed") {
-      void query.retryLast();
+      void query.refresh();
     }
   }, [network, query]);
   const answer = preview.phase === "ready" ? preview.answer : null;
@@ -357,7 +348,6 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
       linkRef={linkRef}
       preview={preview}
       network={network}
-      previewAccess={previewAccess}
       onRetry={() => void query.refresh()}
       submitDisabled={!canSubmit}
       submitLabel={answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
@@ -476,7 +466,6 @@ export function ScopedJoinDialogView({
   portal,
   preview,
   network = "ready",
-  previewAccess = "allowed",
   onRetry,
   submitDisabled,
   submitLabel,
@@ -505,9 +494,7 @@ export function ScopedJoinDialogView({
   preview?: JoinPreviewState;
   /** While the network starts, a preview that waits for it (or failed for it) is the loader. */
   network?: NetworkPhase;
-  /** Whether a preview may be asked for: previews off and Private mode say so instead. */
-  previewAccess?: JoinPreviewAccess;
-  /** Load preview and Try again: the one user-asked look. */
+  /** Try again: another look. */
   onRetry?(): void;
   submitDisabled?: boolean;
   submitLabel?: string;
@@ -601,7 +588,6 @@ export function ScopedJoinDialogView({
             ) : (
               <ScopedJoinPreviewView
                 preview={preview}
-                access={previewAccess}
                 full={full || scopedJoinPreviewIsFull(preview)}
                 showFullNotice={!fullNoticeInFeedback}
                 onRetry={onRetry ?? (() => undefined)}

@@ -627,13 +627,11 @@ export const scopedSpacesMessages = {
   joinPreviewInviteOnly: "This Space requires a personal invitation.",
   // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
   joinPreviewNotice: {
-    notLoaded: "Load the preview to see the Space's name and members, or join right away.",
-    loading: "Loading the preview. You can join without waiting.",
+    loading: "Loading Space…",
     failed: "Couldn't load the preview. You can still join.",
     previewsOff: "Link previews are off in Settings, so the Space's details aren't loaded. You can still join.",
     privateMode: "Private mode is on, so no preview is loaded. You can still join.",
     stillJoin: "You can still join.",
-    load: "Load preview",
     retry: "Try again",
   },
   spaceFull: "This Space is full",

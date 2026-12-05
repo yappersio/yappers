@@ -597,13 +597,11 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
   // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
   joinPreviewNotice: {
-    notLoaded: "Space'in adını ve üyelerini görmek için önizlemeyi yükle ya da hemen katıl.",
-    loading: "Önizleme yükleniyor. Beklemeden katılabilirsin.",
+    loading: "Space yükleniyor…",
     failed: "Önizleme yüklenemedi. Yine de katılabilirsin.",
     previewsOff: "Ayarlar'da bağlantı önizlemeleri kapalı, bu yüzden Space'in bilgileri yüklenmiyor. Yine de katılabilirsin.",
     privateMode: "Gizli mod açık, bu yüzden önizleme yüklenmiyor. Yine de katılabilirsin.",
     stillJoin: "Yine de katılabilirsin.",
-    load: "Önizlemeyi yükle",
     retry: "Tekrar dene",
   },
   spaceFull: "Bu Space dolu",

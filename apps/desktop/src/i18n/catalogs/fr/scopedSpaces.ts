@@ -661,13 +661,11 @@ export const scopedSpacesMessages = {
   joinPreviewInviteOnly: "Ce Space nécessite une invitation personnelle.",
   // The join screen's preview notice: the preview loads only when asked; Join never waits for it.
   joinPreviewNotice: {
-    notLoaded: "Charge l'aperçu pour voir le nom et les membres du Space, ou rejoins-le tout de suite.",
-    loading: "Chargement de l'aperçu. Tu peux rejoindre sans attendre.",
+    loading: "Chargement du Space…",
     failed: "Impossible de charger l'aperçu. Tu peux quand même rejoindre.",
     previewsOff: "Les aperçus de liens sont désactivés dans les Réglages, donc les détails du Space ne sont pas chargés. Tu peux quand même rejoindre.",
     privateMode: "Le mode privé est activé, donc aucun aperçu n'est chargé. Tu peux quand même rejoindre.",
     stillJoin: "Tu peux quand même rejoindre.",
-    load: "Charger l'aperçu",
     retry: "Réessayer",
   },
   spaceFull: "Ce Space est plein",

@@ -9,8 +9,17 @@ use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::state::{LinkPreviewsResponse, ScopedJoinPreviewResponse};
 
-/// M-06: `user_asked` is true when the user asked for the preview (a "Load
-/// preview" click on a card that read `needsClick`); a card showing itself
+/// Whether a join preview is refused for the host's link preview setting: Private mode and
+/// previews turned off refuse the looks a card makes by itself. A look the user asked for (a
+/// link typed, pasted, scanned or deep-linked into the join dialog, or a "Load preview" click)
+/// is never refused: it dials what joining would dial, through the same network and privacy
+/// settings, and joining reveals the same to the host.
+fn join_preview_refused(previews_allowed: bool, user_asked: bool) -> bool {
+    !previews_allowed && !user_asked
+}
+
+/// M-06: `user_asked` is true when the user asked for the preview (the join dialog's own input,
+/// or a "Load preview" click on a card that read `needsClick`); a card showing itself
 /// leaves it out, and names in `from_friend` the friend who sent the link in
 /// a direct message, if one did ([`hub_app::ScopedPreviewDial::FromFriend`]).
 #[tauri::command]
@@ -20,9 +29,8 @@ pub async fn scoped_preview_join(
     from_friend: Option<String>,
     state: Active,
 ) -> Result<ScopedJoinPreviewResponse, CommandError> {
-    // Private mode refuses every preview, as it does for a sent link's. This path used to dial
-    // while the host reported `allowed: false`.
-    if !state.link_previews_allowed() {
+    // Private mode refuses every preview a card makes by itself, as it does for a sent link's.
+    if join_preview_refused(state.link_previews_allowed(), user_asked.unwrap_or(false)) {
         return Err(CommandError::from_code("link_previews_off"));
     }
     let from_friend = from_friend
@@ -55,6 +63,17 @@ pub async fn link_previews_set(
 
 #[cfg(test)]
 mod tests {
+    use super::join_preview_refused;
+
+    /// The user's own input is never refused; a card's own look is, while previews are off.
+    #[test]
+    fn user_asked_join_preview_is_never_refused() {
+        assert!(!join_preview_refused(false, true));
+        assert!(!join_preview_refused(true, true));
+        assert!(!join_preview_refused(true, false));
+        assert!(join_preview_refused(false, false));
+    }
+
     /// A reader never fetches a message's link: the direct-fetch commands and the
     /// receiver-side fetcher are gone, and no command asks for a preview before a send.
     #[test]

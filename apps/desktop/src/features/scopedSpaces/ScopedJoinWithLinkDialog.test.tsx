@@ -20,7 +20,6 @@ import {
   type JoinDialogState,
 } from "./ScopedJoinWithLinkDialog";
 import type { JoinPreviewState } from "./scopedJoinPreview";
-import type { JoinPreviewAccess } from "./ScopedJoinPreviewView";
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { resolveShortCode } from "../../bridge/shortCodesBridge";
@@ -58,7 +57,6 @@ function render(
     joining?: boolean;
     failure?: string | null;
     preview?: JoinPreviewState;
-    previewAccess?: JoinPreviewAccess;
     submitDisabled?: boolean;
   } = {},
 ): string {
@@ -72,7 +70,6 @@ function render(
         joining={options.joining}
         failure={options.failure}
         preview={options.preview}
-        previewAccess={options.previewAccess}
         submitDisabled={options.submitDisabled}
         onLinkChange={() => undefined}
         onNameChange={() => undefined}
@@ -195,38 +192,22 @@ describe("the join screen's preview states (Join never depends on a preview)", (
   const form = typed(LOOKUP);
   const notice = TEXT.joinPreviewNotice;
   // The markup escapes apostrophes; compare text as a person reads it.
-  const show = (state: JoinPreviewState, previewAccess: JoinPreviewAccess = "allowed") =>
-    render(form, "en", { preview: state, previewAccess, submitDisabled: !joinSubmitReady(state, "") })
+  const show = (state: JoinPreviewState) =>
+    render(form, "en", { preview: state, submitDisabled: !joinSubmitReady(state, "") })
       .replaceAll("&#x27;", "'");
 
-  it("previews off: says so, offers no preview, and Join is enabled", () => {
-    const html = show({ input: form.link, phase: "idle", answer: null }, "off");
-    expect(html).toContain(notice.previewsOff);
-    expect(byRole(html, "button", notice.load)).toBeNull();
-    expect(joinEnabled(html)).toBe(true);
-    // A host refusal that the settings did not foresee reads the same.
-    const refused = show({ input: form.link, phase: "failed", answer: null, errorCode: "link_previews_off" });
-    expect(refused).toContain(notice.previewsOff);
-    expect(joinEnabled(refused)).toBe(true);
-  });
-
-  it("Private mode on: says so, offers no preview, and Join is enabled", () => {
-    const html = show({ input: form.link, phase: "idle", answer: null }, "private");
-    expect(html).toContain(notice.privateMode);
-    expect(byRole(html, "button", notice.load)).toBeNull();
-    expect(joinEnabled(html)).toBe(true);
-  });
-
-  it("not asked yet: offers Load preview, and Join is enabled", () => {
+  it("a parsed link that has not gone out yet already reads as loading, with a spinner and no Load preview", () => {
     const html = show({ input: form.link, phase: "idle", answer: null });
-    expect(html).toContain(notice.notLoaded);
-    expect(byRole(html, "button", notice.load)).not.toBeNull();
+    expect(html).toContain(notice.loading);
+    expect(html).toContain('data-scope="spinner"');
+    expect(byRole(html, "button", "Load preview")).toBeNull();
     expect(joinEnabled(html)).toBe(true);
   });
 
-  it("loading: says Join need not wait, and Join is enabled", () => {
+  it("loading: shows the spinner and Loading Space, and Join is enabled", () => {
     const html = show({ input: form.link, phase: "loading", answer: null });
-    expect(html).toContain(notice.loading);
+    expect(html).toContain("Loading Space…");
+    expect(html).toContain('data-scope="spinner"');
     expect(joinEnabled(html)).toBe(true);
   });
 
@@ -237,19 +218,11 @@ describe("the join screen's preview states (Join never depends on a preview)", (
     expect(joinEnabled(html)).toBe(true);
   });
 
-  it("an automatic look that finds needsClick offers Load preview, and Join is enabled", () => {
-    const unasked = show(preview("needsClick"));
-    expect(unasked).toContain(notice.notLoaded);
-    expect(byRole(unasked, "button", notice.load)).not.toBeNull();
-    expect(unasked).not.toContain(enCatalog.messageBody.invite.loadHint);
-    expect(joinEnabled(unasked)).toBe(true);
-  });
-
   it("preview loaded: shows the Space, and Join is enabled", () => {
     const html = show(preview("open"));
     expect(html).toContain("Book club");
     expect(html).toContain(enCatalog.messageBody.invite.members(3));
-    expect(html).not.toContain(notice.notLoaded);
+    expect(html).not.toContain(notice.loading);
     expect(joinEnabled(html)).toBe(true);
   });
 
@@ -262,10 +235,11 @@ describe("the join screen's preview states (Join never depends on a preview)", (
     expect(html).not.toContain("data-notice");
   });
 
-  it.each(["tr", "de", "es", "fr", "pt-BR"] as const)("explains each state in %s", (locale) => {
-    const html = render(form, locale, { preview: { input: form.link, phase: "idle", answer: null }, previewAccess: "private" });
-    expect(html).not.toContain(notice.privateMode);
-    expect(html).toMatch(/data-notice="privateMode"/);
+  it.each(["tr", "de", "es", "fr", "pt-BR"] as const)("says Loading Space in %s", (locale) => {
+    const html = render(form, locale, { preview: { input: form.link, phase: "loading", answer: null } });
+    expect(html).not.toContain(notice.loading);
+    expect(html).toMatch(/data-notice="loading"/);
+    expect(html).toContain('data-scope="spinner"');
   });
 });
 
