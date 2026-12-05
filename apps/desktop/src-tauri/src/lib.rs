@@ -1393,7 +1393,6 @@ pub fn run() {
             short_code_commands::bot_add_request,
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
-            link_preview_commands::link_preview_prepare,
             link_preview_commands::link_previews_get,
             link_preview_commands::link_previews_set,
             link_video_window::link_video_browser_required

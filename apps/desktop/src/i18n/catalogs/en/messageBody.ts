@@ -107,7 +107,7 @@ export const messageBodyMessages = {
     groupTitle: "Link previews",
     groupDescription: "Previews for links you send and receive.",
     previews: "Use link previews",
-    previewsDescription: "Links you send get a preview built through Yappers servers: the site sees the server, never your address. Readers never contact the site. You also see the previews others send.",
+    previewsDescription: "Links you send get a preview built through Yappers servers: the site sees the server, never your address. The server sees the link when you send it. Readers never contact the site. You also see the previews others send.",
     previewsPrivate: "In Private mode no previews are built for your links. You still see the ones others send.",
     previewsUnavailable: "Link preview settings couldn't be read.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("en", code),

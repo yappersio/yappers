@@ -315,7 +315,6 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "install_update",
     "join_space_by_code",
     "keep_unused_device",
-    "link_preview_prepare",
     "link_previews_set",
     "link_video_browser_required",
     "list_old_data",

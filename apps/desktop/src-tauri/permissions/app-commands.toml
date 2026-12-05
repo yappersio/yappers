@@ -174,7 +174,6 @@ permissions = [
   "allow-install-update",
   "allow-join-space-by-code",
   "allow-keep-unused-device",
-  "allow-link-preview-prepare",
   "allow-link-previews-get",
   "allow-link-previews-set",
   "allow-link-video-browser-required",

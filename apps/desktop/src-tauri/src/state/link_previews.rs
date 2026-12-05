@@ -9,11 +9,9 @@
 //! reader never fetches anything for a preview. Private mode builds none at all (`allowed`).
 //! An unreadable file means previews off.
 //!
-//! A composer asks for a link's preview as the user types it ([`DesktopState::link_preview_prepare`]),
-//! so the send finds it ready; a send waits at most [`SEND_WAIT`] for one still on its way and
-//! otherwise goes without it. Prepared previews are kept per account, at most
-//! [`PREPARED_PREVIEWS`] of them, for [`PREPARED_FOR`]; a link that got none is asked again
-//! after [`NO_PREVIEW_FOR`].
+//! A link is asked of the preview service only when its message is sent (RT-1): nothing a
+//! composer holds as a draft leaves the device. A send waits at most [`SEND_WAIT`] for the
+//! preview and otherwise goes without it.
 use super::{
     DesktopState, DesktopStateError,
     settings_file::{read_settings_file, write_settings_file},
@@ -21,24 +19,14 @@ use super::{
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const FILE: &str = "link-previews.json";
-/// The most prepared previews one account keeps.
-const PREPARED_PREVIEWS: usize = 32;
-/// How long a prepared preview is kept for a send.
-const PREPARED_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a send waits for a preview still on its way before it goes without one.
 const SEND_WAIT: Duration = Duration::from_secs(2);
-/// How long a link that got no preview stays without one before it is asked again.
-const NO_PREVIEW_FOR: Duration = Duration::from_secs(5);
-
-/// One link's preview, fetched once and shared by the composer's prepare and the send.
-type PreparedPreview = Arc<tokio::sync::OnceCell<Option<hub_app::OutgoingLinkPreview>>>;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,8 +38,6 @@ pub(super) struct DesktopLinkPreviews {
     path: PathBuf,
     /// The user's explicit choice; `None` follows the connection privacy.
     choice: Mutex<Option<bool>>,
-    /// Previews prepared for links this account is about to send, newest last.
-    prepared: Mutex<VecDeque<(String, Instant, PreparedPreview)>>,
 }
 
 impl DesktopLinkPreviews {
@@ -67,35 +53,7 @@ impl DesktopLinkPreviews {
         Self {
             path,
             choice: Mutex::new(choice),
-            prepared: Mutex::new(VecDeque::new()),
         }
-    }
-
-    /// The prepared preview of `url`, a new empty one when none is kept or it is stale.
-    fn prepared(&self, url: &str, now: Instant) -> PreparedPreview {
-        let mut prepared = self.prepared.lock_unpoisoned();
-        // Only a preview is kept for long; a link that got none is asked again soon.
-        prepared.retain(|(_, at, cell)| {
-            let age = now.saturating_duration_since(*at);
-            match cell.get() {
-                Some(None) => age < NO_PREVIEW_FOR,
-                _ => age < PREPARED_FOR,
-            }
-        });
-        if let Some((_, _, cell)) = prepared.iter().find(|(held, _, _)| held == url) {
-            return Arc::clone(cell);
-        }
-        let cell = PreparedPreview::default();
-        prepared.push_back((url.to_owned(), now, Arc::clone(&cell)));
-        while prepared.len() > PREPARED_PREVIEWS {
-            prepared.pop_front();
-        }
-        cell
-    }
-
-    /// Forgets every prepared preview (previews turned off, or Private mode on).
-    pub(super) fn forget_prepared(&self) {
-        self.prepared.lock_unpoisoned().clear();
     }
 
     fn choice(&self) -> Option<bool> {
@@ -182,9 +140,6 @@ impl DesktopState {
         enabled: bool,
     ) -> Result<LinkPreviewsResponse, DesktopStateError> {
         self.link_previews.save(enabled)?;
-        if !enabled {
-            self.link_previews.forget_prepared();
-        }
         Ok(self.link_previews_get())
     }
 
@@ -193,20 +148,10 @@ impl DesktopState {
         self.link_previews_get().allowed
     }
 
-    /// Prepares the preview of `url`, a link the user is typing, so a send finds it ready.
-    /// Nothing happens while previews may not be built, or for a url no preview names.
-    pub async fn link_preview_prepare(&self, url: String) {
-        if !self.link_previews_allowed() || !hub_core::link_preview::preview_url_is_valid(&url) {
-            return;
-        }
-        let cell = self.link_previews.prepared(&url, Instant::now());
-        cell.get_or_init(|| self.fetch_outgoing_link_preview(url))
-            .await;
-    }
-
-    /// The preview to attach to a message saying `text`: its first previewable link's, once
-    /// prepared or fetched within [`SEND_WAIT`]. `None` while previews may not be built, for a
-    /// text without such a link, and whenever the preview service did not answer in time.
+    /// The preview to attach to a message saying `text`, asked at send time: its first
+    /// previewable link's, fetched within [`SEND_WAIT`]. `None` while previews may not be
+    /// built, for a text without such a link, and whenever the preview service did not answer
+    /// in time.
     pub(super) async fn outgoing_link_preview(
         &self,
         text: &str,
@@ -215,14 +160,10 @@ impl DesktopState {
             return None;
         }
         let url = hub_core::link_preview::first_previewable_url(text)?.to_owned();
-        let cell = self.link_previews.prepared(&url, Instant::now());
-        tokio::time::timeout(
-            SEND_WAIT,
-            cell.get_or_init(|| self.fetch_outgoing_link_preview(url)),
-        )
-        .await
-        .ok()
-        .and_then(Option::clone)
+        tokio::time::timeout(SEND_WAIT, self.fetch_outgoing_link_preview(url))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Asks this account's mailbox hosts for `url`'s preview, never the site.
@@ -239,10 +180,13 @@ impl DesktopState {
             network.account_endpoint(Arc::clone(&self.app)).await.ok()?
         };
         let hosts = self.app.link_preview_hosts();
+        // Record what is sent: the url without its fragment.
+        #[cfg(any(feature = "swarm-hooks", feature = "runtime-e2e"))]
+        let sent = hub_core::link_preview::preview_request_url(&url);
         #[cfg(feature = "swarm-hooks")]
-        super::swarm_coverage::note_link_preview_fetch(&url);
+        super::swarm_coverage::note_link_preview_fetch(sent);
         #[cfg(feature = "runtime-e2e")]
-        crate::runtime_e2e::capture_outbound("link-preview", &url);
+        crate::runtime_e2e::capture_outbound("link-preview", sent);
         hub_app::fetch_outgoing_link_preview(&endpoint, &hosts, &url).await
     }
 }
@@ -272,46 +216,6 @@ mod tests {
         let reopened = DesktopState::open(Some(dir.path())).unwrap();
         assert_eq!(reopened.link_previews_get().choice, Some(true));
         assert!(!reopened.link_previews_allowed());
-    }
-
-    #[tokio::test]
-    async fn only_a_preview_is_kept_and_a_missing_one_is_asked_again_soon() {
-        let dir = tempfile::tempdir().unwrap();
-        let previews = DesktopLinkPreviews::open(dir.path());
-        let start = Instant::now();
-        let none = previews.prepared("https://a.example/", start);
-        none.get_or_init(|| async { None }).await;
-        let some = previews.prepared("https://b.example/", start);
-        let preview = hub_core::link_preview::LinkPreview::from_parts(
-            "https://b.example/",
-            Some("B"),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        some.get_or_init(|| async {
-            Some(hub_app::OutgoingLinkPreview {
-                preview,
-                thumbnail: None,
-            })
-        })
-        .await;
-        let later = start + NO_PREVIEW_FOR + Duration::from_secs(1);
-        assert!(
-            previews
-                .prepared("https://a.example/", later)
-                .get()
-                .is_none(),
-            "a missing preview is asked again"
-        );
-        assert!(
-            previews
-                .prepared("https://b.example/", later)
-                .get()
-                .is_some_and(Option::is_some),
-            "a preview is kept"
-        );
     }
 
     #[test]

@@ -337,6 +337,48 @@ fn the_sender_previews_the_first_plain_link_of_its_text() {
     assert_eq!(first_previewable_url("no links"), None);
 }
 
+/// RT-1: the app's own share links and one-time links are never asked of a preview service.
+#[test]
+fn own_share_links_and_token_links_are_never_previewed() {
+    for private in [
+        "https://yapp.contact/#friendcode",
+        "https://yapp.contact/space#spacecode",
+        "https://YAPP.contact/space#spacecode",
+        "https://yappers.io/#lookupcode",
+        "https://www.yappers.io/#lookupcode",
+        "https://join.yapp.contact/x",
+        "https://example.com/open?c=yapjoin1abc",
+        "https://example.com/open?c=yapinvite1abc",
+        "https://example.com/yappers:abc",
+        "https://accounts.example.com/reset?token=SECRET#state",
+        "https://example.com/a?Access_Token=SECRET",
+        "https://example.com/a?x=1&X-Amz-Signature=abc",
+        "https://example.com/Password/new",
+        "https://example.com/verify-email/abc",
+        "https://example.com/auth/callback",
+    ] {
+        assert!(is_private_link(private), "{private}");
+        assert_eq!(first_previewable_url(private), None, "{private}");
+        assert_eq!(
+            first_previewable_url(&format!("{private} then {URL}")),
+            Some(URL),
+            "{private}"
+        );
+    }
+}
+
+/// An ordinary link keeps its preview, and the fragment never goes to the service.
+#[test]
+fn an_ordinary_link_is_previewed_without_its_fragment() {
+    let link = "https://example.com/a?b=1#frag";
+    assert_eq!(first_previewable_url(link), Some(link));
+    assert_eq!(preview_request_url(link), "https://example.com/a?b=1");
+    assert_eq!(preview_request_url(URL), URL);
+    let wiki = "https://en.wikipedia.org/wiki/Rust_(language)";
+    assert!(!is_private_link(wiki));
+    assert_eq!(first_previewable_url(wiki), Some(wiki));
+}
+
 /// A refusal carries nothing but its outcome.
 #[test]
 fn a_refusal_carries_no_preview() {

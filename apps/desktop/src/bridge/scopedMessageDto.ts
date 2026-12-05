@@ -352,7 +352,7 @@ const LINK_PREVIEW_DESCRIPTION_MAX = 240;
 const LINK_PREVIEW_SITE_NAME_MAX = 48;
 
 /**
- * The preview the sender embedded in a message (Signal model, `link_preview_prepare`). All of it is sender content:
+ * The preview the sender embedded in a message (Signal model, built when the message is sent). All of it is sender content:
  * `thumbnail` indexes the message's own `attachments`, the small `image/webp` that is the
  * preview's picture and belongs inside the card, not in the attachment list.
  */

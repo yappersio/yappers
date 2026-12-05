@@ -110,7 +110,7 @@ export const messageBodyMessages = {
     groupTitle: "Vistas previas de enlaces",
     groupDescription: "Vistas previas de los enlaces que envías y recibes.",
     previews: "Usar vistas previas de enlaces",
-    previewsDescription: "Los enlaces que envías llevan una vista previa creada a través de los servidores de Yappers: el sitio ve el servidor, nunca tu dirección. Quien lo lee no contacta con el sitio. También ves las vistas previas que envían otros.",
+    previewsDescription: "Los enlaces que envías llevan una vista previa creada a través de los servidores de Yappers: el sitio ve el servidor, nunca tu dirección. El servidor ve el enlace cuando lo envías. Quien lo lee no contacta con el sitio. También ves las vistas previas que envían otros.",
     previewsPrivate: "En modo privado no se crean vistas previas para tus enlaces. Las que envían otros las sigues viendo.",
     previewsUnavailable: "No se pudieron leer los ajustes de vistas previas.",
     previewsSaveFailed: (code: string): string => commandErrorMessage("en", code),
