@@ -1,6 +1,6 @@
 //! R1/R2/NET-10: a stranger's unanswered request never keeps the user's capacity once it
 //! leaves the pending window. A pair that holds nothing of this account's -- only the peer's
-//! own requests and lane events (a withdrawal, a removal it sent) -- is forgotten whole when
+//! own requests and lane events (a withdrawal, a removal it sent), requests or not -- is forgotten whole when
 //! its request is evicted for a newcomer, expires or is withdrawn: document, request rows, the
 //! peer's lane events, reservation, arrival order and the usage they held go in one write, so
 //! no live or retired peer slot, document or evicted marker stays behind. The sender may ask again later. The peer's governance closure, no
@@ -168,13 +168,14 @@ fn forget_whole_in_write(
 }
 
 /// Whether `records` hold only the peer's own requests to this account and the peer's own
-/// lane events, at least one request among them: nothing of this account's.
+/// lane events, at least one record among them: nothing of this account's. A pair of the
+/// peer's lane events with no request (a decision that came with nothing asked, REL-3) is a
+/// stranger's too; a pair with no record at all is left to [`forget_empty_in_write`].
 fn holds_only_the_peers(
     records: &[hub_core::relationship_publication::RelationshipDocumentRecord],
     descriptor: &hub_core::document::RelationshipDocumentIdBody,
 ) -> bool {
     use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
-    let mut requests = 0;
     for record in records {
         if record.record_kind == Kind::MAILBOX_REQUEST {
             let Ok((request, _)) = hub_core::codec::decode_canonical_body_preserving_unknown::<
@@ -187,7 +188,6 @@ fn holds_only_the_peers(
             {
                 return false;
             }
-            requests += 1;
         } else if record.record_kind == Kind::RELATIONSHIP_EVENT {
             let Ok(event) = hub_core::codec::decode_canonical_body::<
                 hub_core::relationship::SignedRelationshipEvent,
@@ -201,7 +201,7 @@ fn holds_only_the_peers(
             return false;
         }
     }
-    requests > 0
+    !records.is_empty()
 }
 
 /// How many lane events this account authored toward `peer`: any makes the pair its own.

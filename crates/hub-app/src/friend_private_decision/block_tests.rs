@@ -4200,3 +4200,76 @@ async fn a_live_gif_burst_over_the_bucket_is_deferred() {
         Err(crate::FriendPacketIngressError::LiveDmRateLimited)
     ));
 }
+
+/// REL-3: a decision from an account this device holds no request with takes no row. The same
+/// account and device twice: `elsewhere` asks bob and bob accepts, but bob's decision reaches
+/// `alice`, which never heard of the request (a hostile client signs any lane event; a real
+/// acceptance stands in for it here).
+#[tokio::test]
+async fn a_decision_with_no_request_here_reserves_no_row() {
+    let alice = local_account(ALICE_WORDS, "rel3-alice", 11).await;
+    let elsewhere = local_account(ALICE_WORDS, "rel3-alice-2", 11).await;
+    let bob = local_account(BOB_WORDS, "rel3-bob", 41).await;
+    let at_ms = 1_200;
+    for account in [&elsewhere, &bob] {
+        crate::friend_test_support::publish_own_discovery(
+            account.app.store(),
+            &account.device,
+            &account.card,
+            at_ms - 1,
+        );
+    }
+    crate::friend_test_support::know_peer(&elsewhere.app, &bob.app);
+    let requested = request(&elsewhere, &bob, at_ms, 90);
+    let _ = crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        elsewhere.authority.operations(),
+        at_ms + 1,
+    );
+    trust_peer_authority(&bob.app, bob.account_id, &elsewhere.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            &*bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            elsewhere.account_id,
+            requested.request_id,
+            at_ms + 300,
+            &mut PatternEntropy(110),
+        )
+        .unwrap();
+
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let before = alice
+        .app
+        .store()
+        .relationships()
+        .usage(alice.account_id)
+        .unwrap();
+    let decision = FriendControlBody::decision(accepted.decision);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
+    let _ = FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(decision, &decision_authority);
+    let after = alice
+        .app
+        .store()
+        .relationships()
+        .usage(alice.account_id)
+        .unwrap();
+    assert_eq!(
+        after.peer_reservation_count, before.peer_reservation_count,
+        "a decision with no request behind it must not take a row"
+    );
+}
