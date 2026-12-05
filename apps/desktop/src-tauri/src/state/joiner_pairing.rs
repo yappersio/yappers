@@ -1261,6 +1261,9 @@ impl JoinerPairingAttemptError {
             Self::Fresh(DevicePairingError::ComparisonRejected) => {
                 PairingFailureSnapshot::WordsRejected
             }
+            Self::Fresh(DevicePairingError::KeystoreUnavailable) => {
+                PairingFailureSnapshot::KeystoreUnavailable
+            }
             Self::Fresh(DevicePairingError::ComparisonTimedOut) => {
                 PairingFailureSnapshot::WordsTimedOut
             }

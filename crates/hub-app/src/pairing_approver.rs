@@ -546,6 +546,9 @@ impl From<PairingClientError> for PairingApproverError {
             PairingClientError::SessionFinished => {
                 Self::Approval(Box::new(PairingApprovalError::CodeAlreadyUsed))
             }
+            PairingClientError::JoinerKeystoreUnavailable => {
+                Self::Approval(Box::new(PairingApprovalError::JoinerKeystoreUnavailable))
+            }
             error => Self::PairingClient(error),
         }
     }

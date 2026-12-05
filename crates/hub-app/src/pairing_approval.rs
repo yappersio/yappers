@@ -834,6 +834,9 @@ fn require_before_deadline(now_ms: u64, deadline_ms: u64) -> Result<(), PairingA
 pub enum PairingApprovalError {
     #[error("pairing code was already used")]
     CodeAlreadyUsed,
+    /// The joining device's keystore refused to keep its keys (none, or locked).
+    #[error("the joining device's keystore is unavailable or locked")]
+    JoinerKeystoreUnavailable,
     #[error("pairing approval stage expired")]
     Expired,
     #[error("pairing approval deadline overflowed")]
@@ -860,6 +863,7 @@ impl From<PairingClientError> for PairingApprovalError {
             // Another device of this account finished the session: the code is spent, not the
             // network's fault.
             PairingClientError::SessionFinished => Self::CodeAlreadyUsed,
+            PairingClientError::JoinerKeystoreUnavailable => Self::JoinerKeystoreUnavailable,
             error => Self::Network(error),
         }
     }

@@ -629,6 +629,7 @@ impl PendingDevicePairing {
                     error @ (DevicePairingError::DeviceLimitReached
                     | DevicePairingError::ComparisonMismatch
                     | DevicePairingError::ComparisonRejected
+                    | DevicePairingError::KeystoreUnavailable
                     | DevicePairingError::ComparisonTimedOut
                     | DevicePairingError::InvitationExpired
                     | DevicePairingError::InvitationEnded
@@ -650,6 +651,7 @@ impl PendingDevicePairing {
                 | DevicePairingError::DeviceLimitReached
                 | DevicePairingError::ComparisonMismatch
                 | DevicePairingError::ComparisonRejected
+                | DevicePairingError::KeystoreUnavailable
                 | DevicePairingError::ComparisonTimedOut
                 | DevicePairingError::InvitationExpired
                 | DevicePairingError::InvitationEnded
@@ -1172,6 +1174,7 @@ fn comparison_end_error(reason: PairingComparisonEndReason) -> DevicePairingErro
     match reason {
         PairingComparisonEndReason::LocalMismatch => DevicePairingError::ComparisonMismatch,
         PairingComparisonEndReason::TimedOut => DevicePairingError::ComparisonTimedOut,
+        PairingComparisonEndReason::KeystoreUnavailable => DevicePairingError::KeystoreUnavailable,
         PairingComparisonEndReason::Repeated
         | PairingComparisonEndReason::InvalidProof
         | PairingComparisonEndReason::Interrupted
@@ -1355,6 +1358,10 @@ pub enum DevicePairingError {
     ComparisonMismatch,
     #[error("the comparison was rejected or its proof was invalid")]
     ComparisonRejected,
+    /// This device's keystore refused to keep its new keys: none is available, or it is
+    /// locked. The words matched; the approver is told the same.
+    #[error("this device's keystore is unavailable or locked")]
+    KeystoreUnavailable,
     #[error("the comparison words were not confirmed in time")]
     ComparisonTimedOut,
     #[error("the shown pairing code is no longer usable")]

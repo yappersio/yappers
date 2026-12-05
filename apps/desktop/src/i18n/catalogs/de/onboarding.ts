@@ -231,6 +231,8 @@ export const onboardingMessages = {
       case "invitation_expired":
       case "invitation_unreachable":
         return "Kopplung gestoppt";
+      case "keystore_unavailable":
+        return "Dieses Gerät kann seine Schlüssel nicht speichern";
       case "interrupted":
         return "Kopplung wurde unterbrochen";
       case "sync_refused":

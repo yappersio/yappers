@@ -233,6 +233,8 @@ export const onboardingMessages = {
       case "invitation_expired":
       case "invitation_unreachable":
         return "El emparejamiento se detuvo";
+      case "keystore_unavailable":
+        return "Este dispositivo no puede guardar sus claves";
       case "interrupted":
         return "El emparejamiento se interrumpió";
       case "sync_refused":

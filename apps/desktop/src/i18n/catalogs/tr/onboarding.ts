@@ -222,6 +222,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "invitation_expired":
       case "invitation_unreachable":
         return "Eşleştirme durduruldu";
+      case "keystore_unavailable":
+        return "Bu cihaz anahtarlarını saklayamıyor";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";
       case "sync_refused":

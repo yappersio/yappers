@@ -229,6 +229,8 @@ pub(crate) enum PairingFailureSnapshot {
     DeviceLimit,
     WordsMismatch,
     WordsRejected,
+    /// The words matched, but this device's keystore refused to keep its keys.
+    KeystoreUnavailable,
     WordsTimedOut,
     InvitationEnded,
     InvitationExpired,

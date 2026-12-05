@@ -63,6 +63,9 @@ pub const PAIRING_COMPARISON_ENDED_CLOSE_CODE: u32 = 3;
 /// #79: the approver's answer to an invitation offer for a code that is used, cancelled,
 /// expired or ended.
 pub const PAIRING_INVITATION_ENDED_CLOSE_CODE: u32 = 5;
+/// The joiner's close code when its device keystore refused to keep the new device's keys
+/// (no keystore, or a locked one), so the approver shows that instead of a generic failure.
+pub const PAIRING_JOINER_KEYSTORE_CLOSE_CODE: u32 = 6;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -386,6 +389,13 @@ impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
                 );
                 Ok(())
             }
+            Err(PairingServiceError::KeystoreUnavailable) => {
+                connection.close(
+                    PAIRING_JOINER_KEYSTORE_CLOSE_CODE.into(),
+                    b"pairing joiner keystore unavailable",
+                );
+                Ok(())
+            }
             Err(error) => Err(AcceptError::from_err(error)),
         }
     }
@@ -505,12 +515,13 @@ fn map_session_finished(mut error: PairingClientError) -> PairingClientError {
         ))) => closed,
         _ => return error,
     };
-    if matches!(
-        closed,
-        iroh::endpoint::ConnectionError::ApplicationClosed(close)
-            if close.error_code.into_inner() == u64::from(PAIRING_SESSION_FINISHED_CLOSE_CODE)
-    ) {
-        error = PairingClientError::SessionFinished;
+    if let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed {
+        let code = close.error_code.into_inner();
+        if code == u64::from(PAIRING_SESSION_FINISHED_CLOSE_CODE) {
+            error = PairingClientError::SessionFinished;
+        } else if code == u64::from(PAIRING_JOINER_KEYSTORE_CLOSE_CODE) {
+            error = PairingClientError::JoinerKeystoreUnavailable;
+        }
     }
     error
 }
@@ -1806,9 +1817,10 @@ fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
 mod tests {
     use super::{
         ComparisonFirstFrame, PAIRING_INVITATION_ENDED_CLOSE_CODE,
-        PAIRING_SESSION_FINISHED_CLOSE_CODE, PairingBootstrapDelivery, PairingClientError,
-        PairingComparisonAnswer, PairingResponseDelivery, PairingService, PairingServiceError,
-        PendingFinalize, bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
+        PAIRING_JOINER_KEYSTORE_CLOSE_CODE, PAIRING_SESSION_FINISHED_CLOSE_CODE,
+        PairingBootstrapDelivery, PairingClientError, PairingComparisonAnswer,
+        PairingResponseDelivery, PairingService, PairingServiceError, PendingFinalize,
+        bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
         checked_governance_body_bytes, comparison_first_frame, failed_bootstrap_delivery,
         map_invitation_ended, map_session_finished, pairing_confirmation_read_timeout,
         pairing_exchange_timeout, pre_authorization_exchange_timeout,
@@ -2303,6 +2315,24 @@ mod tests {
             PairingClientError::Stream(_)
         ));
     }
+
+    /// Cross-machine swarm: a joiner whose keystore refused its keys closes with its own code,
+    /// which the approver reads as that, never as a generic failure.
+    #[test]
+    fn joiner_keystore_close_maps_to_its_own_error() {
+        use iroh::endpoint::{ApplicationClose, ConnectionError};
+
+        let closed = ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: PAIRING_JOINER_KEYSTORE_CLOSE_CODE.into(),
+            reason: b"pairing joiner keystore unavailable".to_vec().into(),
+        });
+        assert!(matches!(
+            map_session_finished(PairingClientError::Stream(HubStreamError::Connection(
+                closed
+            ))),
+            PairingClientError::JoinerKeystoreUnavailable
+        ));
+    }
 }
 
 fn export_pairing_secret(
@@ -2349,6 +2379,10 @@ pub enum PairingServiceError {
     UnexpectedConfirmationRole,
     #[error("pairing application rejected confirmation")]
     Rejected,
+    /// The joiner's device keystore refused to keep its keys (none, or locked); the joiner
+    /// closes with [`PAIRING_JOINER_KEYSTORE_CLOSE_CODE`].
+    #[error("the joining device's keystore is unavailable or locked")]
+    KeystoreUnavailable,
     #[error("pairing session already finished")]
     SessionFinished,
     #[error("pairing comparison ended")]
@@ -2397,6 +2431,9 @@ pub enum PairingClientError {
     BootstrapBundleMismatch,
     #[error("pairing session already finished")]
     SessionFinished,
+    /// The joiner closed with [`PAIRING_JOINER_KEYSTORE_CLOSE_CODE`].
+    #[error("the joining device's keystore is unavailable or locked")]
+    JoinerKeystoreUnavailable,
     #[error("pairing comparison ended")]
     ComparisonEnded,
     #[error("pairing invitation ended")]
