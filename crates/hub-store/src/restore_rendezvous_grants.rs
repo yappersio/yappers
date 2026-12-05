@@ -250,7 +250,9 @@ impl Store {
     }
 
     /// Raises the account's seal generation to at least `generation`, as a device restored
-    /// from the words learns it from the parked record; returns the generation now kept.
+    /// from the words moves to a new seal epoch; a raise forgets every sent row, as a rotation
+    /// does, so each friend is owed a grant of the new generation, and drops the parked packet
+    /// of the old one. Returns the generation now kept.
     pub fn raise_restore_seal_generation(&self, generation: u32) -> StoreResult<u32> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
@@ -261,8 +263,8 @@ impl Store {
                 .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
                 .map_or(0, u32::from_be_bytes);
             if generation > current {
+                table.retain(|_, _| false)?;
                 table.insert(SEAL_GENERATION_KEY, generation.to_be_bytes().as_slice())?;
-                table.remove(PARKED_PACKET_KEY)?;
             }
             current.max(generation)
         };

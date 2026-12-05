@@ -742,7 +742,7 @@ impl PreparedRestoreBackupSearch {
                 identity,
                 device,
                 prepared: self,
-                seal: None,
+                seal: 0,
             },
             cancel.clone(),
         ));
@@ -776,37 +776,15 @@ struct Search {
     /// Signs the re-link friend requests (REC-11).
     device: Arc<hub_crypto::DeviceKeyBundle>,
     prepared: PreparedRestoreBackupSearch,
-    /// The seal generation the locator goes out at, once learned, with the admitted holder
-    /// count and the time it last changed or stepped down.
-    seal: Option<(u32, u64, Instant)>,
+    /// The seal generation the locator last went out at: RT-2, it never goes lower, however
+    /// long no friend answers and whatever older record a relay serves later.
+    seal: u32,
 }
-
-/// How long the search waits without any friend answering before it seals its locator one
-/// generation lower. A friend whose grant of the newest generation never arrived (the owner's
-/// last device went silent first) still opens it then; a former friend of a generation above
-/// it never does.
-pub(crate) const STEP_DOWN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Search {
     /// Publishes the locator; when it stops being live.
     async fn publish(&mut self) -> Option<Instant> {
         let registry = self.registry.as_ref()?;
-        let admitted = self.prepared.handler.admitted();
-        let generation = self.seal.map(|(generation, seen, since)| {
-            if seen != admitted {
-                self.seal = Some((generation, admitted, Instant::now()));
-                generation
-            } else if since.elapsed() >= STEP_DOWN_AFTER && generation > 0 {
-                tracing::info!(
-                    generation = generation - 1,
-                    "restore: no friend answered; sealing the locator one generation lower"
-                );
-                self.seal = Some((generation - 1, admitted, Instant::now()));
-                generation - 1
-            } else {
-                generation
-            }
-        });
         let (until, generation) = super::runtime::publish_locator(
             registry.as_ref(),
             &self.prepared.secrets,
@@ -814,12 +792,11 @@ impl Search {
             (self.identity.account_id(), self.identity.iroh_endpoint_id()),
             self.prepared.nonce,
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
-            generation,
+            Some(self.seal),
+            Some(self.prepared.handler.seal_gate()),
         )
         .await?;
-        if self.seal.is_none() {
-            self.seal = Some((generation, admitted, Instant::now()));
-        }
+        self.seal = generation;
         Some(until)
     }
 
@@ -1911,7 +1888,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
-            seal: None,
+            seal: 0,
         };
         // RS-2/M18: the search stays open after an install; it is stopped here once installed.
         let cancel = CancellationToken::new();
@@ -1953,7 +1930,7 @@ mod tests {
             identity,
             device: node.shared_signing_device(),
             registry: None,
-            seal: None,
+            seal: 0,
         };
         assert!(
             matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account: None, version: found, .. }) if found == version)
@@ -2108,6 +2085,7 @@ mod tests {
             (secrets.account_id(), claimant),
             [7; 32],
             RESTORE_LOCATOR_MAX_LIFETIME_MS,
+            None,
             None,
         )
         .await

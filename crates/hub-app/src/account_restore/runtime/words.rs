@@ -76,6 +76,9 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         listened,
     } = input;
     set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
+    // RT-2 (fix 5): whatever the network says, this account's later grants and locators are
+    // of a new seal epoch no grant issued before the restore opens.
+    crate::account_restore::friends::continue_after_words_restore(app, None);
     let endpoint = hub_net::EndpointConfig::new(
         crate::local_device::iroh_secret(keys.device.iroh_endpoint_secret()),
         mode,
@@ -102,6 +105,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         Arc::clone(&secrets),
     );
     let current_candidate = handler.clone();
+    let gate = handler.clone();
     // The restored device's own endpoint key serves only the rendezvous until the restore
     // ends; friends dialing it on anything else are told "not now", never "lacks it" (D7).
     let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
@@ -132,6 +136,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 nonce,
                 RESTORE_LOCATOR_LIFETIME_MS,
                 None,
+                Some(gate.seal_gate()),
             )
             .await
         })
@@ -238,10 +243,14 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 },
                 if early_locator.is_some() => {
                     early_locator = None;
-                    // The restored account continues at the generation its friends are on, so
-                    // its own later grants never fall back to one a former friend can read.
+                    // The restored account continues in the epoch after the one its friends
+                    // are on, so its own later grants never fall back to one a former friend
+                    // can read.
                     if let Some((_, generation)) = published {
-                        let _ = app.store().raise_restore_seal_generation(generation);
+                        crate::account_restore::friends::continue_after_words_restore(
+                            app,
+                            Some(generation),
+                        );
                     }
                     listen_until = published.map(|(until, _)| until);
                     if let (Some(end), Some(until)) = (fallback_end.as_mut(), listen_until) {

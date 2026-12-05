@@ -131,10 +131,18 @@ impl RestoreRendezvousSecrets {
         self.locator.public_key().into_bytes()
     }
 
-    fn holder_secret(&self, holder: AccountId, expires_at_ms: u64) -> Zeroizing<[u8; 32]> {
-        let mut input = Zeroizing::new([0_u8; 32 + 8]);
+    /// RT-2: bound to the grant's seal `generation` as well as its expiry, so a hint proves the
+    /// generation of the grant it answers under, and a restore sealed above it refuses it.
+    fn holder_secret(
+        &self,
+        holder: AccountId,
+        expires_at_ms: u64,
+        generation: u32,
+    ) -> Zeroizing<[u8; 32]> {
+        let mut input = Zeroizing::new([0_u8; 32 + 8 + 4]);
         input[..32].copy_from_slice(holder.as_bytes());
-        input[32..].copy_from_slice(&expires_at_ms.to_be_bytes());
+        input[32..40].copy_from_slice(&expires_at_ms.to_be_bytes());
+        input[40..].copy_from_slice(&generation.to_be_bytes());
         Zeroizing::new(*blake3::keyed_hash(&self.holder_root, &input[..]).as_bytes())
     }
 
@@ -214,7 +222,7 @@ impl RestoreRendezvousSecrets {
                 holder,
                 locator_key: self.locator_key(),
                 seal_key: *seal_key,
-                holder_secret: *self.holder_secret(holder, expires_at_ms),
+                holder_secret: *self.holder_secret(holder, expires_at_ms, generation),
                 expires_at_ms,
                 generation,
                 ext: OpaqueExtensions::default(),
@@ -286,21 +294,29 @@ impl RestoreRendezvousSecrets {
     }
 
     /// Whether `hint`'s proof is the one its holder account's secret makes for this account's
-    /// restore at `claimant_endpoint_id`. Only a friend this account granted produces it.
+    /// restore at `claimant_endpoint_id`, whose locator is sealed at `sealed_generation`. Only a
+    /// friend this account granted produces it, and only with a grant of that generation or a
+    /// later one (RT-2): a friend removed before the seal's generation holds none.
     #[must_use]
     pub fn verify_holder_hint(
         &self,
         hint: &RecoveryHolderHint,
         claimant_endpoint_id: IrohEndpointId,
         now_ms: u64,
+        sealed_generation: u32,
     ) -> bool {
         if hint.recovered_account_id != self.account
             || hint.holder_account_id == self.account
             || hint.grant_expires_at_ms <= now_ms
+            || hint.grant_generation < sealed_generation
         {
             return false;
         }
-        let secret = self.holder_secret(hint.holder_account_id, hint.grant_expires_at_ms);
+        let secret = self.holder_secret(
+            hint.holder_account_id,
+            hint.grant_expires_at_ms,
+            hint.grant_generation,
+        );
         // `blake3::Hash` compares in constant time.
         blake3::keyed_hash(&secret, &hint.proof_transcript(claimant_endpoint_id))
             == blake3::Hash::from(hint.holder_proof)
@@ -856,6 +872,7 @@ mod tests {
             holder_account_id: friend,
             restore_nonce: [0x77; 32],
             grant_expires_at_ms: first.expires_at_ms,
+            grant_generation: 0,
             holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             expires_at_ms: 300_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -863,11 +880,11 @@ mod tests {
             holder_proof: [1; 32],
         };
         hint.holder_proof = restore_holder_proof(&first, &hint, claimant);
-        assert!(owner.verify_holder_hint(&hint, claimant, 999_999));
-        assert!(!owner.verify_holder_hint(&hint, claimant, 1_000_000));
+        assert!(owner.verify_holder_hint(&hint, claimant, 999_999, 0));
+        assert!(!owner.verify_holder_hint(&hint, claimant, 1_000_000, 0));
         hint.grant_expires_at_ms = 2_000_000;
         hint.holder_proof = restore_holder_proof(&first, &hint, claimant);
-        assert!(!owner.verify_holder_hint(&hint, claimant, 999_999));
+        assert!(!owner.verify_holder_hint(&hint, claimant, 999_999, 0));
 
         // A grant issued now still answers a restore 180 days after the last
         // renewal, and its seal key does not depend on when it was issued.
@@ -879,6 +896,47 @@ mod tests {
             .unwrap();
         assert_eq!(long.seal_key, later.seal_key);
         assert_eq!(long.seal_key, *owner.seal_key_for(0));
+    }
+
+    /// RT-2: a friend removed at the 0 -> 1 rotation keeps its generation-0 grant. However it
+    /// learns of a restore sealed at generation 1 (a stale parked record it republished, a
+    /// locator it read earlier), its hint never proves it a friend of that restore.
+    #[test]
+    fn a_hint_from_a_grant_below_the_sealed_generation_is_refused() {
+        let owner = secrets(WORDS);
+        let account = owner.account_id();
+        let removed = AccountId::from_bytes([9; 32]);
+        let expires = 10_000_000;
+        let old_grant = owner.grant_for_until(removed, expires, 0).unwrap();
+        let current = owner.grant_for_until(removed, expires, 1).unwrap();
+        let claimant = IrohEndpointId::from_bytes([4; 32]);
+        let hint_of = |grant: &RestoreRendezvousGrant| {
+            let mut hint = RecoveryHolderHint {
+                version: WireVersion::new(),
+                recovered_account_id: account,
+                holder_account_id: removed,
+                restore_nonce: [0x77; 32],
+                grant_expires_at_ms: grant.expires_at_ms,
+                grant_generation: grant.generation,
+                holder_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
+                expires_at_ms: 2_000,
+                direct_addresses: DirectAddresses::new(vec![]).unwrap(),
+                relay_urls: RelayUrls::new(vec![]).unwrap(),
+                holder_proof: [0; 32],
+                ext: OpaqueExtensions::default(),
+            };
+            hint.holder_proof = restore_holder_proof(grant, &hint, claimant);
+            hint
+        };
+        assert!(
+            !owner.verify_holder_hint(&hint_of(&old_grant), claimant, 1_500, 1),
+            "a revoked generation-0 grant never answers a restore sealed at 1"
+        );
+        assert!(owner.verify_holder_hint(&hint_of(&current), claimant, 1_500, 1));
+        assert!(
+            owner.verify_holder_hint(&hint_of(&old_grant), claimant, 1_500, 0),
+            "a restore sealed at 0 still takes a generation-0 friend"
+        );
     }
 
     /// A grant opens locators sealed at its own seal generation or below and never above, so
@@ -995,32 +1053,39 @@ mod tests {
             holder_account_id: friend,
             restore_nonce: [0x77; 32],
             grant_expires_at_ms: grant.expires_at_ms,
+            grant_generation: grant.generation,
             holder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             expires_at_ms: 300_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
             relay_urls: RelayUrls::new(vec![]).unwrap(),
             holder_proof: [1; 32],
         };
-        assert!(!owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1));
+        assert!(!owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1, 0));
         hint.holder_proof = restore_holder_proof(&grant, &hint, claimant);
-        assert!(owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1));
+        assert!(owner.verify_holder_hint(&hint, claimant, hint.grant_expires_at_ms - 1, 0));
         assert!(!owner.verify_holder_hint(
             &hint,
             IrohEndpointId::from_bytes([5; 32]),
-            hint.grant_expires_at_ms - 1
+            hint.grant_expires_at_ms - 1,
+            0
         ));
 
         // A friend cannot answer as another friend, nor a grant of another account as this one.
         let mut as_other = hint.clone();
         as_other.holder_account_id = AccountId::from_bytes([10; 32]);
         as_other.holder_proof = restore_holder_proof(&grant, &as_other, claimant);
-        assert!(!owner.verify_holder_hint(&as_other, claimant, as_other.grant_expires_at_ms - 1));
+        assert!(!owner.verify_holder_hint(
+            &as_other,
+            claimant,
+            as_other.grant_expires_at_ms - 1,
+            0
+        ));
         let stranger = secrets(OTHER_WORDS).grant_for(friend).unwrap();
         let mut forged = hint.clone();
         forged.holder_proof = restore_holder_proof(&stranger, &forged, claimant);
-        assert!(!owner.verify_holder_hint(&forged, claimant, forged.grant_expires_at_ms - 1));
+        assert!(!owner.verify_holder_hint(&forged, claimant, forged.grant_expires_at_ms - 1, 0));
         let mut moved = hint;
         moved.restore_nonce = [0x78; 32];
-        assert!(!owner.verify_holder_hint(&moved, claimant, moved.grant_expires_at_ms - 1));
+        assert!(!owner.verify_holder_hint(&moved, claimant, moved.grant_expires_at_ms - 1, 0));
     }
 }

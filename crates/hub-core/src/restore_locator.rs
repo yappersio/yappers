@@ -53,8 +53,9 @@ pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How long a restore rendezvous grant stays valid from its issue: long enough
 /// that a restore works for years after the last device went silent. The owner
 /// renews it while the friendship lasts; an unfriend or block revokes it at
-/// the owner's next grant pass by moving the remaining friends to the next
-/// seal generation ([`RESTORE_SEAL_GENERATIONS`]).
+/// once by moving the account to the next seal generation
+/// ([`RESTORE_SEAL_GENERATIONS`]), whose grants the remaining friends get at the
+/// owner's next grant pass.
 pub const RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 /// How much of a grant's life must be left before the owner renews it.
 pub const RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -76,6 +77,10 @@ pub struct RecoveryHolderHint {
     pub restore_nonce: [u8; 32],
     /// When the grant the holder answers under expires.
     pub grant_expires_at_ms: u64,
+    /// RT-2: the seal generation of the grant the holder answers under. The holder secret is
+    /// derived from it, so a holder cannot claim a newer grant than it holds, and a restore
+    /// sealed at a generation refuses a hint of any grant below it.
+    pub grant_generation: u32,
     pub holder_endpoint_id: IrohEndpointId,
     pub expires_at_ms: u64,
     pub direct_addresses: DirectAddresses,
@@ -108,6 +113,7 @@ impl RecoveryHolderHint {
         transcript.extend_from_slice(self.holder_account_id.as_bytes());
         transcript.extend_from_slice(&self.restore_nonce);
         transcript.extend_from_slice(&self.grant_expires_at_ms.to_be_bytes());
+        transcript.extend_from_slice(&self.grant_generation.to_be_bytes());
         transcript.extend_from_slice(self.holder_endpoint_id.as_bytes());
         transcript.extend_from_slice(claimant_endpoint_id.as_bytes());
         transcript.extend_from_slice(&self.expires_at_ms.to_be_bytes());
@@ -146,7 +152,7 @@ impl CanonicalBody for RecoveryHolderHint {
     const BODY_NAME: &'static str = "account-recovery-holder-hint-v1";
     /// bound: object -- the size of one item; nothing accumulates.
     const MAX_BODY_BYTES: usize =
-        RESTORE_LOCATOR_BODY_BYTES + 64 + crate::limits::SMALL_EXTENSION_BYTES;
+        RESTORE_LOCATOR_BODY_BYTES + 72 + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.recovered_account_id.as_bytes() == &[0; 32]
             || self.holder_account_id.as_bytes() == &[0; 32]
@@ -341,6 +347,7 @@ mod tests {
             holder_account_id: AccountId::from_bytes([2; 32]),
             restore_nonce: [3; 32],
             grant_expires_at_ms: 10_000,
+            grant_generation: 1,
             holder_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             expires_at_ms: 10_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -367,6 +374,9 @@ mod tests {
         assert_ne!(changed.proof_transcript(claimant), transcript);
         let mut changed = base.clone();
         changed.restore_nonce = [8; 32];
+        assert_ne!(changed.proof_transcript(claimant), transcript);
+        let mut changed = base.clone();
+        changed.grant_generation += 1;
         assert_ne!(changed.proof_transcript(claimant), transcript);
         let mut changed = base.clone();
         changed.holder_endpoint_id = IrohEndpointId::from_bytes([8; 32]);

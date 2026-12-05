@@ -777,7 +777,13 @@ impl AccountProtocolServer {
                 mode,
                 identity.account_id(),
                 Arc::clone(&device),
-                restore_grants,
+                (
+                    restore_grants,
+                    recovery_material
+                        .as_ref()
+                        .filter(|material| material.account_id() == identity.account_id())
+                        .map(|material| Arc::new(material.restore_rendezvous())),
+                ),
             )
         });
         let restore_search = restore_search.map(|search| {
