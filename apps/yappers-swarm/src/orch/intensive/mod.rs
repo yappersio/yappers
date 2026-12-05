@@ -957,38 +957,42 @@ impl Intensive {
         // The first round waits for the warm-up, so the samplers have a baseline.
         exec.at(self.plan.warmup_ms).await;
         let end = self.activity_start() + exec.plan.activity_ms;
-        // The fixtures' launch template: the main fleet's, with every fixture bot
-        // sealed by a password (the rotation creates accounts for two hours, and
-        // the OS keyring starts refusing, `platform_vault_unavailable`, under that
-        // churn) and the restore fixture's recovery words written (ranks 9, 20,
-        // 38, 93 read them). The main fleet keeps the OS keystore.
-        let template = {
-            let Some(first) = exec.plan.devices.first() else {
-                return;
-            };
+        // The fixtures' launch templates, the main fleet's with the restore fixture's
+        // recovery words written (ranks 9, 20, 38, 93 read them). Every fixture bot is
+        // sealed by a password (the rotation creates accounts for two hours, and the OS
+        // keyring starts refusing, `platform_vault_unavailable`, under that churn), except
+        // the restore ranks': a password-sealed account's export is refused
+        // `account_export_root_unavailable` (open question, reported). The main fleet
+        // keeps the OS keystore.
+        let Some(first) = exec.plan.devices.first() else {
+            return;
+        };
+        let template = |password: bool| {
             let (events, _) = tokio::sync::mpsc::unbounded_channel();
-            match exec.fleet.isolated(
+            let mut env = vec![("HUB_SWARM_RESTORE_FIXTURE".to_owned(), "1".to_owned())];
+            if password {
+                env.push((
+                    "HUB_SWARM_DATA_KEY_PASSWORD".to_owned(),
+                    format!("swarm-intensive-coverage-{}", self.plan.seed),
+                ));
+            }
+            exec.fleet.isolated(
                 vec![(first.id.clone(), self.run_dir.join("bots").join(&first.id))],
                 events,
-                &[
-                    (
-                        "HUB_SWARM_DATA_KEY_PASSWORD".to_owned(),
-                        format!("swarm-intensive-coverage-{}", self.plan.seed),
-                    ),
-                    ("HUB_SWARM_RESTORE_FIXTURE".to_owned(), "1".to_owned()),
-                ],
-            ) {
-                Ok(fleet) => fleet,
-                Err(error) => {
-                    self.push_finding(finding(
-                        "coverage_harness",
-                        true,
-                        None,
-                        None,
-                        format!("the coverage rotation's fleet template: {error}"),
-                    ));
-                    return;
-                }
+                &env,
+            )
+        };
+        let (sealed, keystore) = match (template(true), template(false)) {
+            (Ok(sealed), Ok(keystore)) => (sealed, keystore),
+            (Err(error), _) | (_, Err(error)) => {
+                self.push_finding(finding(
+                    "coverage_harness",
+                    true,
+                    None,
+                    None,
+                    format!("the coverage rotation's fleet template: {error}"),
+                ));
+                return;
             }
         };
         let mut round = 0_u32;
@@ -1004,7 +1008,11 @@ impl Intensive {
             let base = Exec::new(
                 config,
                 exec.plan.clone(),
-                Arc::clone(&template),
+                Arc::clone(if matches!(rank, 9 | 20 | 38 | 93) {
+                    &keystore
+                } else {
+                    &sealed
+                }),
                 Arc::new(Mutex::new(Ledger::default())),
                 exec.log.clone(),
             );

@@ -3951,6 +3951,18 @@ fn classify_life_result(
                 format!("{kind} was refused while the device had no network: {detail}"),
             )),
         ),
+        // A required decision on a friend request that was never sent (the request
+        // itself was refused or skipped, and reported where it was): nothing to decide.
+        Err(detail) if required && detail == "no pending request" => (
+            "skipped".to_owned(),
+            Some(soft(
+                "life_probe_prerequisite_missing",
+                None,
+                None,
+                None,
+                format!("required {kind} had nothing to act on: {detail}"),
+            )),
+        ),
         Err(detail) if required => (
             "skipped".to_owned(),
             Some(hard(

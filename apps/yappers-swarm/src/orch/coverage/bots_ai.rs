@@ -115,6 +115,23 @@ async fn probe(
         accounts.push(bot.account.account_id().ok_or("bot account")?);
     }
     let (ai_id, plain_id) = (accounts[0].clone(), accounts[1].clone());
+    // The approval hold is for a tool the bot may run: without the permission the
+    // tool is refused `forbidden` before any hold (`McpEngine`, `Self::need`). A owns
+    // the Space and gives the AI bot a role that deletes others' messages.
+    let role = call(
+        exec,
+        a,
+        "define_role",
+        json!({"spaceId": space, "name": "ai-moderator", "permissions": ["delete_others_messages"]}),
+    )
+    .await?;
+    call(
+        exec,
+        a,
+        "assign_role",
+        json!({"spaceId": space, "roleId": role["roleId"], "accountId": ai_id}),
+    )
+    .await?;
     let engine = McpEngine::for_bot(&ai.bot);
     engine
         .enable()
@@ -206,25 +223,13 @@ async fn probe(
             "the AI read a private channel by default: {answer}"
         ));
     }
-    // The bot holds its Space permissions from its own synced view of the Space:
-    // right after the join, under load, that view may not show them yet and the
-    // tool is refused `forbidden` without running (2026-12-05 intensive run). A
-    // person's bot would be asked again; for a minute, so does the probe.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let deleted = loop {
-        let answer = tool(
-            &engine,
-            &session,
-            "delete_message",
-            json!({"space": space, "channel": channel, "message_id": message_id}),
-        )
-        .await?;
-        if answer.as_ref().is_err_and(|code| code == "forbidden") && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            continue;
-        }
-        break answer;
-    };
+    let deleted = tool(
+        &engine,
+        &session,
+        "delete_message",
+        json!({"space": space, "channel": channel, "message_id": message_id}),
+    )
+    .await?;
     match &deleted {
         Ok(answer) if answer["status"] == "pending_approval" => {}
         Ok(answer) => {
