@@ -5482,6 +5482,25 @@ impl<'a> Ctx<'a> {
         unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
     }
 
+    /// GOV-06: the highest invite generation of the effective join guard
+    /// versions in `node`'s causal past, 0 for none. A version may name at
+    /// most one above it (the `app_pin_refusal` step rule), so no single
+    /// record spends the generation and every later lockdown keeps a raise.
+    /// It reads only guards in its own causal past, whose verdicts never
+    /// depend on it, so the verdicts settle in causal order.
+    fn guard_ceiling(&self, node: NodeId) -> u32 {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        self.effective_of(subject)
+            .filter(|guard| *guard != node && self.graph.reaches_memo(node, *guard))
+            .filter_map(|guard| match &self.record(guard).action {
+                Action::SpaceJoinGuardSet(set) => Some(set.invite_generation),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// GOV-01: whether a later effective join guard version had seen both
     /// `guard` -- one that had not seen `node` -- and `node`, and admits
     /// `node` by its own values (no lockdown, no generation above `oldest`,
@@ -5561,13 +5580,23 @@ impl<'a> Ctx<'a> {
     /// The walk runs only for a guard signed after `node`'s claimed time, and
     /// is memoised per guard ([`Graph::reaches_memo`]): a chain of backdated
     /// records walks each record above the guard once, never once per record.
+    ///
+    /// GOV-06: a version that had seen `node` is never in force for it,
+    /// whatever its date: it came after `node`. Otherwise a guard raising the
+    /// generation within the skew after an invite voided that invite, and
+    /// with it the join its own author's standing rests on, and the two
+    /// verdicts flipped each other without end.
     pub(super) fn guard_in_force(&self, node: NodeId, guard: NodeId) -> bool {
         let bound = self
             .record(node)
             .body()
             .created_at_ms
             .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        self.record(guard).body().created_at_ms <= bound || self.graph.reaches_memo(node, guard)
+        if self.graph.reaches_memo(node, guard) {
+            return true;
+        }
+        self.record(guard).body().created_at_ms <= bound
+            && !self.graph.contains(self.graph.past_frontier(guard), node)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -6059,11 +6088,19 @@ impl<'a> Ctx<'a> {
                 Reason::NewMemberWaitPermissionDenied,
             ),
             Action::MemberTimedOut(timeout) => self.timed_out(node, timeout),
-            Action::SpaceJoinGuardSet(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SPACE,
-                Reason::JoinGuardPermissionDenied,
-            ),
+            Action::SpaceJoinGuardSet(set) => {
+                let verdict = self.require(
+                    node,
+                    RoomPermissions::MANAGE_SPACE,
+                    Reason::JoinGuardPermissionDenied,
+                )?;
+                if verdict.is_effective()
+                    && set.invite_generation > self.guard_ceiling(node).saturating_add(1)
+                {
+                    return Ok(no_effect(Reason::JoinGuardGenerationJump));
+                }
+                Ok(verdict)
+            }
             Action::OnboardingSet(set) => self.onboarding_set(node, set),
             Action::OnboardingAccepted(accepted) => self.onboarding_accepted(
                 node,

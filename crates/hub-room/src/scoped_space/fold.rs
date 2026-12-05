@@ -3730,12 +3730,22 @@ fn authorize_governance(
                 authorize_member_timed_out(state, operation, action.subject_account_id)
             }
         }
-        DecodedRoomScopedControlAction::SpaceJoinGuardSet(_) => require_permission(
-            state,
-            operation,
-            RoomPermissions::MANAGE_SPACE,
-            ScopedRejectReason::JoinGuardPermissionDenied,
-        ),
+        DecodedRoomScopedControlAction::SpaceJoinGuardSet(set) => {
+            let authorization = require_permission(
+                state,
+                operation,
+                RoomPermissions::MANAGE_SPACE,
+                ScopedRejectReason::JoinGuardPermissionDenied,
+            );
+            // GOV-06: at most one above the guards in its causal past.
+            if matches!(authorization, ScopedAuthorization::Admit)
+                && set.invite_generation > guard_ceiling_at(state, operation).saturating_add(1)
+            {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::JoinGuardGenerationJump)
+            } else {
+                authorization
+            }
+        }
         // Space onboarding: the oracle checks authority only; the gate and
         // self-assigned roles are the governance rules' (not modelled here).
         DecodedRoomScopedControlAction::OnboardingSet(_) => require_permission(
@@ -4190,10 +4200,23 @@ fn guard_in_force(
         .id_body
         .created_at_ms
         .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-    guard.created_at_ms <= bound
+    // GOV-06: a guard that had seen the operation is never in force for it.
+    (guard.created_at_ms <= bound && !guard.past.contains(&operation.unsigned.operation_id))
         || past
             .get_or_insert_with(|| causal_past(state, operation))
             .contains(&id)
+}
+
+/// GOV-06: the highest invite generation of the effective join guards in
+/// `operation`'s causal past, 0 for none, as `Ctx::guard_ceiling` reads it.
+fn guard_ceiling_at(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> u32 {
+    let past = causal_past(state, operation);
+    join_guards(state)
+        .iter()
+        .filter(|(id, _)| past.contains(id))
+        .map(|(_, guard)| guard.invite_generation)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The invite generation in force for `operation`: the highest of every

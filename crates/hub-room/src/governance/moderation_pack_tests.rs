@@ -736,7 +736,6 @@ fn a_lagging_lockdown_leaves_the_heirs_join_alone() {
 /// GOV-06: a guard may raise the invite generation by one step only; one jumping to the last
 /// generation has no effect, so a later lockdown still kills the invites minted before it.
 #[test]
-#[ignore = "GOV-06 open: proof of the finding (today the evaluator oscillates on it)"]
 fn a_guard_at_the_last_generation_leaves_no_raise_for_a_lockdown() {
     let cast = cast_with_fourth();
     let mut story = Story::new(
@@ -872,4 +871,39 @@ fn the_owner_voids_a_reaching_back_onboarding_version_and_guard() {
         );
     }
     assert_eq!(evaluator.membership(FOURTH), Some(joined));
+}
+
+/// GOV-06: a member's guards raise the generation one step at a time, within the skew after the
+/// invite that admitted the member. A guard that had seen that invite is not in force for it, so
+/// the raise never voids its own author's join (which flipped both verdicts without end), and
+/// every order and the fold agree.
+#[test]
+fn a_stepped_raise_right_after_its_authors_invite_settles() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(
+        &cast,
+        9_402,
+        member_bits()
+            .union(RoomPermissions::INVITE)
+            .union(RoomPermissions::MANAGE_SPACE),
+    );
+    let (member, third) = join_both(&mut story);
+    let one = guard_record(&mut story, 2, false, 1, vec![member, third]);
+    story.builder.step += PHASE;
+    let jumped = guard_record(&mut story, 2, false, 2, vec![one]);
+    story.builder.step += PHASE;
+    let invite = invite_under(&mut story, 0, FOURTH, 2, vec![jumped]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![invite]);
+    story.builder.step += PHASE;
+    let lifted = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    let joined = story.accept(5, invite, vec![invite, lifted]);
+    let evaluator = assert_order_independent(&story, 9_402);
+    let state = fold(&story);
+    for record in [one, jumped, lockdown, lifted] {
+        assert_verdict_matches_fold(&evaluator, &state, record, GovernanceVerdict::Effective);
+    }
+    let expected = verdict(&evaluator, joined);
+    assert_verdict_matches_fold(&evaluator, &state, joined, expected);
+    assert_eq!(verdict(&evaluator, member), GovernanceVerdict::Effective);
 }
