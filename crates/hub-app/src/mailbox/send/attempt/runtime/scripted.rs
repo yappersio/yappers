@@ -66,9 +66,11 @@ impl ContactAttemptRuntime<'_> {
             client: self.client,
             endpoint: self.endpoint,
             catalog: self.catalog,
+            backoff: self.backoff,
         };
         let began = Instant::now();
         let device = Arc::clone(&self.device);
+        let retry = self.retry_delay_ms(key);
         let prepared = runtime
             .disk(deadline, move |store| {
                 PreparedContactAttempt::prepare(
@@ -77,7 +79,7 @@ impl ContactAttemptRuntime<'_> {
                     key,
                     work,
                     facts,
-                    facts.now_ms.saturating_add(2000),
+                    facts.now_ms.saturating_add(retry),
                 )
             })
             .await?;
@@ -85,8 +87,10 @@ impl ContactAttemptRuntime<'_> {
             ticket: prepared.ticket().clone(),
             hook,
         };
-        runtime
+        let result = runtime
             .execute(Arc::new(prepared), &transport, facts, deadline, began)
-            .await
+            .await;
+        Box::pin(runtime.settle(key, &result, facts.now_ms, deadline)).await;
+        result
     }
 }

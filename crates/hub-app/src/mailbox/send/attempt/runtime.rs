@@ -40,6 +40,8 @@ pub struct ContactAttemptRuntime<'a> {
     pub endpoint: &'a IrohEndpoint,
     /// Explicit installed service trust, independent of carried capabilities.
     pub catalog: &'a MailboxCatalog,
+    /// The account's failing copies, which pace each copy's next attempt.
+    pub backoff: &'a super::backoff::SendBackoff,
 }
 /// Actual committed result for one attempted identity; custody is distinct from delivery.
 pub struct ContactAttemptReport {
@@ -91,7 +93,7 @@ impl ContactAttemptRuntime<'_> {
         }
         let began = Instant::now();
         let device = Arc::clone(&self.device);
-        let retry = facts.now_ms.saturating_add(2000);
+        let retry = facts.now_ms.saturating_add(self.retry_delay_ms(key));
         let prepared = self
             .disk(deadline, move |store| {
                 PreparedContactAttempt::prepare(store, &device, key, work, facts, retry)
@@ -130,9 +132,62 @@ impl ContactAttemptRuntime<'_> {
             deadline,
         )
         .await
-        .map_err(|error| ContactAttemptError::Connection(Box::new(error)))?;
-        self.execute(prepared, &connection, facts, deadline, began)
-            .await
+        .map_err(|error| ContactAttemptError::Connection(Box::new(error)));
+        let result = match connection {
+            Ok(connection) => {
+                self.execute(prepared, &connection, facts, deadline, began)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        Box::pin(self.settle(key, &result, facts.now_ms, deadline)).await;
+        result
+    }
+    /// How long a lost result of `key`'s next attempt waits, in milliseconds.
+    fn retry_delay_ms(&self, key: SendKey) -> u64 {
+        u64::try_from(self.backoff.retry_delay(key).as_millis()).unwrap_or(u64::MAX)
+    }
+    /// Books `key`'s attempt: a stored copy starts afresh; one that stored nothing counts a
+    /// failure, and one whose message already reached its recipient and has failed for
+    /// [`super::backoff::SOFT_PROTECTION_GIVE_UP_MS`] ends its optional protection as
+    /// incomplete instead of retrying for good.
+    pub(super) async fn settle(
+        &self,
+        key: SendKey,
+        result: &Result<ContactAttemptReport, ContactAttemptError>,
+        now_ms: u64,
+        deadline: Instant,
+    ) {
+        if matches!(result, Ok(report) if report.observation == Some(ContactObservation::Committed))
+        {
+            self.backoff.settled(key);
+            return;
+        }
+        let run = self.backoff.failed(key, now_ms);
+        if now_ms.saturating_sub(run.since_ms) < super::backoff::SOFT_PROTECTION_GIVE_UP_MS {
+            return;
+        }
+        let ended = self
+            .disk(deadline, move |store| {
+                let Some(intent) = store.mailbox().load_send(key)? else {
+                    return Ok(true);
+                };
+                let Some(next) = super::super::give_up_protection(&intent.row) else {
+                    return Ok(false);
+                };
+                store
+                    .mailbox()
+                    .transition_send(key, intent.row.generation, &next)?;
+                Ok(true)
+            })
+            .await;
+        if matches!(ended, Ok(true)) {
+            self.backoff.settled(key);
+            tracing::info!(
+                failures = run.count,
+                "mailbox copy: still not stored after a day; its delivered message's protection ends incomplete"
+            );
+        }
     }
     /// Runs an admitted local effect; detached work keeps the original account lease.
     pub(crate) async fn disk<T: Send + 'static>(

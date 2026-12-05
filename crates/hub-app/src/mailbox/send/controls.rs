@@ -154,7 +154,14 @@ impl HubApp {
             .control_send_after
             .lock()
             .map_err(|_| ContactAttemptError::Worker)? = if selected.2 { selected.1 } else { None };
-        if selected.2 {
+        // Only a change of whether sends are due is news for the routes: every route
+        // invalidation reconciles the network and rearms parked Space dials, so one per pass
+        // of a copy that keeps failing drove both every few seconds (tester log 2026-12-05).
+        if resources
+            .sends_due
+            .swap(selected.2, std::sync::atomic::Ordering::AcqRel)
+            != selected.2
+        {
             let _ = self.publish_state_invalidation(
                 account,
                 [crate::StateInvalidationScope::NetworkRoutes],
@@ -194,6 +201,7 @@ impl HubApp {
             client: &resources.client,
             endpoint,
             catalog: &catalog,
+            backoff: &resources.send_backoff,
         };
         let facts = SendOpportunity {
             now_ms: now,

@@ -145,6 +145,9 @@ impl HubApp {
             resources
                 .setup_recovery
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
+            // A changed network or a return to the foreground: every failing copy may get
+            // through now, so none waits out its backoff.
+            resources.send_backoff.clear();
             self.signal_mailbox_work(account);
         }
     }

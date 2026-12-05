@@ -41,6 +41,15 @@ impl HubApp {
             .unwrap_or(crate::DeliveryHealth::Unknown)
     }
 
+    /// The installed configuration [`Self::mailbox_catalog`] starts from: the same `Arc` until
+    /// the settings owner replaces it, so a reader can tell a replacement by pointer.
+    pub(crate) fn configured_mailbox_catalog(&self) -> MailboxResult<Arc<MailboxCatalog>> {
+        self.mailbox_catalog
+            .lock()
+            .map(|configuration| Arc::clone(&configuration.catalog))
+            .map_err(|_| MailboxError::StateChanged)
+    }
+
     /// Captures one immutable snapshot of explicitly configured service authorities.
     /// Carried introductions and Describe responses never mutate this catalog.
     pub fn mailbox_catalog(&self) -> MailboxResult<Arc<MailboxCatalog>> {

@@ -17,6 +17,7 @@ use hub_store::mailbox::{
     MailboxError, MailboxResult,
     send_intent::{SendEvidence, SendKey, reduce_evidence},
 };
+pub(crate) mod backoff;
 mod completion;
 mod own;
 pub use own::PreparedOwnAttempt;
