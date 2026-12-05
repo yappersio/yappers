@@ -380,9 +380,13 @@ pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
 /// effect. Class: rate limit against a
 /// creation flood (each channel's first key epoch costs its readers); time frees it. Room for
 /// a whole imported template (`hub_app::discord_template::MAX_TEMPLATE_CHANNELS`, 500) at once,
-/// and another device of the account has its own.
+/// and another device of the account has its own. A non-owner device's creations also count in
+/// buckets of this size opened by its own Space-chain records (B1.3); GOV-05: only a record that
+/// saw another account's record its own previous record had not opens one, so a quiet Space
+/// allows one burst per sign of anyone else's activity, not one per hour the device backdates.
 ///
-/// bound: stranger -- a rate per author device per hour of signed time; time frees it (SP-1/CNT-2).
+/// bound: stranger -- a rate per author device per hour of signed time, and a burst per sign of
+/// another account's activity; time and others free it (SP-1/CNT-2).
 pub const ROOM_CHANNEL_CREATION_BURST: usize = 512;
 /// The signed-time window of [`ROOM_CHANNEL_CREATION_BURST`]: one hour.
 pub const ROOM_CHANNEL_CREATION_WINDOW_MS: u64 = 3_600_000;

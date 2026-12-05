@@ -200,6 +200,7 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
             epoch: stub.epoch,
             root_id: stub.root_id,
             root_epoch: stub.root_epoch,
+            opens_creation_bucket: stub.opens_creation_bucket.then_some(true),
             ..Default::default()
         },
     })

@@ -1822,10 +1822,12 @@ fn member_cannot_create_channel() {
     ));
 }
 
-/// Hostile audit review of land/c2 (B1.3): a member's device creating channels in a quiet
-/// Space -- nobody else signs anything -- never runs into its creation bucket: about to fill
-/// it, the client first signs a `CREATION_BUCKET_OPENED` record of its own Space chain in the
-/// same batch, so every channel it created takes effect.
+/// Hostile audit review of land/c2 (B1.3): a member's device creating channels never runs
+/// into its creation bucket: about to fill it, the client first signs a
+/// `CREATION_BUCKET_OPENED` record of its own Space chain in the same batch, so every channel
+/// it created takes effect. GOV-05: that record opens a bucket only over another account's
+/// record its previous one had not seen (here one owner invite); in a Space where nobody else
+/// signs anything, a full bucket is refused before signing, as the rate is.
 #[test]
 fn a_member_creating_past_a_burst_keeps_every_channel() {
     use hub_room::GovernanceView as _;
@@ -1877,6 +1879,42 @@ fn a_member_creating_past_a_burst_keeps_every_channel() {
         .scoped_rooms()
         .accept_join(member.device(), &ticket, request, 1_030)
         .unwrap();
+    // GOV-05: a bucket opens only over another account's record the member's own newest
+    // Space record had not seen: the owner's second invite, after the member's first channel
+    // (whose own Space record already took the join's sign of the owner).
+    member
+        .app
+        .scoped_rooms()
+        .create_channel(member.device(), room_id, "first", 1_900)
+        .unwrap();
+    let _ = owner
+        .app
+        .scoped_rooms()
+        .invite(
+            owner.device(),
+            room_id,
+            AccountId::from_bytes([0xd1; 32]),
+            1_040,
+        )
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
+        .unwrap();
+    assert!(
+        report.rejected.is_empty() && report.pending.is_empty(),
+        "{report:?}"
+    );
+    let standing = super::governance::own_creation_standing(
+        &member.app,
+        room_id,
+        member_account,
+        member.device(),
+        2_000,
+    )
+    .unwrap();
+    assert!(standing.bucket_opens, "{standing:?}");
     let before = super::governance::state(&member.app, room_id)
         .unwrap()
         .channels()
@@ -1912,6 +1950,28 @@ fn a_member_creating_past_a_burst_keeps_every_channel() {
         })
         .count();
     assert_eq!(opened, 1, "one bucket record per burst less one");
+    // Quiet since: the bucket record saw the owner's invite, so the next full bucket has no
+    // new sign of anyone else and the device refuses before signing.
+    // The first bucket held "first" and 510 of the run; the second the last ten.
+    let more = hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 10;
+    for index in 0..more {
+        let at = 2_000 + 10_000 * u64::try_from(count + index).unwrap();
+        member
+            .app
+            .scoped_rooms()
+            .create_channel(member.device(), room_id, &format!("d{index}"), at)
+            .unwrap();
+    }
+    let at = 2_000 + 10_000 * u64::try_from(count + more).unwrap();
+    assert!(matches!(
+        member
+            .app
+            .scoped_rooms()
+            .create_channel(member.device(), room_id, "past the bucket", at),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::ChannelCreationRate
+        ))
+    ));
 }
 
 /// Never-brick SP-1 and hostile audit review of land/c2 (B1.3): a creation past the

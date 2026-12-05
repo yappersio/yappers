@@ -2066,6 +2066,7 @@ impl ScopedRoomUseCases {
             hub_room::OwnCreationStanding {
                 rate_reached: false,
                 bucket_creations: 0,
+                bucket_opens: false,
                 ..standing
             }
         } else {
@@ -2076,8 +2077,20 @@ impl ScopedRoomUseCases {
                 ScopedRejectReason::ChannelCreationRate,
             ));
         }
-        let open_bucket = space_state.owner_account_id() != Some(account_id)
+        // GOV-05: a new bucket opens only over a record of another account the device's own
+        // newest Space record had not seen; with none, a full bucket waits like the rate.
+        let bucketed = space_state.owner_account_id() != Some(account_id);
+        let open_bucket = bucketed
+            && standing.bucket_opens
             && standing.bucket_creations + 1 >= hub_core::limits::ROOM_CHANNEL_CREATION_BURST;
+        if bucketed
+            && !open_bucket
+            && standing.bucket_creations >= hub_core::limits::ROOM_CHANNEL_CREATION_BURST
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ChannelCreationRate,
+            ));
+        }
         // The rule refuses a creation dated before the newest record of its device's own Space
         // chain its anchor holds. A clock behind that record by no more than the skew dates the
         // creation at it; one further behind is refused here, before anything is signed, rather

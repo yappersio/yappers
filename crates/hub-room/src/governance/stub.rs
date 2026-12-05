@@ -417,6 +417,9 @@ pub(super) struct Stub {
     /// Space-line root carrier (ROOM-D01 final round); `None` otherwise.
     pub(super) root_id: Option<[u8; 32]>,
     pub(super) root_epoch: Option<u32>,
+    /// GOV-05: whether the pruned record opened a creation bucket (its stub's
+    /// `opens_creation_bucket`).
+    pub(super) opens_creation_bucket: bool,
 }
 
 impl Graph {
@@ -462,6 +465,9 @@ impl Graph {
             if !replaced {
                 self.chain_stub_position(chain, stub.seq, stub.created_at_ms);
             }
+            if stub.ext.opens_creation_bucket == Some(true) {
+                self.chains[chain].stub_opening.insert(stub.seq);
+            }
             self.stubs.insert(
                 operation_id,
                 Stub {
@@ -481,6 +487,7 @@ impl Graph {
                     epoch: stub.ext.epoch,
                     root_id: stub.ext.root_id,
                     root_epoch: stub.ext.root_epoch,
+                    opens_creation_bucket: stub.ext.opens_creation_bucket == Some(true),
                 },
             );
             if let Some((epoch, number)) = epoch {
@@ -760,6 +767,15 @@ impl Graph {
                 }
             }
             _ => Default::default(),
+        };
+        // GOV-05: a stub holder keys creation buckets as a full holder does.
+        let ext = hub_core::governance_checkpoint::CheckpointStubExtensions {
+            opens_creation_bucket: (chain.scope.kind
+                == hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE
+                && record.verdict.is_effective()
+                && self.bucket_witnessed(node))
+            .then_some(true),
+            ..ext
         };
         GovernanceStub {
             scope: chain.scope,
