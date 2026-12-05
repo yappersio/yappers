@@ -24,6 +24,6 @@ describe("retained dock presentation", () => {
     expect(node?.attrs.inert).toBeUndefined();
     expect(node?.attrs["aria-hidden"]).toBeUndefined();
     expect(byRole(html,"separator","Resize")?.attrs["aria-valuemin"]).toBe("240");
-    expect(byRole(html,"separator","Resize")?.attrs["aria-valuemax"]).toBe("640");
+    expect(byRole(html,"separator","Resize")?.attrs["aria-valuemax"]).toBe("960");
   });
 });

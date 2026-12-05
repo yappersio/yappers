@@ -100,7 +100,7 @@ function publishSheetCover(): void {
 /** Resize step and bounds of a docked sheet (logic values, px). */
 const RESIZE_STEP = 16;
 const RESIZE_MIN = 240;
-const RESIZE_MAX = 640;
+const RESIZE_MAX = 960;
 
 export interface HubSheetProps {
   presentation: SheetPresentation;

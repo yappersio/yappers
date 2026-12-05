@@ -165,7 +165,13 @@ export function ScopedThreadChat({
     }),
     [accountId, contacts, localName, members, spacesText.authorYou],
   );
-  const head = thread.standalone ? null : (
+  // A forum post or standalone thread opens with its own first message (the post body, with its
+  // attachments and reactions): it is the oldest row below, marked as the post by this label.
+  const head = thread.standalone ? (
+    <p data-type="caption" {...anatomyProps("p", { "data-scope": "space-thread", "data-part": "post-label" })}>
+      {text.threadPostLabel}
+    </p>
+  ) : (
     <ThreadAnchorHead spaceId={spaceId} channelId={channelId} anchor={anchor} naming={naming} />
   );
 

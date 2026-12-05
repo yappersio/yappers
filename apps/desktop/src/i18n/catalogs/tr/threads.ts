@@ -67,6 +67,7 @@ export const threadsMessages = {
   },
   threadsHeaderUnread: "Takip ettiğin konularda okunmamış mesaj var",
   threadStartedFrom: "Bu mesajdan başladı",
+  threadPostLabel: "İlk gönderi",
   threadEmpty: "Henüz yanıt yok. İlk sözü sen söyle.",
   threadLoading: "Konu yükleniyor…",
   threadErrorTitle: "Konu yüklenmedi",

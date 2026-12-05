@@ -36,6 +36,7 @@ import {
   scopedDayDetailFormat,
   scopedDayFormat,
   scopedDayLabel,
+  isScopedThreadStartLine,
   scopedGroupKeyOf,
   scopedMemberIndex,
   scopedMemberNames,
@@ -290,6 +291,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         openAuthor={openAuthor}
         onAuthorMenu={setAuthorMenu}
         personColor={personColor}
+        inThread={inThread}
       />
     ),
     [
@@ -299,6 +301,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       channelId,
       channelName,
       editing,
+      inThread,
       localAccountId,
       naming,
       onEdit,
@@ -462,6 +465,7 @@ const AuthorGroup = memo(function AuthorGroup({
   openAuthor,
   onAuthorMenu,
   personColor,
+  inThread,
 }: {
   group: ScopedMessageGroup;
   highlightedKey: string | null;
@@ -481,6 +485,7 @@ const AuthorGroup = memo(function AuthorGroup({
   openAuthor(accountId: string, anchor?: HTMLElement | null): void;
   onAuthorMenu(target: MemberMenuTarget): void;
   personColor(accountId: string): string | undefined;
+  inThread: boolean;
 }) {
   const facts = useAuthorFacts(spaceId, group.author);
   if (facts === undefined) return null;
@@ -500,6 +505,7 @@ const AuthorGroup = memo(function AuthorGroup({
     <div
       data-scope="space-message-group"
       data-part="root"
+      data-opening-post={inThread && group.messages.some(isScopedThreadStartLine) ? "" : undefined}
       style={{ "--person-color": personColor(group.author) } as CSSProperties}
       className="hub-has-scope hub-scope-space-message-group hub-has-part hub-part-root"
     >
