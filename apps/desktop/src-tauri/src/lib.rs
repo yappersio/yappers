@@ -275,7 +275,7 @@ mod yapp_notify;
 use tauri::{AppHandle, Manager};
 #[cfg(feature = "gui")]
 pub use webview_environment::clear_webview_runtime_overrides;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "gui", target_os = "linux"))]
 pub use webview_environment::prefer_x11_backend;
 
 #[cfg(target_os = "ios")]
