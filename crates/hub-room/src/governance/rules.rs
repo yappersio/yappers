@@ -7810,26 +7810,29 @@ impl<'a> Ctx<'a> {
     }
 
     /// Moderation pack: `verdict`, unless `node`'s author was in timeout when
-    /// it signed it -- by the timeout version in force at its signed time,
-    /// the latest effective one signed no later than it plus the skew, as
-    /// [`crate::content_moderation::SpaceModeration::timeout_until_at`] reads
-    /// it -- when it has no effect. Read from the author's timeout bucket, so
-    /// a timeout arriving later judges the record again; one compare per
-    /// version, nothing walks the graph.
+    /// it signed it -- by the timeout version in force for it, the latest
+    /// effective one signed no later than it or in its causal past, as
+    /// [`crate::content_moderation::SpaceModeration::timeout_covering`] reads
+    /// a message create -- when it has no effect. No skew reaches back before
+    /// a version's signed time: a record signed before a timeout it had not
+    /// seen stays. Read from the author's timeout bucket, so a timeout
+    /// arriving later judges the record again; one compare per version, and
+    /// the bounded causal walk only for a version signed after the record.
     fn unless_timed_out(&self, node: NodeId, verdict: GovernanceVerdict) -> GovernanceVerdict {
         if !verdict.is_effective() {
             return verdict;
         }
         let record = self.record(node);
         let at_ms = record.body().created_at_ms;
-        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
         let in_force = self
             .effective_in(Watch::TimeoutsOf(record.author()))
-            .filter_map(|timeout| {
-                let timeout = self.record(timeout);
+            .filter_map(|timeout_node| {
+                let timeout = self.record(timeout_node);
                 let created_at_ms = timeout.body().created_at_ms;
                 match &timeout.action {
-                    Action::MemberTimedOut(action) if created_at_ms <= bound => {
+                    Action::MemberTimedOut(action)
+                        if created_at_ms <= at_ms || self.graph.in_past(node, timeout_node) =>
+                    {
                         Some(crate::content_moderation::ModerationTimeout {
                             operation_id: timeout.id(),
                             created_at_ms,

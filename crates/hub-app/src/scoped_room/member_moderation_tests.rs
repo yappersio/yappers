@@ -359,6 +359,77 @@ fn a_timeout_hides_what_is_signed_while_it_lasts_in_every_arrival_order() {
     );
 }
 
+/// Swarm 2026-12-05 (busy Space): a timeout never hides past messages. A
+/// member posts several messages in the minutes and moments before its
+/// timeout; every member still shows all of them while the timeout lasts --
+/// whether it held the messages or the timeout first -- and after it ends.
+/// A new message during the timeout is refused; one after it shows.
+#[test]
+fn a_timeout_keeps_every_message_sent_before_it() {
+    const MINUTE: u64 = 60_000;
+    let owner = TestAccount::create("mp-history-owner");
+    let member = TestAccount::create("mp-history-member");
+    let reader = TestAccount::create("mp-history-reader");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member, &reader], 1_000);
+    let past = ["four minutes", "two minutes", "one second"];
+    for (text, at) in past.iter().zip([
+        TIMEOUT_AT - 4 * MINUTE,
+        TIMEOUT_AT - 2 * MINUTE,
+        TIMEOUT_AT - 1_000,
+    ]) {
+        member.send(room_id, channel_id, text, at);
+    }
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    // The reader shows them within a second of sending, before the timeout.
+    import_scope(&member, &reader, room_id, lane);
+    assert_eq!(reader.texts(room_id, channel_id), texts(&past));
+
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            Some(MINUTE),
+            TIMEOUT_AT,
+        )
+        .expect("owner times the member out for a minute");
+    // The reader takes the timeout after the messages; the owner the
+    // messages after the timeout; the member holds both.
+    sync_governance(&owner, &reader, room_id, channel_id);
+    sync_governance(&owner, &member, room_id, channel_id);
+    import_scope(&member, &owner, room_id, lane);
+    for device in [&owner, &member, &reader] {
+        assert_eq!(device.texts(room_id, channel_id), texts(&past));
+    }
+    // During the timeout the member's honest client refuses to post.
+    assert!(matches!(
+        member.app.scoped_rooms().send_text(
+            member.device(),
+            room_id,
+            channel_id,
+            "refused",
+            TIMEOUT_AT + 30_000
+        ),
+        Err(ScopedRoomError::SendPaced {
+            pace: ScopedSendPace::TimedOut,
+            retry_at_ms,
+            ..
+        }) if retry_at_ms == TIMEOUT_AT + MINUTE
+    ));
+
+    // After it ends nothing about history changes; a new message shows.
+    member.send(room_id, channel_id, "after", TIMEOUT_AT + 2 * MINUTE);
+    import_scope(&member, &owner, room_id, lane);
+    import_scope(&member, &reader, room_id, lane);
+    let mut all = past.to_vec();
+    all.push("after");
+    for device in [&owner, &member, &reader] {
+        assert_eq!(device.texts(room_id, channel_id), texts(&all));
+    }
+}
+
 /// External B8 (CLK-A3): a timed-out member cannot keep talking by editing a message it sent
 /// before the timeout. An edit signed while the timeout lasts has no effect -- the message shows
 /// its earlier text -- in either arrival order, judged as a create is: by the edit's signed time

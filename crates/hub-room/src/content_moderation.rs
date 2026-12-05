@@ -27,8 +27,8 @@
 //! - **Timeout** (`MEMBER_TIMED_OUT`, moderation pack 2026-11-27): a create
 //!   of the subject signed before the `until_ms` of the timeout version in
 //!   force for it -- the latest of the subject's versions that was signed no
-//!   later than the create plus the skew, or that the create's lane anchor
-//!   holds. A version with `until_ms` 0 lifts it. See "Timeouts" below.
+//!   later than the create, or that the create's lane anchor holds. A version
+//!   with `until_ms` 0 lifts it. See "Timeouts" below.
 //! - **Rate limit** (decision D3): a create whose author's previous
 //!   [`SPACE_MESSAGE_RATE_LIMIT_CREATES`] creates in the channel, merged
 //!   across its devices in signed-time order, all lie within
@@ -44,7 +44,11 @@
 //! create's signed time as slow mode and the new-member wait are, with one
 //! causal addition, as a purge is: a create whose lane anchor already held a
 //! timeout version had seen it, so a timed-out author cannot sign a time
-//! before the version to escape it once its device holds it. A backdated
+//! before the version to escape it once its device holds it. Unlike the
+//! settings above, no skew reaches back before the timeout's own signed time
+//! (swarm 2026-12-05): a create signed before it, from an anchor that does
+//! not hold it, was written before the timeout and always stays -- a timeout
+//! only stops what comes after it and never hides past messages. A backdated
 //! create -- a modified client claiming a time before the timeout reached it,
 //! from an anchor that does not hold it -- stands, as its chain time allows
 //! (ADR 0066 "Open"); a moderator can still delete it. A timed-out member's
@@ -524,18 +528,19 @@ impl SpaceModeration {
 
     /// The timeout version covering `account_id`'s create signed at
     /// `created_at_ms`, if one does (see the module doc's "Timeouts"): the
-    /// newest version signed no later than the create plus the skew, or one
-    /// the create's anchor holds (`anchor_holds`, read only for versions
-    /// signed later than that), when it covers the create.
+    /// newest version signed no later than the create, or one the create's
+    /// anchor holds (`anchor_holds`, read only for versions signed later than
+    /// it), when it covers the create. No skew widens the start: a create
+    /// signed before a timeout, from an anchor that does not hold it, was
+    /// written before it and stays, so a timeout never hides past messages.
     pub fn timeout_covering<E>(
         &self,
         account_id: AccountId,
         created_at_ms: u64,
         mut anchor_holds: impl FnMut(RoomOperationId) -> Result<bool, E>,
     ) -> Result<Option<RoomOperationId>, E> {
-        let bound = created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         for timeout in self.timeouts_of(account_id).iter().rev() {
-            if timeout.created_at_ms <= bound || anchor_holds(timeout.operation_id)? {
+            if timeout.created_at_ms <= created_at_ms || anchor_holds(timeout.operation_id)? {
                 return Ok(timeout
                     .covers(created_at_ms)
                     .then_some(timeout.operation_id));

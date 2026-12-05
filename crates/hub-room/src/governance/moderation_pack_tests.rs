@@ -616,6 +616,49 @@ fn a_timed_out_members_thread_records_have_no_effect() {
     );
 }
 
+/// Swarm 2026-12-05: a timeout never reaches back. Thread records its
+/// subject signed moments before the timeout -- well within the allowed
+/// skew, from a past that does not hold it -- stay in effect in every
+/// order; what it signs after the timeout has none.
+#[test]
+fn a_timeout_leaves_thread_records_signed_just_before_it() {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::CREATE_THREADS);
+    let mut story = Story::new(&cast, 473, bits);
+    join_both(&mut story);
+    let (channel, grant) = open_channel(&mut story);
+    let just_before = thread_record(&mut story, 4, channel, vec![grant]);
+    let renamed = thread_update(
+        &mut story,
+        4,
+        channel,
+        just_before,
+        rename("Z"),
+        vec![just_before],
+    );
+    let until = story.builder.clock() + 60_000;
+    let timeout = timeout_record(&mut story, 0, THIRD, until, vec![]);
+    let during = thread_record(&mut story, 4, channel, vec![renamed]);
+
+    let evaluator = assert_order_independent(&story, 473);
+    for effective in [just_before, renamed, timeout] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        verdict(&evaluator, during),
+        no_effect(ScopedRejectReason::AuthorTimedOut)
+    );
+    let governance = evaluator.state();
+    assert_eq!(
+        governance
+            .thread(channel, just_before)
+            .unwrap()
+            .title
+            .as_str(),
+        "Z"
+    );
+}
+
 /// The judgments that inserting each of `renames` creator renames of one
 /// thread costs, one at a time after everything before it, summed.
 fn thread_rename_judgments(renames: usize) -> u64 {

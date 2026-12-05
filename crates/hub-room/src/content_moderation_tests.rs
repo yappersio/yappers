@@ -268,9 +268,10 @@ fn timeout(byte: u8, created_at_ms: u64, until_ms: u64) -> ModerationRecord {
 }
 
 /// Moderation pack: a timeout covers its subject's creates signed while it
-/// is in force -- from its signed time less the skew until its end -- and
-/// none before or after it, whatever order the versions came in; a lift
-/// ends it early, and what was signed during it stays covered.
+/// is in force -- from its own signed time until its end -- and none before
+/// or after it, whatever order the versions came in; a lift ends it early,
+/// and what was signed during it stays covered. No skew reaches back before
+/// either version's signed time (swarm 2026-12-05).
 #[test]
 fn a_timeout_covers_what_its_subject_signs_while_it_is_in_force() {
     let at = 10_000_000;
@@ -286,13 +287,16 @@ fn a_timeout_covers_what_its_subject_signs_while_it_is_in_force() {
                 .timeout_covering(SUBJECT, signed, not_held)
                 .unwrap()
         };
-        // Before: signed earlier than the timeout less the skew.
+        // Before: anything signed earlier than the timeout, however close.
         assert_eq!(covered(at - ALLOWED_CLOCK_SKEW_MS - 1), None);
-        // During, the skew included.
-        assert_eq!(covered(at - ALLOWED_CLOCK_SKEW_MS), Some(id(1)));
+        assert_eq!(covered(at - ALLOWED_CLOCK_SKEW_MS), None);
+        assert_eq!(covered(at - 1), None);
+        // During, from its signed time.
+        assert_eq!(covered(at), Some(id(1)));
         assert_eq!(covered(at + 60_000), Some(id(1)));
-        // After the lift (and within its skew) nothing is covered.
-        assert_eq!(covered(lift_at - ALLOWED_CLOCK_SKEW_MS), None);
+        // Just before the lift it still lasts; from the lift nothing is.
+        assert_eq!(covered(lift_at - 1), Some(id(1)));
+        assert_eq!(covered(lift_at), None);
         assert_eq!(covered(lift_at + 1), None);
         assert_eq!(
             moderation.timeout_until_at(SUBJECT, at + 60_000),
