@@ -39,7 +39,9 @@
 .hub-scope-poll.hub-part-option {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* A fixed count column keeps every option row the same width, whatever
+     the count text ("0", "1 · 100%", "1234 · 100%"). */
+  grid-template-columns: minmax(0, 1fr) var(--poll-count-column, 6.5rem);
   align-items: center;
   gap: var(--hub-space-1);
 }
@@ -102,7 +104,13 @@
 .hub-scope-poll.hub-part-option-count {
   color: var(--hub-text-secondary);
   font: var(--hub-type-meta);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  justify-self: end;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hub-scope-poll.hub-part-bar {
@@ -145,6 +153,9 @@
 .hub-scope-poll.hub-part-voters-toggle {
   display: inline-flex;
   align-items: center;
+  justify-self: end;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   gap: 2px;
   min-block-size: 32px;
   padding: 0 var(--hub-space-1);

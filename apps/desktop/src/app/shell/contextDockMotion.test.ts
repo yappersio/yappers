@@ -2,7 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
-import {dockExitStyle, dockFlip, dockPanePublished, endAnchored, ContextDockController, type DockBox} from "./contextDockMotion";
+import {dockExitStyle, dockFlip, dockMeasureStale, dockPanePublished, endAnchored, ContextDockController, type DockBox} from "./contextDockMotion";
 
 class Effect { constructor(readonly target:Element) {} }
 class Matrix {
@@ -141,6 +141,27 @@ describe("Context dock cohort",()=>{
     expect(f.context.animations.at(-1)?.playState).toBe("running");
     expect(f.header.animations).toHaveLength(0); // Header is inside the stage, not a second moving surface.
     f.controller.dispose();
+  });
+  it("takes no first frame from boxes recorded at another window size (window enlarged under an overlay panel)",()=>{
+    const f=fixture("overlay");
+    // The overlay holds the portal, so the resize's record is skipped and the cache stays small.
+    portalStore.setState({phase:"open"} as never);
+    f.root.box.width=1600;f.stage.box.width=1000;
+    (window.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls.find(([name])=>name==="resize")?.[1]();
+    portalStore.setState({phase:"idle"});
+    f.open();
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(f.stage.animations).toHaveLength(0);
+    expect(f.context.animations).toHaveLength(0);
+    f.controller.dispose();
+  });
+  it("judges a recorded root box stale only when the window size changed",()=>{
+    const box={left:0,top:0,width:1200,height:900};
+    expect(dockMeasureStale(null,box)).toBe(true);
+    expect(dockMeasureStale(box,{...box})).toBe(false);
+    expect(dockMeasureStale(box,{...box,width:1201})).toBe(false);
+    expect(dockMeasureStale(box,{...box,width:1600})).toBe(true);
+    expect(dockMeasureStale(box,{...box,height:600})).toBe(true);
   });
   it("reads the minifier's seconds token as milliseconds, so the panel still animates", () => {
     const f=fixture();

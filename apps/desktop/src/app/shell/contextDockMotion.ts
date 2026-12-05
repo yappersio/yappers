@@ -31,6 +31,16 @@ export function dockExitStyle(box: DockBox | null, root: DockBox | null, zoom = 
   if (box === null || root === null) return undefined;
   return {position:"absolute", left:(box.left-root.left)/zoom, top:(box.top-root.top)/zoom, width:box.width/zoom, height:box.height/zoom};
 }
+/**
+ * Whether the boxes the controller recorded (`recorded`, the shell root's) predate a resize of the
+ * window: a FLIP built from them mixes a small window's boxes and zoom with the large one's, and
+ * the counter transforms of the column's content (1 / the frame's scale) blow its avatars and text
+ * up. `record` is skipped while an overlay holds the portal, so a window enlarged under an open
+ * overlay panel leaves the cache at the small window until the next frame.
+ */
+export function dockMeasureStale(recorded: DockBox | null, current: DockBox): boolean {
+  return recorded === null || Math.abs(recorded.width - current.width) > 2 || Math.abs(recorded.height - current.height) > 2;
+}
 /** Where a running morph is (one sample of its progress, at a reversal), or null. */
 function morphProgress(morph:{animation:Animation; values:number[]} | undefined): number | null {
   if (morph === undefined) return null;
@@ -274,6 +284,15 @@ export class ContextDockController {
   private begin(open:boolean): void {
     const root = this.root;
     if (root === null || this.dock === null) return;
+    // The cache and zoom were taken at another window size (an overlay panel held the portal
+    // while the window resized, then docked): there is no first frame to grow from. Take the
+    // present layout, and animate from the next open or close.
+    if (this.run === null && dockMeasureStale(this.rootBox, rect(root))) {
+      this.goal = open;
+      this.record();
+      this.scheduleRecord();
+      return;
+    }
     const first = this.presentation();
     // A reversal's morph continues from where it is: its progress, one sample.
     const morphAt = morphProgress(this.run?.morph);

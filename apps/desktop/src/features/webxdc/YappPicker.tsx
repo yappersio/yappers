@@ -1,12 +1,14 @@
-// The Yapp picker shared by Add app and Create channel (2026-11-29): the official Yapps shipped
-// inside the app, My Yapps, a `.xdc` file from this device (button or drop), and the signed
-// catalog. It picks a bundle only; the dialog that owns it sends or pins the choice.
+// The Yapp picker shared by Add app and Create channel (2026-11-29): three tabs, Official (the
+// Yapps shipped inside the app), Mine (My Yapps) and Add (the signed catalog and a `.xdc` file from
+// this device, by button or drop). Only the list area scrolls. It picks a bundle only; the dialog
+// that owns it sends or pins the choice.
 
 import { ChevronRight, FileUp, LayoutGrid, RefreshCw, Trash2 } from "lucide-react";
-import { useId, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -21,6 +23,8 @@ function scope(part: string) {
   } as const;
 }
 
+export type YappPickerTab = "official" | "mine" | "add";
+
 export type YappPickerModel = ReturnType<typeof useYappPicker>;
 
 export interface YappPickerProps {
@@ -29,15 +33,13 @@ export interface YappPickerProps {
   onPick(pick: YappPick): void | Promise<void>;
   /** The dialog's own action (sending or pinning) is in flight. */
   busy?: boolean;
-  /** Two columns at wide widths, stacking under about 500 px; a single column when false. */
-  columns?: boolean;
   /** The catalog details' primary action; defaults to Add to this chat. */
   addLabel?: string;
 }
 
-export function YappPicker({ selected, onPick, busy = false, columns = false, addLabel }: YappPickerProps) {
+export function YappPicker({ selected, onPick, busy = false, addLabel }: YappPickerProps) {
   const model = useYappPicker({ onPick });
-  return <YappPickerView model={model} selected={selected} busy={busy} columns={columns} addLabel={addLabel} />;
+  return <YappPickerView model={model} selected={selected} busy={busy} addLabel={addLabel} />;
 }
 
 /** The picker as `model` shows it, presentational (the container runs `useYappPicker`). */
@@ -45,19 +47,18 @@ export function YappPickerView({
   model,
   selected,
   busy = false,
-  columns = false,
   addLabel,
+  initialTab = "official",
 }: {
   model: YappPickerModel;
   selected: YappPick | null;
   busy?: boolean;
-  columns?: boolean;
   addLabel?: string;
+  initialTab?: YappPickerTab;
 }) {
   const { messages } = useI18n();
   const text = model.text;
-  const catalogTitleId = useId();
-  const fileTitleId = useId();
+  const [tab, setTab] = useState<YappPickerTab>(initialTab);
   const file = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const blocked = busy || model.busy;
@@ -78,30 +79,20 @@ export function YappPickerView({
     if (picked !== undefined) void model.pickFile(picked);
   }
 
-  /** Two rows per source, the same geometry as the loaded list, so the dialog holds its height. */
-  function sourcesSkeleton() {
+  /** Rows in the loaded list's geometry, so the pane holds its height while My Yapps loads. */
+  function listSkeleton() {
     return (
-      <div {...scope("sources")} aria-busy="true" data-state="loading">
+      <div {...scope("skeleton")} aria-busy="true" data-state="loading">
         <HubVisuallyHidden>{text.catalogLoading}</HubVisuallyHidden>
-        {[text.pickerOfficial, text.pickerMine].map((title) => (
-          <section key={title} {...scope("group")} aria-hidden="true">
-            <h4 data-type="caption" {...scope("group-title")}>{title}</h4>
-            <div {...scope("skeleton")}>
-              {[0, 1].map((index) => (
-                <div key={index} {...scope("skeleton-row")}>
-                  <span {...scope("skeleton-icon")}><HubSkeleton shape="rect" /></span>
-                  <span {...scope("skeleton-text")}>
-                    <HubSkeleton shape="line" width="medium" />
-                    <HubSkeleton shape="line" width="long" />
-                  </span>
-                  <HubSkeleton shape="line" width="short" />
-                </div>
-              ))}
-            </div>
-          </section>
+        {[0, 1, 2].map((index) => (
+          <div key={index} {...scope("skeleton-row")} aria-hidden="true">
+            <span {...scope("skeleton-icon")}><HubSkeleton shape="rect" /></span>
+            <span {...scope("skeleton-text")}>
+              <HubSkeleton shape="line" width="medium" />
+            </span>
+            <HubSkeleton shape="line" width="short" />
+          </div>
         ))}
-        <h4 data-type="caption" {...scope("group-title")}>{text.pickerMore}</h4>
-        <HubSkeleton shape="rect" width="full" />
       </div>
     );
   }
@@ -117,7 +108,6 @@ export function YappPickerView({
               <span {...scope("skeleton-icon")}><HubSkeleton shape="rect" /></span>
               <span {...scope("skeleton-text")}>
                 <HubSkeleton shape="line" width="medium" />
-                <HubSkeleton shape="line" width="long" />
               </span>
               <HubSkeleton shape="line" width="short" />
             </div>
@@ -130,81 +120,86 @@ export function YappPickerView({
     );
   }
 
-  function sources() {
-    if (model.yapps === null) return sourcesSkeleton();
+  function official() {
+    if (model.yapps === null) return listSkeleton();
+    if (model.yapps.official.length === 0) {
+      return <p data-type="caption" {...scope("group-empty")}>{text.catalogEmpty}</p>;
+    }
+    return (
+      <ul {...scope("apps")}>
+        {model.yapps.official.map((yapp) => {
+          const key = `official:${yapp.id}`;
+          return (
+            <li key={yapp.id}>
+              <button type="button" {...scope("app")} disabled={blocked}
+                aria-label={text.pickerChoose(yapp.name)}
+                aria-pressed={selected?.key === key}
+                data-state={selected?.key === key ? "selected" : undefined}
+                onClick={() => void model.pickOfficial(yapp.id, yapp.name)}
+              >
+                <WebxdcAppIcon size="sm" />
+                <span {...scope("app-text")}>
+                  <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                  {yapp.description !== null && (
+                    <span data-type="caption" dir="auto" {...scope("app-line")}>{yapp.description}</span>
+                  )}
+                </span>
+                <span data-type="caption" data-numeric="" {...scope("app-size")}>{model.bytes(yapp.size)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  function mine() {
+    if (model.yapps === null) return listSkeleton();
+    if (model.yapps.yapps.length === 0) {
+      return <p data-type="caption" {...scope("group-empty")}>{text.pickerMineEmpty}</p>;
+    }
+    return (
+      <ul {...scope("apps")}>
+        {model.yapps.yapps.map((yapp) => {
+          const key = `mine:${yapp.id}`;
+          return (
+            <li key={yapp.id} {...scope("mine")}>
+              <button type="button" {...scope("app")} disabled={blocked}
+                aria-label={text.pickerChoose(yapp.name)}
+                aria-pressed={selected?.key === key}
+                data-state={selected?.key === key ? "selected" : undefined}
+                onClick={() => void model.pickMine(yapp)}
+              >
+                <WebxdcAppIcon size="sm" />
+                <span {...scope("app-text")}>
+                  <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
+                </span>
+                <span data-type="caption" data-numeric="" {...scope("app-size")}>
+                  {[yapp.version, model.bytes(yapp.size)].filter((part) => part !== null).join(" · ")}
+                </span>
+              </button>
+              {yapp.source.kind === "file" ? (
+                // A file has no source to update from; its slot stays, so every row lines up.
+                <span aria-hidden="true" {...scope("mine-gap")} />
+              ) : (
+                <HubIconButton label={text.pickerUpdate} size="sm" disabled={blocked}
+                  icon={<RefreshCw aria-hidden="true" />} onClick={() => void model.update(yapp)}
+                />
+              )}
+              <HubIconButton label={text.pickerRemove} size="sm" disabled={blocked}
+                icon={<Trash2 aria-hidden="true" />} onClick={() => void model.remove(yapp)}
+              />
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  /** The Add tab's start: browse the catalog, or hand over a `.xdc` file. */
+  function addSources() {
     return (
       <div {...scope("sources")}>
-        {model.yapps.official.length > 0 && (
-          <section {...scope("group")} aria-label={text.pickerOfficial}>
-            <h4 data-type="caption" {...scope("group-title")}>{text.pickerOfficial}</h4>
-            <ul {...scope("apps")}>
-              {model.yapps.official.map((yapp) => {
-                const key = `official:${yapp.id}`;
-                return (
-                  <li key={yapp.id}>
-                    <button type="button" {...scope("app")} disabled={blocked}
-                      aria-label={text.pickerChoose(yapp.name)}
-                      aria-pressed={selected?.key === key}
-                      data-state={selected?.key === key ? "selected" : undefined}
-                      onClick={() => void model.pickOfficial(yapp.id, yapp.name)}
-                    >
-                      <WebxdcAppIcon />
-                      <span {...scope("app-text")}>
-                        <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
-                        {yapp.description !== null && (
-                          <span data-type="caption" dir="auto" {...scope("app-line")}>{yapp.description}</span>
-                        )}
-                      </span>
-                      <span data-type="caption" data-numeric="" {...scope("app-size")}>{model.bytes(yapp.size)}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-        <section {...scope("group")} aria-label={text.pickerMine}>
-          <h4 data-type="caption" {...scope("group-title")}>{text.pickerMine}</h4>
-          {model.yapps.yapps.length === 0 ? (
-            <p data-type="caption" {...scope("group-empty")}>{text.pickerMineEmpty}</p>
-          ) : (
-            <ul {...scope("apps")}>
-              {model.yapps.yapps.map((yapp) => {
-                const key = `mine:${yapp.id}`;
-                return (
-                  <li key={yapp.id} {...scope("mine")}>
-                    <button type="button" {...scope("app")} disabled={blocked}
-                      aria-label={text.pickerChoose(yapp.name)}
-                      aria-pressed={selected?.key === key}
-                      data-state={selected?.key === key ? "selected" : undefined}
-                      onClick={() => void model.pickMine(yapp)}
-                    >
-                      <WebxdcAppIcon />
-                      <span {...scope("app-text")}>
-                        <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
-                        <span data-type="caption" dir="auto" {...scope("app-line")}>
-                          {[yapp.version, model.bytes(yapp.size)].filter((part) => part !== null).join(" · ")}
-                        </span>
-                      </span>
-                    </button>
-                    {yapp.source.kind === "file" ? (
-                      // A file has no source to update from; its slot stays, so every row lines up.
-                      <span aria-hidden="true" {...scope("mine-gap")} />
-                    ) : (
-                      <HubIconButton label={text.pickerUpdate} size="sm" disabled={blocked}
-                        icon={<RefreshCw aria-hidden="true" />} onClick={() => void model.update(yapp)}
-                      />
-                    )}
-                    <HubIconButton label={text.pickerRemove} size="sm" disabled={blocked}
-                      icon={<Trash2 aria-hidden="true" />} onClick={() => void model.remove(yapp)}
-                    />
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-        <h4 data-type="caption" {...scope("group-title")}>{text.pickerMore}</h4>
         <ul {...scope("choices")}>
           <li>
             <button type="button" {...scope("choice")} aria-busy={blocked || undefined} disabled={blocked}
@@ -219,6 +214,24 @@ export function YappPickerView({
             </button>
           </li>
         </ul>
+        <div {...scope("drop")} data-state={dragging ? "over" : undefined}
+          onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+          onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={drop}
+        >
+          <span {...scope("drop-icon")} aria-hidden="true"><FileUp focusable={false} /></span>
+          <span {...scope("drop-text")}>
+            <span data-type="body" {...scope("drop-line")}>{text.addFromFileLine}</span>
+            {!isMobileRuntime() && <span data-type="caption" {...scope("drop-line")}>{text.pickerDrop}</span>}
+          </span>
+          <HubButton variant="secondary" size="sm" disabled={blocked} onClick={() => file.current?.click()}>
+            {text.addFromFile}
+          </HubButton>
+          <input ref={file} type="file" accept=".xdc" hidden tabIndex={-1} onChange={chooseFile} />
+        </div>
       </div>
     );
   }
@@ -226,7 +239,7 @@ export function YappPickerView({
   function catalog() {
     switch (model.step.kind) {
       case "sources":
-        return sources();
+        return addSources();
       case "privacy":
         return (
           <div {...scope("catalog-pane")}>
@@ -259,7 +272,7 @@ export function YappPickerView({
                         data-state={selected?.key === key ? "selected" : undefined}
                         onClick={() => model.openApp(catalog, app)}
                       >
-                        <WebxdcAppIcon />
+                        <WebxdcAppIcon size="sm" />
                         <span {...scope("app-text")}>
                           <span data-type="row-title" {...scope("app-name")}>{model.catalogText(app.name)}</span>
                           <span data-type="caption" {...scope("app-line")}>
@@ -321,7 +334,7 @@ export function YappPickerView({
   }
 
   return (
-    <div {...scope("picker")} data-layout={columns ? "columns" : "stacked"}>
+    <div {...scope("picker")}>
       {model.error !== null && (
         <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert"
           className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
@@ -331,35 +344,21 @@ export function YappPickerView({
       )}
       {selected !== null && (
         <div {...scope("picked")} data-state="selected" role="status">
-          <WebxdcAppIcon />
+          <WebxdcAppIcon size="sm" />
           <span data-type="row-title" dir="auto">{text.pickerSelected(selected.name)}</span>
         </div>
       )}
-      <div {...scope("picker-grid")}>
-        <section {...scope("picker-column")} aria-labelledby={catalogTitleId}>
-          <h3 id={catalogTitleId} {...scope("picker-title")}>{text.pickerTitle}</h3>
-          {catalog()}
-        </section>
-        <section {...scope("picker-column")} aria-labelledby={fileTitleId}>
-          <h3 id={fileTitleId} {...scope("picker-title")}>{text.pickerFileTitle}</h3>
-          <div {...scope("drop")} data-state={dragging ? "over" : undefined}
-            onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
-            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-            }}
-            onDrop={drop}
-          >
-            <span {...scope("drop-icon")} aria-hidden="true"><FileUp focusable={false} /></span>
-            <p data-type="body" {...scope("drop-line")}>{text.addFromFileLine}</p>
-            {!isMobileRuntime() && <p data-type="caption" {...scope("drop-line")}>{text.pickerDrop}</p>}
-            <HubButton variant="secondary" size="sm" disabled={blocked} onClick={() => file.current?.click()}>
-              {text.addFromFile}
-            </HubButton>
-            <input ref={file} type="file" accept=".xdc" hidden tabIndex={-1} onChange={chooseFile} />
-          </div>
-        </section>
-      </div>
+      <HubTabs
+        label={text.pickerTabs}
+        closeLabel={() => ""}
+        value={tab}
+        onValueChange={(next) => setTab(next as YappPickerTab)}
+        items={[
+          { id: "official", label: text.pickerOfficial, content: <div {...scope("pane")}>{official()}</div> },
+          { id: "mine", label: text.pickerMine, content: <div {...scope("pane")}>{mine()}</div> },
+          { id: "add", label: text.pickerAdd, content: <div {...scope("pane")}>{catalog()}</div> },
+        ]}
+      />
     </div>
   );
 }

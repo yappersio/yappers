@@ -148,7 +148,6 @@ export function ScopedCreateChannelFields({
             selected={appPick}
             onPick={onAppPick}
             busy={locked || appPhase === "leaving"}
-            columns
             addLabel={messages.webxdc.pickerUse}
           />
           {state.channelKind === "app" && appPick === null && (

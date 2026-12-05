@@ -322,17 +322,17 @@ describe("ScopedCreateChannelFields type-change motion", () => {
     expect(entering).toContain('data-app-picker="entering"');
     expect(entering).toContain('data-state="entering"');
     expect(entering).toContain('data-wide=""');
-    expect(entering).toContain("Pick from the catalog");
+    expect(entering).toContain("Yapp sources");
     expect(entering).toContain("Pick a Yapp to create this room.");
 
     const leaving = renderFields({ state: appState, canInstallApps: true, appPhase: "leaving", wide: true });
     expect(leaving).toContain('data-state="leaving"');
     expect(leaving).toContain('aria-hidden="true"');
-    expect(leaving).toContain("Pick from the catalog");
+    expect(leaving).toContain("Yapp sources");
 
     const gone = renderFields({ state: appState, canInstallApps: true, appPhase: "gone", wide: false });
     expect(gone).toContain('data-app-picker="gone"');
-    expect(gone).not.toContain("Pick from the catalog");
+    expect(gone).not.toContain("Yapp sources");
     expect(gone).not.toContain("Pick a Yapp to create this room.");
   });
 });
@@ -380,7 +380,7 @@ describe("ScopedCreateChannelDialogView", () => {
     expect(byRole(html, "button", "Cancel")).not.toBeNull();
     expect(byRole(html, "button", "Try again")).toBeNull();
     expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("md");
-    expect(html).not.toContain("Pick from the catalog");
+    expect(html).not.toContain("Yapp sources");
   });
 
   it("marks the chosen type card visibly, in every look's shared recipe", () => {
@@ -394,9 +394,7 @@ describe("ScopedCreateChannelDialogView", () => {
     expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("lg");
     expect(byRole(html, "dialog")?.attrs["data-create-channel"]).toBeDefined();
     expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("visible");
-    expect(html).toContain("Pick from the catalog");
-    expect(html).toContain("Your .xdc file");
-    expect(html).toContain("Choose a .xdc file");
+    expect(html).toContain("Yapp sources");
     expect(html).toContain("Pick a Yapp to create this room.");
     expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBe("true");
   });
@@ -406,14 +404,14 @@ describe("ScopedCreateChannelDialogView", () => {
       const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind }, { canInstallApps: true });
       expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("md");
       expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("gone");
-      expect(html).not.toContain("Pick from the catalog");
+      expect(html).not.toContain("Yapp sources");
       expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBeUndefined();
     }
   });
 
   it("explains that only app installers can pick a Yapp when the account cannot", () => {
     const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind: "app" });
-    expect(html).not.toContain("Pick from the catalog");
+    expect(html).not.toContain("Yapp sources");
     expect(html).toContain("Only people who can install apps can pick a Yapp here.");
     expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBeUndefined();
   });
