@@ -13,6 +13,7 @@ use serde_json::Value;
 pub const DEFAULT_SPACE_RELAY: &str = "https://euc1-1.relay.n0.iroh.link.";
 
 pub mod bloat;
+pub mod busy;
 pub mod chaos;
 pub mod faults;
 pub mod intensive;
@@ -21,6 +22,7 @@ pub mod mirror;
 pub mod moderation;
 pub mod spam;
 pub use bloat::BloatConfig;
+pub use busy::BusyConfig;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
 pub use intensive::IntensiveConfig;
@@ -87,6 +89,8 @@ pub struct Config {
     /// The intensive run (`config::intensive`), off unless `--intensive`
     /// turns it on.
     pub intensive: IntensiveConfig,
+    /// The busy Space (`config::busy`), off unless `--busy` turns it on.
+    pub busy: BusyConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -398,6 +402,7 @@ impl Default for Config {
             bloat: BloatConfig::default(),
             life: LifeConfig::default(),
             intensive: IntensiveConfig::default(),
+            busy: BusyConfig::default(),
         }
     }
 }
@@ -830,6 +835,47 @@ impl Config {
         config.dms.attachment_max_bytes = 4 * 1024 * 1024;
         config.intensive = IntensiveConfig::for_duration(duration_s);
         config
+    }
+
+    /// The busy preset (`--busy [--duration D]`): the busy Space's own
+    /// people, Spaces and traffic (`orch::busy`) and nothing else of the
+    /// seeded scenario -- no other accounts, Spaces, churn or main-plan
+    /// voice.
+    #[must_use]
+    pub fn busy(duration_s: u64) -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 0,
+                devices_per_multi: 2,
+                two_accounts: 0,
+                single: 0,
+            },
+            ..Self::default()
+        };
+        config.friends.declines = 0;
+        config.friends.block_unblock = false;
+        config.dms.messages = 0;
+        config.spaces.count = 0;
+        config.spaces.messages = 0;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.moderation.enabled = false;
+        config.mirror.enabled = false;
+        config.activity.duration_s = duration_s;
+        config.convergence.timeout_s = if duration_s < 1_800 { 360 } else { 600 };
+        config.with_busy(duration_s);
+        config
+    }
+
+    /// Adds the busy Space to this preset (`--busy` beside `--intensive`):
+    /// its people come on top of the preset's, and the bots' command
+    /// concurrency grows with them.
+    pub fn with_busy(&mut self, duration_s: u64) {
+        self.busy = BusyConfig::for_duration(duration_s);
+        self.activity.max_concurrent_actions = self.activity.max_concurrent_actions.max(32);
+        self.activity.spawn_parallelism = self.activity.spawn_parallelism.max(8);
+        // A crowd's sends, polls and reactions compete for the same bots.
+        self.timeouts.command_s = self.timeouts.command_s.max(60);
     }
 
     /// The bloat preset (`--bloat`, `--bloat-quick`) for `bloat`: its own

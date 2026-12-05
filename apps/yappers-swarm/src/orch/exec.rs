@@ -242,6 +242,18 @@ fn transient_before_send(code: &str) -> bool {
         || code == "scoped_storage_unavailable"
 }
 
+/// The hash and size a typed payload has once sent, made again from its seed.
+fn typed_file_hash(kind: &str, seed: u64, size: u64) -> Option<(String, u64)> {
+    let path = std::env::temp_dir().join(format!(
+        "yappers-swarm-typed-{}-{seed}-{size}.{}",
+        std::process::id(),
+        crate::files::kinds::extension(kind)
+    ));
+    let written = crate::files::kinds::write_kind(&path, kind, seed, size).ok();
+    let _ = std::fs::remove_file(&path);
+    written.map(|written| (written.sha256, written.size))
+}
+
 /// Which friend-code kind `--friend-code` names: the permanent `YAPPERS:`
 /// code, the long `hubfriend1:` invite, else a short code.
 fn friend_code_kind(code: &str) -> &'static str {
@@ -267,6 +279,12 @@ pub struct Exec {
     share_links: OnceLock<ShareLinks>,
     /// The `--friend-code` the setup bots request.
     friend_code: OnceLock<String>,
+    /// The plan accounts that requested the `--friend-code` (the busy Space's
+    /// owner hooks DM and call the operator from them).
+    friend_code_accounts: Mutex<Vec<String>>,
+    /// The accounts that may make the operator's friends (the busy Space's
+    /// owner hooks); every account when empty.
+    friend_code_candidates: Mutex<Vec<String>>,
     me: Weak<Exec>,
     probes: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -330,6 +348,8 @@ impl Exec {
             join_links: tokio::sync::Mutex::new(HashMap::new()),
             share_links: OnceLock::new(),
             friend_code: OnceLock::new(),
+            friend_code_accounts: Mutex::new(Vec::new()),
+            friend_code_candidates: Mutex::new(Vec::new()),
             me: me.clone(),
             probes: Mutex::new(Vec::new()),
         })
@@ -343,6 +363,23 @@ impl Exec {
     /// Turns on `--friend-code` for this run.
     pub fn install_friend_code(&self, code: String) {
         let _ = self.friend_code.set(code);
+    }
+
+    /// Limits the `--friend-code` requesters to `accounts`.
+    pub fn set_friend_code_candidates(&self, accounts: Vec<String>) {
+        *self
+            .friend_code_candidates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = accounts;
+    }
+
+    /// The accounts that requested the `--friend-code`.
+    #[must_use]
+    pub fn friend_code_accounts(&self) -> Vec<String> {
+        self.friend_code_accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
@@ -1083,8 +1120,22 @@ impl Exec {
             .iter()
             .filter(|account| !deferred.contains(&account.id))
             .collect();
+        // A busy Space's own people make the friends, so its owner hooks can
+        // DM and call the operator.
+        let candidates = self
+            .friend_code_candidates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !candidates.is_empty() {
+            accounts.retain(|account| candidates.contains(&account.id));
+        }
         Rng::stream(self.config.seed, "friend-code").shuffle(&mut accounts);
         let chosen: Vec<PlanAccount> = accounts.into_iter().take(3).cloned().collect();
+        self.friend_code_accounts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(chosen.iter().map(|account| account.id.clone()));
         if chosen.is_empty() {
             return;
         }
@@ -1350,6 +1401,24 @@ impl Exec {
             let exec = Arc::clone(self);
             tasks.spawn(async move {
                 if !exec.create_space(&space).await {
+                    return;
+                }
+                if exec.config.busy.enabled {
+                    // A crowd joins a few at a time, as a link shared in a
+                    // chat brings people in.
+                    let slots = Arc::new(Semaphore::new(exec.config.busy.join_parallelism.max(1)));
+                    let mut joins = tokio::task::JoinSet::new();
+                    for member in space.members.iter().filter(|member| member.at_ms.is_none()) {
+                        let exec = Arc::clone(&exec);
+                        let space = space.clone();
+                        let member = member.clone();
+                        let slots = Arc::clone(&slots);
+                        joins.spawn(async move {
+                            let _slot = slots.acquire_owned().await;
+                            exec.join(&space, &member).await;
+                        });
+                    }
+                    while joins.join_next().await.is_some() {}
                     return;
                 }
                 for member in space.members.iter().filter(|member| member.at_ms.is_none()) {
@@ -1969,7 +2038,12 @@ impl Exec {
         Value::Array(
             files
                 .iter()
-                .map(|file| json!({ "name": file.name, "size": file.size, "seed": file.seed }))
+                .map(|file| match &file.kind {
+                    Some(kind) => json!({
+                        "name": file.name, "size": file.size, "seed": file.seed, "kind": kind,
+                    }),
+                    None => json!({ "name": file.name, "size": file.size, "seed": file.seed }),
+                })
                 .collect(),
         )
     }
@@ -1984,11 +2058,30 @@ impl Exec {
         files
             .iter()
             .map(|file| {
-                let sha256 = crate::files::random_sha256(file.seed, file.size);
-                let written = reported
+                let entry = reported
                     .iter()
-                    .find(|entry| entry["name"] == file.name.as_str())
-                    .and_then(|entry| entry["sha256"].as_str());
+                    .find(|entry| entry["name"] == file.name.as_str());
+                if let Some(kind) = file.kind.as_deref().filter(|kind| *kind != "bin") {
+                    // A typed payload: the bytes the send carries (a photo's
+                    // metadata stripped), as the bot reported them, else made
+                    // again here from the seed.
+                    let (sha256, size) = entry
+                        .and_then(|entry| {
+                            Some((
+                                entry["sha256"].as_str()?.to_owned(),
+                                entry["size"].as_u64()?,
+                            ))
+                        })
+                        .or_else(|| typed_file_hash(kind, file.seed, file.size))
+                        .unwrap_or_default();
+                    return FileRecord {
+                        name: file.name.clone(),
+                        size,
+                        sha256,
+                    };
+                }
+                let sha256 = crate::files::random_sha256(file.seed, file.size);
+                let written = entry.and_then(|entry| entry["sha256"].as_str());
                 if written.is_some_and(|written| written != sha256) {
                     self.progress(&format!(
                         "harness fault: {} was written with another hash",
@@ -2195,7 +2288,70 @@ impl Exec {
         );
     }
 
+    /// The account ids and composer references of a message's mentions:
+    /// each `@<display name>` in the text names that member.
+    fn mention_references(&self, message: &PlanSpaceMsg) -> (Vec<String>, Vec<Value>) {
+        let mut mentions = Vec::new();
+        let mut references = Vec::new();
+        for account in &message.mentions {
+            let Some(id) = self.real_account(account) else {
+                continue;
+            };
+            let name = format!("@{}", self.account(account).display_name);
+            let Some(at) = message.text.find(&name) else {
+                continue;
+            };
+            let start = message.text[..at].encode_utf16().count();
+            let end = start + name.encode_utf16().count();
+            references.push(json!({ "start": start, "end": end, "kind": "member", "id": id }));
+            mentions.push(id);
+        }
+        (mentions, references)
+    }
+
+    /// The author's device shows "typing" in the message's channel (best
+    /// effort: a person who types and gets no indicator still sends).
+    async fn show_typing(&self, message: &PlanSpaceMsg) {
+        let (space_id, channel_id) = {
+            let ledger = ledger::lock(&self.ledger);
+            let record = ledger.spaces.get(&message.space);
+            (
+                record.and_then(|record| record.space_id.clone()),
+                record.and_then(|record| {
+                    record
+                        .channels
+                        .get(message.channel as usize)
+                        .cloned()
+                        .flatten()
+                }),
+            )
+        };
+        let (Some(space_id), Some(channel_id)) = (space_id, channel_id) else {
+            return;
+        };
+        let devices = &self.account(&message.author).devices;
+        let device = &devices[message.device_pref as usize % devices.len()];
+        if let Some(slot) = self.fleet.slot(device)
+            && slot.is_online()
+        {
+            let _ = self
+                .fleet
+                .call(
+                    &slot,
+                    "bloat_typing",
+                    json!({ "spaceId": space_id, "channelId": channel_id, "typing": true }),
+                    Duration::from_secs(10),
+                )
+                .await;
+        }
+    }
+
     async fn run_space_message(&self, message: &PlanSpaceMsg) {
+        if message.typing_ms > 0 {
+            self.at(message.at_ms.saturating_sub(message.typing_ms))
+                .await;
+            self.show_typing(message).await;
+        }
         self.at(message.at_ms).await;
         let space = self
             .plan
@@ -2245,11 +2401,21 @@ impl Exec {
             return;
         }
         let (cmd, args, timeout) = if message.files.is_empty() {
-            (
-                "send_space",
-                json!({ "spaceId": space_id, "channelId": channel_id, "text": message.text }),
-                self.command_timeout(),
-            )
+            let mut args =
+                json!({ "spaceId": space_id, "channelId": channel_id, "text": message.text });
+            if let Some(parent) = message
+                .reply_to
+                .as_ref()
+                .and_then(|key| self.plan.space_msgs.iter().find(|other| other.key == *key))
+            {
+                args["replyTo"] = json!(parent.nonce);
+            }
+            let (mentions, references) = self.mention_references(message);
+            if !mentions.is_empty() {
+                args["mentions"] = json!(mentions);
+                args["references"] = json!(references);
+            }
+            ("send_space", args, self.command_timeout())
         } else {
             (
                 "send_space_files",

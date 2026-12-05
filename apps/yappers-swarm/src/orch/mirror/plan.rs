@@ -162,6 +162,7 @@ pub fn generate(config: &Config) -> MirrorPlan {
                     name: format!("{nonce}-0.bin"),
                     size,
                     seed: rng.next_u64(),
+                    kind: None,
                 },
                 key,
                 nonce,
