@@ -40,6 +40,8 @@ use hub_core::{
     voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
     voice_state::VoiceJoinId,
 };
+#[cfg(test)]
+use hub_core::ids::AccountId;
 use hub_net::live_audio::LiveAudioSession;
 use tokio::{
     sync::broadcast,
