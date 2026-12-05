@@ -766,6 +766,8 @@ pub(crate) struct PreparedRestoreBackupSearch {
 }
 
 impl PreparedRestoreBackupSearch {
+    /// A search under a fresh nonce that continues no earlier locator.
+    #[cfg(test)]
     pub(crate) fn new(
         identity: LocalIdentity,
         secrets: Arc<RestoreRendezvousSecrets>,
