@@ -5457,7 +5457,10 @@ impl ScopedRoomUseCases {
         let account_id = self.local_account_id()?;
         let stamp = self.app.store().local_account_authority_stamp(account_id)?;
         let cache = self.app.scoped_room_runtime.authority_cache();
-        let authority = cache.resolve(room_id, account_id, stamp, || {
+        // NW-16: a stranger's handshake names any room id it likes; the local authority is
+        // kept only for a room whose governance this device holds.
+        let keep = self.app.scoped_room_runtime.governances().holds(room_id);
+        let authority = cache.resolve(room_id, account_id, stamp, keep, || {
             self.build_local_account_authority(room_id, account_id)
                 .map(Some)
         })?;
@@ -5944,7 +5947,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         let cache = self.app.scoped_room_runtime.authority_cache();
-        cache.resolve(room_id, peer_account_id, stamp, || {
+        cache.resolve(room_id, peer_account_id, stamp, true, || {
             self.build_durable_peer_account_authority(room_id, local_account_id, peer_account_id)
         })
     }
