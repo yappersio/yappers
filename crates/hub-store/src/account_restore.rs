@@ -186,10 +186,10 @@ fn restored_identity(
     let authorization = store
         .governance()
         .get(pending.status.account_id, installed.authorization)
-        .map_err(|_| StoreError::IdentityInitCorrupt("restored authorization missing"))?
-        .ok_or(StoreError::IdentityInitCorrupt(
-            "restored authorization missing",
-        ))?;
+        .map_err(|_| StoreError::IdentityInitCorrupt("restored authorization missing"))?;
+    let Some(authorization) = authorization else {
+        return checkpointed_restored_identity(store, pending, installed);
+    };
     let manifest = store
         .manifests()
         .get_trusted(pending.status.account_id, installed.manifest)
@@ -207,6 +207,33 @@ fn restored_identity(
         return Err(StoreError::IdentityInitCorrupt(
             "restored selectors mismatch",
         ));
+    }
+    Ok(identity)
+}
+
+/// SD-2: a governance checkpoint may prune the restore's own authorization below the account's
+/// base while the journal still waits for its mailbox step. The identity marker written when the
+/// restore installed names that authorization and manifest; it stands for it when it matches the
+/// installed row and the journal's selectors, and the marker audit validates it against the
+/// checkpoint (`audit_checkpointed_identity`), as it does for every checkpointed identity.
+fn checkpointed_restored_identity(
+    store: &Store,
+    pending: &PendingAccountRestore,
+    installed: &InstalledRestore,
+) -> StoreResult<crate::LocalIdentity> {
+    let missing = StoreError::IdentityInitCorrupt("restored authorization missing");
+    let Some(identity) = crate::identity_init::marker::load_at(store.data_dir())? else {
+        return Err(missing);
+    };
+    if identity.kind() != crate::identity_init::marker::LocalIdentityKind::Restored
+        || identity.governance_op_id() != installed.authorization
+        || identity.manifest_id() != installed.manifest
+        || identity.account_id() != pending.status.account_id
+        || identity.device_id() != pending.status.device_id
+        || identity.device_generation() != pending.status.device_generation
+        || identity.iroh_endpoint_id() != pending.status.endpoint_id
+    {
+        return Err(missing);
     }
     Ok(identity)
 }
@@ -3168,6 +3195,117 @@ mod tests {
         reopened.abandon_account_restore().unwrap();
         assert!(reopened.pending_account_restore().unwrap().is_none());
         assert!(!reopened.vault().has_any_records().unwrap());
+    }
+
+    /// SD-2: a words restore whose mailbox step has not finished must reopen after a governance
+    /// checkpoint pruned the restore's own authorization, as the marker audit already does.
+    #[test]
+    fn installed_restore_reopens_after_a_checkpoint_pruned_its_authorization() {
+        use hub_core::governance::{
+            DeviceAuthorizedPayload, GovernanceCheckpointSeenPayload, GovernanceRefs,
+        };
+        let fixture = activation_fixture();
+        let account = fixture.status.account_id;
+        let identity = fixture.store.local_identity().unwrap().unwrap();
+        let directory = fixture._dir.path().to_path_buf();
+        let heads = |store: &Store| {
+            let read = store.database().begin_read().unwrap();
+            let snapshot = crate::governance::snapshot_in_read(&read, account).unwrap();
+            let height = snapshot
+                .operations
+                .iter()
+                .map(|op| op.unsigned.id_body.logical_height)
+                .max()
+                .unwrap()
+                + 1;
+            (snapshot.operations, snapshot.frontier, height)
+        };
+        // The lost old device is removed: the restored device is the only live one.
+        let old: DeviceAuthorizedPayload = hub_core::codec::decode_canonical_body(
+            fixture.governance[0]
+                .unsigned
+                .id_body
+                .action_payload
+                .as_slice(),
+        )
+        .unwrap();
+        let (_, frontier, height) = heads(&fixture.store);
+        let revoke = fixture
+            .root
+            .revoke_device(
+                old.device_id,
+                old.device_generation,
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height,
+            )
+            .unwrap();
+        fixture
+            .store
+            .governance()
+            .append(&revoke, &frontier)
+            .unwrap();
+        // What hub-app's `checkpoint_after_restore` writes: the root's checkpoint and the
+        // restored device's CHECKPOINT_SEEN, which prunes everything below the base.
+        let (operations, frontier, height) = heads(&fixture.store);
+        let complete = hub_viewbase::validate_complete_governance(account, &operations).unwrap();
+        let payload = hub_viewbase::governance_checkpoint_payloads(&complete)
+            .unwrap()
+            .remove(0);
+        let checkpoint = fixture
+            .root
+            .sign_governance_checkpoint(
+                &payload,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height,
+            )
+            .unwrap();
+        let frontier = fixture
+            .store
+            .governance()
+            .append(&checkpoint, &frontier)
+            .unwrap();
+        let seen = fixture
+            .device
+            .signing_key()
+            .sign_checkpoint_seen(
+                &GovernanceCheckpointSeenPayload {
+                    version: hub_core::wire::WireVersion::new(),
+                    account_id: account,
+                    device_id: fixture.device.device_id(),
+                    device_generation: fixture.device.generation(),
+                    checkpoint_id: checkpoint.unsigned.governance_op_id,
+                    ext: Default::default(),
+                },
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height + 1,
+            )
+            .unwrap();
+        fixture.store.governance().append(&seen, &frontier).unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .governance()
+                .get(account, identity.governance_op_id())
+                .unwrap(),
+            None,
+            "the restore's authorization is pruned below the base"
+        );
+        // The marker audit accepts the checkpointed identity; the journal is still not Ready.
+        assert_eq!(fixture.store.local_identity().unwrap(), Some(identity));
+        assert_ne!(
+            fixture
+                .store
+                .pending_account_restore()
+                .unwrap()
+                .unwrap()
+                .phase,
+            AccountRestoreJournalPhase::Ready
+        );
+        drop(fixture.store);
+        let reopened = Store::open(Some(&directory)).expect("the store reopens");
+        assert_eq!(reopened.local_identity().unwrap(), Some(identity));
     }
 
     #[test]
