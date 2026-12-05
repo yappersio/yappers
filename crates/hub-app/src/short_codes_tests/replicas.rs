@@ -85,6 +85,8 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
         matches!(bob.app.short_codes().resolve(&registry, &code.display(), NOW_MS).await,
         Ok(ResolvedShortCode::FriendInvite { display_name: Some(label), .. }) if label == "After")
     );
+    // The record days owed after today's, as the republisher writes them (REL-19).
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
     assert_eq!(
         bob.app
             .short_codes()

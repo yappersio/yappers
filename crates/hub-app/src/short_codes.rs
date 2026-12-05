@@ -88,8 +88,10 @@
 //! on the same passes and the same reseal window as its lookup code, so a
 //! code that lives until revoked costs no more writes per week than one that
 //! lives a week. Every short code's ticket is written once per record day it
-//! may be looked up on (`publish_short_days`, REL-19: the record root is
-//! salted with the day, so a dictionary of roots serves one day only). Rotating it ([`ShortCodes::rotate_space_short_code`]) retires
+//! may be looked up on (REL-19: the record root is salted with the day, so a
+//! dictionary of roots serves one day only): today's at once, so the code
+//! resolves when it is handed out, and the other days owed to the republisher
+//! (`publish_short_days`, `OwedShortDays`). Rotating it ([`ShortCodes::rotate_space_short_code`]) retires
 //! the old one and makes a new one of the same lifetime; revoking or
 //! forgetting the Space code retires both.
 //! Failed passes retry after one second, backing off to one minute. A code
@@ -607,6 +609,8 @@ pub(crate) struct ShortCodeState {
     departed: Mutex<std::collections::BTreeSet<RoomId>>,
     /// Retirements, forgotten Space codes and sealed tickets (`lifecycle`).
     lifecycle: Lifecycle,
+    /// The short codes' record days still to be written after today's.
+    pub(crate) owed: OwedShortDays,
 }
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
@@ -855,7 +859,14 @@ impl<'app> ShortCodes<'app> {
             .into_iter()
             .chain(retired_member)
         {
-            if let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+            if let Err(error) = publish_retirement(
+                registry,
+                &self.app.short_code_state().owed,
+                &publisher,
+                &retired,
+                ticket_now,
+            )
+            .await
             {
                 tracing::warn!(?error, "short codes: a rotated code was not retired yet");
                 self.update(|book| queue_retirements(book, [retired]))?;
@@ -1363,6 +1374,7 @@ impl<'app> ShortCodes<'app> {
                 let (secret, publisher) = (short.secret, publisher.clone());
                 publish_short_days(
                     registry,
+                    &self.app.short_code_state().owed,
                     &short.code,
                     self.ticket_now(now_ms),
                     short.expires_at_ms,
@@ -1775,7 +1787,15 @@ impl<'app> ShortCodes<'app> {
         let short = KeptSpaceShort::new(&publisher, kept.room_id, lifetime, now_ms).await?;
         let ticket_now = self.ticket_now(now_ms);
         let lifecycle = &self.app.short_code_state().lifecycle;
-        let expiry = publish_space_short(registry, &publisher, &kept, &short, ticket_now).await?;
+        let expiry = publish_space_short(
+            registry,
+            &self.app.short_code_state().owed,
+            &publisher,
+            &kept,
+            &short,
+            ticket_now,
+        )
+        .await?;
         lifecycle.note_short_sealed(short.chars(), expiry);
         let mut rotated = None;
         let mut old = None;
@@ -2443,6 +2463,7 @@ async fn publish_bot_add(
         let (secret, publisher) = (short.secret, publisher.clone());
         publish_short_days(
             registry,
+            &app.short_code_state().owed,
             &short.code,
             now_ms,
             short.expires_at_ms,
@@ -2522,31 +2543,115 @@ fn friend_subject(friend: &FriendCodes) -> Option<CodeSubject> {
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
 /// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
 /// (R3-A-01). The first failure ends the publish, as before.
-/// REL-19: publishes a short code's ticket under every record day of a ticket sealed as of
-/// `now_ms` that expires at `expires_at_ms` (`hub_crypto::short_code_publish_days`), so a
-/// resolver finds it with today's root whatever day its clock reads while the ticket lives.
-/// `seal` seals it under one day's keys; each day's memory-hard root and the seal run off the
-/// async workers.
+/// REL-19: publishes a short code's ticket under today's record root, so whoever asked gets
+/// a code that resolves at once, and owes `owed` the other record days of a ticket sealed as of
+/// `now_ms` that expires at `expires_at_ms` (`hub_crypto::short_code_publish_days`), which the
+/// republisher writes without keeping the caller waiting. `seal` seals the ticket under one
+/// day's keys; each day's memory-hard root and the seal run off the async workers.
 pub(crate) async fn publish_short_days(
     registry: &dyn ShortCodeRegistry,
+    owed: &OwedShortDays,
     code: &ShortCode,
     now_ms: u64,
     expires_at_ms: u64,
     seal: impl Fn(&ShortCodeRecords) -> Result<Vec<Vec<u8>>, ShortCodeError> + Send + Sync + 'static,
 ) -> Result<(), ShortCodeUseError> {
-    let seal = std::sync::Arc::new(seal);
-    for day in short_code_publish_days(now_ms, expires_at_ms) {
-        let (code, seal) = (code.clone(), std::sync::Arc::clone(&seal));
-        let (records, chunks) = tokio::task::spawn_blocking(move || {
-            let records = code.records(day)?;
-            let chunks = seal(&records)?;
-            Ok::<_, ShortCodeError>((records, chunks))
-        })
-        .await
-        .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
-        publish_chunks(registry, |index| records.record_seed(index), &chunks).await?;
-    }
+    let seal: Arc<SealDay> = Arc::new(seal);
+    let today = short_code_record_day(now_ms);
+    publish_short_day(registry, code, today, &seal).await?;
+    owed.owe(OwedDays {
+        code: code.clone(),
+        days: short_code_publish_days(now_ms, expires_at_ms)
+            .filter(|day| *day != today)
+            .collect(),
+        seal,
+    });
     Ok(())
+}
+
+/// Seals a short code's ticket under one record day's keys.
+type SealDay =
+    dyn Fn(&ShortCodeRecords) -> Result<Vec<Vec<u8>>, ShortCodeError> + Send + Sync + 'static;
+
+/// Writes `code`'s ticket, as `seal` seals it, under record day `day`'s keys.
+async fn publish_short_day(
+    registry: &dyn ShortCodeRegistry,
+    code: &ShortCode,
+    day: u32,
+    seal: &Arc<SealDay>,
+) -> Result<(), ShortCodeUseError> {
+    let (code, seal) = (code.clone(), Arc::clone(seal));
+    let (records, chunks) = tokio::task::spawn_blocking(move || {
+        let records = code.records(day)?;
+        let chunks = seal(&records)?;
+        Ok::<_, ShortCodeError>((records, chunks))
+    })
+    .await
+    .map_err(|_| ShortCodeUseError::BindingUnavailable)??;
+    publish_chunks(registry, |index| records.record_seed(index), &chunks).await
+}
+
+/// One short code's record days still to be written, and how its ticket is sealed.
+struct OwedDays {
+    code: ShortCode,
+    days: Vec<u32>,
+    seal: Arc<SealDay>,
+}
+
+/// REL-19: the record days [`publish_short_days`] owes after today's, kept in memory until
+/// [`Self::publish`] writes them (the republisher does as soon as some are owed, and at the end
+/// of each pass). A day lost to a restart is written again by the next pass that republishes
+/// its code.
+#[derive(Default)]
+pub(crate) struct OwedShortDays {
+    jobs: Mutex<Vec<OwedDays>>,
+    ready: tokio::sync::Notify,
+}
+
+impl OwedShortDays {
+    fn owe(&self, job: OwedDays) {
+        if job.days.is_empty() {
+            return;
+        }
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(job);
+        self.ready.notify_one();
+    }
+
+    /// Waits until some record days are owed.
+    pub(crate) async fn ready(&self) {
+        self.ready.notified().await;
+    }
+
+    /// Writes every owed record day through `registry`; a code whose write fails keeps the days
+    /// it still owes. Returns whether all were written.
+    pub(crate) async fn publish(&self, registry: &dyn ShortCodeRegistry) -> bool {
+        let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut all = true;
+        for mut job in jobs {
+            while let Some(&day) = job.days.first() {
+                match publish_short_day(registry, &job.code, day, &job.seal).await {
+                    Ok(()) => {
+                        job.days.remove(0);
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "short codes: an owed record day was not written");
+                        all = false;
+                        break;
+                    }
+                }
+            }
+            if !job.days.is_empty() {
+                self.jobs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(job);
+            }
+        }
+        all
+    }
 }
 
 /// `code`'s record keys for the day of `now_ms`, what a lookup and a read-back use; the

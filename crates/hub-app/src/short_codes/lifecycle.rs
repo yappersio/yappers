@@ -333,6 +333,7 @@ pub(super) const fn space_ticket_expiry(ticket_now: u64) -> u64 {
 /// code's record 0.
 pub(super) async fn publish_retirement(
     registry: &dyn ShortCodeRegistry,
+    owed: &OwedShortDays,
     publisher: &ShortCodePublisher,
     retirement: &Retirement,
     ticket_now: u64,
@@ -358,6 +359,7 @@ pub(super) async fn publish_retirement(
             let publisher = publisher.clone();
             publish_short_days(
                 registry,
+                owed,
                 &parse_short(chars)?,
                 ticket_now,
                 retirement.until_ms,
@@ -389,6 +391,7 @@ pub(super) fn parse_short(chars: [u8; SHORT_CODE_CHARS]) -> Result<ShortCode, Sh
 /// [`LOOKUP_TICKET_LIFETIME_MS`] from now, or at the code's end if sooner.
 pub(super) async fn publish_space_short(
     registry: &dyn ShortCodeRegistry,
+    owed: &OwedShortDays,
     publisher: &ShortCodePublisher,
     kept: &KeptSpaceCode,
     short: &KeptSpaceShort,
@@ -400,6 +403,7 @@ pub(super) async fn publish_space_short(
     let publisher = publisher.clone();
     publish_short_days(
         registry,
+        owed,
         &short.code()?,
         ticket_now,
         expiry,
@@ -472,7 +476,8 @@ impl ShortCodes<'_> {
             if !self.still_opens(registry, &retirement.code, now_ms).await? {
                 continue;
             }
-            match publish_retirement(registry, &publisher, &retirement, ticket_now).await {
+            let owed = &self.app.short_code_state().owed;
+            match publish_retirement(registry, owed, &publisher, &retirement, ticket_now).await {
                 Ok(()) => written += 1,
                 Err(error) => tracing::warn!(
                     ?error,
@@ -622,7 +627,9 @@ impl ShortCodes<'_> {
         {
             return Ok(false);
         }
-        let expiry = publish_space_short(registry, publisher, kept, short, ticket_now).await?;
+        let owed = &self.app.short_code_state().owed;
+        let expiry =
+            publish_space_short(registry, owed, publisher, kept, short, ticket_now).await?;
         lifecycle.note_short_sealed(short.chars(), expiry);
         Ok(true)
     }

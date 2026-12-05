@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     ShortCodeUseError,
-    short_codes::{publish_short_days, short_records_today},
+    short_codes::{OwedShortDays, publish_short_days, short_records_today},
 };
 
 /// How many pairing short-code lookups one process makes in [`LOOKUP_WINDOW`].
@@ -144,8 +144,11 @@ impl PublishedPairingShortCode {
     pub async fn retire(&self) {
         let (secret, publisher, expires_at_ms) =
             (self.secret, self.publisher.clone(), self.expires_at_ms);
+        // In the background already: every record day is written here.
+        let owed = OwedShortDays::default();
         let result = publish_short_days(
             self.registry.as_ref(),
+            &owed,
             &self.code,
             hub_core::time::unix_now_ms_saturating(),
             expires_at_ms,
@@ -169,6 +172,8 @@ impl PublishedPairingShortCode {
         .await;
         if let Err(error) = result {
             tracing::debug!(%error, "pairing short code: the retirement was not written");
+        } else if !owed.publish(self.registry.as_ref()).await {
+            tracing::debug!("pairing short code: a retirement record day was not written");
         }
     }
 
@@ -204,8 +209,10 @@ pub async fn publish_pairing_short_code(
     .map_err(|_| PairingShortCodeError::Code(ShortCodeUseError::BindingUnavailable))?
     .map_err(|error| PairingShortCodeError::Code(error.into()))?;
     let (sealer, text) = (publisher.clone(), pairing_code.as_bytes().to_vec());
+    let owed = OwedShortDays::default();
     publish_short_days(
         registry.as_ref(),
+        &owed,
         &code,
         hub_core::time::unix_now_ms_saturating(),
         expires_at_ms,
@@ -227,6 +234,10 @@ pub async fn publish_pairing_short_code(
         },
     )
     .await?;
+    // Today's records resolve already; the other record days go out without keeping the
+    // caller waiting (REL-19). A pairing code lives minutes, so nothing outlives a restart.
+    let background = Arc::clone(&registry);
+    tokio::spawn(async move { owed.publish(background.as_ref()).await });
     Ok(PublishedPairingShortCode {
         code,
         secret,
@@ -434,6 +445,7 @@ mod tests {
         let sealer = publisher.clone();
         publish_short_days(
             registry.as_ref(),
+            &OwedShortDays::default(),
             &code,
             now_ms(),
             expires,
