@@ -3,15 +3,16 @@ use std::sync::Arc;
 use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, MeterReading, VoiceTuning};
 use hub_audio_platform::{
     AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
-    AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
-    DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
-    MicTestBridge, MicTestControls,
+    AudioFailureDetail, AudioOpenError, AudioPlatformError, AudioStreamFault, DesktopAudioBridge,
+    DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker,
+    DesktopAudioWorkerError, MicTestBridge, MicTestControls,
 };
 
 use crate::voice_audio::SoundPreviewStreams;
 use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
+    VoiceTransmitGate,
 };
 #[cfg(any(target_os = "android", test))]
 struct AndroidIdle {
@@ -160,8 +161,16 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
     }
 
     fn fail(&mut self, error: &DesktopAudioWorkerError) {
+        self.fail_with_detail(error, None);
+    }
+
+    fn fail_with_detail(
+        &mut self,
+        error: &DesktopAudioWorkerError,
+        detail: Option<AudioFailureDetail>,
+    ) {
         if let Some(fault) = self.fault.take() {
-            let _ = fault.send(worker_voice_error(error));
+            let _ = fault.send(worker_voice_failure(error, detail));
         }
     }
 
@@ -202,29 +211,32 @@ impl PlatformVoiceAudio {
         fault: VoiceStreamFault,
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = (purpose, session);
         #[cfg(target_os = "android")]
         if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
+            return Err(VoiceAudioError::DeviceUnavailable.into());
         }
         #[cfg(target_os = "ios")]
         if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
+            return Err(VoiceAudioError::DeviceUnavailable.into());
         }
         #[cfg(target_os = "android")]
         let lease = crate::android_audio::acquire(media.is_muted(), purpose, session)?;
         #[cfg(target_os = "android")]
         if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
+            return Err(VoiceAudioError::DeviceUnavailable.into());
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
-        .map_err(platform_voice_error)?;
+        .map_err(|error| open_voice_failure(&error))?;
+        // Where a worker that fails to start leaves its streams' detail.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let failure = streams.failure_slot();
         #[cfg(target_os = "android")]
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
@@ -249,8 +261,12 @@ impl PlatformVoiceAudio {
         };
         #[cfg(target_os = "android")]
         let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let worker = DesktopAudioWorker::spawn(streams, bridge)
-            .map_err(|error| worker_voice_error(&error))?;
+            .map_err(|error| worker_voice_failure(&error, failure.get()))?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let worker = DesktopAudioWorker::spawn(streams, bridge)
+            .map_err(|error| worker_voice_failure(&error, None))?;
         Ok(Box::new(PlatformVoiceStreams { worker, microphone }))
     }
 }
@@ -264,9 +280,14 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         fault: VoiceStreamFault,
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         self.open_for(selection, media, gate, fault, purpose, session)
     }
+    fn watch_devices(&self, on_change: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+        hub_audio_platform::AudioDeviceWatch::start(on_change)
+            .map(|watch| Box::new(watch) as Box<dyn Send>)
+    }
+
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
         #[cfg(target_os = "android")]
         crate::android_audio::ensure_initialized()?;
@@ -301,7 +322,7 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         self.open_for(
             selection,
             media,
@@ -328,7 +349,10 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
-        .map_err(platform_voice_error)?;
+        .map_err(|error| {
+            tracing::warn!(%error, "voice audio: the microphone test's devices do not open");
+            open_voice_failure(&error).error
+        })?;
         #[cfg(target_os = "android")]
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
@@ -359,7 +383,7 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             return Err(VoiceAudioError::DeviceBusy);
         }
         let streams = DesktopAudioStreams::open_playback(&sound_preview_output(selection))
-            .map_err(platform_voice_error)?;
+            .map_err(|error| open_voice_failure(&error).error)?;
         let bridge = SoundPreviewBridge {
             frames: frames.into(),
             tail: SOUND_PREVIEW_TAIL_FRAMES,
@@ -492,14 +516,30 @@ impl MicTestStreams for PlatformMicTest {
     }
 }
 
+/// Devices that did not open, classified by what the backend said, the detail kept for the log.
+fn open_voice_failure(error: &AudioOpenError) -> VoiceAudioFailure {
+    VoiceAudioFailure::detailed(error.detail.clone())
+}
+
+/// A worker that ended or never started on `error`, classified by the backend's `detail` when
+/// the device gave one.
+fn worker_voice_failure(
+    error: &DesktopAudioWorkerError,
+    detail: Option<AudioFailureDetail>,
+) -> VoiceAudioFailure {
+    match detail {
+        Some(detail) => VoiceAudioFailure::detailed(detail),
+        None => VoiceAudioFailure::plain(worker_voice_error(error)),
+    }
+}
+
 fn platform_voice_error(error: AudioPlatformError) -> VoiceAudioError {
     match error {
         AudioPlatformError::DeviceId | AudioPlatformError::DeviceUnavailable => {
             VoiceAudioError::DeviceUnavailable
         }
-        AudioPlatformError::Configuration | AudioPlatformError::UnsupportedFormat => {
-            VoiceAudioError::Failed
-        }
+        AudioPlatformError::UnsupportedFormat => VoiceAudioError::UnsupportedFormat,
+        AudioPlatformError::Configuration => VoiceAudioError::Failed,
         AudioPlatformError::BuildInput(fault)
         | AudioPlatformError::BuildOutput(fault)
         | AudioPlatformError::StartInput(fault)
@@ -643,7 +683,57 @@ mod tests {
         ));
         bridge.fail(&DesktopAudioWorkerError::Panicked);
         assert!(!media.is_stopped());
-        assert_eq!(reported.try_recv(), Ok(VoiceAudioError::DeviceUnavailable));
+        assert_eq!(
+            reported.try_recv(),
+            Ok(VoiceAudioFailure::plain(VoiceAudioError::DeviceUnavailable))
+        );
+    }
+
+    /// The 0.0.1 report: a call's devices failed as a bare `Failed`. A fault the backend told
+    /// more of reaches the keeper with its detail, classified by the backend's own kind.
+    #[test]
+    fn a_fault_with_the_backends_detail_keeps_it_and_is_classified_by_it() {
+        let (handle, _io) = hub_app::live_audio_media_channel();
+        let (fault, mut reported) = tokio::sync::oneshot::channel();
+        let mut bridge = HubDesktopAudioBridge {
+            media: Arc::new(handle),
+            gate: Arc::new(VoiceTransmitGate::default()),
+            fault: Some(fault),
+        };
+        let detail = AudioFailureDetail {
+            cause: hub_audio_platform::AudioFailureCause::Busy,
+            direction: Some(hub_audio_platform::AudioDirection::Input),
+            device: Some("Microphone (USB)".to_owned()),
+            chosen: false,
+            backend: Some("DeviceBusy: AUDCLNT_E_DEVICE_IN_USE".to_owned()),
+        };
+        bridge.fail_with_detail(
+            &DesktopAudioWorkerError::StreamFault(AudioStreamFault::Backend),
+            Some(detail.clone()),
+        );
+        let failure = reported.try_recv().unwrap();
+        assert_eq!(failure.error, VoiceAudioError::DeviceBusy);
+        assert_eq!(failure.detail, Some(detail));
+        let logged = failure.to_string();
+        assert!(logged.starts_with("device_busy"), "{logged}");
+        assert!(logged.contains("Microphone (USB)"), "{logged}");
+        assert!(logged.contains("AUDCLNT_E_DEVICE_IN_USE"), "{logged}");
+    }
+
+    #[test]
+    fn an_unsupported_format_is_its_own_error() {
+        assert_eq!(
+            platform_voice_error(AudioPlatformError::UnsupportedFormat),
+            VoiceAudioError::UnsupportedFormat
+        );
+        assert_eq!(
+            platform_voice_error(AudioPlatformError::Configuration),
+            VoiceAudioError::Failed
+        );
+        assert_eq!(
+            VoiceAudioError::UnsupportedFormat.code(),
+            "unsupported_format"
+        );
     }
 }
 

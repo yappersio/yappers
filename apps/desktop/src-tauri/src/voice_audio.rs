@@ -21,6 +21,7 @@ use std::sync::{
 };
 
 use hub_app::{LiveAudioMediaHandle, MeterReading, VoiceTuning};
+use hub_audio_platform::{AudioFailureCause, AudioFailureDetail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -60,6 +61,8 @@ pub(crate) enum VoiceAudioError {
     PermissionDenied,
     /// Another program holds the device.
     DeviceBusy,
+    /// The device offers no format or sample rate voice opens.
+    UnsupportedFormat,
     /// Anything else the audio stack reported.
     Failed,
 }
@@ -72,8 +75,63 @@ impl VoiceAudioError {
             Self::DeviceUnavailable => "device_unavailable",
             Self::PermissionDenied => "permission_denied",
             Self::DeviceBusy => "device_busy",
+            Self::UnsupportedFormat => "unsupported_format",
             Self::Failed => "audio_failed",
         }
+    }
+
+    /// The error a classified backend cause reads as.
+    pub(crate) const fn of_cause(cause: AudioFailureCause) -> Self {
+        match cause {
+            AudioFailureCause::Busy => Self::DeviceBusy,
+            AudioFailureCause::NotFound => Self::DeviceUnavailable,
+            AudioFailureCause::PermissionDenied => Self::PermissionDenied,
+            AudioFailureCause::UnsupportedFormat => Self::UnsupportedFormat,
+            AudioFailureCause::Unknown => Self::Failed,
+        }
+    }
+}
+
+/// Devices that did not open or that stopped: the classified error a UI shows, and, where the
+/// backend said more, what failed in full for the log ([`AudioFailureDetail`]: the device, its
+/// direction, whether it was chosen, and the backend's own error kind and message).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoiceAudioFailure {
+    pub(crate) error: VoiceAudioError,
+    pub(crate) detail: Option<AudioFailureDetail>,
+}
+
+impl VoiceAudioFailure {
+    /// A failure the backend said nothing more of.
+    pub(crate) const fn plain(error: VoiceAudioError) -> Self {
+        Self {
+            error,
+            detail: None,
+        }
+    }
+
+    /// A failure with what the backend told of it; its cause classifies the error.
+    pub(crate) fn detailed(detail: AudioFailureDetail) -> Self {
+        Self {
+            error: VoiceAudioError::of_cause(detail.cause),
+            detail: Some(detail),
+        }
+    }
+}
+
+impl From<VoiceAudioError> for VoiceAudioFailure {
+    fn from(error: VoiceAudioError) -> Self {
+        Self::plain(error)
+    }
+}
+
+impl std::fmt::Display for VoiceAudioFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.error.code())?;
+        if let Some(detail) = &self.detail {
+            write!(formatter, " ({detail})")?;
+        }
+        Ok(())
     }
 }
 
@@ -123,7 +181,7 @@ impl VoiceTransmitGate {
 
 /// Where opened streams report the fault that stopped them, once; dropped
 /// unsent when they stop for any other reason.
-pub(crate) type VoiceStreamFault = oneshot::Sender<VoiceAudioError>;
+pub(crate) type VoiceStreamFault = oneshot::Sender<VoiceAudioFailure>;
 
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -150,10 +208,18 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
         fault: VoiceStreamFault,
         _purpose: VoiceAudioPurpose,
         _session: u64,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         self.open(selection, media, gate, fault)
     }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError>;
+
+    /// Watches the system's audio devices: `on_change` runs, on a system thread, at every
+    /// device added, removed or changed, until the returned watch drops. A call's kept devices
+    /// try again at once on it. `None` where the backend watches nothing (the web view's
+    /// `devicechange` reports changes there).
+    fn watch_devices(&self, _on_change: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+        None
+    }
 
     /// Opens `selection`'s devices and starts moving audio between them and
     /// `media`, capture passing only while `gate` transmits. A fault that
@@ -164,7 +230,7 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError>;
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure>;
 
     /// Opens `selection`'s devices for the microphone test: what the
     /// microphone hears goes through a voice call's capture chain tuned as

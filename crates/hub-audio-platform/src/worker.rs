@@ -10,8 +10,8 @@ use std::{
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, FRAME_TIMESTAMP_STEP_US};
 
 use crate::{
-    AudioCallbackReport, AudioPipelineError, AudioPlatformError, AudioStreamFault,
-    DesktopAudioPipeline, DesktopAudioStreams, SelectedAudioDevices,
+    AudioCallbackReport, AudioFailureDetail, AudioPipelineError, AudioPlatformError,
+    AudioStreamFault, DesktopAudioPipeline, DesktopAudioStreams, SelectedAudioDevices,
 };
 
 /// The worker's native-device seam; CPAL desktop and Android voice-communication share all DSP.
@@ -27,6 +27,11 @@ pub trait AudioWorkerStreams: Send + 'static {
     /// Wakes `thread`, the worker, when capture samples land; a device without it wakes the
     /// worker only by its [`WORKER_TICK`] deadline.
     fn wake_on_capture(&self, _thread: thread::Thread) {}
+    /// What the first fault was, as the backend told it; `None` where the device says nothing
+    /// more than its fault code.
+    fn failure_detail(&self) -> Option<AudioFailureDetail> {
+        None
+    }
 }
 impl AudioWorkerStreams for DesktopAudioStreams {
     fn start(&self) -> Result<(), AudioPlatformError> {
@@ -56,6 +61,9 @@ impl AudioWorkerStreams for DesktopAudioStreams {
     fn wake_on_capture(&self, thread: thread::Thread) {
         self.wake_on_capture(thread);
     }
+    fn failure_detail(&self) -> Option<AudioFailureDetail> {
+        self.failure_detail()
+    }
 }
 
 /// The worker wakes when the device delivers capture (its period: 10 ms on WASAPI, 20 ms on
@@ -77,6 +85,14 @@ pub trait DesktopAudioBridge: Send + 'static {
     /// own thread; what that means for the bridge's side is the bridge's
     /// call: a voice media runs on and the devices are reopened.
     fn fail(&mut self, error: &DesktopAudioWorkerError);
+    /// [`Self::fail`], with what the backend told of the fault when the device said more.
+    fn fail_with_detail(
+        &mut self,
+        error: &DesktopAudioWorkerError,
+        _detail: Option<AudioFailureDetail>,
+    ) {
+        self.fail(error);
+    }
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool;
     fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame>;
 }
@@ -140,9 +156,9 @@ impl DesktopAudioWorker {
                 // The device worker feeds the output device every 5 ms: an MMCSS audio thread.
                 let _priority = hub_audio::AudioThreadPriority::enter();
                 let mut bridge = bridge;
-                let result = run_worker(streams, &mut bridge, worker_stop);
+                let result = run_worker(&streams, &mut bridge, worker_stop);
                 if let Err(error) = &result {
-                    bridge.fail(error);
+                    bridge.fail_with_detail(error, streams.failure_detail());
                 }
                 result
             })
@@ -181,7 +197,7 @@ impl Drop for DesktopAudioWorker {
 }
 
 fn run_worker(
-    streams: impl AudioWorkerStreams,
+    streams: &impl AudioWorkerStreams,
     bridge: &mut impl DesktopAudioBridge,
     stop: Arc<AtomicBool>,
 ) -> Result<(), DesktopAudioWorkerError> {
@@ -193,7 +209,7 @@ fn run_worker(
         .map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
     let result = pump(
-        &streams,
+        streams,
         bridge,
         &stop,
         &mut pipeline,

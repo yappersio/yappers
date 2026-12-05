@@ -11,11 +11,20 @@
 //! longer lists gives way to the system default of its direction until it
 //! is listed again ([`DeviceState::Fallback`]); devices that do not open at
 //! all leave the media without them ([`DeviceState::Lost`]) and are tried
-//! again. Retries pause [`FIRST_RETRY`] at first and twice as long each
-//! time, up to [`MAX_RETRY`]; streams that faulted after running
-//! [`STABLE_RUN`] reopen at once, as a changed system default does.
-//! Selecting other devices goes through the same task, so a switch that
-//! fails never stops the media either.
+//! again, each try the same fresh listing and open a person's Try again
+//! makes. Retries pause [`FIRST_RETRY`] at first and twice as long each
+//! time, up to [`MAX_RETRY`] ([`RetrySchedule`]); the system's own word that
+//! its devices changed (`devices_changed`, and on Windows the device watch
+//! the backend runs for the keeper's lifetime) tries again at once. Streams
+//! that faulted after running [`STABLE_RUN`] reopen at once, as a changed
+//! system default does. Selecting other devices, or the same ones again (Try
+//! again), goes through the same task, so a switch that fails never stops the
+//! media either.
+//!
+//! 0.0.1 report (2026-12): a call's devices failed as a bare `Failed`, and the
+//! log never said when they came back. Every failure is logged with what the
+//! backend said ([`VoiceAudioFailure`]), every change of cause again, and a
+//! recovery with how long audio was down and after how many tries.
 
 use std::{
     sync::{Arc, Weak},
@@ -30,20 +39,44 @@ use tokio::{
 };
 
 use crate::voice_audio::{
-    VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioPurpose, VoiceAudioStreams,
-    VoiceDeviceSelection, next_audio_session,
+    VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioFailure, VoiceAudioPurpose,
+    VoiceAudioStreams, VoiceDeviceSelection, next_audio_session,
 };
 
 use super::{DesktopVoice, shutdown_streams};
 
 /// The pause before the first retry, doubled after each until [`MAX_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-/// The longest pause between two tries while a device is missing or lost: the backoff doubles
-/// up to it, and the system's own device change (`devices_changed`) tries at once meanwhile
-/// (code review P5 #7).
-const MAX_RETRY: Duration = Duration::from_secs(60);
+/// The longest pause between two tries while a device is missing or lost. Low: a person in a
+/// call without audio waits at most this long once the device can open again (the 0.0.1
+/// report sat on a 60 s pause), and the system's own device change tries at once meanwhile.
+const MAX_RETRY: Duration = Duration::from_secs(5);
 /// Streams that ran this long before a fault reopen at once.
 const STABLE_RUN: Duration = Duration::from_secs(5);
+
+/// The pauses between retries: [`FIRST_RETRY`], doubling up to [`MAX_RETRY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RetrySchedule {
+    pause: Duration,
+}
+
+impl RetrySchedule {
+    const fn new() -> Self {
+        Self { pause: FIRST_RETRY }
+    }
+
+    /// Starts over from the first pause: a selection, a device change, a stable run.
+    const fn reset(&mut self) {
+        self.pause = FIRST_RETRY;
+    }
+
+    /// The pause before the next try; the one after it doubles.
+    fn next_pause(&mut self) -> Duration {
+        let pause = self.pause;
+        self.pause = (pause * 2).min(MAX_RETRY);
+        pause
+    }
+}
 
 /// How a media's devices stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +102,12 @@ impl DeviceState {
             Self::NoMicrophone => "no_microphone",
             Self::Lost(_) => "lost",
         }
+    }
+
+    /// Whether a person's Try again has anything to try: devices that do not run, or run
+    /// without a microphone.
+    pub(in crate::state) const fn needs_retry(self) -> bool {
+        matches!(self, Self::Lost(_) | Self::NoMicrophone)
     }
 }
 
@@ -104,6 +143,17 @@ impl KeptDevices {
         voice.follow_soundboard(&handle);
         let (state, receiver) = watch::channel(DeviceState::Ready);
         let session_key = next_audio_session();
+        let (commands, commands_rx) = mpsc::unbounded_channel();
+        // The system's device changes reach the keeper as a command; a weak sender, so the
+        // watch never keeps the keeper running once its owner let go.
+        let notify = commands.downgrade();
+        let watch = voice
+            .watch_devices(Box::new(move || {
+                if let Some(commands) = notify.upgrade() {
+                    let _ = commands.send(Command::DevicesChanged);
+                }
+            }))
+            .await;
         let mut keeper = Keeper {
             voice: Arc::downgrade(voice),
             handle,
@@ -113,11 +163,13 @@ impl KeptDevices {
             running: None,
             state,
             changed: Box::new(changed),
-            retry: FIRST_RETRY,
+            retry: RetrySchedule::new(),
             next: None,
+            outage: None,
+            announced: false,
+            _watch: watch,
         };
         keeper.attempt().await;
-        let (commands, commands_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(keeper.run(commands_rx));
         Self {
             session_key,
@@ -148,12 +200,12 @@ impl KeptDevices {
         answered.await.unwrap_or_else(|_| self.state())
     }
 
-    /// Shuts the devices down and waits until they are.
     /// The system's audio devices changed: a missing or lost device is tried again now.
     pub(in crate::state) fn devices_changed(&self) {
         let _ = self.commands.send(Command::DevicesChanged);
     }
 
+    /// Shuts the devices down and waits until they are.
     pub(in crate::state) async fn shutdown(self) {
         let _ = self.commands.send(Command::Shutdown);
         let _ = self.task.await;
@@ -171,18 +223,31 @@ struct Keeper {
     running: Option<Running>,
     state: watch::Sender<DeviceState>,
     changed: Box<dyn Fn() + Send + Sync>,
-    /// The pause before the next retry is scheduled.
-    retry: Duration,
+    /// The pauses between retries.
+    retry: RetrySchedule,
     /// When the devices are tried again: after a failure, and while the
     /// default stands in.
     next: Option<Instant>,
+    /// While no device runs: since when, after how many tries, and the last failure.
+    outage: Option<Outage>,
+    /// Whether the devices running was logged once.
+    announced: bool,
+    /// The system's device watch, for as long as the keeper runs.
+    _watch: Option<Box<dyn Send>>,
+}
+
+/// Devices that do not open, as the log tells them.
+struct Outage {
+    since: Instant,
+    tries: u32,
+    failure: VoiceAudioFailure,
 }
 
 /// Streams open now.
 struct Running {
     streams: Box<dyn VoiceAudioStreams>,
     /// Taken once it answered, so it is never polled again.
-    fault: Option<oneshot::Receiver<VoiceAudioError>>,
+    fault: Option<oneshot::Receiver<VoiceAudioFailure>>,
     opened_at: Instant,
 }
 
@@ -195,41 +260,41 @@ impl Keeper {
                 command = commands.recv() => match command {
                     Some(Command::Select(devices, answer)) => {
                         self.chosen = devices;
-                        self.retry = FIRST_RETRY;
+                        self.retry.reset();
                         self.stop_streams().await;
                         self.attempt().await;
                         let _ = answer.send(*self.state.borrow());
                     }
                     Some(Command::DevicesChanged) => {
                         if *self.state.borrow() != DeviceState::Ready {
-                            self.retry = FIRST_RETRY;
+                            tracing::debug!("voice audio: the system's devices changed; trying now");
+                            self.retry.reset();
                             self.retry_due().await;
                         }
                     }
                     Some(Command::Shutdown) | None => break,
                 },
                 () = self.handle.stopped() => break,
-                error = next_fault(&mut self.running) => self.faulted(error).await,
+                failure = next_fault(&mut self.running) => self.faulted(failure).await,
                 () = until(next) => self.retry_due().await,
             }
         }
         self.stop_streams().await;
     }
 
-    /// The running streams stopped on `error`.
-    async fn faulted(&mut self, error: VoiceAudioError) {
+    /// The running streams stopped on `failure`.
+    async fn faulted(&mut self, failure: VoiceAudioFailure) {
         let stable = self
             .running
             .as_ref()
             .is_some_and(|running| running.opened_at.elapsed() >= STABLE_RUN);
         self.stop_streams().await;
-        tracing::debug!(?error, stable, "voice audio: the devices failed");
         if stable {
-            self.retry = FIRST_RETRY;
+            tracing::info!(%failure, "voice audio: the devices stopped; reopening");
+            self.retry.reset();
             self.attempt().await;
         } else {
-            self.set_state(DeviceState::Lost(error));
-            self.schedule();
+            self.lost(failure);
         }
     }
 
@@ -262,7 +327,7 @@ impl Keeper {
     }
 
     /// Opens the selected devices, those of them the system lists, else the
-    /// system default.
+    /// system default: the whole of a manual Try again, from a fresh listing.
     async fn attempt(&mut self) {
         self.next = None;
         let Some(voice) = self.voice.upgrade() else {
@@ -295,6 +360,7 @@ impl Keeper {
                         self.set_state(DeviceState::NoMicrophone);
                         self.schedule();
                     } else if selection == self.chosen {
+                        self.retry.reset();
                         self.set_state(DeviceState::Ready);
                     } else {
                         self.set_state(DeviceState::Fallback);
@@ -302,12 +368,45 @@ impl Keeper {
                     }
                     return;
                 }
-                Err(error) => failure = failure.or(Some(error)),
+                Err(error) => {
+                    tracing::debug!(failure = %error, ?selection, "voice audio: devices do not open");
+                    failure = failure.or(Some(error));
+                }
             }
         }
-        self.set_state(DeviceState::Lost(
-            failure.unwrap_or(VoiceAudioError::Failed),
-        ));
+        self.lost(failure.unwrap_or_else(|| VoiceAudioError::Failed.into()));
+    }
+
+    /// No device opens, on `failure`: the media runs on without them and they are tried again.
+    fn lost(&mut self, failure: VoiceAudioFailure) {
+        let pause = self.retry.pause;
+        match &mut self.outage {
+            Some(outage) => {
+                outage.tries = outage.tries.saturating_add(1);
+                if outage.failure != failure {
+                    tracing::warn!(
+                        %failure,
+                        tries = outage.tries,
+                        down_ms = millis(outage.since.elapsed()),
+                        "voice audio: still no device opens, now for another reason"
+                    );
+                    outage.failure = failure.clone();
+                }
+            }
+            None => {
+                tracing::warn!(
+                    %failure,
+                    retry_ms = millis(pause),
+                    "voice audio: no device opens; the call goes on, retrying"
+                );
+                self.outage = Some(Outage {
+                    since: Instant::now(),
+                    tries: 1,
+                    failure: failure.clone(),
+                });
+            }
+        }
+        self.set_state(DeviceState::Lost(failure.error));
         self.schedule();
     }
 
@@ -319,19 +418,30 @@ impl Keeper {
 
     /// The next retry, after the current pause, which doubles.
     fn schedule(&mut self) {
-        self.next = Some(Instant::now() + self.retry);
-        self.retry = (self.retry * 2).min(MAX_RETRY);
+        self.next = Some(Instant::now() + self.retry.next_pause());
     }
 
-    fn set_state(&self, state: DeviceState) {
+    fn set_state(&mut self, state: DeviceState) {
+        if !matches!(state, DeviceState::Lost(_))
+            && let Some(outage) = self.outage.take()
+        {
+            tracing::info!(
+                state = state.code(),
+                down_ms = millis(outage.since.elapsed()),
+                tries = outage.tries,
+                last_failure = %outage.failure,
+                "voice audio: devices open again after an outage"
+            );
+        }
         let was = *self.state.borrow();
-        if was == state {
+        let first = !self.announced && !matches!(state, DeviceState::Lost(_));
+        if first {
+            self.announced = true;
+        }
+        if was == state && !first {
             return;
         }
         match state {
-            DeviceState::Lost(error) if !matches!(was, DeviceState::Lost(_)) => {
-                tracing::warn!(?error, "voice audio: no device opens; the call goes on");
-            }
             DeviceState::Fallback => {
                 tracing::warn!("voice audio: a selected device is missing; using the default");
             }
@@ -341,14 +451,21 @@ impl Keeper {
             DeviceState::Ready => tracing::info!("voice audio: the selected devices run"),
             DeviceState::Lost(_) => {}
         }
+        if was == state {
+            return;
+        }
         self.state.send_replace(state);
         (self.changed)();
     }
 }
 
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The fault the running streams report; pending while none run or once
 /// they stopped without one.
-async fn next_fault(running: &mut Option<Running>) -> VoiceAudioError {
+async fn next_fault(running: &mut Option<Running>) -> VoiceAudioFailure {
     let Some(fault) = running.as_mut().and_then(|running| running.fault.as_mut()) else {
         return std::future::pending().await;
     };
@@ -357,7 +474,7 @@ async fn next_fault(running: &mut Option<Running>) -> VoiceAudioError {
         running.fault = None;
     }
     match reported {
-        Ok(error) => error,
+        Ok(failure) => failure,
         Err(_) => std::future::pending().await,
     }
 }
@@ -426,6 +543,26 @@ mod tests {
             present_selection(&VoiceDeviceSelection::default(), Some(&listed)),
             VoiceDeviceSelection::default()
         );
+    }
+
+    /// The 0.0.1 report sat on a 60 s pause: in a call the pause doubles from 250 ms and stops
+    /// at 5 s, and a device change or a selection starts it over.
+    #[test]
+    fn retries_pause_250_ms_doubling_to_at_most_5_s_and_start_over_on_reset() {
+        let mut schedule = RetrySchedule::new();
+        let pauses: Vec<u64> = (0..8).map(|_| millis(schedule.next_pause())).collect();
+        assert_eq!(pauses, [250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000]);
+        schedule.reset();
+        assert_eq!(schedule.next_pause(), FIRST_RETRY);
+        assert!(MAX_RETRY <= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn try_again_has_something_to_try_only_without_working_devices() {
+        assert!(DeviceState::Lost(VoiceAudioError::Failed).needs_retry());
+        assert!(DeviceState::NoMicrophone.needs_retry());
+        assert!(!DeviceState::Ready.needs_retry());
+        assert!(!DeviceState::Fallback.needs_retry());
     }
 
     #[test]

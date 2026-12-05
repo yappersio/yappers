@@ -5,6 +5,7 @@
 //! Windows's process loopback and macOS's process tap (`system_audio`).
 
 mod callback_ring;
+mod device_watch;
 mod devices;
 mod mic_test;
 mod native_buffers;
@@ -13,6 +14,7 @@ mod resampler;
 mod streams;
 mod system_audio;
 
+pub use device_watch::AudioDeviceWatch;
 pub use devices::{
     AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, IOS_VOICE_PROCESSING_DEVICE_ID,
     is_loopback_input,
@@ -22,7 +24,8 @@ pub use native_buffers::{NativeAudioBuffers, NativeBufferSlots};
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};
 pub use resampler::{MonoResampler, ResamplerError};
 pub use streams::{
-    AudioCallbackReport, AudioDeviceSelection, AudioPlatformError, AudioSampleFormat,
+    AudioCallbackReport, AudioDeviceSelection, AudioDirection, AudioFailureCause,
+    AudioFailureDetail, AudioFailureSlot, AudioOpenError, AudioPlatformError, AudioSampleFormat,
     AudioStreamFault, DesktopAudioStreams, SelectedAudioDevices,
 };
 pub use system_audio::{SystemAudioCapture, SystemAudioError, SystemAudioFrame, SystemAudioSink};

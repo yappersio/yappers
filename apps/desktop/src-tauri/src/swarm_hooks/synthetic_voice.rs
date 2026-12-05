@@ -34,7 +34,8 @@ use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, VoiceTuni
 use crate::state::DesktopState;
 use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
+    VoiceTransmitGate,
 };
 
 /// Samples in one 20 ms frame at 48 kHz (`hub_audio::FRAME_SAMPLES_PER_CHANNEL`).
@@ -140,7 +141,7 @@ impl VoiceAudioBackend for SyntheticBackend {
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::clone(&self.shared);
         let session = shared.next_session.fetch_add(1, Ordering::AcqRel);
@@ -152,7 +153,7 @@ impl VoiceAudioBackend for SyntheticBackend {
                 let _fault = fault;
                 run(&shared, session, &media, &gate, &thread_stop);
             })
-            .map_err(|_| VoiceAudioError::Failed)?;
+            .map_err(|_| VoiceAudioFailure::plain(VoiceAudioError::Failed))?;
         Ok(Box::new(SyntheticStreams {
             stop,
             thread: Some(thread),

@@ -9,10 +9,13 @@
 //! Joining a channel joins its presence, then attaches voice media to the
 //! participation and opens the selected devices on it
 //! (`crate::voice_audio`). Joining another channel while in one moves the
-//! participation and keeps the media running. Devices that do not open, or
-//! a voice session a DIRECT call holds, leave the device in the channel
-//! without media, with the reason in the state's `mediaError`; selecting
-//! devices again tries once more. Once media runs, its devices are kept open
+//! participation and keeps the media running. On a desktop, devices that do
+//! not open on joining leave the media running while they are tried again,
+//! as a lost device does, the reason in the state's `mediaError`; where voice
+//! is unsupported, on a phone, or while a DIRECT call holds the voice session,
+//! the device stays in the channel without media, the reason in `mediaError`.
+//! Selecting the devices again (Try again) opens them anew at once. Once media
+//! runs, its devices are kept open
 //! on it (`device_keeper.rs`): a device lost or a changed system default
 //! reopens them on the same media, the system default stands in for a
 //! selected device that is missing, and devices that do not open are tried
@@ -87,8 +90,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::voice_audio::{
-    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams,
-    VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate, platform_voice_audio,
+    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioFailure,
+    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    platform_voice_audio,
 };
 
 use super::dm_calls::map_dm_call_error;
@@ -357,7 +361,7 @@ impl DesktopVoice {
         fault: VoiceStreamFault,
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
         self.media_hub.bind(handle.settings());
         self.mic_test_yield().await;
         let backend = self.backend();
@@ -368,7 +372,18 @@ impl DesktopVoice {
             backend.open_with_purpose(&devices, media, gate, fault, purpose, session)
         })
         .await
-        .unwrap_or(Err(VoiceAudioError::Failed))
+        .unwrap_or_else(|_| Err(VoiceAudioError::Failed.into()))
+    }
+
+    /// Starts the backend's watch of the system's device changes, on a blocking thread:
+    /// `on_change` runs at each until the returned watch drops. `None` where the backend has
+    /// none.
+    async fn watch_devices(&self, on_change: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+        let backend = self.backend();
+        tokio::task::spawn_blocking(move || backend.watch_devices(on_change))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// The devices the system lists now, on a blocking thread; `None` when
@@ -430,7 +445,9 @@ impl DesktopVoice {
         )
         .await;
         media.audio_session = Some(devices.session_key());
-        if let DeviceState::Lost(error) = devices.state() {
+        if let DeviceState::Lost(error) = devices.state()
+            && !keeps_devices_that_do_not_open(error)
+        {
             // Retain the owner key until leave/replacement, so an already queued native End
             // still leaves presence. The failed open must release its foreground service.
             Self::end_audio_session(devices.session_key());
@@ -512,6 +529,16 @@ impl DesktopVoice {
     }
 }
 
+/// Whether a voice channel whose devices did not open on joining keeps its media and has the
+/// keeper try them again, as a DM call does (0.0.1 report, 2026-12: the media was stopped
+/// instead, so nothing retried until the person pressed Try again). Not where voice is
+/// unsupported, which no retry changes; and not on the phones, whose native audio session is
+/// taken per open and released on a failed one.
+const fn keeps_devices_that_do_not_open(error: VoiceAudioError) -> bool {
+    !matches!(error, VoiceAudioError::Unsupported)
+        && !cfg!(any(target_os = "android", target_os = "ios"))
+}
+
 /// Shuts `streams` down on a blocking thread.
 async fn shutdown_streams(streams: Box<dyn VoiceAudioStreams>) -> Result<(), VoiceAudioError> {
     tokio::task::spawn_blocking(move || streams.shutdown())
@@ -574,8 +601,9 @@ struct ScopedVoiceDeviceDto {
 }
 
 /// The local voice state: the channel this device is in with its own flags,
-/// whether media runs there and why not, how its devices stand (`ready`,
-/// `fallback` or `lost`, `None` without media), push-to-talk and its gate,
+/// whether media runs there and why it has no audio (no media, or devices
+/// that do not open on it), how its devices stand (`ready`, `fallback`,
+/// `no_microphone` or `lost`, `None` without media), push-to-talk and its gate,
 /// the selected devices (`None` for the system default), whether the AI
 /// noise suppression is on and the voice gate's sensitivity (`0..=100`
 /// percent of the level meter's scale).
@@ -933,7 +961,13 @@ impl DesktopState {
         self.voice.save(&devices, self.voice.gate.push_to_talk())?;
         let changed = media.devices != devices;
         media.devices = devices.clone();
-        if changed || media.attached.is_none() {
+        // Selecting the same devices is the explicit Try again: devices that do not run on the
+        // media are opened anew, from a fresh listing, at once.
+        let retry = media
+            .attached
+            .as_ref()
+            .is_none_or(|attached| attached.devices.state().needs_retry());
+        if changed || retry {
             self.voice.reopen(&mut media).await;
         }
         self.voice.changed();
@@ -1333,7 +1367,14 @@ impl DesktopState {
         ScopedVoiceStateResponse {
             channel,
             media_active: media.attached.is_some(),
-            media_error: media.error.map(VoiceMediaFailure::code),
+            // Devices that do not open on the running media are told as a DM call tells them;
+            // the media itself runs (`mediaActive`) while the keeper tries them again.
+            media_error: media.error.map(VoiceMediaFailure::code).or_else(|| {
+                match media.attached.as_ref()?.devices.state() {
+                    DeviceState::Lost(error) => Some(error.code()),
+                    _ => None,
+                }
+            }),
             device_state: media
                 .attached
                 .as_ref()
@@ -1460,11 +1501,15 @@ mod tests {
         state: Mutex<FakeAudioState>,
         open_streams: Arc<AtomicUsize>,
         attempts: AtomicUsize,
+        /// The keeper's device watch, called to tell it the system's devices changed.
+        watch: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     }
 
     #[derive(Default)]
     struct FakeAudioState {
         refuse: Option<VoiceAudioError>,
+        /// Refuses this many more opens with `refuse_next`'s error, then opens.
+        refuse_next: Option<(usize, VoiceAudioError)>,
         unplugged: BTreeSet<String>,
         opened: Vec<VoiceDeviceSelection>,
         current: Option<FakeOpened>,
@@ -1553,11 +1598,17 @@ mod tests {
             media: Arc<LiveAudioMediaHandle>,
             _gate: Arc<VoiceTransmitGate>,
             report: VoiceStreamFault,
-        ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
             self.attempts.fetch_add(1, Ordering::AcqRel);
             let mut state = self.state.lock().unwrap();
             if let Some(error) = state.refuse {
-                return Err(error);
+                return Err(error.into());
+            }
+            if let Some((left, error)) = state.refuse_next.take() {
+                if left > 1 {
+                    state.refuse_next = Some((left - 1, error));
+                }
+                return Err(error.into());
             }
             let named = [&selection.input_device_id, &selection.output_device_id];
             if named
@@ -1565,7 +1616,7 @@ mod tests {
                 .flatten()
                 .any(|id| state.unplugged.contains(id))
             {
-                return Err(VoiceAudioError::DeviceUnavailable);
+                return Err(VoiceAudioError::DeviceUnavailable.into());
             }
             state.opened.push(selection.clone());
             let fault = Arc::new(Mutex::new(None));
@@ -1579,6 +1630,11 @@ mod tests {
                 fault,
                 open_streams: Arc::clone(&self.open_streams),
             }))
+        }
+
+        fn watch_devices(&self, on_change: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+            *self.watch.lock().unwrap() = Some(on_change);
+            Some(Box::new(()))
         }
 
         fn open_mic_test(
@@ -1612,6 +1668,17 @@ mod tests {
     impl FakeVoiceAudio {
         fn refuse(&self, error: Option<VoiceAudioError>) {
             self.state.lock().unwrap().refuse = error;
+        }
+
+        /// The next `times` opens fail with `error`; the ones after open.
+        fn refuse_next(&self, times: usize, error: VoiceAudioError) {
+            self.state.lock().unwrap().refuse_next = Some((times, error));
+        }
+
+        /// The system tells the keeper's watch that its devices changed.
+        fn devices_changed(&self) {
+            let watch = self.watch.lock().unwrap();
+            (watch.as_ref().expect("the keeper watches the devices"))();
         }
 
         fn opened(&self) -> Vec<VoiceDeviceSelection> {
@@ -1672,7 +1739,7 @@ mod tests {
                 .report
                 .take()
                 .expect("the devices had not failed yet");
-            let _ = report.send(VoiceAudioError::DeviceUnavailable);
+            let _ = report.send(VoiceAudioError::DeviceUnavailable.into());
         }
     }
 
@@ -1813,11 +1880,12 @@ mod tests {
         assert_eq!(audio.live_streams(), 0, "leaving shuts the devices down");
     }
 
+    /// Where voice is unsupported no retry helps: the device stays in its channel without media.
     #[tokio::test]
     async fn devices_that_do_not_open_leave_the_device_joined_without_media() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        audio.refuse(Some(VoiceAudioError::PermissionDenied));
+        audio.refuse(Some(VoiceAudioError::Unsupported));
 
         let joined = json(
             state
@@ -1827,7 +1895,7 @@ mod tests {
         );
         assert_eq!(joined["channel"]["channelId"], lounge);
         assert_eq!(joined["mediaActive"], false);
-        assert_eq!(joined["mediaError"], "permission_denied");
+        assert_eq!(joined["mediaError"], "unsupported");
 
         audio.refuse(None);
         let retried = json(state.scoped_voice_select_devices(None, None).await.unwrap());
@@ -1835,11 +1903,74 @@ mod tests {
         assert!(retried["mediaError"].is_null());
     }
 
+    /// 0.0.1 report (2026-12): devices that failed on joining stopped the media, so nothing
+    /// tried them again until a tester found Try again. The media now runs on and the keeper
+    /// retries them, each try a fresh listing and open, until they open.
+    #[tokio::test]
+    async fn devices_that_do_not_open_on_joining_are_retried_until_they_do() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        audio.refuse_next(3, VoiceAudioError::Failed);
+
+        let joined = json(state.scoped_voice_join(space_id, lounge).await.unwrap());
+        assert_eq!(
+            joined["mediaActive"], true,
+            "the media runs without its devices"
+        );
+        assert_eq!(joined["deviceState"], "lost");
+        assert_eq!(joined["mediaError"], "audio_failed");
+
+        let voice = voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        assert!(voice["mediaError"].is_null());
+        assert_eq!(audio.attempts(), 4, "three refused, the fourth opened");
+        assert_eq!(audio.live_streams(), 1);
+        assert!(!audio.media().is_stopped());
+    }
+
+    /// Try again on a kept, lost device opens it at once, past the retry pause.
+    #[tokio::test]
+    async fn try_again_opens_devices_that_do_not_open_at_once() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        audio.refuse(Some(VoiceAudioError::DeviceBusy));
+        let joined = json(state.scoped_voice_join(space_id, lounge).await.unwrap());
+        assert_eq!(joined["mediaError"], "device_busy");
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        audio.refuse(None);
+        let retried = json(state.scoped_voice_select_devices(None, None).await.unwrap());
+        assert_eq!(retried["deviceState"], "ready");
+        assert!(retried["mediaError"].is_null());
+        assert_eq!(audio.live_streams(), 1);
+    }
+
+    /// The system's word that its devices changed tries again at once, not after the pause the
+    /// retries reached.
+    #[tokio::test]
+    async fn a_device_change_retries_at_once_past_the_pause() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        // Tries at 0, 0.25, 0.75 and 1.75 s; the next waits 2 s.
+        eventually("four tries", || audio.attempts() >= 4).await;
+
+        audio.refuse(None);
+        let told = std::time::Instant::now();
+        audio.devices_changed();
+        voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        assert!(
+            told.elapsed() < Duration::from_millis(1_500),
+            "opened {:?} after the change, not on the 2 s pause",
+            told.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn native_end_owns_failed_open_and_rejects_replaced_session() {
         let (_directory, state, audio) = voice_state().await;
         let (space, lounge, _, _) = voice_space(&state).await;
-        audio.refuse(Some(VoiceAudioError::PermissionDenied));
+        audio.refuse(Some(VoiceAudioError::Unsupported));
         state
             .scoped_voice_join(space.clone(), lounge.clone())
             .await
@@ -1952,7 +2083,10 @@ mod tests {
         audio.lose_device();
         let voice = voice_state_until(&state, |voice| voice["deviceState"] == "lost").await;
         assert_eq!(voice["mediaActive"], true);
-        assert!(voice["mediaError"].is_null(), "the media itself runs");
+        assert_eq!(
+            voice["mediaError"], "device_unavailable",
+            "the media runs; its devices say why there is no audio"
+        );
         assert_eq!(voice["channel"]["channelId"], lounge, "presence stays");
         assert!(!media.is_stopped(), "the media runs on without the device");
         assert_eq!(audio.live_streams(), 0, "the lost streams were shut down");
@@ -2053,7 +2187,7 @@ mod tests {
         );
         assert_eq!(switched["inputDeviceId"], "mic-2");
         assert_eq!(switched["mediaActive"], true);
-        assert!(switched["mediaError"].is_null());
+        assert_eq!(switched["mediaError"], "device_busy");
         assert_eq!(switched["deviceState"], "lost");
         assert!(!media.is_stopped());
         assert!(share_is_live(&state));
