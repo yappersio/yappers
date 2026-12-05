@@ -88,6 +88,10 @@ impl FriendRequestAuthoring<'_> {
     /// the friendship does not refuse it (a person's request to a friend is refused,
     /// `AlreadyFriends`). It renews the accepted request (rule 2.1, L11: same incarnation), so
     /// the acceptance keeps counting and the friend answers it as a re-sync.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "existing friend action binds both account authorities"
+    )]
     pub fn resync_request<E: EntropySource>(
         &self,
         device: &DeviceKeyBundle,
