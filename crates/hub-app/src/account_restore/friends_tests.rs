@@ -1013,6 +1013,67 @@ async fn a_root_device_hands_each_friend_one_grant_that_the_friend_keeps() {
     assert!(GrantIssuer::prepare(&alice.app, alice.account_id, &root).is_none());
 }
 
+/// RT-12: every grant the owner's root signs names the newest backup version the owner's
+/// device knows, and the friend keeps it with the grant.
+#[tokio::test]
+async fn a_grant_names_the_owner_s_newest_backup_and_the_friend_keeps_it() {
+    let Friends { alice, bob } = friends().await;
+    let newest = hub_core::account_backup::AccountBackupVersion {
+        counter: 17,
+        author_device_id: alice.device.device_id(),
+    };
+    alice
+        .app
+        .store()
+        .own_account_backup_versions()
+        .observe_adopted(alice.account_id, newest)
+        .unwrap();
+    let root = alice_root(&alice);
+    let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+    assert!(
+        issuer
+            .pending
+            .iter()
+            .all(|signed| signed.grant.newest_backup == Some(newest)),
+        "the signed grant names the newest backup"
+    );
+    let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+    try_deliver(&alice, &bob, &queued[0]).unwrap();
+    assert_eq!(
+        held_by_bob(&bob, &alice).unwrap().newest_backup,
+        Some(newest),
+        "the friend's held grant keeps it"
+    );
+}
+
+/// RT-12: a holder's hint carries its grant's newest backup version, under its proof, and the
+/// restore that admits it learns the version.
+#[test]
+fn a_holder_hint_carries_its_grants_newest_backup_anchor() {
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let claimant = endpoint_id(1);
+    let mut grant = owner.grant_for(peer(9)).unwrap();
+    grant.newest_backup = Some(hub_core::account_backup::AccountBackupVersion {
+        counter: 23,
+        author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+    });
+    let now = unix_now_ms_saturating();
+    let restore = locator(owner.account_id(), [0x42; 32], claimant, now);
+    let hint = holder_hint(&grant, &restore, endpoint_id(10), routes());
+    assert_eq!(hint.newest_backup, grant.newest_backup);
+    let mut stripped = hint.clone();
+    stripped.newest_backup = None;
+    assert_ne!(
+        stripped.proof_transcript(claimant),
+        hint.proof_transcript(claimant),
+        "a holder cannot strip the anchor under the same proof"
+    );
+    let (handler, _candidates) = RendezvousHandler::new([0x42; 32], claimant, Arc::clone(&owner));
+    assert_eq!(handler.newest_backup(), None);
+    assert!(handler.admit(&hint, endpoint_id(10), now).is_ok());
+    assert_eq!(handler.newest_backup(), grant.newest_backup);
+}
+
 /// A passwordless device, whose root the OS keystore seals, signs at its network's start the
 /// grant of a friend accepted since its last root operation (the restore probe's real-network
 /// finding: the grant never went). Once it went, a start opens no root at all.
@@ -1271,6 +1332,7 @@ async fn a_former_friend_cannot_open_a_later_restore_locator_but_a_current_one_c
             [7; 32],
             RESTORE_LOCATOR_LIFETIME_MS,
             None,
+            None,
         )
         .await
         .expect("the locator was published");
@@ -1305,9 +1367,103 @@ async fn a_former_friend_cannot_open_a_later_restore_locator_but_a_current_one_c
                 RelayUrls::new(vec![]).unwrap(),
             ),
         );
-        assert!(words.verify_holder_hint(&hint, locator.claimant_endpoint_id, now));
+        assert!(words.verify_holder_hint(&hint, locator.claimant_endpoint_id, now, 0));
         claimant.close().await;
     }
+}
+
+/// RT-2 (way A): a restore that cannot read the parked record -- a relay error or timeout --
+/// publishes no locator. It never seals at generation 0, which every grant ever issued in the
+/// first epoch opens, a removed friend's included; it tries again later.
+#[tokio::test]
+async fn a_restore_that_cannot_read_the_parked_generation_publishes_no_locator() {
+    let registry = CountingRegistry {
+        unreadable: true,
+        ..CountingRegistry::default()
+    };
+    let claimant = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[0x68; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let words = secrets(ALICE_WORDS);
+    let published = crate::account_restore::runtime::publish_locator(
+        &registry,
+        &words,
+        &claimant,
+        (
+            words.account_id(),
+            IrohEndpointId::from_bytes(*claimant.id().as_bytes()),
+        ),
+        [7; 32],
+        RESTORE_LOCATOR_LIFETIME_MS,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(published, None, "no locator goes out on a failed read");
+    assert_eq!(registry.published.load(AtomicOrdering::SeqCst), 0);
+    claimant.close().await;
+}
+
+/// RT-2 (way D): removing or blocking a friend that holds a restore grant revokes it at once:
+/// the account moves to the next seal generation in the same step, not at the next root
+/// operation, so a device lost right after the block restores for the remaining friends only.
+#[tokio::test]
+async fn removing_or_blocking_a_granted_friend_moves_to_a_new_seal_generation_at_once() {
+    for block in [false, true] {
+        let Friends { alice, bob } = friends().await;
+        let root = alice_root(&alice);
+        let mut issuer = GrantIssuer::prepare(&alice.app, alice.account_id, &root).unwrap();
+        let queued = issuer.hand_out(&alice.app, &alice.device, alice.account_id, 2_000);
+        try_deliver(&alice, &bob, &queued[0]).unwrap();
+        assert_eq!(alice.app.store().restore_seal_generation().unwrap(), 0);
+        if block {
+            alice
+                .app
+                .friend_private_decisions()
+                .block(&alice.device, bob.account_id, 3_300)
+                .unwrap();
+        } else {
+            alice
+                .app
+                .friend_private_decisions()
+                .remove_friend(&alice.device, bob.account_id, 3_300)
+                .unwrap();
+        }
+        assert_eq!(
+            alice.app.store().restore_seal_generation().unwrap(),
+            1,
+            "block={block}: the removal itself revokes the grant"
+        );
+    }
+}
+
+/// RT-2 (fix 5): a device restored from the words continues in a new seal epoch, never at the
+/// generation it read from the network, so no grant issued before the restore -- a removed
+/// friend's included -- opens a later restore's locator, and every current friend is owed a
+/// grant of the new epoch.
+#[tokio::test]
+async fn a_words_restore_continues_in_a_new_seal_epoch() {
+    let Friends { alice, .. } = friends().await;
+    let read = 3;
+    crate::account_restore::friends::continue_after_words_restore(&alice.app, Some(read));
+    let generation = alice.app.store().restore_seal_generation().unwrap();
+    assert!(
+        hub_core::restore_locator::restore_seal_epoch(generation)
+            > hub_core::restore_locator::restore_seal_epoch(read),
+        "generation {generation} is in a later epoch than {read}"
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .restore_rendezvous_grants_sent()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A friend that looks the locator key up while no restore runs republishes the owner's
@@ -1362,6 +1518,8 @@ struct CountingRegistry {
     lookups: AtomicUsize,
     published: AtomicUsize,
     hangs: bool,
+    /// RT-2: every packet lookup fails, as a relay error or timeout does.
+    unreadable: bool,
 }
 
 impl ShortCodeRegistry for CountingRegistry {
@@ -1397,6 +1555,9 @@ impl ShortCodeRegistry for CountingRegistry {
         self.lookups.fetch_add(1, AtomicOrdering::SeqCst);
         if self.hangs {
             return Box::pin(std::future::pending());
+        }
+        if self.unreadable {
+            return Box::pin(async { Err(ShortCodeRegistryError::Unreachable) });
         }
         self.memory.resolve_packet(key)
     }
@@ -1459,7 +1620,7 @@ async fn friend_lookups_follow_failed_deliveries_only_and_their_wait_survives_a_
             EndpointMode::LocalOnly,
             bob.account_id,
             Arc::clone(&bob.device),
-            None,
+            (None, None),
             NO_PACING,
         )
     };
@@ -1646,7 +1807,7 @@ async fn a_device_without_the_root_does_no_contact_work_per_change() {
         EndpointMode::LocalOnly,
         bob.account_id,
         Arc::clone(&bob.device),
-        None,
+        (None, None),
     );
     settle().await;
     bob.app
@@ -1689,6 +1850,7 @@ async fn publish_live_locator(registry: &dyn ShortCodeRegistry, claimant: &IrohE
         ),
         [7; 32],
         RESTORE_LOCATOR_LIFETIME_MS,
+        None,
         None,
     )
     .await
@@ -1770,7 +1932,7 @@ async fn an_undelivered_hint_is_looked_up_again_a_few_times_past_the_wait() {
         EndpointMode::LocalOnly,
         bob.account_id,
         Arc::clone(&bob.device),
-        None,
+        (None, None),
         NO_PACING,
     );
     bob.app

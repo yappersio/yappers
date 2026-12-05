@@ -6,6 +6,7 @@ use hub_crypto::{
     DeviceVaultSession, RootVaultSession, VaultPassword, VaultProtectorKind, VaultRecordKind,
 };
 use hub_store::VaultKey;
+pub(crate) mod backup_anchor;
 pub(crate) mod backup_search;
 pub(crate) mod friends;
 pub(crate) mod history_asks;
@@ -20,6 +21,7 @@ pub use backup_search::{
     BackupMergeReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
     RestoreBackupSearchStatus,
 };
+pub use relink::RestoreAnsweredFriend;
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -131,6 +133,8 @@ pub(crate) struct AccountRestoreState {
     pub(crate) start_empty: StartEmpty,
     /// REC-11: proven friends the restore met, for the backup search to re-link.
     pub(crate) proven_holders: relink::ProvenHolders,
+    /// RT-12: the newest backup version this restore learned of.
+    pub(crate) backup_anchor: backup_anchor::BackupAnchor,
     /// Rank 35: the Spaces a words-only restore learns, and the directory's republish debounce.
     pub(crate) spaces: spaces::SpaceRecoveryState,
     /// A4: the sibling a words-only restore found through the sibling locator, for the sibling
@@ -267,6 +271,9 @@ impl crate::HubApp {
         self.account_restore.start_empty.set(false);
         self.account_restore
             .proven_holders
+            .clear(self.store().data_dir());
+        self.account_restore
+            .backup_anchor
             .clear(self.store().data_dir());
         // The Spaces its recovery record named were kept before any identity existed.
         spaces::clear(self);

@@ -119,6 +119,14 @@ impl DeviceRouteUnsigned {
         if !self
             .direct_addresses
             .as_slice()
+            .iter()
+            .all(|address| address.is_unicast())
+        {
+            return Err(DeviceRouteShapeError::UnroutableDirectAddress);
+        }
+        if !self
+            .direct_addresses
+            .as_slice()
             .windows(2)
             .all(|pair| pair[0] < pair[1])
         {
@@ -132,18 +140,13 @@ impl DeviceRouteUnsigned {
         {
             return Err(DeviceRouteShapeError::RelayUrlsNotSortedUnique);
         }
-        for relay in self.relay_urls.as_slice() {
-            let parsed = url::Url::parse(relay.as_str())
-                .map_err(|_| DeviceRouteShapeError::InvalidRelayUrl)?;
-            if !matches!(parsed.scheme(), "http" | "https")
-                || parsed.host_str().is_none()
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.fragment().is_some()
-                || parsed.as_str() != relay.as_str()
-            {
-                return Err(DeviceRouteShapeError::InvalidRelayUrl);
-            }
+        if !self
+            .relay_urls
+            .as_slice()
+            .iter()
+            .all(|relay| route_relay_url_allowed(relay.as_str()))
+        {
+            return Err(DeviceRouteShapeError::InvalidRelayUrl);
         }
         let expected = match (self.direct_addresses.is_empty(), self.relay_urls.is_empty()) {
             (true, true) => DeviceRouteHintMode::ENDPOINT_ONLY,
@@ -156,6 +159,22 @@ impl DeviceRouteUnsigned {
         }
         Ok(())
     }
+}
+
+/// NW-8: whether a signed device route may name `relay`: a canonical `https` URL with a host
+/// and no credentials or fragment. A peer dials what a route names with nobody asking, so a
+/// plain-`http` relay is refused on any host; only test builds (`cfg(test)`, the `swarm-hooks`
+/// feature) take one on a loopback host, their own local relays.
+#[must_use]
+pub fn route_relay_url_allowed(relay: &str) -> bool {
+    url::Url::parse(relay).is_ok_and(|parsed| {
+        (parsed.scheme() == "https" || crate::pairing::loopback_http_allowed(&parsed))
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.fragment().is_none()
+            && parsed.as_str() == relay
+    })
 }
 
 impl DeviceRouteEnvelope {
@@ -267,9 +286,11 @@ pub enum DeviceRouteShapeError {
     ZeroDirectAddressPort,
     #[error("direct route addresses must be strictly sorted and unique")]
     DirectAddressesNotSortedUnique,
+    #[error("direct route address must be a unicast address a peer can dial")]
+    UnroutableDirectAddress,
     #[error("relay URLs must be strictly sorted and unique")]
     RelayUrlsNotSortedUnique,
-    #[error("relay URL must be canonical absolute HTTP(S) without credentials or fragment")]
+    #[error("relay URL must be canonical absolute HTTPS without credentials or fragment")]
     InvalidRelayUrl,
     #[error("route hint mode does not match supplied direct and relay hints")]
     HintModeMismatch,
@@ -316,4 +337,85 @@ canonical_body!(
 
 impl WireBody for DeviceRouteEnvelope {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceRoute;
+}
+
+#[cfg(test)]
+mod route_shape_tests {
+    use super::*;
+
+    fn route(direct: Vec<DirectRouteAddress>, relays: &[&str]) -> DeviceRouteUnsigned {
+        let direct_addresses = DeviceRouteDirectAddresses::new(direct).unwrap();
+        let relay_urls = RelayUrls::new(
+            relays
+                .iter()
+                .map(|relay| BoundedString::new((*relay).to_owned()).unwrap())
+                .collect(),
+        )
+        .unwrap();
+        let hint_mode = match (direct_addresses.is_empty(), relay_urls.is_empty()) {
+            (true, true) => DeviceRouteHintMode::ENDPOINT_ONLY,
+            (false, true) => DeviceRouteHintMode::DIRECT_ONLY,
+            (true, false) => DeviceRouteHintMode::RELAY_ONLY,
+            (false, false) => DeviceRouteHintMode::DIRECT_AND_RELAY,
+        };
+        DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+            route_generation: 1,
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+            hint_mode,
+            direct_addresses,
+            relay_urls,
+            ext: Default::default(),
+        }
+    }
+
+    fn v4(octets: [u8; 4]) -> DirectRouteAddress {
+        DirectRouteAddress::Ipv4 { octets, port: 4242 }
+    }
+
+    /// NW-8: a signed route is a frozen format; a peer's route that names a plain-http relay
+    /// on any host, or a direct address nobody can be reached at, is refused at the shape, so
+    /// no client hands it to iroh to dial.
+    #[test]
+    fn a_route_naming_a_plain_http_relay_or_an_unroutable_address_is_refused() {
+        assert_eq!(
+            route(Vec::new(), &["https://relay.example/"]).validate_shape(),
+            Ok(())
+        );
+        assert_eq!(
+            route(vec![v4([192, 168, 1, 1]), v4([203, 0, 113, 7])], &[]).validate_shape(),
+            Ok(()),
+            "LAN and public direct addresses stay (LAN-direct rule)"
+        );
+        for relay in ["http://relay.example/", "http://192.168.1.1:8080/"] {
+            assert_eq!(
+                route(Vec::new(), &[relay]).validate_shape(),
+                Err(DeviceRouteShapeError::InvalidRelayUrl),
+                "{relay}"
+            );
+        }
+        for address in [
+            v4([0, 0, 0, 0]),
+            v4([224, 0, 0, 1]),
+            v4([255, 255, 255, 255]),
+            DirectRouteAddress::Ipv6 {
+                octets: [0; 16],
+                port: 4242,
+            },
+            DirectRouteAddress::Ipv6 {
+                octets: [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                port: 4242,
+            },
+        ] {
+            assert_eq!(
+                route(vec![address], &[]).validate_shape(),
+                Err(DeviceRouteShapeError::UnroutableDirectAddress),
+                "{address:?}"
+            );
+        }
+    }
 }

@@ -2,11 +2,13 @@
 // (owner request 2026-11-06) and the message clock notice (#37): `restore_backup_search`,
 // `skip_restore_backup_search`, `confirm_restore_backup`, `ask_friend_for_restore_backup`,
 // `merge_friend_backup`, `decline_friend_backup`, `restore_backup_available`,
-// `restore_device_review`, `remove_devices`, `keep_unused_device` and `message_clock_notice`. The URL
-// picks where the device starts:
+// `restore_device_review`, `remove_devices`, `keep_unused_device`, `message_clock_notice`,
+// `restore_answered_friends` and `decide_restore_answered_friends`. The URL picks where the device
+// starts:
 //
-//   ?restore=searching|found|needs_unlock|installed|confirm|confirm_unread|asking
+//   ?restore=searching|found|needs_unlock|installed|confirm|confirm_unread|confirm_older|asking
 //                                     the backup search's state (none without)
+//   ?answered=1                       two holders answered the restore as friends (RT-2)
 //   ?restoreAsk=<outcome>             the device was restored from its words, and an ask of a friend
 //                                     ends with that outcome (installed, no_copy, unreachable,
 //                                     needs_unlock, invalid_code)
@@ -33,6 +35,8 @@ const COMMANDS = [
   "remove_devices",
   "keep_unused_device",
   "message_clock_notice",
+  "restore_answered_friends",
+  "decide_restore_answered_friends",
 ];
 
 export function readRestoreParams(search) {
@@ -48,6 +52,7 @@ export function readRestoreParams(search) {
     deviceRemoval: params.get("deviceRemoval") === "removing" || params.get("deviceRemoval") === "publishing" ||
       params.get("deviceRemoval") === "failed" ? params.get("deviceRemoval") : null,
     clockOffsetMs: params.has("clockOffset") && Number.isFinite(offset) ? offset : null,
+    answered: params.get("answered") === "1",
   };
 }
 
@@ -87,9 +92,13 @@ function statusOf(kind) {
         preferences: null, settingsSkipped: [] };
     case "confirm":
       return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000,
-        preview: { createdAtMs: Date.now() - 2 * DAY_MS, contacts: 6, spaces: 4 } };
+        preview: { createdAtMs: Date.now() - 2 * DAY_MS, contacts: 6, spaces: 4 }, newerKnown: null };
     case "confirm_unread":
-      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: null, version: "7", foundAtMs: Date.now() - 3 * 3_600_000, preview: null };
+      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: null, version: "7", foundAtMs: Date.now() - 3 * 3_600_000, preview: null,
+        newerKnown: null };
+    case "confirm_older":
+      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000,
+        preview: { createdAtMs: Date.now() - 40 * DAY_MS, contacts: 3, spaces: 1 }, newerKnown: "9" };
     case "asking": return { kind: "asking", holderName: "Kenji Sato", phase: "connecting" };
     case "ended": return { kind: "ended", installed: false };
     default: return { kind: "none" };
@@ -99,6 +108,9 @@ function statusOf(kind) {
 export function createRestoreBackend({ params, world, revoke }) {
   let status = statusOf(params.restore);
   const kept = new Set();
+  let answered = params.answered
+    ? [{ accountId: "5b1e07c2".repeat(8), name: "Kenji Sato" }, { accountId: "e43a9d10".repeat(8), name: null }]
+    : [];
   const others = () => (world.snapshot?.account?.devices?.items ?? []).filter((device) => !device.isLocal && device.status !== "revoked");
   return {
     handles: (command) => COMMANDS.includes(command),
@@ -144,6 +156,8 @@ export function createRestoreBackend({ params, world, revoke }) {
         }
         case "keep_unused_device": kept.add(args.deviceId); return Date.now() + 30 * DAY_MS;
         case "message_clock_notice": return params.clockOffsetMs;
+        case "restore_answered_friends": return structuredClone(answered);
+        case "decide_restore_answered_friends": answered = []; return null;
         default: throw { code: "preview_unknown_command" };
       }
     },

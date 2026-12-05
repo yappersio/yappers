@@ -352,6 +352,13 @@ fn snapshot(
             let mut recovery = blake3::Hasher::new();
             recovery.update(&control_bytes);
             recovery.update(&evidence_revision.to_be_bytes());
+            // RT-12: the record names the newest own backup version, so a new one republishes it.
+            if let Some(versions) = get(
+                crate::schema::OWN_ACCOUNT_BACKUP_VERSIONS,
+                account.as_bytes(),
+            )? {
+                recovery.update(&versions);
+            }
             *recovery.finalize().as_bytes()
         },
         roster: *blake3::hash(roster.roster.as_bytes()).as_bytes(),

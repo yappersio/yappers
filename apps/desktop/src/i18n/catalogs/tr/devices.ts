@@ -262,6 +262,15 @@ export const deviceMessages: MessageCatalog["devices"] = {
     confirmHolds: "İçindekiler",
     holds: (contacts: number, spaces: number) => `${contacts} arkadaş, ${spaces} Space`,
     notNow: "Şimdi değil",
+    // RT-12: a found copy older than a backup the restore learned of.
+    olderCopy: (newer: string) =>
+      `Bu hesabın daha yeni bir yedeği var (sürüm ${newer}). Bu kopya daha eski: yüklersen önceki bir durum geri gelir.`,
+    // RT-2: the holders that answered the restore as friends, before any friend request.
+    answered: {
+      title: "Bu kişiler arkadaşın olarak yanıt verdi",
+      lead: "Yeniden arkadaş olmak istediklerini işaretle. Yalnızca onlara arkadaşlık isteği gider, diğerlerine hiçbir şey gitmez.",
+      send: "Arkadaşlık istekleri gönder",
+    },
     unused: (count: number) => `${count} cihaz bir süredir görülmedi; hâlâ yeni mesajları okuyabilir.`,
     unusedWhere: "Kurtarma kelimelerin olan bir cihazdan kaldır.",
     review: "İncele",

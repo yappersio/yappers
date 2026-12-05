@@ -295,6 +295,15 @@ export const deviceMessages = {
       return `${friends}, ${spaces} Spaces`;
     },
     notNow: "Ahora no",
+    // RT-12: a found copy older than a backup the restore learned of.
+    olderCopy: (newer: string) =>
+      `Existe una copia de seguridad más reciente de esta cuenta (versión ${newer}). Esta copia es más antigua: si la instalas, vuelve un estado anterior.`,
+    // RT-2: the holders that answered the restore as friends, before any friend request.
+    answered: {
+      title: "Estas personas respondieron como tus amigos",
+      lead: "Marca a quién quieres recuperar como amigo. Solo ellos reciben una solicitud de amistad; el resto, nada.",
+      send: "Enviar solicitudes de amistad",
+    },
     unused: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(count) === "one"

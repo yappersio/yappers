@@ -251,6 +251,13 @@ async fn a_friend_gives_back_only_the_spaces_it_shares_with_the_restored_account
         .is_none()
     );
 
+    // RT-2 (fix 3): only a holder the person kept is asked for its Spaces.
+    restored.account_restore.proven_holders.note(
+        restored.store().data_dir(),
+        friend_addr.clone(),
+        friend_server.account(),
+    );
+    restored.decide_restore_answered_friends(&[friend_server.account()], &[]);
     let outcome = relink_holder(
         &restored,
         restored_server.node.endpoint(),

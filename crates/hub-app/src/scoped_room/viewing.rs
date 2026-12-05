@@ -143,14 +143,15 @@ struct ViewingBook {
     /// Per room, each live session by its number.
     sessions: BTreeMap<RoomId, BTreeMap<u64, ViewingSession>>,
     /// The accounts a session peer told this device view the channel on
-    /// screen, with when it told.
-    known: BTreeMap<AccountId, u64>,
+    /// screen, with when it told and which peer told (NW-31: one peer's
+    /// list steers at most one dial, [`ScopedViewing::cover_dials`]).
+    known: BTreeMap<AccountId, (u64, AccountId)>,
     known_recent: BTreeSet<(Reverse<u64>, AccountId)>,
 }
 
 impl ViewingBook {
-    fn note_viewer(&mut self, peer: AccountId, now: u64) -> bool {
-        let old = self.known.insert(peer, now);
+    fn note_viewer(&mut self, peer: AccountId, informant: AccountId, now: u64) -> bool {
+        let old = self.known.insert(peer, (now, informant)).map(|(at, _)| at);
         if let Some(old) = old {
             self.known_recent.remove(&(Reverse(old), peer));
         }
@@ -173,6 +174,10 @@ struct ViewingSession {
     viewing: Option<(RoomChannelId, u64)>,
     /// What this device last told the peer, and when.
     told: Option<(Option<RoomChannelId>, u64)>,
+    /// NW-31: the channel topic this device asked the peer the viewers of
+    /// (`ViewersQuery`) and has no answer to yet; a `Viewers` frame on any
+    /// other topic, or a second one, is not taken.
+    asked: Option<RoomScopeId>,
 }
 
 impl ViewingSession {
@@ -309,18 +314,67 @@ impl ScopedViewing {
             .map(|session| session.peer)
             .collect();
         let short = VIEWER_COVER.saturating_sub(viewing.len());
+        // NW-31: a viewer this device knows of only on another peer's word; each such peer
+        // steers at most one of the cover's dials.
+        let mut informants = BTreeSet::new();
         candidates
             .iter()
             .copied()
             .filter(|peer| {
                 !connected.contains(peer)
-                    && book
-                        .known
-                        .get(peer)
-                        .is_some_and(|told_ms| now_ms < told_ms.saturating_add(VIEWING_EXPIRY_MS))
+                    && book.known.get(peer).is_some_and(|(told_ms, informant)| {
+                        now_ms < told_ms.saturating_add(VIEWING_EXPIRY_MS)
+                            && informants.insert(*informant)
+                    })
             })
             .take(short)
             .collect()
+    }
+
+    /// [`SessionViewing::answered`] for session `number` of `room_id`: the accounts `viewers`
+    /// names, but `local`, are known to view the channel on screen when `topic` is its topic.
+    /// Whether that changed what this device knows.
+    /// NW-31: only the answer to a question this device asked that session ([`Self::set_on_screen`]),
+    /// once; an unasked or repeated `Viewers` frame is dropped.
+    fn take_answer(
+        &self,
+        room_id: RoomId,
+        number: u64,
+        topic: RoomScopeId,
+        viewers: Vec<AccountId>,
+        local: Option<AccountId>,
+        now_ms: u64,
+    ) -> bool {
+        let mut book = self.state();
+        let Some(session) = book
+            .sessions
+            .get_mut(&room_id)
+            .and_then(|sessions| sessions.get_mut(&number))
+            .filter(|session| session.asked == Some(topic))
+        else {
+            return false;
+        };
+        session.asked = None;
+        let informant = session.peer;
+        let Some(OnScreen {
+            room_id: shown,
+            channel_id: Some(channel_id),
+        }) = book.on_screen
+        else {
+            return false;
+        };
+        let on_topic = derive_room_scope_id(&authoring::channel_scope(shown, channel_id))
+            .is_ok_and(|on_screen| on_screen == topic);
+        if shown != room_id || !on_topic {
+            return false;
+        }
+        let mut changed = false;
+        for viewer in viewers {
+            if Some(viewer) != local && viewer != informant {
+                changed |= book.note_viewer(viewer, informant, now_ms);
+            }
+        }
+        changed
     }
 
     /// Direct candidates from the latest viewer hints; examined before expiry filters.
@@ -384,11 +438,14 @@ impl ScopedViewing {
                 let question = viewing_frame(RoomScopedFrameKind::ViewersQuery { topic });
                 frames.extend(
                     book.sessions
-                        .get(&on_screen.room_id)
+                        .get_mut(&on_screen.room_id)
                         .into_iter()
-                        .flat_map(BTreeMap::values)
+                        .flat_map(BTreeMap::values_mut)
                         .filter(|session| session.readers.reads(session.peer, &topic))
-                        .map(|session| (session.queue.clone(), question.clone())),
+                        .map(|session| {
+                            session.asked = Some(topic);
+                            (session.queue.clone(), question.clone())
+                        }),
                 );
             }
         }
@@ -479,6 +536,7 @@ impl SessionViewing {
                     readers: readers.clone(),
                     viewing: None,
                     told: None,
+                    asked: None,
                 },
             );
         Ok(Self {
@@ -624,27 +682,14 @@ impl SessionViewing {
             .scoped_room_runtime
             .local_account_id(self.app.store())
             .ok();
-        let viewing = self.app.scoped_room_runtime.viewing();
-        let mut book = viewing.state();
-        let Some(OnScreen {
-            room_id,
-            channel_id: Some(channel_id),
-        }) = book.on_screen
-        else {
-            return;
-        };
-        let on_topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
-            .is_ok_and(|on_screen| on_screen == topic);
-        if room_id != self.room_id || !on_topic {
-            return;
-        }
-        let mut changed = false;
-        for viewer in viewers {
-            if Some(viewer) != local {
-                changed |= book.note_viewer(viewer, now_ms);
-            }
-        }
-        drop(book);
+        let changed = self.app.scoped_room_runtime.viewing().take_answer(
+            self.room_id,
+            self.number,
+            topic,
+            viewers,
+            local,
+            now_ms,
+        );
         if changed {
             self.app
                 .scoped_room_runtime
@@ -998,6 +1043,103 @@ pub(super) fn mirror_standing_changed(app: &Arc<HubApp>, room_id: RoomId) {
 }
 
 #[cfg(test)]
+mod viewer_hint_tests {
+    use super::*;
+
+    fn account(marker: u8) -> AccountId {
+        AccountId::from_bytes([marker; 32])
+    }
+
+    /// Registers a session with `peer` in `room_id` whose peer reads `topic`, as
+    /// [`SessionViewing::join`] does; its number.
+    fn session(
+        viewing: &ScopedViewing,
+        room_id: RoomId,
+        peer: AccountId,
+        topic: RoomScopeId,
+    ) -> u64 {
+        let (queue, _frames) = WriterQueue::new_for_test();
+        let number = NEXT_VIEWING_SESSION.fetch_add(1, Ordering::Relaxed);
+        viewing.state().sessions.entry(room_id).or_default().insert(
+            number,
+            ViewingSession {
+                peer,
+                queue: queue.downgrade(),
+                readers: gossip::GossipReaders::reading(peer, topic),
+                viewing: None,
+                told: None,
+                asked: None,
+            },
+        );
+        number
+    }
+
+    /// NW-31: one member's `Viewers` frame no session of this device asked for steers none of
+    /// its dials, and an answer to a question asked steers at most one of them.
+    #[tokio::test]
+    async fn a_members_viewer_list_steers_at_most_one_dial_and_only_when_asked() {
+        let viewing = ScopedViewing::default();
+        let room_id = RoomId::from_bytes([0x31; 32]);
+        let channel_id = RoomChannelId::from_bytes([0x32; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).unwrap();
+        let now_ms = presence_now_ms().unwrap();
+        let (hostile, honest) = (account(1), account(2));
+        let (s1, s2, s3) = (account(0x51), account(0x52), account(0x53));
+        let candidates = [account(0x41), account(0x42), s1, s2, s3];
+
+        drop(viewing.set_on_screen(
+            Some(OnScreen {
+                room_id,
+                channel_id: Some(channel_id),
+            }),
+            now_ms,
+        ));
+        // Joined after the channel opened: never asked.
+        let unasked = session(&viewing, room_id, hostile, topic);
+        viewing.take_answer(room_id, unasked, topic, vec![s1, s2], None, now_ms);
+        assert_eq!(
+            viewing.cover_dials(room_id, &BTreeSet::new(), &candidates),
+            Vec::<AccountId>::new(),
+            "an answer nobody asked for is ignored"
+        );
+
+        // Asked as the channel opens again: one answer, one dial of its naming.
+        let asked = session(&viewing, room_id, honest, topic);
+        let hostile_asked = session(&viewing, room_id, hostile, topic);
+        drop(viewing.set_on_screen(None, now_ms));
+        drop(viewing.set_on_screen(
+            Some(OnScreen {
+                room_id,
+                channel_id: Some(channel_id),
+            }),
+            now_ms,
+        ));
+        viewing.take_answer(
+            room_id,
+            hostile_asked,
+            topic,
+            vec![s1, s2, s3],
+            None,
+            now_ms,
+        );
+        viewing.take_answer(
+            room_id,
+            hostile_asked,
+            topic,
+            vec![s1, s2, s3],
+            None,
+            now_ms,
+        );
+        let _ = asked;
+        let dials = viewing.cover_dials(room_id, &BTreeSet::new(), &candidates);
+        assert!(
+            dials.len() <= 1,
+            "one informant steers at most one dial: {dials:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod bounded_viewer_tests {
     use super::*;
     fn peer(index: u16) -> AccountId {
@@ -1009,12 +1151,12 @@ mod bounded_viewer_tests {
     fn recent_viewer_index_is_bounded_and_updates_without_stale_entries() {
         let mut book = ViewingBook::default();
         for index in 0..5000 {
-            book.note_viewer(peer(index), index as u64);
+            book.note_viewer(peer(index), peer(0), index as u64);
         }
         assert_eq!(book.known.len(), 4096);
         assert_eq!(book.known_recent.len(), 4096);
         for now in 5000..5100 {
-            book.note_viewer(peer(4999), now);
+            book.note_viewer(peer(4999), peer(0), now);
         }
         assert_eq!(book.known_recent.len(), 4096);
         assert_eq!(book.known_recent.first().unwrap().1, peer(4999));

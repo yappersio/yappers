@@ -96,6 +96,22 @@ impl DirectRouteAddress {
             Self::Ipv6 { .. } => 2,
         }
     }
+    /// NW-8: whether a peer may dial this address at all: never an unspecified, multicast or
+    /// IPv4 broadcast address. Loopback and private addresses stay: a local-only endpoint's
+    /// route names its loopback address, and the LAN-direct rule keeps private ones.
+    #[must_use]
+    pub fn is_unicast(self) -> bool {
+        match self {
+            Self::Ipv4 { octets, .. } => {
+                let ip = std::net::Ipv4Addr::from(octets);
+                !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast())
+            }
+            Self::Ipv6 { octets, .. } => {
+                let ip = std::net::Ipv6Addr::from(octets);
+                !(ip.is_unspecified() || ip.is_multicast())
+            }
+        }
+    }
     /// UDP port represented by this address.
     #[must_use]
     pub const fn port(self) -> u16 {

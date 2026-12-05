@@ -20,6 +20,11 @@ import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 //    friend's copy installs nothing: the person sees what it would add (friends, Spaces, settings)
 //    and confirms, and the merge only fills in what this device lacks. A copy that adds nothing
 //    says so and is dropped.
+// 6. RT-12: a found copy older than a backup the restore learned of never installs by itself; the
+//    confirmation in 3 shows, during the backup step too, and says a newer backup exists.
+// 7. RT-2: "These people answered as your friends": the holders that proved themselves to the
+//    restore, each unchecked. "Send friend requests" re-links the checked ones and skips the rest;
+//    "Not now" decides nothing, and the list shows again at the next start.
 //
 // The search's state is read at start and on account invalidations (every change of the search
 // publishes one), and every 2 s while the step shows a running search. Reads never overlap.
@@ -33,15 +38,16 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import {
-  askFriendForRestoreBackup, confirmRestoreBackup, declineFriendBackup, mergeFriendBackup, removeDevices, restoreBackupAvailable,
-  restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult, type BackupMergeReview, type ContactSnapshot,
-  type DeviceSnapshot, type OwnDeviceReview, type RestoreBackupSearch,
+  askFriendForRestoreBackup, confirmRestoreBackup, decideRestoreAnsweredFriends, declineFriendBackup, mergeFriendBackup, removeDevices,
+  restoreAnsweredFriends, restoreBackupAvailable, restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult,
+  type BackupMergeReview, type ContactSnapshot, type DeviceSnapshot, type OwnDeviceReview, type RestoreAnsweredFriend, type RestoreBackupSearch,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useRootPassword } from "../lock/useRootPassword";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { shortId } from "../../shared/format/shortId";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
@@ -144,6 +150,9 @@ function RestoreOwnerBody({
   const startedEmptyRef = useRef(false);
   // A found copy the person said "Not now" to, by version, until the next start.
   const [deferred, setDeferred] = useState<string | null>(null);
+  // RT-2: the holders that answered as friends, and whether the person said "Not now" to them.
+  const [answered, setAnswered] = useState<RestoreAnsweredFriend[]>([]);
+  const [answeredDeferred, setAnsweredDeferred] = useState(false);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
@@ -192,6 +201,12 @@ function RestoreOwnerBody({
       }
       if (!alive) return;
       await acceptStatus.current(next);
+      try {
+        const friends = await restoreAnsweredFriends();
+        if (alive) setAnswered(friends);
+      } catch {
+        // Read again at the next account change.
+      }
     };
     void readStatus();
     let unlisten: (() => void) | null = null;
@@ -439,7 +454,9 @@ function RestoreOwnerBody({
       }} />;
   }
   if (phase === "devices" && devices !== null) return <DevicesStep accountId={accountId} devices={devices} onDone={finishDevices} />;
-  if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version && phase !== "backup") {
+  // RT-12: a copy older than a known newer backup waits for the person even during the backup step.
+  if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version
+    && (phase !== "backup" || status.newerKnown !== null)) {
     return <ConfirmInstall status={status} onAnswer={async (install) => {
       if (!install) { setDeferred(status.version); return; }
       try {
@@ -455,6 +472,18 @@ function RestoreOwnerBody({
         }
       } catch (error) {
         toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-confirm" });
+      }
+    }} />;
+  }
+  if (answered.length > 0 && !answeredDeferred && phase !== "backup" && phase !== "devices") {
+    return <AnsweredFriends friends={answered} onNotNow={() => setAnsweredDeferred(true)} onSend={async (keep) => {
+      const skip = answered.map((friend) => friend.accountId).filter((id) => !keep.includes(id));
+      try {
+        await decideRestoreAnsweredFriends(keep, skip);
+        setAnswered([]);
+        void readStatus();
+      } catch (error) {
+        toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-answered" });
       }
     }} />;
   }
@@ -645,10 +674,54 @@ function ConfirmInstall({ status, onAnswer }: {
         <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={busy}
           onClick={() => { setBusy(true); void onAnswer(true).finally(() => setBusy(false)); }}>{text.restore}</HubButton>
       </>}>
+      {status.newerKnown !== null && (
+        <p data-scope="restore-confirm" data-part="older" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-older">
+          {text.olderCopy(status.newerKnown)}
+        </p>
+      )}
       <dl data-scope="restore-confirm" data-part="facts" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-facts">
         {fact(made === null ? text.confirmFound : text.confirmMade, formatDateTime(made ?? status.foundAtMs, localeTag))}
         {status.preview !== null && fact(text.confirmHolds, text.holds(status.preview.contacts, status.preview.spaces))}
       </dl>
+    </HubDialog>
+  );
+}
+
+/** RT-2: the holders that answered the restore as friends; none is sent a request unless checked. */
+function AnsweredFriends({ friends, onNotNow, onSend }: {
+  friends: RestoreAnsweredFriend[];
+  onNotNow(): void;
+  onSend(keep: string[]): Promise<void>;
+}) {
+  const { messages } = useI18n();
+  const text = messages.devices.restore;
+  // Fail closed: nobody is checked until the person checks them.
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
+  const [busy, setBusy] = useState(false);
+  return (
+    <HubDialog open onClose={onNotNow} size="sm" title={text.answered.title} description={text.answered.lead}
+      closeLabel={messages.common.close}
+      footer={<>
+        <HubButton variant="secondary" disabled={busy} onClick={onNotNow}>{text.notNow}</HubButton>
+        <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={busy}
+          onClick={() => { setBusy(true); void onSend([...chosen]).finally(() => setBusy(false)); }}>{text.answered.send}</HubButton>
+      </>}>
+      <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
+        {friends.map((friend) => (
+          <li key={friend.accountId} data-scope="restore-devices" data-part="row"
+            className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-row">
+            <HubCheckbox checked={chosen.has(friend.accountId)} disabled={busy}
+              label={<span data-scope="restore-devices" data-part="text" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-text">
+                <b dir="auto">{friend.name?.trim() || shortId(friend.accountId)}</b>
+              </span>}
+              onCheckedChange={(checked) => setChosen((current) => {
+                const next = new Set(current);
+                if (checked) next.add(friend.accountId); else next.delete(friend.accountId);
+                return next;
+              })} />
+          </li>
+        ))}
+      </ul>
     </HubDialog>
   );
 }

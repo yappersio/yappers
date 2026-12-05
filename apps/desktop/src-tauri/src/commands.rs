@@ -2103,6 +2103,26 @@ pub fn skip_restore_backup_search(state: Active) -> Result<(), CommandError> {
     state.skip_restore_backup_search().map_err(Into::into)
 }
 
+/// RT-2 (fix 3): the holders that answered the restore as friends, waiting for the person.
+#[tauri::command]
+pub fn restore_answered_friends(
+    state: Active,
+) -> Result<Vec<crate::state::RestoreAnsweredFriendResponse>, CommandError> {
+    state.restore_answered_friends().map_err(Into::into)
+}
+
+/// RT-2 (fix 3): "Send friend requests" to the kept holders; the skipped ones get nothing.
+#[tauri::command]
+pub fn decide_restore_answered_friends(
+    keep: Vec<String>,
+    skip: Vec<String>,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .decide_restore_answered_friends(&keep, &skip)
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn get_activity_page(
     after: Option<ActivityCursorSnapshot>,

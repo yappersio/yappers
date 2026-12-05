@@ -21,8 +21,8 @@ describe("the restore step (#32/#34)", () => {
     expect(restoreStepHolds({ kind: "found", version: "3" })).toBe(true);
     expect(restoreStepHolds({ kind: "needs_unlock" })).toBe(true);
     expect(restoreStepHolds({ kind: "ended", installed: false })).toBe(false);
-    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: "a", holderName: null, version: "3", foundAtMs: 1, preview: null })).toBe(false);
-    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: null, holderName: null, version: "3", foundAtMs: 1, preview: null })).toBe(false);
+    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: "a", holderName: null, version: "3", foundAtMs: 1, preview: null, newerKnown: null })).toBe(false);
+    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: null, holderName: null, version: "3", foundAtMs: 1, preview: null, newerKnown: null })).toBe(false);
     expect(restoreStepHolds({ kind: "asking", holderName: null, phase: "connecting" })).toBe(false);
   });
 

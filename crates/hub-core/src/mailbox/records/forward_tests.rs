@@ -101,7 +101,7 @@ fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
     assert_eq!(RECOVERY_START_BYTES, 79_990_485);
 
     let mut with_field = metadata();
-    with_field.ext.unknown.push(6, vec![0x5A; 4_000]);
+    with_field.ext.unknown.push(8, vec![0x5A; 4_000]);
     let raw = encode_canonical_body(&with_field).unwrap();
     assert_eq!(
         encode_canonical_body(&decode_canonical_body::<RecoveryMetadata>(&raw).unwrap()).unwrap(),
@@ -112,7 +112,7 @@ fn recovery_metadata_extension_keeps_four_kib_beside_the_space_directory() {
     oversized
         .ext
         .unknown
-        .push(6, vec![0; RECOVERY_METADATA_EXT_BYTES]);
+        .push(8, vec![0; RECOVERY_METADATA_EXT_BYTES]);
     assert!(matches!(
         encode_canonical_body(&oversized),
         Err(CanonicalWireError::ExtensionTooLarge { .. })
@@ -305,5 +305,29 @@ fn the_space_directory_round_trips_in_the_metadata_extension_region() {
             .ext
             .spaces
             .is_none()
+    );
+}
+
+/// RT-12: the newest backup version rides in the metadata's extension region and comes back
+/// exactly; a metadata without it carries none.
+#[test]
+fn the_newest_backup_anchor_round_trips_in_the_metadata_extension_region() {
+    let version = crate::account_backup::AccountBackupVersion {
+        counter: 41,
+        author_device_id: crate::ids::DeviceId::from_bytes([9; 32]),
+    };
+    let mut anchored = metadata();
+    anchored.ext.newest_backup = Some(version);
+    let raw = encode_canonical_body(&anchored).unwrap();
+    let decoded = decode_canonical_body::<RecoveryMetadata>(&raw).unwrap();
+    assert_eq!(decoded.ext.newest_backup, Some(version));
+    assert!(decoded.ext.unknown.is_empty());
+    let plain = encode_canonical_body(&metadata()).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RecoveryMetadata>(&plain)
+            .unwrap()
+            .ext
+            .newest_backup,
+        None
     );
 }
