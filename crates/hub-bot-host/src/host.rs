@@ -2357,6 +2357,7 @@ impl BotHost {
 
     /// Shows or hides the AI badge by the bot's name (the profile's AI-operated flag). The MCP
     /// server alone sets it, while a grant is active: no operator command hides it.
+    #[cfg(any(feature = "mcp", test))]
     pub(crate) async fn set_ai_badge(&self, on: bool) -> Result<(), Refusal> {
         self.call(AccountCall::SetAiOperated { enabled: on })
             .await?;
