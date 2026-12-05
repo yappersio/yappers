@@ -322,7 +322,15 @@ pub fn main_entry() -> ExitCode {
     let _ = START.set(Instant::now());
     let args = SwarmArgs::parse();
     if let Some(path) = args.write_store_stamp.as_deref() {
-        return match crate::store_stamp::write(path, args.schema_version, args.min_reader) {
+        let password = std::env::var(crate::store_stamp::DATA_KEY_PASSWORD_ENV)
+            .ok()
+            .map(hub_crypto::VaultPassword::new);
+        return match crate::store_stamp::write(
+            path,
+            args.schema_version,
+            args.min_reader,
+            password.as_ref(),
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("write-store-stamp: {error}");
@@ -1622,6 +1630,27 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
                 .extra
                 .push(Finding {
                     category: "host_build_mismatch".to_owned(),
+                    hard: true,
+                    device: None,
+                    account: None,
+                    item: None,
+                    detail: error,
+                });
+            run.fleet.stop_all(false).await;
+            return;
+        }
+        if let Err(error) = run
+            .fleet
+            .preflight_keystore(Duration::from_secs(run.config.timeouts.startup_s))
+            .await
+        {
+            eprintln!("yappers-swarm: keystore preflight: {error}");
+            run.outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extra
+                .push(Finding {
+                    category: "host_keystore_unavailable".to_owned(),
                     hard: true,
                     device: None,
                     account: None,

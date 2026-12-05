@@ -41,7 +41,7 @@ use super::{
 use crate::orch::{
     ledger::{self, Ledger},
     plan::Plan,
-    verify::{Finding, history_entitles},
+    verify::{Finding, history_judges},
 };
 
 const DAY_MS: u64 = 86_400_000;
@@ -515,6 +515,11 @@ fn wrongly_held(released: Released) -> (&'static str, Fault) {
     }
 }
 
+/// Whether the dumped device holds an account at all.
+fn holds_account(dump: &Value) -> bool {
+    dump["snapshot"]["account"]["accountId"].is_string()
+}
+
 /// Verifies every dump against the step's records (see the module doc).
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -554,7 +559,11 @@ pub fn verify(
             .iter()
             .filter(|device| member_at_end(space, &device.account))
             .filter_map(|device| match dumps.get(&device.id) {
-                Some(Ok(dump)) => Some((device.id.as_str(), device.account.as_str(), dump)),
+                // A device that never became one of its account's devices (a pairing that
+                // failed) is the `account_state` finding; it holds no Space to judge.
+                Some(Ok(dump)) if holds_account(dump) => {
+                    Some((device.id.as_str(), device.account.as_str(), dump))
+                }
                 _ => None,
             })
             .collect();
@@ -845,14 +854,19 @@ pub fn verify(
                 let found = shown(dump, space_id, &probe.marker, create);
                 let mut judged = Judged { faults: Vec::new() };
                 result.check("mod_history");
-                if !history_entitles(
+                // The product's floor is the anchor less the allowed clock skew: a message
+                // signed in that window before the anchor may show either way, so only one
+                // signed before it is a leak (`ChannelHistory::judges`, as the main oracle).
+                let entitled = history_judges(
                     space,
                     account,
                     probe.channel_id.as_deref().unwrap_or_default(),
                     expected.created.0,
-                ) {
+                );
+                if entitled != Some(true) {
                     // A signed create time proves the history violation independently of RPC timing.
-                    if probe.created_at_ms.is_some()
+                    if entitled == Some(false)
+                        && probe.created_at_ms.is_some()
                         && found
                             .iter()
                             .any(|(_, message)| message["content"]["kind"] == "available")
@@ -1417,6 +1431,7 @@ mod tests {
                 dumps.insert(
                     device.id.clone(),
                     Ok(json!({
+                        "snapshot": {"account": {"accountId": format!("id-{}", device.account)}},
                         "dms": [],
                         "spaceDetails": [{
                             "spaceId": SPACE,
@@ -1547,9 +1562,9 @@ mod tests {
                 text: "edited".to_owned(),
                 class: "plain".to_owned(),
             }],
-            created_at_ms: Some(created + 20_000),
-            started_at: Some(created + 20_000),
-            done_at: Some(created + 20_100),
+            created_at_ms: Some(created + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 20_000),
+            started_at: Some(created + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 20_000),
+            done_at: Some(created + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 20_100),
             outcome: "sent".to_owned(),
             revision: Some("edited-revision".to_owned()),
             ..EditRecord::default()
@@ -1562,11 +1577,13 @@ mod tests {
             .members
             .get_mut(&reader)
             .unwrap();
-        member.joined_at = Some(created + 10_000);
+        // Joined past the floor's skew window after the create, before the edit.
+        let anchor = created + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 10_000;
+        member.joined_at = Some(anchor);
         member.history.insert(
             CHANNEL.to_owned(),
             crate::orch::history::ChannelHistory::FromAnchor {
-                created_at_ms: created + 10_000,
+                created_at_ms: anchor,
                 operation_id: "join".to_owned(),
             },
         );
@@ -1577,6 +1594,72 @@ mod tests {
         let missing = world
             .dumps(|_, account, _, view| view.filter(|_| account != reader && account != owner));
         assert!(categories(&world.verify(&missing)).contains("mod_missing"));
+    }
+
+    /// The product's history floor is the anchor less the allowed clock skew
+    /// (`ScopedHistoryAnchor::floor_ms`): a message signed 74 s before a member's anchor may
+    /// show to it (the 2026-12-05 multi-host run's 42 `mod_history_leak`), and its absence is
+    /// no miss either.
+    #[test]
+    fn a_message_inside_the_floors_skew_window_is_neither_a_leak_nor_a_miss() {
+        let mut world = World::new();
+        let owner = world.step().owner.clone();
+        let reader = world.plain();
+        let space = world.step().space.clone();
+        let created = 1_100_000;
+        let key = world.sent(&catalog("mask", "plain"), &owner, created);
+        world.record.probes.get_mut(&key).unwrap().created_at_ms = Some(created);
+        let anchor = created + 74_000;
+        let member = world
+            .ledger
+            .spaces
+            .get_mut(&space)
+            .unwrap()
+            .members
+            .get_mut(&reader)
+            .unwrap();
+        member.joined_at = Some(anchor);
+        member.history.insert(
+            CHANNEL.to_owned(),
+            crate::orch::history::ChannelHistory::FromAnchor {
+                created_at_ms: anchor,
+                operation_id: "join".to_owned(),
+            },
+        );
+        let shown = world.dumps(|_, _, _, view| view);
+        let found = categories(&world.verify(&shown));
+        assert!(!found.contains("mod_history_leak"), "{found:?}");
+        let hidden = world.dumps(|_, account, _, view| view.filter(|_| account != reader));
+        assert!(categories(&world.verify(&hidden)).is_empty());
+    }
+
+    /// A device whose pairing failed holds no account: the `account_state` finding names it,
+    /// and its empty dump is not one `mod_missing` per probe (38 on 2026-12-05).
+    #[test]
+    fn a_device_without_an_account_is_not_judged() {
+        let mut world = World::new();
+        let owner = world.step().owner.clone();
+        let reader = world.plain();
+        world.sent(&catalog("mask", "plain"), &owner, 1_100_000);
+        let mut dumps = world.dumps(|_, _, _, view| view);
+        let device = world
+            .plan
+            .devices
+            .iter()
+            .find(|device| device.account == reader)
+            .unwrap()
+            .id
+            .clone();
+        dumps.insert(
+            device,
+            Ok(json!({
+                "snapshot": {"account": {"state": "uninitialized", "pairing": {}}},
+                "dms": [],
+                "spaceDetails": [],
+            })),
+        );
+        let found = categories(&world.verify(&dumps));
+        assert!(!found.contains("mod_missing"), "{found:?}");
     }
 
     #[test]

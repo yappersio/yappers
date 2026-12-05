@@ -93,6 +93,22 @@ pub enum CallError {
     Harness(String),
 }
 
+/// The preflight refusal for a host whose OS keystore refused (or could not be asked): what
+/// failed, and on a Mac the one-time step that lets an ssh session use the login keychain.
+#[must_use]
+pub fn keystore_refusal(host: &str, error: &CallError) -> String {
+    let detail = match error {
+        CallError::App {
+            detail: Some(detail),
+            ..
+        } => format!("{}: {detail}", error.code()),
+        _ => error.code(),
+    };
+    format!(
+        "host `{host}`: the OS keystore refused a device record ({detail}). A device that joins          by pairing or comes back through a restore keeps its keys there even on a          password-sealed bot, so every pairing to this host would fail. On a Mac over ssh the          login keychain is locked: run `security unlock-keychain ~/Library/Keychains/login.keychain-db`          in an ssh session there first (and `security set-keychain-settings          ~/Library/Keychains/login.keychain-db` so it does not lock again); on Linux the session          keyring must be unlocked (`DBUS_SESSION_BUS_ADDRESS`)"
+    )
+}
+
 impl CallError {
     #[must_use]
     pub fn code(&self) -> String {
@@ -280,24 +296,41 @@ impl BotSlot {
             );
             let store = format!("{}/hub.redb", self.bot_data_dir());
             let version = version.to_string();
-            self.remote(
-                &[
-                    &tool,
-                    "--write-store-stamp",
-                    &store,
-                    "--schema-version",
-                    &version,
-                    "--min-reader",
-                    &version,
-                ],
-                None,
-            )
-            .await
+            // A password-sealed remote bot's store opens only with its password.
+            let password = self
+                .host
+                .env
+                .get(crate::store_stamp::DATA_KEY_PASSWORD_ENV)
+                .map(|password| {
+                    format!("{}={password}", crate::store_stamp::DATA_KEY_PASSWORD_ENV)
+                });
+            let mut words = Vec::new();
+            if let Some(password) = password.as_deref() {
+                words.extend(["env", password]);
+            }
+            words.extend([
+                tool.as_str(),
+                "--write-store-stamp",
+                store.as_str(),
+                "--schema-version",
+                version.as_str(),
+                "--min-reader",
+                version.as_str(),
+            ]);
+            self.remote(&words, None).await
         } else {
+            let password = self
+                .host
+                .env
+                .get(crate::store_stamp::DATA_KEY_PASSWORD_ENV)
+                .cloned()
+                .or_else(|| std::env::var(crate::store_stamp::DATA_KEY_PASSWORD_ENV).ok())
+                .map(hub_crypto::VaultPassword::new);
             crate::store_stamp::write(
                 &self.data_dir.join("hub.redb"),
                 Some(version),
                 Some(version),
+                password.as_ref(),
             )
         }
     }
@@ -1098,6 +1131,37 @@ impl Fleet {
         Ok(())
     }
 
+    /// Every ssh host's OS keystore takes a device record (each host's first online bot runs
+    /// `keystore_probe`). A device that joins by pairing or a restore keeps its keys there even
+    /// on a password-sealed bot, so a refused keystore would fail every pairing to that host.
+    pub async fn preflight_keystore(&self, wait: Duration) -> Result<(), String> {
+        for (host, slots) in self.slots_by_host() {
+            let Some(first) = slots.first() else {
+                continue;
+            };
+            if !first.host.is_ssh() {
+                continue;
+            }
+            let mut online = None;
+            for slot in &slots {
+                if self.wait_online(slot, wait).await {
+                    online = Some(slot);
+                    break;
+                }
+            }
+            let Some(slot) = online else {
+                continue;
+            };
+            if let Err(error) = self
+                .call(slot, "keystore_probe", json!({}), Duration::from_secs(30))
+                .await
+            {
+                return Err(keystore_refusal(&host, &error));
+            }
+        }
+        Ok(())
+    }
+
     /// Host name -> build commit the first online bot reported.
     #[must_use]
     pub fn build_commits(&self) -> BTreeMap<String, Option<String>> {
@@ -1510,7 +1574,7 @@ mod job {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fleet, Hosts, LaunchConfig};
+    use super::{CallError, Fleet, Hosts, LaunchConfig, keystore_refusal};
     use std::{collections::BTreeMap, path::PathBuf, process::Command, time::Duration};
 
     static FAKE_SSH_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1669,6 +1733,24 @@ mod tests {
         fleet.stop_all(false).await;
     }
 
+    #[test]
+    fn a_keystore_refusal_names_the_host_the_cause_and_the_mac_step() {
+        let refusal = keystore_refusal(
+            "mac",
+            &CallError::App {
+                code: "keystore_unavailable".to_owned(),
+                detail: Some("ProtectorUnavailable".to_owned()),
+            },
+        );
+        assert!(refusal.starts_with("host `mac`"), "{refusal}");
+        assert!(
+            refusal.contains("keystore_unavailable: ProtectorUnavailable"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("security unlock-keychain"), "{refusal}");
+        assert!(keystore_refusal("linux", &CallError::Timeout).contains("(timeout)"));
+    }
+
     #[tokio::test]
     async fn preflight_skips_a_host_with_no_started_bot() {
         let hosts = serde_json::json!([{
@@ -1704,6 +1786,12 @@ mod tests {
         assert!(
             fleet
                 .preflight_commit("abc", Duration::from_millis(50))
+                .await
+                .is_ok()
+        );
+        assert!(
+            fleet
+                .preflight_keystore(Duration::from_millis(50))
                 .await
                 .is_ok()
         );

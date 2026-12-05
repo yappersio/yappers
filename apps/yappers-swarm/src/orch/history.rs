@@ -148,6 +148,27 @@ pub fn record_dump(ledger: &mut super::ledger::Ledger, device: &str, dump: &Valu
     }
 }
 
+/// [`ChannelHistory::judges`] for `account` in `space`: whether an item signed at
+/// `created_at_ms` must show (`Some(true)`), must not show (`Some(false)`), or may show either
+/// way inside the floor's allowed clock skew (`None`). The owner reads everything; a member
+/// without the channel's signed history reads nothing.
+#[must_use]
+pub fn judges(
+    space: &super::ledger::SpaceRecord,
+    account: &str,
+    channel: &str,
+    created_at_ms: u64,
+) -> Option<bool> {
+    if space.owner == account {
+        return Some(true);
+    }
+    space
+        .members
+        .get(account)
+        .and_then(|member| member.history.get(channel))
+        .map_or(Some(false), |history| history.judges(created_at_ms))
+}
+
 #[must_use]
 pub fn entitles(
     space: &super::ledger::SpaceRecord,

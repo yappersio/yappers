@@ -322,6 +322,7 @@ fn membership(space: &SpaceRecord, account: &str) -> Membership {
 }
 
 pub use super::history::entitles as history_entitles;
+pub use super::history::judges as history_judges;
 
 fn history_view(
     result: &mut Verification,
