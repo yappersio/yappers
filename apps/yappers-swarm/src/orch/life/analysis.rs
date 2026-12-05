@@ -108,7 +108,10 @@ pub fn analyze(
     let required_not_run = ledger
         .actions
         .iter()
-        .filter(|action| action.required && action.outcome != "ok")
+        // A skipped one is judged by its finding: hard when the probe could not run
+        // for the product's reasons, soft when the device had no network or was
+        // restarting under it (the intensive run's waves and restarts).
+        .filter(|action| action.required && !matches!(action.outcome.as_str(), "ok" | "skipped"))
         .count();
     for action in ledger
         .actions

@@ -510,7 +510,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         exec,
         &owner.devices[0],
         "create_space",
-        json!({"name": "yapp crowd"}),
+        // Open to joins: round 2's bot joins by a link, which an invite-only Space refuses.
+        json!({"name": "yapp crowd", "joinPolicy": "open"}),
     )
     .await?;
     let space = created["spaceId"].clone();
