@@ -175,6 +175,31 @@ impl WebxdcMode {
     }
 }
 
+/// Where a "My Yapps" page stopped: the last activity row it read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WebxdcActivityCursor {
+    pub at_ms: u64,
+    pub instance: WebxdcInstanceId,
+}
+
+/// One instance of a "My Yapps" page with when it last moved: its newest update's arrival, else
+/// its creation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebxdcRecentInstance {
+    pub record: WebxdcInstance,
+    pub last_activity_ms: u64,
+}
+
+/// One page of instances, newest activity first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebxdcRecentPage {
+    pub rows: Vec<WebxdcRecentInstance>,
+    /// The cursor of the next page; `None` once the account's instances are all read.
+    pub next: Option<WebxdcActivityCursor>,
+    /// How many index rows this call read: at most the scan budget.
+    pub scanned: usize,
+}
+
 /// One mini app instance this device holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebxdcInstance {
@@ -488,6 +513,71 @@ pub(crate) fn update_key(account: AccountId, instance: &WebxdcInstanceId, serial
     let mut key = update_prefix(account, instance);
     key.extend_from_slice(&serial.to_be_bytes());
     key
+}
+
+/// "My Yapps": the activity index key, newest first: account || (u64::MAX - ms) || instance.
+fn activity_key(account: AccountId, at_ms: u64, instance: &WebxdcInstanceId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(AccountId::BYTE_LEN + 8 + INSTANCE_ID_BYTES);
+    key.extend_from_slice(account.as_bytes());
+    key.extend_from_slice(&(u64::MAX - at_ms).to_be_bytes());
+    key.extend_from_slice(instance);
+    key
+}
+
+/// Moves `instance` to `at_ms` in the activity index, unless it already sits at or after it.
+/// Called where an instance row is written and where an update is stored.
+fn note_activity_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    at_ms: u64,
+) -> Result<(), WebxdcStateError> {
+    let reverse_key = instance_key(account, instance);
+    let mut reverse = write.open_table(schema::WEBXDC_ACTIVITY_AT)?;
+    let mut index = write.open_table(schema::WEBXDC_ACTIVITY)?;
+    let held = reverse
+        .get(reverse_key.as_slice())?
+        .map(|value| {
+            value
+                .value()
+                .try_into()
+                .map(u64::from_be_bytes)
+                .map_err(|_| WebxdcStateError::Corrupt("activity row is invalid"))
+        })
+        .transpose()?;
+    match held {
+        Some(held) if held >= at_ms => return Ok(()),
+        Some(held) => {
+            index.remove(activity_key(account, held, instance).as_slice())?;
+        }
+        None => {}
+    }
+    index.insert(
+        activity_key(account, at_ms, instance).as_slice(),
+        [].as_slice(),
+    )?;
+    reverse.insert(reverse_key.as_slice(), at_ms.to_be_bytes().as_slice())?;
+    Ok(())
+}
+
+/// Drops `instance` from the activity index (it was deleted or quarantined).
+fn forget_activity_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<(), WebxdcStateError> {
+    let reverse_key = instance_key(account, instance);
+    let held = write
+        .open_table(schema::WEBXDC_ACTIVITY_AT)?
+        .remove(reverse_key.as_slice())?
+        .and_then(|value| <[u8; 8]>::try_from(value.value()).ok())
+        .map(u64::from_be_bytes);
+    if let Some(held) = held {
+        write
+            .open_table(schema::WEBXDC_ACTIVITY)?
+            .remove(activity_key(account, held, instance).as_slice())?;
+    }
+    Ok(())
 }
 
 /// YI-2: what one update counts against its author device's share. A logical size every
@@ -1497,6 +1587,82 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(instances)
     }
 
+    /// "My Yapps": a page of `account`'s instances, the most recently active first, after
+    /// `after`. The activity index is ordered, so a call reads index rows from `after` on and one
+    /// instance row per index row, never the account's whole set: it stops when `limit` rows were
+    /// kept, or after `scan_budget` index rows (rows `keep` refused count, so a chat that was left
+    /// cannot make one call read the whole account). `next` continues from the last row read.
+    pub fn recent_instances(
+        &self,
+        account: AccountId,
+        after: Option<&WebxdcActivityCursor>,
+        limit: usize,
+        scan_budget: usize,
+        keep: &mut dyn FnMut(&WebxdcInstance) -> bool,
+    ) -> Result<WebxdcRecentPage, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::WEBXDC_ACTIVITY)?;
+        let instances = read.open_table(schema::WEBXDC_INSTANCES)?;
+        let prefix = account.as_bytes().as_slice();
+        let start = after.map_or_else(
+            || prefix.to_vec(),
+            |cursor| activity_key(account, cursor.at_ms, &cursor.instance),
+        );
+        let bound = if after.is_some() {
+            std::ops::Bound::Excluded(start.as_slice())
+        } else {
+            std::ops::Bound::Included(start.as_slice())
+        };
+        let mut entries = index.range::<&[u8]>((bound, std::ops::Bound::Unbounded))?;
+        let mut page = WebxdcRecentPage {
+            rows: Vec::new(),
+            next: None,
+            scanned: 0,
+        };
+        let mut last = None;
+        while page.rows.len() < limit && page.scanned < scan_budget {
+            let Some(entry) = entries.next() else {
+                return Ok(page);
+            };
+            let (key, _) = entry?;
+            let key = key.value();
+            if !key.starts_with(prefix) || key.len() != AccountId::BYTE_LEN + 8 + INSTANCE_ID_BYTES
+            {
+                return Ok(page);
+            }
+            page.scanned += 1;
+            let mut inverted = [0_u8; 8];
+            inverted.copy_from_slice(&key[AccountId::BYTE_LEN..AccountId::BYTE_LEN + 8]);
+            let at_ms = u64::MAX - u64::from_be_bytes(inverted);
+            let mut instance = [0_u8; INSTANCE_ID_BYTES];
+            instance.copy_from_slice(&key[AccountId::BYTE_LEN + 8..]);
+            last = Some(WebxdcActivityCursor { at_ms, instance });
+            let Some(value) = instances.get(instance_key(account, &instance).as_slice())? else {
+                continue;
+            };
+            match decode_instance(value.value()) {
+                Ok(record) => {
+                    if keep(&record) {
+                        page.rows.push(WebxdcRecentInstance {
+                            record,
+                            last_activity_ms: at_ms,
+                        });
+                    }
+                }
+                Err(error) => tracing::warn!(?error, "an unreadable mini app row is skipped"),
+            }
+        }
+        // Stopped by the limit or the budget: there is a next page when another row follows.
+        if entries
+            .next()
+            .transpose()?
+            .is_some_and(|(key, _)| key.value().starts_with(prefix))
+        {
+            page.next = last;
+        }
+        Ok(page)
+    }
+
     /// The bytes one instance keeps on this device: its sealed update rows
     /// and its sealed `localStorage` row. The bundle is an ordinary attachment
     /// and is counted where that file is listed.
@@ -2479,6 +2645,7 @@ fn quarantine_instance_in_write(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(instance_key(account, instance).as_slice())?;
+    forget_activity_in_write(write, account, instance)?;
     let instance_hex = data_encoding::HEXLOWER.encode(instance);
     write
         .open_table(schema::WEBXDC_STORAGE)?
@@ -2599,6 +2766,12 @@ pub(crate) fn insert_instance_in_write_at(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .insert(key.as_slice(), row.as_slice())?;
+    note_activity_in_write(
+        write,
+        record.account,
+        &record.instance,
+        record.created_at_ms,
+    )?;
     if let Some(delivery) = record.dm_delivery() {
         write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
             message_key(record.account, delivery).as_slice(),
@@ -2764,6 +2937,7 @@ pub(crate) fn delete_instance_in_write(
     write
         .open_table(schema::WEBXDC_HOSTED_INSTANCES)?
         .remove(key.as_slice())?;
+    forget_activity_in_write(write, account, instance)?;
     if let Some(delivery) = record.dm_delivery() {
         write
             .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
@@ -3162,6 +3336,7 @@ pub(crate) fn append_update_in_write(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+    note_activity_in_write(write, account, instance, received_at_ms)?;
     if let Some(step) = &dm_pace {
         step.judged(write, true)?;
     }
@@ -3419,6 +3594,180 @@ mod tests {
     fn test_key() -> &'static hub_crypto::WebxdcStorageKey {
         static KEY: std::sync::OnceLock<hub_crypto::WebxdcStorageKey> = std::sync::OnceLock::new();
         KEY.get_or_init(|| hub_crypto::WebxdcStorageKey::for_device(test_device()))
+    }
+
+    /// A DM instance number `n` with `PEER`, created at `created_at_ms`.
+    fn numbered(n: u32, created_at_ms: u64) -> WebxdcInstance {
+        let mut row = record();
+        // Never all zero: an all-zero salt or delivery id is no real id and does not read back.
+        let mut salt = [0x31_u8; 32];
+        salt[..4].copy_from_slice(&n.to_be_bytes());
+        row.salt = salt;
+        row.instance = hub_core::webxdc::dm_instance_id(PEER, ACCOUNT, &salt);
+        let mut delivery = [0x32_u8; 16];
+        delivery[..4].copy_from_slice(&n.to_be_bytes());
+        row.place = WebxdcPlace::Dm {
+            peer: PEER,
+            message_delivery_id: DeliveryId::from_bytes(delivery),
+        };
+        row.manifest_name = format!("App {n}");
+        row.created_at_ms = created_at_ms;
+        row
+    }
+
+    fn send_update(store: &Store, instance: &WebxdcInstanceId, serial: u64, at_ms: u64) {
+        store
+            .webxdc_state()
+            .append_update(
+                test_key(),
+                ACCOUNT,
+                instance,
+                PEER,
+                DEVICE,
+                serial,
+                br#"{"move":1}"#.to_vec(),
+                String::new(),
+                Vec::new(),
+                at_ms,
+                Some(at_ms),
+            )
+            .unwrap();
+    }
+
+    /// "My Yapps": the newest activity comes first, an update moves its instance up, pages chain
+    /// by the cursor without repeats, and a row the filter refuses is skipped (a left chat).
+    #[test]
+    fn recent_instances_are_ordered_by_activity_paged_and_filtered() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        for n in 0..5_u32 {
+            assert!(
+                state
+                    .insert_instance(test_key(), &numbered(n, 1_000 + u64::from(n)))
+                    .unwrap()
+            );
+        }
+        let ids: Vec<_> = (0..5).map(|n| numbered(n, 0).instance).collect();
+        // Creation order, newest first.
+        let page = state
+            .recent_instances(ACCOUNT, None, 10, 100, &mut |_| true)
+            .unwrap();
+        let order: Vec<_> = page.rows.iter().map(|row| row.record.instance).collect();
+        assert_eq!(order, vec![ids[4], ids[3], ids[2], ids[1], ids[0]]);
+        assert_eq!(page.next, None);
+        // An update at 9_000 puts the oldest instance first, with that time.
+        send_update(&store, &ids[0], 1, 9_000);
+        let page = state
+            .recent_instances(ACCOUNT, None, 2, 100, &mut |_| true)
+            .unwrap();
+        assert_eq!(page.rows[0].record.instance, ids[0]);
+        assert_eq!(page.rows[0].last_activity_ms, 9_000);
+        assert_eq!(page.rows[1].record.instance, ids[4]);
+        // An older update never moves an instance back.
+        send_update(&store, &ids[0], 2, 5);
+        let first = state
+            .recent_instances(ACCOUNT, None, 2, 100, &mut |_| true)
+            .unwrap();
+        assert_eq!(first.rows[0].last_activity_ms, 9_000);
+        // Pages chain by the cursor, each instance once.
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = state
+                .recent_instances(ACCOUNT, cursor.as_ref(), 2, 100, &mut |_| true)
+                .unwrap();
+            seen.extend(page.rows.iter().map(|row| row.record.instance));
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen, vec![ids[0], ids[4], ids[3], ids[2], ids[1]]);
+        // A refused chat is skipped and does not shorten the page.
+        let page = state
+            .recent_instances(ACCOUNT, None, 2, 100, &mut |record| {
+                record.instance != ids[4]
+            })
+            .unwrap();
+        assert_eq!(
+            page.rows
+                .iter()
+                .map(|row| row.record.instance)
+                .collect::<Vec<_>>(),
+            vec![ids[0], ids[3]]
+        );
+        // Another account sees none of it.
+        assert!(
+            state
+                .recent_instances(PEER, None, 10, 100, &mut |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        // A removed instance leaves the index with its rows.
+        assert!(state.remove_instance(ACCOUNT, &ids[0]).unwrap());
+        let page = state
+            .recent_instances(ACCOUNT, None, 10, 100, &mut |_| true)
+            .unwrap();
+        assert_eq!(page.rows.len(), 4);
+        assert!(page.rows.iter().all(|row| row.record.instance != ids[0]));
+        assert!(state.forget_instance(ACCOUNT, &ids[4]).unwrap());
+        assert_eq!(
+            state
+                .recent_instances(ACCOUNT, None, 10, 100, &mut |_| true)
+                .unwrap()
+                .rows
+                .len(),
+            3
+        );
+    }
+
+    /// Cost: with many instances a page reads its own rows and no more, however many follow; and
+    /// refused rows are bounded by the scan budget, with a cursor to go on.
+    #[test]
+    fn recent_instances_read_one_page_and_never_the_whole_account() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        for n in 0..400_u32 {
+            assert!(
+                state
+                    .insert_instance(test_key(), &numbered(n, 1_000 + u64::from(n)))
+                    .unwrap()
+            );
+        }
+        let mut decoded_for = 0_usize;
+        let page = state
+            .recent_instances(ACCOUNT, None, 30, 90, &mut |_| {
+                decoded_for += 1;
+                true
+            })
+            .unwrap();
+        assert_eq!(page.rows.len(), 30);
+        assert_eq!(page.scanned, 30, "one index row and one instance row each");
+        assert_eq!(
+            decoded_for, 30,
+            "no instance row beyond the page was decoded"
+        );
+        assert!(page.next.is_some());
+        assert_eq!(page.rows[0].record.manifest_name, "App 399");
+        // Everything refused: the call stops at the budget, not at the end of the account.
+        let mut asked = 0_usize;
+        let page = state
+            .recent_instances(ACCOUNT, None, 30, 90, &mut |_| {
+                asked += 1;
+                false
+            })
+            .unwrap();
+        assert!(page.rows.is_empty());
+        assert_eq!(page.scanned, 90);
+        assert_eq!(asked, 90);
+        let cursor = page.next.expect("more follow");
+        let next = state
+            .recent_instances(ACCOUNT, Some(&cursor), 30, 90, &mut |_| true)
+            .unwrap();
+        assert_eq!(next.rows[0].record.manifest_name, "App 309");
     }
 
     /// ADR 0069: only the device whose send path marked an instance hosts it; the mark goes

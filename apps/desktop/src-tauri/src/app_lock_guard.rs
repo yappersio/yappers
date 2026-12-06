@@ -659,6 +659,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_compact_room",
     "webxdc_send_instance",
     "webxdc_instances",
+    "my_yapp_sessions",
     "webxdc_instance",
     "webxdc_channel_instance",
     "webxdc_send_channel_instance",

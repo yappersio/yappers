@@ -987,3 +987,112 @@
   display: flex;
   align-items: start;
 }
+
+/* My Yapps sessions: the popover beside the composer's Yapps button. A virtualized list of rows,
+ * each the app's mark, its name over where it lives, and the time (plus a Host or New label). */
+.hub-scope-webxdc-sessions.hub-part-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-sessions.hub-part-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hub-scope-webxdc-sessions.hub-part-rows {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-webxdc-sessions.hub-part-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  inline-size: 100%;
+  block-size: 100%;
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  background: transparent;
+  color: var(--hub-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-webxdc-sessions.hub-part-row:hover {
+  background: var(--hub-surface-interactive-hover);
+}
+
+.hub-scope-webxdc-sessions.hub-part-row:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-border-focus);
+  outline-offset: calc(var(--hub-focus-offset) * -1);
+}
+
+.hub-scope-webxdc-sessions.hub-part-row[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.hub-scope-webxdc-sessions.hub-part-text {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-sessions:is(.hub-part-name, .hub-part-where) {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-sessions.hub-part-row[data-unseen="true"] .hub-part-name {
+  font-weight: 650;
+}
+
+.hub-scope-webxdc-sessions:is(.hub-part-where, .hub-part-when) {
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-sessions.hub-part-meta {
+  display: grid;
+  justify-items: end;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-sessions.hub-part-when {
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-sessions.hub-part-empty {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-sessions.hub-part-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-webxdc-sessions.hub-part-skeleton {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-webxdc-sessions.hub-part-skeleton-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-webxdc-sessions.hub-part-skeleton-text {
+  display: grid;
+  gap: var(--hub-space-1);
+}

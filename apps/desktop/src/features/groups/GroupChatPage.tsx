@@ -9,7 +9,7 @@ import { GroupPhoto } from "./GroupPhoto";
 import { Phone, PhoneOff, Video, Users, ArrowLeft } from "lucide-react";
 import { CameraIconButton } from "../calls/CameraViews";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { groupInfo, type GroupInfo } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
@@ -113,6 +113,16 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     }
     return result;
   }, [accountId, info?.groupId, info?.textChannelId]);
+  // My Yapps opens a group's Yapp by scrolling to the message that carries it.
+  const routeLocation = useLocation();
+  const consumedRouteJump = useRef<string | null>(null);
+  useEffect(() => {
+    const request = (routeLocation.state as { jumpToOperationId?: unknown } | null)?.jumpToOperationId;
+    if (typeof request !== "string" || !/^[a-f0-9]{64}$/.test(request) || !info || info.syncing || info.archived
+      || consumedRouteJump.current === `${routeLocation.key}:${request}`) return;
+    consumedRouteJump.current = `${routeLocation.key}:${request}`;
+    void jump(request);
+  }, [routeLocation, info?.groupId, info?.syncing, info?.archived, jump]);
   async function join(video = false) {
     if (!info || busy) return;
     setBusy(true);

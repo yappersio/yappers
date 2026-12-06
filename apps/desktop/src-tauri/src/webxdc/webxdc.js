@@ -845,8 +845,8 @@
     });
   }
 
-  // The Yappers theme (`theme.rs`): only for a Yapp whose manifest says `[yappers] theme = "app"`.
-  // The host's look goes on the root as --yp-* properties (the host kit `yappers-theme.css` reads
+  // The Yappers theme (`theme.rs`): every Yapp unless its manifest says `[yappers] theme = "none"`.
+  // The host's look goes on the root as --yp-* properties (the host stylesheets `yappers-base.css` and `yappers-theme.css` read
   // them), and again on every look change, then `onThemeChange` listeners hear it.
   var themed = typeof initial.theme === "object" && initial.theme !== null;
   var theme = null;
@@ -940,7 +940,7 @@
     set exportState(value) {
       exportState = typeof value === "function" ? value : null;
     },
-    /** `{ look, scheme }` of the Yappers theme, or null for a Yapp that did not ask for it. */
+    /** `{ look, scheme }` of the Yappers theme, or null for a Yapp whose manifest says `theme = "none"`. */
     get theme() {
       return theme;
     },
@@ -1056,7 +1056,7 @@
     __webxdcImportEnd: endImport,
     __webxdcExportState: postExportState
   };
-  // Every Yapp gets the hook, locked before its own code runs, so a Yapp that did not ask for the
+  // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.
   importHooks.__webxdcTheme = themed ? receiveTheme : function () {};
   Object.keys(importHooks).forEach(function (name) {

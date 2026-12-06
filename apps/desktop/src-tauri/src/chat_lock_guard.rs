@@ -355,6 +355,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "Yapp names and counters only; no chat message is read.",
     ),
     (
+        "my_yapp_sessions",
+        "Yapp names and places only; no chat message is read, and a locked chat's sessions are left out.",
+    ),
+    (
         "discard_space_attachment_selection",
         "pending attachment-selection bookkeeping only; no chat message is read.",
     ),
@@ -1424,6 +1428,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_status",
     "webxdc_instance",
     "webxdc_instances",
+    "my_yapp_sessions",
 ];
 
 /// The guard's whole decision for one command, so a test can run a command through it.

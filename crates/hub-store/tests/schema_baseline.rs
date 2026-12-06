@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 297] = [
+const EXPECTED_TABLES: [&str; 299] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -362,6 +362,8 @@ const EXPECTED_TABLES: [&str; 297] = [
     "webxdc_removed_instances",
     "webxdc_opened_app_rooms",
     "webxdc_hosted_instances",
+    "webxdc_activity",
+    "webxdc_activity_at",
     "webxdc_author_purges",
     "storage_unshare",
     "relationship_direction_usage",

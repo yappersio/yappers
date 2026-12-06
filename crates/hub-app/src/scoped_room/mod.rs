@@ -48,7 +48,9 @@ pub use admission::{
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod app_carry;
 mod app_lane;
+mod my_yapps;
 pub use app_lane::ChannelAppSync;
+pub use my_yapps::{MY_YAPPS_PAGE, MY_YAPPS_SCAN_BUDGET, MyYappPlace, MyYappSession, MyYappsPage};
 mod app_live;
 pub(crate) use app_live::leave_room as leave_app_live_room;
 pub use app_live::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
