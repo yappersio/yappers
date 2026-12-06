@@ -1,16 +1,14 @@
 // A docked sheet's chosen width, shared without coupling art to the sheet component: the context
 // column's resizer writes it, and a night place keys its box cache by it. It is remembered on this
-// device (never part of the layout document), so a column keeps its width across restarts.
+// device for the open account (never part of the layout document), so a column keeps its width across restarts.
+
+import { accountStorage } from "../../storage/scopedStorage";
 
 const KEY_PREFIX = "hub.sheet-width.";
 const widths = new Map<string, number>();
 
 function storage(): Storage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
+  return accountStorage;
 }
 
 /** The width the user last chose for `id`'s docked sheet, or null when it still follows the layout. */
