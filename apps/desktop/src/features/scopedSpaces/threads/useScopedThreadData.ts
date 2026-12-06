@@ -17,7 +17,9 @@ import {
 } from "../../../bridge/scopedThreadsBridge";
 import type { ScopedSidebarThreads, ScopedThreadSummary } from "../../../bridge/scopedThreadDto";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
+import { toggleScopedReaction } from "../scopedReactionModel";
 import { useSpaceInvalidation } from "../useSpaceInvalidation";
+import { listenThreadReactions, type ThreadReactionPatch } from "./threadReactionPatches";
 
 /** How many messages one thread page reads (a channel page's size). */
 export const THREAD_PAGE_LIMIT = 50;
@@ -162,6 +164,22 @@ export function useForumTags(
     scopedForumTags(spaceId, channelId), { enabled });
 }
 
+/** `messages` with the reader's unconfirmed reaction toggles laid over them, in order. */
+export function applyReactionToggles(
+  messages: readonly ScopedMessage[],
+  toggles: readonly ThreadReactionPatch[],
+): readonly ScopedMessage[] {
+  if (toggles.length === 0) return messages;
+  return messages.map((message) => {
+    const mine = toggles.filter((toggle) => toggle.messageId === message.messageId);
+    if (mine.length === 0) return message;
+    return {
+      ...message,
+      reactions: mine.reduce((chips, toggle) => toggleScopedReaction(chips, toggle.emoji, toggle.present), message.reactions),
+    };
+  });
+}
+
 export interface ThreadMessagesView {
   status: "loading" | "ready" | "error";
   errorCode: string | null;
@@ -230,12 +248,29 @@ export function useThreadMessages(
     );
   }, [anchor, channelId, readKey, spaceId]);
 
+  // Reactions the reader toggled here that the next read has not confirmed: laid over the messages
+  // at once, dropped when a read lands (it holds what the backend has, or the rolled-back toggle).
+  const [toggles, setToggles] = useState<readonly ThreadReactionPatch[]>([]);
+  useEffect(
+    () =>
+      listenThreadReactions((patch) => {
+        if (patch.spaceId === spaceId && patch.channelId === channelId) setToggles((held) => [...held, patch]);
+      }),
+    [channelId, spaceId],
+  );
+  useEffect(() => {
+    setToggles([]);
+  }, [page, readKey]);
+
   const messages = useMemo(() => {
     if (page === null) return NO_MESSAGES;
-    if (olderHere === null || olderHere.messages.length === 0) return page.messages;
-    const newest = new Set(page.messages.map((message) => message.messageId));
-    return [...page.messages, ...olderHere.messages.filter((message) => !newest.has(message.messageId))];
-  }, [olderHere, page]);
+    let merged = page.messages;
+    if (olderHere !== null && olderHere.messages.length > 0) {
+      const newest = new Set(page.messages.map((message) => message.messageId));
+      merged = [...page.messages, ...olderHere.messages.filter((message) => !newest.has(message.messageId))];
+    }
+    return applyReactionToggles(merged, toggles);
+  }, [olderHere, page, toggles]);
 
   return {
     status: state.status === "loading" ? "loading" : state.status === "error" && page === null ? "error" : "ready",

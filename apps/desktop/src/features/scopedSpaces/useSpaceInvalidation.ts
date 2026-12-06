@@ -36,7 +36,9 @@ export function useSpaceInvalidation(
             (channelId === undefined || scope.channelId === channelId) &&
             (thread === undefined || scope.thread === thread);
         }
-        if (thread !== undefined || threadsOnly) return false;
+        // A thread's messages change with their channel (a reaction, an edit or a delete there
+        // publishes the channel's scope only); the sidebar's thread rows do not follow it.
+        if (threadsOnly) return false;
         return scope.kind === "spaceChannel" && scope.spaceId === spaceId &&
           (channelId === undefined || scope.channelId === channelId);
       });
