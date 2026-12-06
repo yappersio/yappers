@@ -18,6 +18,7 @@ import { uiSound } from "../../app/sounds/uiSounds";
 
 import { loadScopedChannelMessages, revalidateScopedChannelMessage } from "./scopedChannelMessagesQuery";
 import { toggleScopedReaction } from "./scopedReactionModel";
+import { announceThreadReaction } from "./threads/threadReactionPatches";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
@@ -52,11 +53,14 @@ export async function setScopedReactionAction(
   emoji: string,
   present: boolean,
 ): Promise<ScopedActionResult> {
-  const toggle = (on: boolean) =>
+  const toggle = (on: boolean) => {
     patchCachedMessage(store, spaceId, channelId, messageId, (message) => ({
       ...message,
       reactions: toggleScopedReaction(message.reactions, emoji, on),
     }));
+    // An open thread panel reads its own messages: it shows the toggle at once too.
+    announceThreadReaction({ spaceId, channelId, messageId, emoji, present: on });
+  };
   toggle(present);
   try {
     await scopedSetReaction(spaceId, channelId, messageId, emoji, present);
