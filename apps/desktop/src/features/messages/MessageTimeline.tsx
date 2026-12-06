@@ -22,6 +22,7 @@ import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
+import { renderAttachments } from "../../shared/ui/viewer/AttachmentGrid";
 import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonProfileHost } from "../profile/PersonProfileHost";
@@ -1263,7 +1264,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       stickerView !== undefined || (files.length === 0 && appCard === null) ? undefined : (
         <>
           {appCard}
-          {files.map(fileCard)}
+          {renderAttachments(files, fileCard)}
         </>
       ),
   };
