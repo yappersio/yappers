@@ -19,9 +19,9 @@
 //! - **Who got it.** A fetch that finds the file already held ([`MirrorFetched::AlreadyHeld`]),
 //!   most often by a download a person asked for while the mirror's fetch gave way, leaves that
 //!   download's copy owner in place; only bytes this fetch brought in become the mirror's.
-//! - **Disk floor.** No fetch starts while the data volume has less than
-//!   max([`DISK_FLOOR_BYTES`], [`DISK_FLOOR_PERCENT`] % of it) free, and fetching resumes only
-//!   at [`DISK_RESUME_MARGIN_BYTES`] above that. Each pause counts one notice
+//! - **Disk floor.** No fetch starts while the data volume has less than [`DISK_FLOOR_BYTES`]
+//!   free, whatever the volume's size, and fetching resumes only at
+//!   [`DISK_RESUME_MARGIN_BYTES`] above that. Each pause counts one notice
 //!   ([`ScopedRoomUseCases::mirror_disk_pauses`]).
 //! - **Storage limit.** A Space may have a limit ([`ScopedRoomUseCases::set_mirror_limits`]):
 //!   no fetch starts that would take the bytes it holds, the maintained counter, past it.
@@ -42,10 +42,9 @@ use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 const GIB: u64 = 1024 * 1024 * 1024;
-/// The free space below which a mirror fetches nothing, unless the volume's
-/// [`DISK_FLOOR_PERCENT`] is more.
-pub(crate) const DISK_FLOOR_BYTES: u64 = 5 * GIB;
-pub(crate) const DISK_FLOOR_PERCENT: u64 = 5;
+/// The free space below which a mirror fetches nothing: a fixed amount, so a large disk is
+/// not held to a share of its size.
+pub(crate) const DISK_FLOOR_BYTES: u64 = 10 * GIB;
 /// How far above the floor the free space must climb before a paused mirror fetches again.
 pub(crate) const DISK_RESUME_MARGIN_BYTES: u64 = GIB;
 /// The byte rate all of an account's mirror fetches together keep within.
@@ -185,7 +184,7 @@ pub(crate) fn disk_short(space: Option<VolumeSpace>, paused: bool) -> bool {
     let Some(space) = space else {
         return false;
     };
-    let floor = DISK_FLOOR_BYTES.max(space.total_bytes / 100 * DISK_FLOOR_PERCENT);
+    let floor = DISK_FLOOR_BYTES;
     let needed = if paused {
         floor.saturating_add(DISK_RESUME_MARGIN_BYTES)
     } else {
@@ -654,16 +653,17 @@ mod tests {
 
     #[test]
     fn the_disk_floor_pauses_below_it_and_resumes_only_with_its_margin() {
-        // 5 GiB floor on a small volume, 5 % on a large one.
-        assert!(disk_short(space(4, 50), false));
-        assert!(!disk_short(space(5, 50), false));
-        assert!(disk_short(space(49, 1_000), false));
-        assert!(!disk_short(space(50, 1_000), false));
+        // A fixed 10 GiB floor, the same on a small volume and a large one.
+        assert!(disk_short(space(9, 50), false));
+        assert!(!disk_short(space(10, 50), false));
+        assert!(disk_short(space(9, 2_000), false));
+        assert!(!disk_short(space(10, 2_000), false));
+        assert!(!disk_short(space(75, 2_000), false));
         // Paused, the floor alone does not resume; the margin above it does.
-        assert!(disk_short(space(5, 50), true));
-        assert!(!disk_short(space(6, 50), true));
-        assert!(disk_short(space(50, 1_000), true));
-        assert!(!disk_short(space(51, 1_000), true));
+        assert!(disk_short(space(10, 50), true));
+        assert!(!disk_short(space(11, 50), true));
+        assert!(disk_short(space(10, 2_000), true));
+        assert!(!disk_short(space(11, 2_000), true));
         assert!(!disk_short(None, true));
     }
 
