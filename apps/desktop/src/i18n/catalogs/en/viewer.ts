@@ -1,6 +1,9 @@
 /** The attachment viewer and the composer's attachment tray (`shared/ui/viewer`). */
 export const viewerMessages = {
   open: (fileName: string) => `Preview ${fileName}`,
+  galleryPrevious: "Previous picture",
+  galleryNext: "Next picture",
+  gridMore: (count: number) => `${count} more pictures`,
   save: "Save",
   openSystem: "Open with another app",
   openSystemFailed: "The file couldn't be opened with another app.",

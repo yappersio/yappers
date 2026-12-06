@@ -1,6 +1,9 @@
 /** The attachment viewer and the composer's attachment tray (`shared/ui/viewer`). */
 export const viewerMessages = {
   open: (fileName: string) => `${fileName} dosyasını önizle`,
+  galleryPrevious: "Önceki görsel",
+  galleryNext: "Sonraki görsel",
+  gridMore: (count: number) => `${count} görsel daha`,
   save: "Kaydet",
   openSystem: "Başka uygulamayla aç",
   openSystemFailed: "Dosya başka bir uygulamayla açılamadı.",

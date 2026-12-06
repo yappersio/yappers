@@ -23,6 +23,7 @@ import { gifImage } from "./imagePreview";
 import { previewRetryDelay } from "./previewRetry";
 import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
 import { useCurrentSession } from "../../../state/session/currentSession";
+import { useAttachmentGridTile } from "./AttachmentGrid";
 
 /**
  * What the file's card takes from the media it belongs to (`HubAttachmentCard`'s slots): a band
@@ -175,6 +176,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   children(slots: AttachmentSlots): ReactNode;
 }) {
   const { messages } = useI18n();
+  // In a message's picture grid the tile is one equal, cover-cropped cell, never a frame of its own.
+  const inGrid = useAttachmentGridTile() !== null;
   const player = messages.viewer.player;
   const identity = `${sourceIdentity}:${attachmentMetadataKey(source)}`;
   const downloadSession = useCurrentSession();
@@ -357,7 +360,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }
 
   const playable = available || downloadable;
-  const sized = presentation === "image" && imageSize !== null;
+  const sized = !inGrid && presentation === "image" && imageSize !== null;
   if (presentation === "file" || (failed && presentation !== "text")) return <>{children({ variant: "row" })}</>;
   if (presentation === "text") {
     return (
@@ -413,6 +416,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   return (
     <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={presentation}
       data-sized={sized ? "" : undefined}
+      data-grid={inGrid ? "" : undefined}
       data-band={sized && imageFrame(imageSize).bandBelow ? "below" : undefined}
       style={sized ? frameStyle(imageSize) : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
