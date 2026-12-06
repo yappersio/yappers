@@ -773,6 +773,29 @@ impl DesktopState {
         result
     }
 
+    /// ADR 0069: this device sent `instance_hex`, so it alone hosts it.
+    pub(crate) fn webxdc_mark_hosted(&self, instance_hex: &str) -> Result<(), WebxdcHostError> {
+        let account = self
+            .event_account_id()
+            .ok_or(WebxdcHostError::StateUnavailable)?;
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        self.app
+            .webxdc()
+            .mark_hosted(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
+    /// ADR 0069: whether this device hosts `record`: its own account sent it, from this device.
+    pub(crate) fn webxdc_is_host(&self, record: &WebxdcInstance) -> bool {
+        record.created_by == record.account
+            && self
+                .app
+                .webxdc()
+                .is_hosted(record.account, &record.instance)
+                .unwrap_or(false)
+    }
+
     /// One instance of `account`, by its hex handle.
     pub(crate) fn webxdc_instance(
         &self,

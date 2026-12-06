@@ -926,6 +926,8 @@
     // ADR 0069: who sent this Yapp, as the opening chat names them. A hosted Yapp shows it when
     // its host is away; plain text, never markup.
     deployerName: typeof initial.deployerName === "string" ? initial.deployerName : "",
+    // ADR 0069: this exact device sent the Yapp, so this page is its one host.
+    isHost: initial.isHost === true,
     get storageFull() {
       return storageFull;
     },

@@ -260,6 +260,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_pending_updates",
     "webxdc_removed_instances",
     "webxdc_opened_app_rooms",
+    "webxdc_hosted_instances",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -422,6 +423,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     // the Space's governance again whenever they differ.
     "webxdc_author_purges",
     "webxdc_dm_pace",
+    "webxdc_hosted_instances",
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
@@ -855,7 +857,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            264 + crate::mailbox::schema::TABLES.len()
+            265 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
