@@ -5,11 +5,16 @@ under "Official", with no network fetch. `build.rs` lists the folder at build ti
 sample is a data change: copy its `.xdc` here (built by `npm run catalog` in the official Yapps
 repository, `dist/<id>.xdc`) and rebuild.
 
-Current files, built from yappers-official-yapps:
+Current files, built from yappers-official-yapps `96f86a3`:
 
-- `checklist.xdc` (`6dc8fd4`)
-- `tictactoe.xdc` (`6dc8fd4`)
-- `watch-together.xdc` (`6dc8fd4`)
-- `poll.xdc` (`6dc8fd4`)
-- `xox-arena.xdc` (`95136f1`)
-- `boncuk.xdc` (`95136f1`)
+- `checklist.xdc`
+- `tictactoe.xdc`
+- `watch-together.xdc`
+- `poll.xdc`
+- `xox-arena.xdc`
+- `boncuk.xdc`
+- `chess.xdc`
+- `whiteboard.xdc`
+- `dice.xdc`
+- `when.xdc`
+- `guess.xdc`
