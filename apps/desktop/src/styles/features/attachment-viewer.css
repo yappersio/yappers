@@ -1096,3 +1096,26 @@
   outline: var(--hub-focus-width) solid var(--hub-border-focus);
   outline-offset: calc(-1 * var(--hub-focus-width));
 }
+
+/* A video on this device shows its first frame behind Play (`takeVideoPoster`): the poster fills
+ * the tile's well, cover-cropped so the tile's ratio never changes when it arrives, with the
+ * clip's length in a small badge at the corner the band does not use. */
+.hub-scope-inline-attachment.hub-part-placeholder[data-poster] { position: relative; overflow: hidden; }
+.hub-scope-inline-attachment.hub-part-poster {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+.hub-scope-inline-attachment.hub-part-placeholder[data-poster] > .hub-part-play { position: relative; }
+.hub-scope-inline-attachment.hub-part-duration {
+  position: absolute;
+  inset-block-start: var(--hub-space-2);
+  inset-inline-start: var(--hub-space-2);
+  padding: 1px var(--hub-space-1-5);
+  border-radius: var(--hub-radius-sm);
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  pointer-events: none;
+}
