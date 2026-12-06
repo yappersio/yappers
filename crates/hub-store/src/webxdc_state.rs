@@ -1741,6 +1741,34 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(())
     }
 
+    /// ADR 0069: marks `instance` as sent by this exact device, which alone hosts it. Only the
+    /// send path calls this; a row that sync wrote never gets the mark.
+    pub fn mark_hosted(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<(), WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        write
+            .open_table(schema::WEBXDC_HOSTED_INSTANCES)?
+            .insert(instance_key(account, instance).as_slice(), [].as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// ADR 0069: whether this exact device sent `instance` (one point read).
+    pub fn is_hosted(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<bool, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        Ok(read
+            .open_table(schema::WEBXDC_HOSTED_INSTANCES)?
+            .get(instance_key(account, instance).as_slice())?
+            .is_some())
+    }
+
     /// Webxdc S6r2: whether this device opened the app room (one point read).
     pub fn app_room_opened(
         &self,
@@ -2733,6 +2761,9 @@ pub(crate) fn delete_instance_in_write(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(key.as_slice())?;
+    write
+        .open_table(schema::WEBXDC_HOSTED_INSTANCES)?
+        .remove(key.as_slice())?;
     if let Some(delivery) = record.dm_delivery() {
         write
             .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
@@ -3388,6 +3419,23 @@ mod tests {
     fn test_key() -> &'static hub_crypto::WebxdcStorageKey {
         static KEY: std::sync::OnceLock<hub_crypto::WebxdcStorageKey> = std::sync::OnceLock::new();
         KEY.get_or_init(|| hub_crypto::WebxdcStorageKey::for_device(test_device()))
+    }
+
+    /// ADR 0069: only the device whose send path marked an instance hosts it; the mark goes
+    /// with the instance.
+    #[test]
+    fn the_hosted_mark_is_this_devices_own_and_goes_with_the_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        let row = record();
+        assert!(state.insert_instance(test_key(), &row).unwrap());
+        assert!(!state.is_hosted(ACCOUNT, &row.instance).unwrap());
+        state.mark_hosted(ACCOUNT, &row.instance).unwrap();
+        assert!(state.is_hosted(ACCOUNT, &row.instance).unwrap());
+        assert!(!state.is_hosted(PEER, &row.instance).unwrap());
+        assert!(state.remove_instance(ACCOUNT, &row.instance).unwrap());
+        assert!(!state.is_hosted(ACCOUNT, &row.instance).unwrap());
     }
 
     /// Webxdc S5: a channel instance applies a lane update once, takes author sequences above

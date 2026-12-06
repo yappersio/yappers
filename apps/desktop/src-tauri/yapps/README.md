@@ -11,5 +11,5 @@ Current files, built from yappers-official-yapps:
 - `tictactoe.xdc` (`6dc8fd4`)
 - `watch-together.xdc` (`6dc8fd4`)
 - `poll.xdc` (`6dc8fd4`)
-- `xox-arena.xdc` (`6dc8fd4`)
-- `boncuk.xdc` (`6dc8fd4`)
+- `xox-arena.xdc` (`95136f1`)
+- `boncuk.xdc` (`95136f1`)

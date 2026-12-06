@@ -746,6 +746,11 @@ pub(crate) const WEBXDC_REMOVED_INSTANCES: TableDefinition<&[u8], &[u8]> =
 /// room's writer lanes only once it is here; it goes when the room is deleted or the Space left.
 pub(crate) const WEBXDC_OPENED_APP_ROOMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_opened_app_rooms");
+/// ADR 0069: the instances this exact device sent, account || instance -> empty. Only the
+/// sending device hosts a hosted Yapp; a sibling device of the same account never holds the
+/// mark, so it opens the Yapp as a member. It goes with the instance.
+pub(crate) const WEBXDC_HOSTED_INSTANCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_hosted_instances");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

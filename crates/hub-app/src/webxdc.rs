@@ -126,6 +126,32 @@ impl<'app> WebxdcUseCases<'app> {
             .instance(account, instance)?)
     }
 
+    /// ADR 0069: marks `instance` as sent by this exact device, the one device that hosts it.
+    pub fn mark_hosted(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<(), WebxdcError> {
+        Ok(self
+            .app
+            .store()
+            .webxdc_state()
+            .mark_hosted(account, instance)?)
+    }
+
+    /// ADR 0069: whether this exact device sent `instance` and so hosts it.
+    pub fn is_hosted(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<bool, WebxdcError> {
+        Ok(self
+            .app
+            .store()
+            .webxdc_state()
+            .is_hosted(account, instance)?)
+    }
+
     /// The instance with `hex` as the host's opaque handle.
     pub fn instance_by_hex(
         &self,

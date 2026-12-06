@@ -662,12 +662,13 @@ pub(crate) async fn webxdc_send_channel_instance(
         )
         .await
         .map_err(CommandError::from)?;
+    let record = state
+        .webxdc_channel_instance(&request.room_id, &request.channel_id, &sent.operation_id)
+        .await
+        .map_err(CommandError::from)?
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    mark_hosted(&state, &record.instance_hex());
     if let Some(payload) = setup {
-        let record = state
-            .webxdc_channel_instance(&request.room_id, &request.channel_id, &sent.operation_id)
-            .await
-            .map_err(CommandError::from)?
-            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
         send_setup(&state, record.instance_hex(), payload).await?;
     }
     Ok(sent)
@@ -704,6 +705,14 @@ fn checked_setup(
     setup::setup_payload(fields, values.unwrap_or(&empty))
         .map(Some)
         .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// ADR 0069: this device sent `instance`, so it alone hosts it. The Yapp is already sent, so a
+/// failed mark is logged, not returned: the Yapp then has no host page until it is sent again.
+fn mark_hosted(state: &Active, instance: &str) {
+    if let Err(error) = state.webxdc_mark_hosted(instance) {
+        tracing::warn!(%error, "the sent Yapp could not be marked as hosted here");
+    }
 }
 
 /// The sender's setup values as its first signed update of `instance`: an ordinary update.
@@ -866,13 +875,14 @@ pub(crate) async fn webxdc_set_channel_app(
         })
         .await
         .map_err(CommandError::from)?;
+    let instance = state
+        .webxdc_app_room(&request.room_id, &request.channel_id)
+        .await
+        .map_err(CommandError::from)?
+        .instance
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    mark_hosted(&state, &instance.instance_hex());
     if let Some(payload) = setup {
-        let instance = state
-            .webxdc_app_room(&request.room_id, &request.channel_id)
-            .await
-            .map_err(CommandError::from)?
-            .instance
-            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
         send_setup(&state, instance.instance_hex(), payload).await?;
     }
     Ok(pin)
@@ -919,6 +929,7 @@ pub(crate) async fn webxdc_send_instance(
         )
         .await
         .map_err(CommandError::from)?;
+    mark_hosted(&state, &instance);
     if let Some(payload) = setup {
         send_setup(&state, instance.clone(), payload).await?;
     }
@@ -1042,6 +1053,7 @@ async fn open_input(
         instance: prepared.record.instance_hex(),
         self_name,
         deployer_name: String::new(),
+        is_host: state.webxdc_is_host(&prepared.record),
         context,
         can_write: prepared.can_write,
         batch: prepared,
@@ -1235,6 +1247,8 @@ pub(crate) struct OpenInput {
     pub(crate) instance: String,
     pub(crate) self_name: String,
     pub(crate) deployer_name: String,
+    /// ADR 0069: this device sent the instance and hosts it.
+    pub(crate) is_host: bool,
     pub(crate) context: WebxdcContext,
     pub(crate) can_write: bool,
     pub(crate) batch: crate::state::webxdc::WebxdcPreparedStorage,
@@ -1514,6 +1528,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
             instance,
             self_name: "Hostile probe".to_owned(),
             deployer_name: String::new(),
+            is_host: false,
             context: WebxdcContext::Dm,
             can_write: true,
             batch: prepared,

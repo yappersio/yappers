@@ -29,6 +29,9 @@ pub(crate) struct InitialData {
     /// The deployer's display name as the opening chat shows it, for a hosted Yapp's "host is
     /// away" line (ADR 0069). Plain text; the page shows it with `textContent`.
     pub(crate) deployer_name: String,
+    /// ADR 0069: this exact device sent the instance, so it is the Yapp's one host. A sibling
+    /// device of the sender reads false. Only the flag reaches the page, never a device id.
+    pub(crate) is_host: bool,
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
@@ -55,6 +58,7 @@ impl InitialData {
             can_write,
             deployer_addr: String::new(),
             deployer_name: String::new(),
+            is_host: false,
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
@@ -65,9 +69,15 @@ impl InitialData {
 
     /// Names the deployer whose updates this app should treat as authoritative, as the same
     /// per-instance keyed address every delivered sender carries.
-    pub(crate) fn with_deployer(mut self, deployer_addr: String, deployer_name: String) -> Self {
+    pub(crate) fn with_deployer(
+        mut self,
+        deployer_addr: String,
+        deployer_name: String,
+        is_host: bool,
+    ) -> Self {
         self.deployer_addr = deployer_addr;
         self.deployer_name = deployer_name;
+        self.is_host = is_host;
         self
     }
 }
@@ -186,13 +196,19 @@ mod tests {
         )
     }
 
+    fn initial_plain() -> InitialData {
+        initial()
+    }
+
     #[test]
     fn the_deployer_address_rides_the_read_only_yappers_extension() {
-        let initial = initial().with_deployer("b".repeat(64), "Ada </script>".to_owned());
+        let initial = initial().with_deployer("b".repeat(64), "Ada </script>".to_owned(), true);
         let data = json_for_script(&initial);
         assert!(data.contains("\"deployerAddr\":\""));
         assert!(data.contains("\"deployerName\":\"Ada \\u003c/script\\u003e\""));
         assert!(data.contains(&"b".repeat(64)));
+        assert!(data.contains("\"isHost\":true"));
+        assert!(!json_for_script(&initial_plain()).contains("\"isHost\":true"));
         let prelude = prelude(&initial);
         assert!(prelude.contains("deployerAddr"));
     }
@@ -281,6 +297,7 @@ mod tests {
             "canWrite: Boolean(initial.canWrite)",
             "deployer: initial.deployerAddr || null",
             "deployerName: typeof initial.deployerName === \"string\" ? initial.deployerName : \"\"",
+            "isHost: initial.isHost === true",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",
