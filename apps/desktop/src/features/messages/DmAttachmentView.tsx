@@ -24,6 +24,7 @@ import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyN
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
+import { useAttachmentGridTile, useRegisterGridOpen } from "../../shared/ui/viewer/AttachmentGrid";
 import { useAttachmentMenu } from "../../shared/ui/viewer/attachmentMenuEntries";
 import { useAttachmentFileMenu } from "../../shared/ui/viewer/useAttachmentFileMenu";
 import { startForward } from "../forward/forwardStart";
@@ -121,6 +122,13 @@ export function DmAttachmentView({
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
+  // One of a message's picture grid: its viewer steps to the neighbours, which open themselves.
+  const gridTile = useAttachmentGridTile();
+  useRegisterGridOpen(gridTile, () => setViewer("open"));
+  const gallery = gridTile === null ? undefined : {
+    onPrevious: gridTile.index > 0 ? () => { setViewer("closed"); gridTile.openSibling(-1); } : undefined,
+    onNext: gridTile.index < gridTile.count - 1 ? () => { setViewer("closed"); gridTile.openSibling(1); } : undefined,
+  };
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
@@ -324,6 +332,7 @@ export function DmAttachmentView({
           onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
             () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           menu={fileMenu}
+          gallery={gallery}
           focusFallback={() => openRef.current}
         />
       )}

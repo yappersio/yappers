@@ -34,6 +34,29 @@ export function attachmentGridShape(count: number): { shown: number; more: numbe
   return { shown, more: count - shown };
 }
 
+/** A picture the grid takes (GIFs animate in their own frame, so they stay out). */
+function isGridPicture(attachment: { mediaType: string }): boolean {
+  return attachment.mediaType.startsWith("image/") && attachment.mediaType !== "image/gif";
+}
+
+/**
+ * A message's files: two or more pictures form one grid, then every other file is a row below it,
+ * in the order sent. One picture stays as it is. Spaces, DMs and groups draw it the same way.
+ */
+export function renderAttachments<T extends { mediaType: string }>(
+  attachments: readonly T[],
+  renderAttachment: (attachment: T) => ReactNode,
+): ReactNode {
+  const pictures = attachments.filter(isGridPicture);
+  if (pictures.length < 2) return <>{attachments.map(renderAttachment)}</>;
+  return (
+    <>
+      <AttachmentGrid tiles={pictures.map(renderAttachment)} />
+      {attachments.filter((attachment) => !isGridPicture(attachment)).map(renderAttachment)}
+    </>
+  );
+}
+
 export function AttachmentGrid({ tiles }: { tiles: readonly ReactNode[] }) {
   const { messages } = useI18n();
   const openers = useRef(new Map<number, () => void>());
