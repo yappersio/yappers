@@ -270,22 +270,37 @@ pub fn memory(
                 ),
             ));
         }
+        // A step up that then stays flat is a pool's high-water mark (a voice
+        // session's threads), not a leak: the count must also still grow over
+        // the last half of the span.
+        let half = first.at + span_ms / 2;
+        let late = |series: &[(u64, u64)]| -> Option<f64> {
+            let tail: Vec<(u64, u64)> = series
+                .iter()
+                .copied()
+                .filter(|(at, _)| *at >= half)
+                .collect();
+            per_hour(&tail).map(|(slope, _)| slope)
+        };
         // Besides the rate, a leak must have added this many in the span.
-        for (name, slope, limit, least) in [
+        for (name, slope, late_slope, limit, least) in [
             (
                 "handles",
                 row.handles_per_hour,
+                late(&handles),
                 limits.handles_per_hour,
                 100.0,
             ),
             (
                 "threads",
                 row.threads_per_hour,
+                late(&threads),
                 limits.threads_per_hour,
                 10.0,
             ),
         ] {
             if long_enough
+                && late_slope.is_some_and(|late| late > limit)
                 && slope
                     .is_some_and(|slope| slope > limit && slope * span_ms as f64 / HOUR_MS > least)
             {

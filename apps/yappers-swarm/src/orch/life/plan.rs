@@ -1084,6 +1084,13 @@ fn share_and_join(
     } else {
         "invite_link"
     };
+    // Only a join link into an approval-gated Space waits for an admin: a targeted
+    // invite joins at once (2026-12-05 busy run: `life_link_join` expected a wait).
+    let (approval, approve) = if method == "join_link" {
+        (approval, approve)
+    } else {
+        (false, false)
+    };
     let id = next_id(actions);
     let nonce_value = nonce::item_nonce(at ^ action_seed(&id), &format!("{id}-link"));
     actions.push(LifeAction {
@@ -2274,6 +2281,17 @@ fn perform(
             if kind == "edit" {
                 world.edited.insert(item.nonce.clone());
             }
+            // The edited text keeps the item's own marker, so a later react, reply or
+            // pre-join probe still finds the message by its original nonce (2026-12-05
+            // busy run: `no channel message carries 707ad832e677`); the edit's own
+            // arrival is the `[e:..]` marker.
+            let count = rng.range(2, 10);
+            let edited_text = format!(
+                "{} {} edited {}",
+                nonce::item_marker(&item.nonce),
+                plan::words(rng, count),
+                nonce::edit_marker(&nonce::edit_nonce(at, &item.nonce)),
+            );
             actions.push(LifeAction {
                 id: next_id(actions),
                 at_ms: at,
@@ -2284,7 +2302,7 @@ fn perform(
                 group,
                 channel: item.channel,
                 item: item.nonce,
-                text: word_text(rng, "edited", &nonce::item_nonce(at, "edit")),
+                text: edited_text,
                 ..LifeAction::default()
             });
             Some(0)
@@ -2336,6 +2354,16 @@ fn perform(
             Some(0)
         }
         "promote" | "demote" => {
+            // A demote needs someone who holds the role now (2026-12-05 busy run: a
+            // demote planned before the only promote failed `scoped_not_found`).
+            let wanted = |space: &str, member: &str| {
+                member != actor
+                    && (kind == "promote"
+                        || world
+                            .roles
+                            .get(space)
+                            .is_some_and(|roles| roles.contains_key(member)))
+            };
             let (owner, space, target) = world
                 .spaces
                 .iter()
@@ -2346,7 +2374,7 @@ fn perform(
                     candidate
                         .members
                         .iter()
-                        .find(|member| **member != actor)
+                        .find(|member| wanted(id, member))
                         .map(|target| (actor.to_owned(), id.clone(), target.clone()))
                 })
                 .or_else(|| {
@@ -2357,7 +2385,7 @@ fn perform(
                         candidate
                             .members
                             .iter()
-                            .find(|member| **member != actor)
+                            .find(|member| wanted(id, member))
                             .map(|target| (actor.to_owned(), id.clone(), target.clone()))
                     })
                 })?;

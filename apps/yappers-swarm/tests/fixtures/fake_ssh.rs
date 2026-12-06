@@ -94,7 +94,7 @@ fn main() {
         std::process::exit(2);
     }
     let program = words.remove(0);
-    if program == "kill" || program == "pkill" {
+    if program == "kill" || program == "pkill" || program == "sh" {
         std::process::exit(0);
     }
     if program.ends_with("fake-bot") {

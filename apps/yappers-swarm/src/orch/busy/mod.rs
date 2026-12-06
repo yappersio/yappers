@@ -149,6 +149,11 @@ struct State {
     /// Census differences seen once, by key: a second sighting is a finding.
     pending: BTreeMap<String, String>,
     incidents_seen: usize,
+    /// Devices the chaos restarted, with the voice stay and the watch they lost,
+    /// for the run to put back: `(device, (space, channel), streamer)`.
+    reissue: Vec<(String, Option<(String, u32)>, Option<String>)>,
+    /// `(viewer, streamer)` pairs already reported as missing from a relay tree.
+    unplaced_reported: BTreeSet<(String, String)>,
 }
 
 /// What a relay tree looks like.
@@ -474,6 +479,13 @@ impl Busy {
                     busy.handle(&exec, &event).await;
                 }
             });
+        }
+        if exec.share_links_enabled() {
+            // A person joining through a share link waits for a mod like in a
+            // real Space: a busy mod approves what is pending.
+            let busy = Arc::clone(&self);
+            let exec = Arc::clone(&exec);
+            tasks.spawn(async move { busy.approve_outsiders(&exec).await });
         }
         let deadline = Instant::now()
             + Duration::from_millis(self.plan.activity_ms)
@@ -1471,6 +1483,7 @@ impl Busy {
     }
 
     async fn unwatch(&self, exec: &Exec, device: &str) -> bool {
+        self.reissue_restarted(exec).await;
         let Some((streamer, since)) = lock(&self.state).watching.remove(device) else {
             return false;
         };
@@ -1589,6 +1602,19 @@ impl Busy {
             .filter_map(|id| self.device_of(id))
             .collect();
         for device in watching.iter().filter(|device| !placed.contains(*device)) {
+            // A watch that ended on its own is no viewer to place (the unwatch still
+            // judges it); a running one is reported once per streamer.
+            if let Outcome::Ok(stats) = self.cmd(exec, device, "video_stats", json!({})).await
+                && !stats["watch"]["ended"].is_null()
+            {
+                continue;
+            }
+            if !lock(&self.state)
+                .unplaced_reported
+                .insert((device.clone(), streamer.to_owned()))
+            {
+                continue;
+            }
             self.push(finding(
                 "busy_party_viewer_unplaced",
                 false,
@@ -2083,6 +2109,59 @@ impl Busy {
 
     /// Drops what the run believes of devices whose process crashed or was
     /// restarted since the last look: their calls and streams are gone.
+    /// While the activity window runs, every 20 s the owner (or a mod) of each
+    /// busy Space approves the join requests waiting for it. Failures are not
+    /// findings: the request list only answers on the device that hosts the
+    /// link, so the other approvers are tried in turn.
+    async fn approve_outsiders(&self, exec: &Exec) {
+        let end = Instant::now() + Duration::from_millis(self.plan.activity_ms);
+        while Instant::now() < end {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            for space in &self.plan.spaces {
+                let Some(space_id) = Self::space_id(exec, &space.id) else {
+                    continue;
+                };
+                for account in std::iter::once(&space.owner).chain(&space.mods) {
+                    let device = format!("{account}-d1");
+                    let Some(slot) = exec.fleet.slot(&device) else {
+                        continue;
+                    };
+                    let Ok(pending) = exec
+                        .fleet
+                        .call(
+                            &slot,
+                            "pending_requests",
+                            json!({ "spaceId": space_id }),
+                            exec.command_timeout(),
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    let requesters: Vec<String> = pending.result["requests"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|request| request["requesterAccountId"].as_str())
+                        .map(str::to_owned)
+                        .collect();
+                    for requester in requesters {
+                        let _ = exec
+                            .fleet
+                            .call(
+                                &slot,
+                                "approve_request",
+                                json!({ "spaceId": space_id, "requester": requester }),
+                                exec.command_timeout(),
+                            )
+                            .await;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     fn forget_restarted(&self, exec: &Exec) {
         let ledger = ledger::lock(&exec.ledger);
         let mut state = lock(&self.state);
@@ -2094,10 +2173,34 @@ impl Busy {
         state.incidents_seen = ledger.incidents.len();
         drop(ledger);
         for device in fresh {
-            state.voice.remove(&device);
+            let voice = state
+                .voice
+                .remove(&device)
+                .map(|voice| (voice.space, voice.channel));
             state.streaming.remove(&device);
-            state.watching.remove(&device);
+            let watch = state.watching.remove(&device).map(|(streamer, _)| streamer);
+            if voice.is_some() || watch.is_some() {
+                state.reissue.push((device.clone(), voice, watch));
+            }
             state.changed.insert(device, now_ms());
+        }
+    }
+
+    /// Puts back the voice stay and the watch of a device the chaos restarted: the
+    /// new process holds neither (2026-12-05 busy run: the planned unwatch found
+    /// no watch and read as `no_frames`).
+    async fn reissue_restarted(&self, exec: &Exec) {
+        self.forget_restarted(exec);
+        let lost = std::mem::take(&mut lock(&self.state).reissue);
+        for (device, voice, watch) in lost {
+            if let Some((space, channel)) = voice {
+                self.join_voice(exec, &device, &space, channel).await;
+            }
+            if let Some(streamer) = watch
+                && lock(&self.state).streaming.contains_key(&streamer)
+            {
+                self.watch(exec, &device, &streamer).await;
+            }
         }
     }
 
@@ -2105,7 +2208,7 @@ impl Busy {
     /// and against what the run did.
     #[allow(clippy::too_many_lines)]
     async fn census(&self, exec: &Exec, space: &str) {
-        self.forget_restarted(exec);
+        self.reissue_restarted(exec).await;
         let Some(busy_space) = self.plan.spaces.iter().find(|s| s.id == space) else {
             return;
         };

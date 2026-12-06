@@ -3,7 +3,8 @@
 //! `https://yapp.contact/space#CODE` link, D tries every code that must no longer work.
 //!
 //! - **Made.** A day code: `XXXXX-XXXXX`, lifetime `day`, ending a day from now.
-//! - **Expired.** D, its clock two days ahead, is refused `code_expired`.
+//! - **Expired.** D, its clock a moment past the day code's end, is refused `code_expired`;
+//!   two days on, the per-UTC-day records are gone, so `code_not_found`.
 //! - **Joined.** B joins by the day code and is a member on A.
 //! - **Rotated.** Rotating to a week, a month and then a never-ending code: each one ends as
 //!   its lifetime says (none for never), and D is refused every code rotated away.
@@ -135,19 +136,38 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let day = short_code(&made)?;
     lifetime(&made, "day", Some(1), at)?;
 
-    // Two days on, the day code has ended.
-    call(exec, d_dev, "clock_offset", json!({"offsetMs": 2 * DAY_MS})).await?;
+    // A moment past its end, the same record day still holds the code: it has expired.
+    call(
+        exec,
+        d_dev,
+        "clock_offset",
+        json!({"offsetMs": DAY_MS + 5_000}),
+    )
+    .await?;
     let expired = refused_join(
         exec,
         d_dev,
         &day,
         &space,
         &["code_expired"],
-        "an expired day code",
+        "a day code just past its end",
+    )
+    .await;
+    // Two days on, the records are keyed per UTC day (REL-19): the lookup reads a day the
+    // code was never published under, so it is not found.
+    call(exec, d_dev, "clock_offset", json!({"offsetMs": 2 * DAY_MS})).await?;
+    let gone = refused_join(
+        exec,
+        d_dev,
+        &day,
+        &space,
+        &["code_not_found"],
+        "a day code two days past its end",
     )
     .await;
     call(exec, d_dev, "clock_offset", json!({"offsetMs": 0})).await?;
     expired?;
+    gone?;
 
     // B joins by it today.
     join(exec, &b.devices[0], &day, &space).await?;

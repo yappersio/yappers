@@ -535,6 +535,13 @@ impl Exec {
             .write(&json!({ "at": now_ms(), "event": "progress", "message": message }));
     }
 
+    /// Whether the life loop removed this device from its account: no sender any more.
+    fn life_removed(&self, device: &str) -> bool {
+        ledger::lock(&self.ledger)
+            .life_removed_devices
+            .contains(device)
+    }
+
     /// An online device of `account`, `pref` first, waiting up to `wait`.
     async fn pick_device(&self, account: &str, pref: u32, wait: Duration) -> Option<Arc<BotSlot>> {
         let devices = &self.account(account).devices;
@@ -543,6 +550,9 @@ impl Exec {
         loop {
             for offset in 0..count {
                 let id = &devices[(pref as usize + offset) % count];
+                if self.life_removed(id) {
+                    continue;
+                }
                 if let Some(slot) = self.fleet.slot(id)
                     && slot.is_online()
                 {
@@ -575,6 +585,9 @@ impl Exec {
         loop {
             for offset in 0..count {
                 let id = &devices[(pref as usize + offset) % count];
+                if self.life_removed(id) {
+                    continue;
+                }
                 let Some(slot) = self.fleet.slot(id) else {
                     continue;
                 };
