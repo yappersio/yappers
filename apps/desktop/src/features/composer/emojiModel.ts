@@ -100,6 +100,20 @@ export function selectEmojiTone(entry: EmojiEntry, tone: EmojiTone,
     variant.tones!.every((known) => known === tone)) ?? entry;
 }
 
+/** The popular set the Recent tab starts from and tops up with, in this order. */
+export const DEFAULT_EMOJI_RECENTS: readonly string[] = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👀", "😊"];
+
+/** The Recent tab never reads empty: what was used comes first, then the defaults not already in it. */
+export function withDefaultRecents(recents: readonly string[], target: number = DEFAULT_EMOJI_RECENTS.length): string[] {
+  if (recents.length >= target) return [...recents];
+  const filled = [...recents];
+  for (const emoji of DEFAULT_EMOJI_RECENTS) {
+    if (filled.length >= target) break;
+    if (!filled.includes(emoji)) filled.push(emoji);
+  }
+  return filled;
+}
+
 /** The key the recents are kept under on this device. */
 export const EMOJI_RECENT_KEY = "hub.emoji.recent.v1";
 
@@ -120,6 +134,14 @@ export function readRecentEmoji(storage: RecentStorage | null = accountStorage):
   } catch {
     return [];
   }
+}
+
+/**
+ * Records one use of `emoji`: read fresh, moved to the front, written back, so a picker open
+ * somewhere else never overwrites it with an older copy.
+ */
+export function recordRecentEmoji(emoji: string, storage: RecentStorage | null = accountStorage): void {
+  writeRecentEmoji(pushRecentEmoji(readRecentEmoji(storage), emoji), storage);
 }
 
 /** Keeps the recents on this device; a storage that refuses is no error (the recents just are not kept). */
