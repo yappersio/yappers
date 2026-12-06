@@ -81,7 +81,11 @@
 //! for governance and objects only, and a gap of a chain this device holds
 //! nothing of waits for its seed instead of being repaired from the chain's
 //! start ([`Book::lane_source`]). When no session can serve pages, the
-//! channel falls back to ordinary full-history pulls.
+//! channel falls back to ordinary full-history pulls, and so does one whose
+//! pass made no progress for as long as a session's mark lasts
+//! ([`CHANNEL_UNAVAILABLE_FOR`]) however many sessions it went round:
+//! otherwise a page that can never land keeps the channel's cold chains
+//! waiting for their seeds for good.
 //!
 //! ## Passes to the start
 //!
@@ -400,6 +404,12 @@ struct Room {
     /// Space's other channels meanwhile.
     unavailable: BTreeMap<(u64, RoomChannelId), Instant>,
     blocked: BTreeSet<u64>,
+    /// Since when each channel's pass has had a page that failed to land,
+    /// until one of its pages lands. A pass stalled for
+    /// [`CHANNEL_UNAVAILABLE_FOR`] falls back however many sessions the
+    /// Space has: a page going round more sessions than one mark outlives
+    /// never finds them all given up at once.
+    stalled: BTreeMap<RoomChannelId, Instant>,
     /// A parked page's source fence, and when it is tried again regardless.
     waiting_source: Option<((u64, u64), Instant)>,
     index_wait: BTreeMap<u64, RoomChannelId>,
@@ -460,6 +470,7 @@ impl Room {
             fell_back: BTreeSet::new(),
             unavailable: BTreeMap::new(),
             blocked: BTreeSet::new(),
+            stalled: BTreeMap::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
             walk_after: None,
@@ -635,6 +646,13 @@ impl Room {
                 .keys()
                 .all(|id| !self.serves_channel(*id, channel, now))
     }
+    /// Whether `channel`'s pass has had no page land for
+    /// [`CHANNEL_UNAVAILABLE_FOR`] since one first failed to.
+    fn channel_stalled(&self, channel: RoomChannelId, now: Instant) -> bool {
+        self.stalled
+            .get(&channel)
+            .is_some_and(|since| now.saturating_duration_since(*since) >= CHANNEL_UNAVAILABLE_FOR)
+    }
     /// Counts one tails page served to `id` for `channel`; `false` once the
     /// pass had the pages the chains it named so far can need. The floor of
     /// each new chain the page lands extends the bound ([`Self::landed_tails`]).
@@ -696,7 +714,7 @@ impl Room {
             }
             self.ran_out(channel);
         }
-        if self.channel_unavailable(channel, now) {
+        if self.channel_unavailable(channel, now) || self.channel_stalled(channel, now) {
             self.fallback.insert(topic);
         }
     }
@@ -1396,6 +1414,7 @@ impl Book {
             room.unavailable.clear();
             room.waiting_source = None;
             room.blocked.clear();
+            room.stalled.clear();
             room.index_wait.clear();
             room.walk_after = None;
             room.walk_due = Some(Instant::now());
@@ -1952,6 +1971,9 @@ impl Book {
             let selected = room.selected.take().expect("matched request");
             room.held = None;
             room.waiting_source = None;
+            if selected.chain.is_none() {
+                room.stalled.remove(&selected.channel);
+            }
             // M1: a chain job settled without landing (its window changed)
             // leaves `running_chains` and cools down with its chain.
             if let Some(job_id) = selected.job
@@ -2180,6 +2202,9 @@ impl Book {
             })
         {
             let since = *selected.parked_since.get_or_insert(now);
+            if selected.chain.is_none() {
+                room.stalled.entry(selected.channel).or_insert(since);
+            }
             if now.saturating_duration_since(since) >= PARK_GIVE_UP {
                 give_up = true;
             } else {
@@ -2480,13 +2505,17 @@ impl Book {
         let (topics, recovered): (Vec<_>, Vec<_>) =
             channels.into_iter().partition(|(_, channel)| {
                 room.all_unavailable()
-                    || channel
-                        .is_some_and(|channel| room.channel_unavailable(channel, Instant::now()))
+                    || channel.is_some_and(|channel| {
+                        room.channel_unavailable(channel, Instant::now())
+                            || room.channel_stalled(channel, Instant::now())
+                    })
             });
         room.fallback.clear();
         let topics: Vec<RoomScopeId> = topics.into_iter().map(|(topic, _)| topic).collect();
         for topic in &topics {
-            room.topics.remove(topic);
+            if let Some(job) = room.topics.remove(topic) {
+                room.stalled.remove(&job.channel);
+            }
             room.fell_back.insert(*topic);
         }
         // S9: a channel whose marks expired may take ranged history again.
