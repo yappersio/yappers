@@ -83,6 +83,9 @@ pub struct ContentCacheClearedResponse {
     removed_count: u64,
     removed_bytes: u64,
     kept_count: u64,
+    kept_other_owner: u64,
+    kept_mirrored: u64,
+    kept_failed: u64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -239,6 +242,9 @@ impl DesktopState {
             removed_count: cleared.removed_count,
             removed_bytes: cleared.removed_bytes,
             kept_count: cleared.kept_count,
+            kept_other_owner: cleared.kept_other_owner,
+            kept_mirrored: cleared.kept_mirrored,
+            kept_failed: cleared.kept_failed,
         })
     }
 

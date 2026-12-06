@@ -281,6 +281,7 @@ export function SettingsProfileSection({
                 about={about}
                 aboutLabel={messages.people.aboutLabel}
                 banner={banner}
+                backupBuddies={false}
               />
             </section>}
           </div>

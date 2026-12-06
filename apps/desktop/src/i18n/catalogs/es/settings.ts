@@ -52,6 +52,8 @@ export const settingsMessages = {
     `Se quitan ${size} de archivos de Space de otras personas de este dispositivo. Los archivos de mensajes directos y tus propias subidas se quedan.`,
   cacheCleared: (size: string, kept: number): string =>
     kept > 0 ? `Espacio liberado: ${size}; en uso se quedan: ${kept}.` : `Espacio liberado: ${size}.`,
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Se conservan: ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} retenidos por otro propietario` : "", reasons.mirrored > 0 ? `${reasons.mirrored} en un Space reflejado` : "", reasons.failed > 0 ? `${reasons.failed} no se pudieron quitar` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Este archivo está en uso ahora mismo. Inténtalo más tarde."

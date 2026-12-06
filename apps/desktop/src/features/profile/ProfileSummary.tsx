@@ -25,6 +25,7 @@ export function ProfileSummary({
   bot = false,
   ai = false,
   fields,
+  backupBuddies = true,
 }: {
   scope: "person-card" | "messages-profile";
   titleId?: string;
@@ -42,6 +43,8 @@ export function ProfileSummary({
   /** An AI model operates the bot: an AI badge after the BOT badge. */
   ai?: boolean;
   fields?: ReactNode;
+  /** The protection line (who keeps whose backup) under the card; Settings' preview of how others see the card leaves it out. */
+  backupBuddies?: boolean;
 }) {
   const part = (partName: string) =>
     `hub-has-scope hub-scope-${scope} hub-has-part hub-part-${partName}`;
@@ -85,7 +88,7 @@ export function ProfileSummary({
           {fields}
         </dl>
       )}
-      <BackupBuddyProfile peer={accountId} name={name} />
+      {backupBuddies && <BackupBuddyProfile peer={accountId} name={name} />}
     </>
   );
 }
