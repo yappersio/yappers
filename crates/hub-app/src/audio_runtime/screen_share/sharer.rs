@@ -48,6 +48,10 @@ const ADMISSION_QUEUE: usize = 16;
 /// How long a viewer waits for a place before it is refused as full: less
 /// than the viewer's own wait for an answer to its watch.
 const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+/// How long a viewer that lost its place in a repair waits for another while
+/// the tree still has room it may not take (a block or a refusal stands in
+/// the way). With no room at all it is refused after [`ADMISSION_WAIT`].
+const DISPLACED_WAIT: Duration = Duration::from_secs(30);
 /// The most temporal layers a viewer may ask for. The design's encoders make
 /// two; a later viewer naming more is held to the publisher's product limit.
 pub(super) const MAX_TEMPORAL: u8 = 2;
@@ -73,6 +77,26 @@ pub(super) struct Queued {
     encoding: u8,
     paused: bool,
     since: Instant,
+    /// It watched, placed, until a repair found it no place.
+    displaced: bool,
+}
+
+/// Why a queued viewer that has waited `waited` is refused now, or `None`
+/// while it waits on: a new viewer waits [`ADMISSION_WAIT`]; one a repair
+/// displaced waits as long while the tree has `room`, its subtrees still
+/// settling, up to [`DISPLACED_WAIT`].
+fn queue_refusal(displaced: bool, waited: Duration, room: bool) -> Option<&'static str> {
+    if waited < ADMISSION_WAIT {
+        None
+    } else if !displaced {
+        Some("full")
+    } else if !room {
+        Some("full-no-room")
+    } else if waited >= DISPLACED_WAIT {
+        Some("full-no-fitting-place")
+    } else {
+        None
+    }
 }
 
 /// One publication this device sends: a camera or a screen, with one or two
@@ -979,18 +1003,19 @@ impl ShareHub {
             sharer.wish.insert(from, requested);
             sharer.max_height.insert(from, limits.max_height);
         });
+        // A viewer waiting in the queue is in the tree too, without a place:
+        // its watch sent again updates the queue, not a placement.
         let already = self
             .published
             .get(&track)
-            .is_some_and(|sharer| sharer.tree.contains(from));
+            .is_some_and(|sharer| sharer.tree.placement(from).is_some());
         if already {
             self.update_subscription(track, from, selected, limits.max_temporal, paused);
             self.reconcile_camera_main_size(track);
             return;
         }
-        let Some((is_camera, queue_len, queued)) = self.published.get(&track).map(|sharer| {
+        let Some((queue_len, queued)) = self.published.get(&track).map(|sharer| {
             (
-                sharer.is_camera(),
                 sharer.queue.len(),
                 sharer.queue.iter().any(|queued| queued.viewer == from),
             )
@@ -1011,16 +1036,8 @@ impl ShareHub {
         if admitted {
             self.reconcile_camera_main_size(track);
         } else if queue_len >= ADMISSION_QUEUE {
-            super::log::refused(label, &peer, "full");
-            self.send_to(
-                from,
-                StreamControl::Refused {
-                    track,
-                    reason: StreamRefusal::FULL,
-                },
-            );
+            self.refuse_queued(track, from, "full-queue");
         } else {
-            let _ = is_camera;
             let _ = self.with_publication(track, |_, sharer| {
                 sharer.queue.push_back(Queued {
                     viewer: from,
@@ -1028,6 +1045,7 @@ impl ShareHub {
                     encoding: selected,
                     paused,
                     since: Instant::now(),
+                    displaced: false,
                 });
             });
         }
@@ -1127,9 +1145,9 @@ impl ShareHub {
         true
     }
 
-    /// Places the viewers of every publication's admission queue, the oldest
-    /// first; one that waited [`ADMISSION_WAIT`] without a place is refused
-    /// as full.
+    /// Places the viewers of a publication's admission queue, the oldest
+    /// first; one still without a place is refused as full once
+    /// [`queue_refusal`] says so, and leaves the tree.
     fn admit_queued(&mut self, track: TrackKind) {
         let now = Instant::now();
         let queued: Vec<Queued> = self
@@ -1138,27 +1156,56 @@ impl ShareHub {
             .into_iter()
             .collect();
         for queued in queued {
-            if now.duration_since(queued.since) >= ADMISSION_WAIT {
-                self.send_to(
-                    queued.viewer,
-                    StreamControl::Refused {
-                        track,
-                        reason: StreamRefusal::FULL,
-                    },
-                );
-            } else if !self.admit(
+            if self.admit(
                 track,
                 queued.viewer,
                 queued.encoding,
                 queued.limits,
                 queued.paused,
             ) {
-                let _ = self.with_publication(track, |_, sharer| {
-                    sharer.queue.push_back(queued);
-                });
+                continue;
+            }
+            let (relayed, _) = self.path_of(queued.viewer);
+            let room = self
+                .published
+                .get(&track)
+                .is_some_and(|sharer| sharer.tree.has_room(relayed));
+            match queue_refusal(queued.displaced, now.duration_since(queued.since), room) {
+                Some(reason) => self.refuse_queued(track, queued.viewer, reason),
+                None => {
+                    let _ = self.with_publication(track, |_, sharer| {
+                        sharer.queue.push_back(queued);
+                    });
+                }
             }
         }
         self.reconcile_camera_main_size(track);
+    }
+
+    /// Refuses `viewer`, waiting in the queue, as full, saying why in the
+    /// log; it leaves the tree, so a watch it sends again is a new one.
+    fn refuse_queued(&mut self, track: TrackKind, viewer: StreamPeer, reason: &str) {
+        super::log::refused(
+            super::log::track_label(track.is_camera()),
+            &super::log::short_peer(viewer),
+            reason,
+        );
+        self.send_to(
+            viewer,
+            StreamControl::Refused {
+                track,
+                reason: StreamRefusal::FULL,
+            },
+        );
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.tree.remove(viewer);
+            sharer.decoders.remove(&viewer);
+            sharer.encoding.remove(&viewer);
+            sharer.wish.remove(&viewer);
+            sharer.max_temporal.remove(&viewer);
+            sharer.max_height.remove(&viewer);
+            sharer.paused.remove(&viewer);
+        });
     }
 
     /// Tells `viewer` and its new parent where it was placed, and asks for
@@ -1427,35 +1474,92 @@ impl ShareHub {
         self.reconcile_camera_main_size(track);
     }
 
-    /// Places each of `waiting` again, with its subtree; one no node has a
-    /// place for waits in the admission queue, and its own children wait in
-    /// turn.
-    fn place_again(&mut self, track: TrackKind, mut waiting: Vec<StreamPeer>) {
-        while let Some(viewer) = waiting.pop() {
-            let mut placement = self
-                .with_publication(track, |_, sharer| sharer.tree.place(viewer))
-                .flatten();
-            while placement.is_none() {
-                let lowered = self
-                    .with_publication(track, |_, sharer| {
-                        sharer.rate.step_down_for_room(Instant::now())
-                    })
-                    .unwrap_or(false);
-                if !lowered {
-                    break;
-                }
-                self.apply_bitrate(track);
-                placement = self
-                    .with_publication(track, |_, sharer| sharer.tree.place(viewer))
-                    .flatten();
-            }
-            if let Some(placement) = placement {
+    /// Places each of `heads` again, each with its subtree, all at once
+    /// ([`RelayTree::place_all`]), stepping the bitrate down for room while
+    /// any is left; a viewer still without a place waits in the admission
+    /// queue as displaced.
+    fn place_again(&mut self, track: TrackKind, heads: Vec<StreamPeer>) {
+        if heads.is_empty() {
+            return;
+        }
+        let label = super::log::track_label(track.is_camera());
+        let lost = self
+            .published
+            .get(&track)
+            .map(|sharer| {
+                heads
+                    .iter()
+                    .map(|head| sharer.tree.subtree_len(*head))
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        tracing::info!(
+            track = label,
+            subtrees = heads.len(),
+            viewers = lost,
+            "video: subtree lost its parent"
+        );
+        let mut waiting = heads;
+        let mut placed = 0_usize;
+        let mut released = Vec::new();
+        loop {
+            let Some(replaced) =
+                self.with_publication(track, |_, sharer| sharer.tree.place_all(waiting))
+            else {
+                return;
+            };
+            released.extend(replaced.released);
+            placed += replaced.placed.len();
+            for (viewer, placement) in replaced.placed {
                 self.assign(track, viewer, placement);
-                continue;
             }
-            let Some((orphans, limits, encoding, paused)) =
-                self.with_publication(track, |_, sharer| {
-                    let orphans = sharer.tree.orphan(viewer);
+            waiting = replaced.unplaced;
+            if waiting.is_empty() {
+                break;
+            }
+            let lowered = self
+                .with_publication(track, |_, sharer| {
+                    sharer.rate.step_down_for_room(Instant::now())
+                })
+                .unwrap_or(false);
+            if !lowered {
+                break;
+            }
+            self.apply_bitrate(track);
+        }
+        // A rebuilt subtree's head no longer feeds a child placed elsewhere.
+        let generation = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.generation)
+            .unwrap_or(0);
+        for (parent, child) in released {
+            let still = self.published.get(&track).is_some_and(|sharer| {
+                sharer
+                    .tree
+                    .placement(child)
+                    .is_some_and(|placement| placement.parent == Some(parent))
+            });
+            if !still {
+                self.send_to(
+                    parent,
+                    StreamControl::Child {
+                        track,
+                        child: StreamChild {
+                            generation,
+                            child,
+                            action: ChildAction::REMOVE,
+                        },
+                    },
+                );
+            }
+        }
+        let queued = waiting.len();
+        for viewer in waiting {
+            // Detached and waiting: whatever this device fed it stops.
+            self.stop_own_lanes(track, viewer);
+            let limits = self
+                .with_publication(track, |_, sharer| {
                     let decoders = sharer.decoders.remove(&viewer);
                     let encoding = sharer.encoding.remove(&viewer);
                     let max_temporal = sharer.max_temporal.remove(&viewer);
@@ -1466,16 +1570,13 @@ impl ShareHub {
                         max_temporal: max_temporal.unwrap_or(0),
                         max_height: max_height.unwrap_or(0),
                     });
-                    (orphans, limits, encoding, paused)
+                    (limits, encoding, paused)
                 })
-            else {
-                break;
-            };
-            // Detached and waiting: whatever this device fed it stops.
-            self.stop_own_lanes(track, viewer);
-            waiting.extend(orphans);
+                .and_then(|(limits, encoding, paused)| {
+                    limits.map(|limits| (limits, encoding, paused))
+                });
             match limits {
-                Some(limits) => {
+                Some((limits, encoding, paused)) => {
                     let _ = self.with_publication(track, |_, sharer| {
                         sharer.queue.push_back(Queued {
                             viewer,
@@ -1483,18 +1584,14 @@ impl ShareHub {
                             encoding: encoding.unwrap_or(0),
                             paused,
                             since: Instant::now(),
+                            displaced: true,
                         });
                     });
                 }
-                None => self.send_to(
-                    viewer,
-                    StreamControl::Refused {
-                        track,
-                        reason: StreamRefusal::FULL,
-                    },
-                ),
+                None => self.refuse_queued(track, viewer, "full-unknown-decoders"),
             }
         }
+        tracing::info!(track = label, placed, queued, "video: subtree placed again");
     }
 
     /// Stops every encoding's own lane of `track` to `viewer`: the lane it
@@ -2122,6 +2219,40 @@ mod capacity_tests {
         assert_eq!(
             camera_capacity(CAMERA_MAIN, 1, budget(4_000_000), NOTHING).children,
             5
+        );
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use std::time::Duration;
+
+    use super::{ADMISSION_WAIT, DISPLACED_WAIT, queue_refusal};
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_new_viewer_waits_its_admission_time_then_hears_full() {
+        assert_eq!(queue_refusal(false, ADMISSION_WAIT - SECOND, true), None);
+        assert_eq!(queue_refusal(false, ADMISSION_WAIT, true), Some("full"));
+        assert_eq!(queue_refusal(false, ADMISSION_WAIT, false), Some("full"));
+    }
+
+    #[test]
+    fn a_displaced_viewer_waits_on_while_the_tree_has_room() {
+        // A repair still settling is no reason for "full".
+        assert_eq!(queue_refusal(true, ADMISSION_WAIT, true), None);
+        assert_eq!(queue_refusal(true, DISPLACED_WAIT - SECOND, true), None);
+        // Room it may never take ends the wait at last.
+        assert_eq!(
+            queue_refusal(true, DISPLACED_WAIT, true),
+            Some("full-no-fitting-place")
+        );
+        // With no room anywhere the stream is full indeed.
+        assert_eq!(queue_refusal(true, ADMISSION_WAIT - SECOND, false), None);
+        assert_eq!(
+            queue_refusal(true, ADMISSION_WAIT, false),
+            Some("full-no-room")
         );
     }
 }
