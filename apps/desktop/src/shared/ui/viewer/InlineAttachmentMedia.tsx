@@ -24,6 +24,7 @@ import { previewRetryDelay } from "./previewRetry";
 import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
 import { useCurrentSession } from "../../../state/session/currentSession";
 import { useAttachmentGridTile } from "./AttachmentGrid";
+import { cachedVideoPoster, takeVideoPoster, videoPosterEligible, type VideoPoster } from "./videoPoster";
 
 /**
  * What the file's card takes from the media it belongs to (`HubAttachmentCard`'s slots): a band
@@ -82,6 +83,8 @@ export interface InlineAttachmentBodyProps {
   source: ViewerSource;
   kind: "image" | "video";
   preview: InlineAttachmentResult;
+  /** A video's first frame, drawn from its local file; shown behind Play until it plays. */
+  poster?: VideoPoster | null;
   /** The reader pressed Play: the video is loading or plays. */
   requested: boolean;
   /** Play is possible: the file is here, or it may be fetched. */
@@ -100,7 +103,7 @@ export interface InlineAttachmentBodyProps {
  * loading and decoding, with the file's band over it. A picture opens the viewer when pressed; a
  * video shows a Play button until it plays in place with the app's own controls.
  */
-export function InlineAttachmentBody({ source, kind, preview, requested, playable, onPlay, onFailed, onOpen,
+export function InlineAttachmentBody({ source, kind, preview, poster, requested, playable, onPlay, onFailed, onOpen,
   onMeasured, band }: InlineAttachmentBodyProps) {
   const { messages } = useI18n();
   const ready = preview !== null;
@@ -132,7 +135,19 @@ export function InlineAttachmentBody({ source, kind, preview, requested, playabl
       ) : (
         <div data-scope="inline-attachment" data-part="placeholder"
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
+          data-poster={poster != null ? "" : undefined}
         >
+          {poster != null && (
+            <img src={poster.url} alt="" aria-hidden="true" decoding="async" data-scope="inline-attachment" data-part="poster"
+              className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-poster" />
+          )}
+          {poster?.duration != null && (
+            <span data-scope="inline-attachment" data-part="duration" data-type="meta" data-numeric=""
+              className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-duration"
+            >
+              {formatClock(poster.duration)}
+            </span>
+          )}
           {playable && (
             <span data-scope="inline-attachment" data-part="play"
               className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-play"
@@ -334,6 +349,24 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     };
   }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender, retryTick]);
 
+  // A video that is on this device shows its first frame before Play; a remote one is never
+  // fetched for a poster.
+  const [poster, setPoster] = useState<VideoPoster | null>(() => cachedVideoPoster(identity) ?? null);
+  useEffect(() => {
+    const known = cachedVideoPoster(identity);
+    if (known !== undefined) {
+      setPoster(known);
+      return undefined;
+    }
+    setPoster(null);
+    if (kind !== "video" || !visible || !observed.current || !videoPosterEligible(source, available)) return undefined;
+    let live = true;
+    void takeVideoPoster(identity, source, () => live).then((taken) => { if (live) setPoster(taken); });
+    return () => { live = false; };
+    // The poster follows the file's identity and presence, not every render of its source object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity, kind, visible, available]);
+
   const shown = visible && observed.current ? preview : null;
   const audioUrl = shown?.kind === "audio" ? shown.url : undefined;
   const sound = useMediaSnapshot(audio, () => fail());
@@ -421,7 +454,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       style={sized ? frameStyle(imageSize) : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
-      <InlineAttachmentBody source={source} kind={presentation} preview={shown} requested={requested}
+      <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={poster} requested={requested}
         playable={playable} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
         band={children({ variant: "band" })} />
     </div>
