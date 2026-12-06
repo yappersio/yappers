@@ -33,6 +33,8 @@ const MAX_MANIFEST_LANGUAGES: usize = 16;
 /// The host's theme kit (`theme.rs`), served like `webxdc.js`: the host's file wins over an
 /// archive entry of the same name.
 pub(crate) const THEME_FILE: &str = "yappers-theme.css";
+/// The host's base layer every Yapp gets unless it opts out (`theme.rs`); same serving rule.
+pub(crate) const BASE_FILE: &str = "yappers-base.css";
 /// The `@font-face` rules of the app's bundled fonts, for a themed Yapp (`theme.rs`).
 pub(crate) const FONTS_FILE: &str = "yappers-fonts.css";
 /// The fixed `[yappers] categories` list; anything else is ignored.
@@ -99,11 +101,17 @@ impl XdcArchive {
             .map_or(&[][..], |manifest| manifest.metadata.permissions.as_slice())
     }
 
-    /// Whether the manifest asks for the Yappers theme.
-    pub(crate) fn wants_theme(&self) -> bool {
+    /// How the manifest takes the Yappers theme: the base layer unless it opts out.
+    pub(crate) fn theme_mode(&self) -> ThemeMode {
         self.manifest
             .as_ref()
-            .is_some_and(|manifest| manifest.metadata.theme_app)
+            .map_or(ThemeMode::Base, |manifest| manifest.metadata.theme)
+    }
+
+    /// Whether the host injects the look (variables, colour scheme, base layer): every Yapp
+    /// except one that says `[yappers] theme = "none"`.
+    pub(crate) fn wants_theme(&self) -> bool {
+        self.theme_mode() != ThemeMode::None
     }
 
     /// The app's look a themed page starts with.
@@ -204,10 +212,22 @@ pub(crate) struct ManifestMetadata {
     /// The `[yappers] permissions` this host knows, in the order the manifest names them, each
     /// once. An id this host does not know is dropped here and shown nowhere.
     pub(crate) permissions: Vec<YappPermission>,
-    /// `[yappers] theme = "app"`: the Yapp uses the Yappers theme (`theme.rs`). Any other value
-    /// is ignored.
+    /// `[yappers] theme`: `"app"` the full kit, `"none"` nothing, anything else the base layer.
     #[serde(skip)]
-    pub(crate) theme_app: bool,
+    pub(crate) theme: ThemeMode,
+}
+
+/// How a Yapp takes the Yappers theme (`theme.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThemeMode {
+    /// The default: the `--yp-*` variables, the colour scheme and the lowest-priority base layer
+    /// (`yappers-base.css`); every rule the Yapp writes wins.
+    #[default]
+    Base,
+    /// `theme = "app"`: the variables and the full kit with its `yp-*` classes.
+    App,
+    /// `theme = "none"`: nothing is injected.
+    None,
 }
 
 /// One `[yappers.l10n.<lang>]` table; either field may be absent, in which case
@@ -288,7 +308,11 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         icon: None,
         l10n: BTreeMap::new(),
         permissions: manifest_permissions(table.get("permissions")),
-        theme_app: table.get("theme").and_then(toml::Value::as_str) == Some("app"),
+        theme: match table.get("theme").and_then(toml::Value::as_str) {
+            Some("app") => ThemeMode::App,
+            Some("none") => ThemeMode::None,
+            _ => ThemeMode::Base,
+        },
     };
     metadata.icon = table
         .get("icon")
@@ -688,6 +712,11 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
             "text/css; charset=utf-8",
             super::theme::YAPPERS_THEME_CSS.as_bytes().to_vec(),
         )
+    } else if name == BASE_FILE {
+        (
+            "text/css; charset=utf-8",
+            super::theme::YAPPERS_BASE_CSS.as_bytes().to_vec(),
+        )
     } else if name == FONTS_FILE && archive.wants_theme() {
         (
             "text/css; charset=utf-8",
@@ -707,7 +736,7 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
         };
         let content_type = content_type(&name);
         let body = if content_type.starts_with("text/html") {
-            match with_prelude(bytes, &js::prelude(&archive.initial), archive.wants_theme()) {
+            match with_prelude(bytes, &js::prelude(&archive.initial), archive.theme_mode()) {
                 Some(body) => body,
                 None => {
                     return response(
@@ -937,18 +966,22 @@ pub(crate) fn content_type(name: &str) -> &'static str {
 /// run before the prelude. A page that is not UTF-8, or too malformed to scan
 /// for hints within the work bound, is refused rather than served without
 /// its sandbox.
-fn with_prelude(html: &[u8], prelude: &str, theme: bool) -> Option<Vec<u8>> {
+fn with_prelude(html: &[u8], prelude: &str, mode: ThemeMode) -> Option<Vec<u8>> {
     std::str::from_utf8(html).ok()?;
     let neutralized = hints::neutralize(html)?;
     let text = std::str::from_utf8(&neutralized).ok()?;
-    // A themed Yapp's kit comes before every style of its own, so its own styles still win.
-    let theme = if theme {
-        format!(
+    // The theme comes before every style of the page's own, so its own styles still win: the
+    // base layer is also the lowest cascade layer, the full kit sits under :where().
+    let theme = match mode {
+        ThemeMode::None => String::new(),
+        ThemeMode::Base => format!(
+            "<link data-yappers-base rel=\"stylesheet\" href=\"{BASE_FILE}\">\
+<link data-yappers-fonts rel=\"stylesheet\" href=\"{FONTS_FILE}\">"
+        ),
+        ThemeMode::App => format!(
             "<link data-yappers-theme rel=\"stylesheet\" href=\"{THEME_FILE}\">\
 <link data-yappers-fonts rel=\"stylesheet\" href=\"{FONTS_FILE}\">"
-        )
-    } else {
-        String::new()
+        ),
     };
     let tag = format!(
         "{meta}<script data-webxdc-prelude>{prelude}</script>\
@@ -1918,8 +1951,8 @@ permissions = [\"notifications\"]
             StatusCode::NOT_FOUND
         );
         assert_eq!(get(&themed, "yappers-fonts.css").status(), StatusCode::OK);
-        // A Yapp that did not opt in gets neither the faces nor their rules.
-        let plain = archive(&entries("name = \"P\"\n"));
+        // A Yapp that opted out gets neither the faces nor their rules.
+        let plain = archive(&entries("name = \"P\"\n[yappers]\ntheme = \"none\"\n"));
         assert_eq!(
             get(&plain, "yappers-fonts/monda-latin.woff2").status(),
             StatusCode::NOT_FOUND
@@ -1967,28 +2000,136 @@ permissions = [\"notifications\"]
             css.body().as_slice(),
             super::super::theme::YAPPERS_THEME_CSS.as_bytes()
         );
-        // Without the flag (or any other value) nothing is linked.
+        // An app-kit Yapp gets the kit and no base layer.
+        assert!(!html.contains("data-yappers-base"));
+    }
+
+    fn served_page(manifest: &str) -> (XdcArchive, String) {
+        let page = b"<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body></body></html>";
+        let archive = archive(&[
+            ("index.html", page.as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ]);
+        let html = String::from_utf8(
+            serve(
+                &archive,
+                Request::get("xdc://localhost/index.html")
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+            .into_body(),
+        )
+        .unwrap();
+        (archive, html)
+    }
+
+    #[test]
+    fn every_yapp_gets_the_base_layer_before_its_own_styles_unless_it_opts_out() {
+        // Default on: no `[yappers]` table, an unknown value, or a top-level `theme` key.
         for manifest in [
             "name = \"A\"\n",
             "name = \"A\"\n[yappers]\ntheme = \"dark\"\n",
             "name = \"A\"\ntheme = \"app\"\n",
+            "name = \"A\"\n[yappers]\ntheme = \"base\"\n",
         ] {
-            let plain = archive(&[
-                ("index.html", page.as_slice(), None),
-                ("manifest.toml", manifest.as_bytes(), None),
-            ]);
-            assert!(!plain.wants_theme(), "{manifest}");
-            let html = String::from_utf8(
-                serve(
-                    &plain,
-                    Request::get("xdc://localhost/index.html")
-                        .body(Vec::new())
-                        .unwrap(),
-                )
-                .into_body(),
+            let (archive, html) = served_page(manifest);
+            assert_eq!(archive.theme_mode(), ThemeMode::Base, "{manifest}");
+            assert!(archive.wants_theme(), "{manifest}");
+            let base = html.find("data-yappers-base").expect("the base is linked");
+            assert!(base < html.find("style.css").unwrap(), "{manifest}");
+            assert!(html.contains("data-yappers-fonts"), "{manifest}");
+            assert!(!html.contains("data-yappers-theme"), "{manifest}");
+        }
+        // A manifest-less archive is the default too.
+        let bare = archive(&[("index.html", b"ok".as_slice(), None)]);
+        assert_eq!(bare.theme_mode(), ThemeMode::Base);
+        // Opt-out: nothing is linked, and the shim gets no look to apply.
+        let (off, html) = served_page("name = \"A\"\n[yappers]\ntheme = \"none\"\n");
+        assert_eq!(off.theme_mode(), ThemeMode::None);
+        assert!(!off.wants_theme());
+        for marker in [
+            "data-yappers-base",
+            "data-yappers-theme",
+            "data-yappers-fonts",
+        ] {
+            assert!(!html.contains(marker), "{marker}");
+        }
+        assert_eq!(
+            serve(
+                &off,
+                Request::get("xdc://localhost/yappers-fonts.css")
+                    .body(Vec::new())
+                    .unwrap(),
             )
-            .unwrap();
-            assert!(!html.contains("data-yappers-theme"));
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        // `theme = "app"` keeps the full kit.
+        let (kit, html) = served_page("name = \"A\"\n[yappers]\ntheme = \"app\"\n");
+        assert_eq!(kit.theme_mode(), ThemeMode::App);
+        assert!(html.contains("data-yappers-theme") && !html.contains("data-yappers-base"));
+    }
+
+    #[test]
+    fn the_base_layer_is_served_from_the_host_and_loses_to_the_yapps_own_css() {
+        let (archive, _) = served_page("name = \"A\"\n");
+        let css = serve(
+            &archive,
+            Request::get("xdc://localhost/yappers-base.css")
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(
+            css.body().as_slice(),
+            super::super::theme::YAPPERS_BASE_CSS.as_bytes()
+        );
+        let sheet = super::super::theme::YAPPERS_BASE_CSS;
+        // Everything is inside the one lowest layer and none of it has specificity: an unlayered
+        // rule of the Yapp wins over a layered one whatever its specificity.
+        let body = sheet
+            .split_once("@layer yappers-base {")
+            .expect("one named layer")
+            .1;
+        assert!(!sheet.contains("!important"));
+        assert_eq!(sheet.matches("@layer").count(), 1);
+        let mut depth = 1_i32;
+        let mut selector_start = 0;
+        for (index, character) in body.char_indices() {
+            match character {
+                '{' => {
+                    if depth == 1 {
+                        let selector = body[selector_start..index].trim();
+                        assert!(
+                            selector.starts_with(":where(") || selector.starts_with("/*"),
+                            "a rule outside :where(): {selector}"
+                        );
+                    }
+                    depth += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 1 {
+                        selector_start = index + 1;
+                    }
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        assert_eq!(depth, 0);
+        // It covers what an unstyled page shows.
+        for needle in [
+            ":where(body)",
+            ":where(a)",
+            "select",
+            "textarea",
+            "::-webkit-scrollbar",
+            "color-scheme",
+            "var(--yp-radius-control)",
+        ] {
+            assert!(sheet.contains(needle), "{needle}");
         }
     }
 

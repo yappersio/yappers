@@ -1,5 +1,5 @@
 // "Use the Yappers theme" (2026-11-30): the app's current look, read from its own resolved tokens,
-// handed to the host for Yapps that ask for it (`[yappers] theme = "app"`, `webxdc/theme.rs`).
+// handed to the host for every Yapp except one with `[yappers] theme = "none"` (`webxdc/theme.rs`).
 // Sent once at start and again whenever the applied look changes; the host passes it to an open
 // themed Yapp at once. Only the fixed property set below ever leaves the window.
 

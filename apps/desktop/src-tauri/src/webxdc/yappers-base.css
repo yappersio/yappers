@@ -1,0 +1,141 @@
+/* Yappers base layer for every Yapp (served by the host as yappers-base.css).
+ *
+ * Linked before the page's own styles unless the manifest says `[yappers] theme = "none"` (or
+ * asks for the full kit with `theme = "app"`). Everything sits in the lowest cascade layer and
+ * under :where(), so any rule the Yapp writes itself wins, whatever its specificity. The host sets
+ * the app's current look on the root as --yp-* properties (and the colour scheme); the values
+ * below are the Horizon dark look, for a Yapp opened before the window handed the look over.
+ * Covers the page's colours and font, links, form controls and scrollbars; nothing else. */
+
+@layer yappers-base {
+  :where(:root) {
+    --yp-bg: #0f1724;
+    --yp-surface: #172233;
+    --yp-surface-muted: #131d2c;
+    --yp-field: #0d1520;
+    --yp-interactive: #1d2a3d;
+    --yp-interactive-hover: #243449;
+    --yp-text: #e8eef6;
+    --yp-text-secondary: #b6c3d4;
+    --yp-text-muted: #8293a8;
+    --yp-accent: #8fd1ff;
+    --yp-accent-hover: #a8dcff;
+    --yp-accent-soft: rgba(143, 209, 255, 0.16);
+    --yp-on-accent: #07121d;
+    --yp-accent-text: #8fd1ff;
+    --yp-border: rgba(169, 200, 238, 0.12);
+    --yp-border-strong: rgba(169, 200, 238, 0.28);
+    --yp-focus: #8fd1ff;
+    --yp-danger: #ff7b72;
+    --yp-danger-soft: rgba(255, 123, 114, 0.14);
+    --yp-success: #5fd39a;
+    --yp-warning: #f2c46d;
+    --yp-radius-control: 10px;
+    --yp-radius-panel: 14px;
+    --yp-radius-pill: 999px;
+    --yp-font-body: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    --yp-font-heading: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    --yp-control-height: 36px;
+    --yp-text-size: 14px;
+    --yp-space-1: 4px;
+    --yp-space-2: 8px;
+    --yp-space-3: 12px;
+    --yp-space-4: 16px;
+    --yp-space-6: 24px;
+    --yp-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.55);
+  }
+
+  :where(:root) {
+    color-scheme: dark;
+    accent-color: var(--yp-accent);
+    scrollbar-color: var(--yp-border-strong) transparent;
+  }
+
+  :where(:root[data-yp-scheme="light"]) {
+    color-scheme: light;
+  }
+
+  :where(html) {
+    background: var(--yp-bg);
+    color: var(--yp-text);
+    font-family: var(--yp-font-body);
+    font-size: var(--yp-text-size);
+    line-height: 1.45;
+  }
+
+  :where(body) {
+    background: var(--yp-bg);
+    color: var(--yp-text);
+  }
+
+  :where(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--yp-font-heading);
+  }
+
+  :where(a) {
+    color: var(--yp-accent-text);
+  }
+
+  :where(hr) {
+    border: 0;
+    border-block-start: 1px solid var(--yp-border);
+  }
+
+  :where(:focus-visible) {
+    outline: 2px solid var(--yp-focus);
+    outline-offset: 2px;
+  }
+
+  :where(button, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+    box-sizing: border-box;
+    border: 1px solid var(--yp-border-strong);
+    border-radius: var(--yp-radius-control);
+    background: var(--yp-field);
+    color: var(--yp-text);
+    font: inherit;
+    color-scheme: inherit;
+  }
+
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+    min-block-size: var(--yp-control-height);
+    padding: var(--yp-space-2) var(--yp-space-3);
+  }
+
+  :where(button, input[type="button"], input[type="submit"], input[type="reset"]) {
+    min-block-size: var(--yp-control-height);
+    padding: 0 var(--yp-space-4);
+    background: var(--yp-interactive);
+    cursor: pointer;
+  }
+
+  :where(button:hover:not(:disabled), input[type="button"]:hover:not(:disabled), input[type="submit"]:hover:not(:disabled)) {
+    background: var(--yp-interactive-hover);
+  }
+
+  :where(button:disabled, input:disabled, select:disabled, textarea:disabled) {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  :where(textarea) {
+    resize: vertical;
+  }
+
+  :where(input, textarea)::placeholder {
+    color: var(--yp-text-muted);
+  }
+
+  :where(::-webkit-scrollbar) {
+    inline-size: 10px;
+    block-size: 10px;
+  }
+
+  :where(::-webkit-scrollbar-thumb) {
+    border-radius: var(--yp-radius-pill);
+    background: var(--yp-border-strong);
+  }
+
+  :where(::-webkit-scrollbar-track) {
+    background: transparent;
+  }
+}

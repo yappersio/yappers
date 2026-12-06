@@ -1,13 +1,18 @@
 //! "Use the Yappers theme" for Yapps (owner idea, 2026-11-30).
 //!
-//! A Yapp whose manifest says `[yappers] theme = "app"` gets the host stylesheet
-//! `yappers-theme.css` (served like `webxdc.js`, linked before the page's own styles so the page
-//! can still override it) and the app's current look as `--yp-*` custom properties on its root,
-//! set by `webxdc.js` from the prelude and again on every look change
-//! (`webxdc.yappers.onThemeChange`). Any other Yapp gets nothing of this. Nothing is fetched: the
-//! values come from the main window, which reads its own resolved tokens.
+//! Every Yapp gets the app's current look by default (owner decision, 2026-12-06): the look as
+//! `--yp-*` custom properties and the colour scheme on its root, set by `webxdc.js` from the
+//! prelude and again on every look change (`webxdc.yappers.onThemeChange`), and the base layer
+//! `yappers-base.css`, linked before the page's own styles. The base layer sits in the lowest
+//! cascade layer (`@layer yappers-base`) under `:where()`, so any rule the Yapp writes wins and a
+//! Yapp with its own design keeps it. `[yappers] theme = "app"` adds the full kit
+//! (`yappers-theme.css`, the `yp-*` classes) in place of the base layer; `theme = "none"` turns
+//! the whole thing off. Nothing is fetched: the values come from the main window, which reads its
+//! own resolved tokens.
 //!
-//! Privacy: a themed Yapp can read which look and colour scheme the person uses.
+//! Privacy: a Yapp can read which look and colour scheme the person uses, and the values are
+//! the chosen look only: no device, system, account or locale data (see ADR 0069, theme
+//! amendment).
 
 use std::collections::BTreeMap;
 
@@ -19,6 +24,10 @@ use crate::command_error::CommandError;
 
 /// The kit, compiled into the binary and served at `yappers-theme.css`.
 pub(crate) const YAPPERS_THEME_CSS: &str = include_str!("yappers-theme.css");
+
+/// The base layer every Yapp gets unless it opts out, served at `yappers-base.css`: the lowest
+/// cascade layer, so a Yapp's own rules always win.
+pub(crate) const YAPPERS_BASE_CSS: &str = include_str!("yappers-base.css");
 
 /// The `@font-face` rules of the app's bundled fonts, served at `yappers-fonts.css`.
 pub(crate) const YAPPERS_FONTS_CSS: &str = include_str!("yappers-fonts.css");
