@@ -34,7 +34,7 @@ import { MentionSuggestionList, type SuggestionCandidate } from "./MentionSugges
 import { currentSelection } from "./useDraftEditor";
 import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
-import { pushRecentEmoji, readRecentEmoji, selectEmojiTone, writeRecentEmoji } from "./emojiModel";
+import { readRecentEmoji, recordRecentEmoji, selectEmojiTone } from "./emojiModel";
 import { adjustReferences, pickedReference } from "./referenceModel";
 import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
@@ -220,7 +220,7 @@ export function useMentionSuggest({
             ? applyMention(value, token, candidate) : null;
       if (result === null) return;
       lifetime.current.cancel(); pending.current = null;
-      if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
+      if ("char" in candidate) recordRecentEmoji(candidate.char);
       else if ("accountId" in candidate) picks.current.set(candidate.accountId, candidate.name);
       const reference =
         token.kind === "channel" && "channelId" in candidate
@@ -263,7 +263,7 @@ export function useMentionSuggest({
     const chosen = selectEmojiTone(found.entry, emojiToneStore.getState().tone, catalog);
     const replacement = applyEmojiShortcode(next, token, chosen);
     if (replacement === null) return;
-    writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), chosen.char));
+    recordRecentEmoji(chosen.char);
     setCaret(replacement.caret);
     edit(replacement.value, replacement.caret);
   }, [edit, inputRef]);

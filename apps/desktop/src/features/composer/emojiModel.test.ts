@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import { EMOJI } from "./emojiData";
 import {
+  DEFAULT_EMOJI_RECENTS,
   EMOJI_RECENT_KEY,
   EMOJI_RECENT_MAX,
   emojiName,
   pushRecentEmoji,
   readRecentEmoji,
   recentEmojiEntries,
+  recordRecentEmoji,
   searchEmoji,
+  withDefaultRecents,
   writeRecentEmoji,
   type RecentStorage,
 } from "./emojiModel";
@@ -147,5 +150,41 @@ describe("the recent emoji", () => {
   it("reads at most three rows, however many were kept", () => {
     const many = Array.from({ length: 40 }, (_, index) => String.fromCodePoint(0x1f600 + index));
     expect(readRecentEmoji(storage(JSON.stringify(many)))).toHaveLength(EMOJI_RECENT_MAX);
+  });
+
+  function shared(): RecentStorage {
+    const values = new Map<string, string>();
+    return { getItem: (key) => values.get(key) ?? null, setItem: (key, next) => void values.set(key, next) };
+  }
+
+  it("fills an empty Recent tab with the popular set, in order", () => {
+    expect(withDefaultRecents([])).toEqual(["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👀", "😊"]);
+    expect(withDefaultRecents(readRecentEmoji(storage()))).toEqual([...DEFAULT_EMOJI_RECENTS]);
+  });
+
+  it("puts what was used first and tops up with the defaults not already there", () => {
+    expect(withDefaultRecents([FIRE, "🦄"])).toEqual(["🔥", "🦄", "👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👀"]);
+    const ten = Array.from({ length: 10 }, (_, index) => String.fromCodePoint(0x1f600 + index));
+    expect(withDefaultRecents(ten)).toEqual(ten);
+  });
+
+  it("records a use in storage and survives a remount (a fresh read)", () => {
+    const device = shared();
+    recordRecentEmoji(FIRE, device);
+    recordRecentEmoji(HEART, device);
+    expect(readRecentEmoji(device)).toEqual([HEART, FIRE]);
+    expect(readRecentEmoji(device)).toEqual([HEART, FIRE]);
+  });
+
+  it("never lets a second picker instance overwrite a newer use with its older copy", () => {
+    const device = shared();
+    recordRecentEmoji(FIRE, device);
+    const firstOpened = readRecentEmoji(device);
+    const secondOpened = readRecentEmoji(device);
+    recordRecentEmoji(HEART, device);
+    // The second instance picks later, though it opened with the old list: each use is read fresh.
+    recordRecentEmoji("🦄", device);
+    expect(firstOpened).toEqual(secondOpened);
+    expect(readRecentEmoji(device)).toEqual(["🦄", HEART, FIRE]);
   });
 });

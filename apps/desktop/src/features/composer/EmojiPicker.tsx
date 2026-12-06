@@ -16,8 +16,8 @@ import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 
 import { loadEmojiCatalog, useEmojiCatalog } from "./emojiCatalog";
 import type { EmojiEntry } from "./emojiData";
-import { emojiName, getEmojiVariants, pushRecentEmoji, readRecentEmoji, recentEmojiEntries,
-  searchEmoji, selectEmojiTone, writeRecentEmoji } from "./emojiModel";
+import { emojiName, getEmojiVariants, readRecentEmoji, recentEmojiEntries, recordRecentEmoji,
+  searchEmoji, selectEmojiTone, withDefaultRecents } from "./emojiModel";
 import { emojiToneStore, useEmojiTone, type EmojiTone } from "./emojiToneStore";
 import { EmojiVirtualGrid, type EmojiGridItem } from "./EmojiVirtualGrid";
 import { emojiPickerReturnKey } from "./emojiPickerFocus";
@@ -95,7 +95,9 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
   const { catalog } = state;
   const tone = useEmojiTone();
   const [query, setQuery] = useState("");
-  const [recents] = useState(readRecentEmoji);
+  const [used] = useState(readRecentEmoji);
+  // What was used first, topped up with the popular set, so the Recent tab is never empty.
+  const recents = useMemo(() => withDefaultRecents(used), [used]);
   // Null until the reader picks a tab: Recently used while it holds any insertable emoji, else All.
   const [chosen, setCategory] = useState<Category | null>(null);
   const [variantOf, setVariantOf] = useState<EmojiEntry | null>(null);
@@ -149,7 +151,7 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
   };
   const pick = (entry: EmojiEntry) => {
     if (entry.group === 2) return;
-    writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), entry.char));
+    recordRecentEmoji(entry.char);
     onPick(entry.char);
   };
   const inspectVariants = (entry: EmojiEntry) => {

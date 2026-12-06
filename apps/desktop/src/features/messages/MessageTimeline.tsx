@@ -1,3 +1,4 @@
+import { recordRecentEmoji } from "../composer/emojiModel";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -834,6 +835,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const toggleReaction = useCallback(
     (emoji: string, present: boolean) => {
       if (!reactable) return;
+      if (present) recordRecentEmoji(emoji);
       const initial =
         pendingRef.current.get(emoji)?.initial ??
         actualReactions.find((chip) => chip.emoji === emoji)?.reactedByMe ??

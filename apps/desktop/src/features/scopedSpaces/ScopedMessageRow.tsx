@@ -1,3 +1,4 @@
+import { recordRecentEmoji } from "../composer/emojiModel";
 import { useNavigate } from "react-router";
 import { LayoutGrid , Square } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
@@ -231,6 +232,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
 
   const toggleReaction = useCallback(
     async function attempt(emoji: string, present: boolean): Promise<void> {
+      // Adding a reaction by its chip is a use of the emoji like picking it.
+      if (present) recordRecentEmoji(emoji);
       const result = await setScopedReactionAction(
         scopedSpaceQueryStore,
         spaceId,

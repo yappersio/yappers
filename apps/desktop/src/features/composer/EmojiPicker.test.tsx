@@ -6,6 +6,7 @@ import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/ma
 import { buildEmojiGraphics } from "../../../scripts/build-emoji-graphics.mjs";
 import { normalizedEmojiHex } from "../../shared/emoji/emojiUnicode";
 import { useEmojiCatalog } from "./emojiCatalog";
+import { DEFAULT_EMOJI_RECENTS } from "./emojiModel";
 import { buildEmojiCatalog } from "./emojiCatalogData";
 import { EmojiPicker, handleEmojiSearchKey, shownEmojiCategory, type EmojiPickerProps } from "./EmojiPicker";
 
@@ -42,6 +43,9 @@ function cells(html: string): MarkupNode[] {
   visit(parseMarkup(html)); return found;
 }
 
+const FIRE_CHAR = String.fromCodePoint(0x1f525);
+const UNICORN_CHAR = String.fromCodePoint(0x1f984);
+
 describe("the full emoji picker", () => {
   it("opens the existing popover only after a press, without reading the catalog while closed", () => {
     const html = render({ portal: true, defaultOpen: false });
@@ -59,7 +63,8 @@ describe("the full emoji picker", () => {
     expect(stored.catalog!.stats.total).toBe(3953);
     expect(cells(html).length).toBeGreaterThan(8);
     expect(cells(html).length).toBeLessThanOrEqual(96);
-    expect(byRole(html, "button", "Add grinning face")).not.toBeNull();
+    // With nothing used yet the Recent tab shows the popular set, the thumbs up first.
+    expect(byRole(html, "button", `Add ${stored.catalog!.byChar.get(DEFAULT_EMOJI_RECENTS[0]!)!.en}`)).not.toBeNull();
     expect(byRole(html, "toolbar", "Emoji categories")).not.toBeNull();
     expect(byRole(html, "button", "Flags")).not.toBeNull();
     expect(byRole(html, "radiogroup", "Skin tone")).not.toBeNull();
@@ -71,11 +76,14 @@ describe("the full emoji picker", () => {
     expect(rows.filter((cell) => cell.attrs.tabindex === "0")).toHaveLength(1);
     expect(rows.slice(0, 2).map(textContent)).toEqual(stored.recents);
   });
-  it("opens on Recent when there are recents, else on the first tab, and searches across All (owner 2026-10-03)", () => {
+  it("opens on Recent, filled with the popular set when nothing was used, and searches across All (owner 2026-10-03)", () => {
     stored.recents = ["\u{1F525}"];
     expect(byRole(render(), "button", "Recently used")?.attrs["aria-pressed"]).toBe("true");
     stored.recents = [];
-    expect(byRole(render(), "button", "All emoji")?.attrs["aria-pressed"]).toBe("true");
+    expect(byRole(render(), "button", "Recently used")?.attrs["aria-pressed"]).toBe("true");
+    expect(cells(render()).slice(0, 10).map(textContent)).toEqual([...DEFAULT_EMOJI_RECENTS]);
+    stored.recents = [FIRE_CHAR, UNICORN_CHAR];
+    expect(cells(render()).slice(0, 4).map(textContent)).toEqual([FIRE_CHAR, UNICORN_CHAR, DEFAULT_EMOJI_RECENTS[0], DEFAULT_EMOJI_RECENTS[1]]);
     // Typing shows All whatever tab was chosen; clearing the search shows that tab again.
     expect(shownEmojiCategory("recent", true)).toBe("all");
     expect(shownEmojiCategory(3, true)).toBe("all");
@@ -89,7 +97,7 @@ describe("the full emoji picker", () => {
     const html = render();
     const offered = cells(html).map((cell) => cell.attrs["data-emoji"]);
     for (const component of components) expect(offered, component.shortcode).not.toContain(component.char);
-    expect(offered[0]).toBe(stored.catalog!.entries[0].char);
+    expect(offered[0]).toBe(DEFAULT_EMOJI_RECENTS[0]);
     expect(byRole(html, "radio", "Dark skin tone")).not.toBeNull();
   });
   it("waits for the full metadata and offers Retry without a limited fallback", () => {
@@ -107,7 +115,7 @@ describe("the full emoji picker", () => {
     expect(byRole(html, "searchbox", "Emoji ara")).not.toBeNull();
     expect(byRole(html, "button", "Bayraklar")).not.toBeNull();
     expect(byRole(html, "radio", "Koyu ten rengi")).not.toBeNull();
-    const first = stored.catalog!.entries[0];
+    const first = stored.catalog!.byChar.get(DEFAULT_EMOJI_RECENTS[0]!)!;
     expect(byRole(html, "button", `${first.tr} ekle`)).not.toBeNull();
   });
 });
