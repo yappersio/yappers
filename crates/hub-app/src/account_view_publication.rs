@@ -2024,19 +2024,36 @@ fn reduce_relationships(
         if reserved.contains(&peer_account) {
             continue;
         }
-        let view = policy_only_view(local_account, peer_account, peer_policies(peer_account))?;
-        if !view.block_intervals().is_empty() {
-            unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
+        let (block, intervals) =
+            unrelated_block(local_account, peer_account, peer_policies(peer_account))?;
+        if !intervals.is_empty() {
+            unrelated_intervals.insert(peer_account, intervals);
         }
-        if let Some(contact) = view.contact() {
-            let block = contact
-                .private_policy_operation_id
-                .filter(|_| contact.state == ContactState::BLOCKED)
-                .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        if let Some(block) = block {
             unrelated_blocks.insert(peer_account, block);
         }
     }
     Ok((views, unrelated_blocks, unrelated_intervals))
+}
+
+/// The block index row and block intervals of `peer_account` when no relationship lies between
+/// the two: `peer_account`'s policies alone, reduced over no public event (P-NO-CAPS D2).
+fn unrelated_block(
+    account_id: AccountId,
+    peer_account: AccountId,
+    policies: &[&hub_viewbase::AcceptedSourceOperation],
+) -> Result<(Option<OperationId>, Vec<hub_viewbase::BlockInterval>), AccountViewPublicationError> {
+    let view = policy_only_view(account_id, peer_account, policies)?;
+    let block = view
+        .contact()
+        .map(|contact| {
+            contact
+                .private_policy_operation_id
+                .filter(|_| contact.state == ContactState::BLOCKED)
+                .ok_or(AccountViewPublicationError::EvidenceMismatch)
+        })
+        .transpose()?;
+    Ok((block, view.block_intervals().to_vec()))
 }
 
 /// `peer_account`'s relationship reduced over no public event: only the account's own policies
