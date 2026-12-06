@@ -19,6 +19,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
+import { useAttachmentWaitCause } from "./attachmentWaitCause";
 import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
 import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
@@ -118,6 +119,7 @@ export function ScopedMessageAttachmentView({
   attachment,
   channelName,
   senderName,
+  senderAccountId,
   received = true,
   automatic = true,
   newcomerSentAtMs,
@@ -130,6 +132,8 @@ export function ScopedMessageAttachmentView({
   /** The channel's name, for where a download came from. */
   channelName: string;
   senderName?: string;
+  /** The message's author, who uploaded the file: whether they are online says why a wait waits. */
+  senderAccountId?: string;
   /** An author account different from the reader identifies a received file. */
   received?: boolean;
   /** Whether the file may load on its own; a newcomer's on probation loads only when asked (6e E3). */
@@ -171,6 +175,17 @@ export function ScopedMessageAttachmentView({
 
   // #212: a wait being retried reports its live bytes; the card reads them while `wait.retrying`.
   const waitRetrying = attachment.wait?.retrying === true;
+  const waitFacts = useAttachmentWaitCause(accountId, spaceId, senderAccountId, attachment.state === "waiting");
+  // A Retry the reader pressed that ends with the file still waiting says so: never a silent no-op.
+  const askedRetry = useRef(false);
+  const wasRetrying = useRef(false);
+  useEffect(() => {
+    if (wasRetrying.current && !waitRetrying && askedRetry.current) {
+      askedRetry.current = false;
+      if (attachment.state === "waiting") toast.show({ tone: "info", title: text.attachmentRetryStillWaiting });
+    }
+    wasRetrying.current = waitRetrying;
+  }, [attachment.state, text.attachmentRetryStillWaiting, waitRetrying]);
   useEffect(() => {
     if (!waitRetrying) {
       setLiveReceivedBytes(null);
@@ -204,6 +219,8 @@ export function ScopedMessageAttachmentView({
     if (mine !== generation.current) return;
     setRetrying(false);
     if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
+    else if (!result.retried) toast.show({ tone: "info", title: text.attachmentRetryNothing });
+    else askedRetry.current = true;
   }
 
   async function download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean> {
@@ -333,7 +350,9 @@ export function ScopedMessageAttachmentView({
       );
       break;
     case "waiting":
-      action = (
+      // Retry is offered only where it can do something: while the sender is offline or this
+      // device has no network, the card says why and the download resumes by itself.
+      action = !waitFacts.retryHelps && !waitRetrying ? null : (
         <HubButton
           type="button"
           variant="secondary"
@@ -373,6 +392,11 @@ export function ScopedMessageAttachmentView({
         formatBytes(receivedBytes, localeTag, messages.common.units),
         formatBytes(attachment.ciphertextBytes, localeTag, messages.common.units),
       );
+  const waitReason = attachment.state !== "waiting" || waitRetrying ? "" : {
+    network: text.attachmentWaitNetworkOffline,
+    sender: text.attachmentWaitSenderOffline,
+    holders: text.attachmentWaitNoHolder,
+  }[waitFacts.cause];
   const meta = [
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     attachment.state === "available" ? text.attachmentSavedOffline : "",
@@ -423,7 +447,7 @@ export function ScopedMessageAttachmentView({
         action={action}
         progress={running === undefined ? null : downloadFraction(running)}
         message={held ? { tone: "neutral", text: text.attachmentNewcomerHeld }
-          : attachment.state === "waiting" ? { tone: "neutral", text: waitMessage } : note}
+          : attachment.state === "waiting" ? { tone: "neutral", text: waitReason === "" ? waitMessage : `${waitMessage} · ${waitReason}` } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {viewer !== "never" && (

@@ -631,6 +631,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         automatic={message.newcomer !== true}
         newcomerSentAtMs={message.newcomer === true ? message.createdAtMs : undefined}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
+        senderAccountId={message.authorAccountId}
       />
     );
   const botRich = live && authorFacts?.bot === true && message.botRich !== undefined ? message.botRich : null;
