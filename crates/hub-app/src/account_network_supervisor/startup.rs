@@ -62,7 +62,8 @@ impl AccountNetworkSupervisor {
     ) -> Result<Self, AccountNetworkSupervisorError> {
         let mut supervisor = Self {
             app,
-            mode,
+            // The mode the runtime's endpoint binds as, which its readiness checks.
+            mode: mode.bound(),
             config,
             content,
             runtime: None,
