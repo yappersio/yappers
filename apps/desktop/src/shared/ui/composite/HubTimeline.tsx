@@ -455,6 +455,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const loadNewer = useRef(onLoadNewer);
   loadNewer.current = onLoadNewer;
   const intentAt = useRef(Number.NEGATIVE_INFINITY);
+  /** A jump to a message's scrolling and re-centring frames, cancelled by the reader's own input. */
+  const cancelJump = useRef<(() => void) | null>(null);
+  const stopJump = useCallback(() => {
+    cancelJump.current?.();
+    cancelJump.current = null;
+  }, []);
   /** The reader's last wheel, touch or navigation key (never a pointer press). */
   const gestureAt = useRef(Number.NEGATIVE_INFINITY);
   /**
@@ -809,6 +815,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       // A wheel, a touch or a key scrolls without a held pointer: the rows may stop hit-testing
       // while it runs. A pointer (a selection drag, the scrollbar) keeps them.
       gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : intentAt.current;
+      // The reader's own scrolling ends a jump's re-centring.
+      stopJump();
       stopGeometryRestore();
       stopFollow();
       stopSettle();
@@ -884,6 +892,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     reportReader,
     requestOlder,
     endScrolling,
+    stopJump,
   ]);
 
   // Windowing turned on: hand the mounted groups to the engine.
@@ -995,11 +1004,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const highlightEnd = useRef(onHighlightEnd);
   highlightEnd.current = onHighlightEnd;
   const jumpedTo = useRef<string | null>(null);
-  const cancelJump = useRef<(() => void) | null>(null);
-  const stopJump = useCallback(() => {
-    cancelJump.current?.();
-    cancelJump.current = null;
-  }, []);
   // Scrolls once the highlighted group is mounted (it stays mounted while highlighted).
   useLayoutEffect(() => {
     if (highlight === null) {
@@ -1126,6 +1130,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // -------------------------------------------------------------------------
   // Render.
 
+  // What the reader's row is held through. Unwindowed, the browser's own anchoring follows the page
+  // bands (a skin may collapse the older band while it loads) and only data commits are corrected.
+  // Windowed, that anchoring is off, so a band changing height above the reader is corrected too.
+  const bandVersion = useMemo(
+    () => ({ groups, hasOlder, olderStatus, hasNewer, newerStatus }),
+    [groups, hasOlder, olderStatus, hasNewer, newerStatus],
+  );
+  const anchorVersion = windowed ? bandVersion : groups;
   const setSize = windowed ? groups.length : undefined;
   return (
     <div ref={rootRef} data-scope="timeline" data-part="root" data-message-count={total} data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
@@ -1151,7 +1163,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
             viewportRef={viewportRef}
             listRef={listRef}
             stick={stick}
-            dataVersion={groups}
+            dataVersion={anchorVersion}
             onCorrected={syncEngine}
           >
             <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-list">
