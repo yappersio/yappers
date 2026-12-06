@@ -48,6 +48,11 @@ const EVENT_HEADROOM: usize = 4;
 const STALL: Duration = Duration::from_secs(2);
 /// How long a watch waits for its answer before it is sent again.
 const WATCH_RETRY: Duration = Duration::from_secs(5);
+/// How many times a placed watch refused as full is sent again before it
+/// ends: a repair that found no place yet is not a full stream.
+const FULL_RETRIES: u8 = 4;
+/// The wait before the first of those; each next one waits twice as long.
+const FULL_RETRY_FIRST: Duration = Duration::from_secs(2);
 /// How often a watch is sent before it is given up.
 const WATCH_ATTEMPTS: u8 = 3;
 /// Frames from one link whose signature fails before the viewer asks for
@@ -76,6 +81,12 @@ fn carries_codec(info: &StreamInfo, codec: hub_core::wire::AudioCodecProfile) ->
             .iter()
             .any(|encoding| encoding.codec == codec)
     }
+}
+
+/// The wait before a placed watch refused as full goes out again after
+/// `retries` earlier tries, or `None` once [`FULL_RETRIES`] are spent.
+fn full_retry_wait(retries: u8) -> Option<Duration> {
+    (retries < FULL_RETRIES).then(|| FULL_RETRY_FIRST * (1_u32 << retries))
 }
 
 /// One publication this device watches.
@@ -132,6 +143,10 @@ pub(super) struct Viewer {
     /// The publisher's newest frame, as its progress says.
     progress: Option<u64>,
     reparent_asked: Option<Instant>,
+    /// How many times a "full" since the last placement sent the watch
+    /// again, and when the next goes out.
+    full_retries: u8,
+    rewatch_at: Option<Instant>,
     watch_sent: Instant,
     watch_attempts: u8,
     received_frames: u16,
@@ -194,6 +209,8 @@ impl Viewer {
             highest_received: None,
             progress: None,
             reparent_asked: None,
+            full_retries: 0,
+            rewatch_at: None,
             watch_sent: Instant::now(),
             watch_attempts: 1,
             received_frames: 0,
@@ -1013,9 +1030,31 @@ impl ShareHub {
     }
 
     pub(super) fn viewer_refused(&mut self, reason: StreamRefusal) {
-        let Some(viewer) = self.focus.as_ref() else {
+        let Some(viewer) = self.focus.as_mut() else {
             return;
         };
+        // A watch that was placed and lost its place in a repair: the tree
+        // settles, so it asks again, later each time, before it ends.
+        if reason.effective() == StreamRefusal::FULL
+            && viewer.last_placement.is_some()
+            && let Some(wait) = full_retry_wait(viewer.full_retries)
+        {
+            viewer.full_retries += 1;
+            viewer.rewatch_at = Some(Instant::now() + wait);
+            viewer.parent = None;
+            viewer.depth = None;
+            viewer.awaiting_parent = None;
+            viewer.reparent_asked = None;
+            tracing::info!(
+                track = super::log::track_label(viewer.track.is_camera()),
+                peer = %super::log::short_peer(viewer.sharer),
+                attempt = viewer.full_retries,
+                wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                "media: placed watch refused full, watching again"
+            );
+            viewer.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
+            return;
+        }
         super::log::refused(
             super::log::track_label(viewer.track.is_camera()),
             &super::log::short_peer(viewer.sharer),
@@ -1087,6 +1126,8 @@ impl ShareHub {
         viewer.parent = Some(parent.parent);
         viewer.depth = Some(parent.depth);
         viewer.reparent_asked = None;
+        viewer.full_retries = 0;
+        viewer.rewatch_at = None;
         viewer.last_frame = Some(Instant::now());
     }
 
@@ -1462,6 +1503,13 @@ impl ShareHub {
             return;
         };
 
+        if viewer.rewatch_at.is_some_and(|at| now >= at) {
+            // The watch goes out again; the next second reports as usual.
+            viewer.rewatch_at = None;
+            let watch = viewer.watch();
+            self.send_to(sharer, watch);
+            return;
+        }
         viewer.seconds.push_back(0);
         while viewer.seconds.len() > BITRATE_WINDOW + 1 {
             viewer.seconds.pop_front();
@@ -1571,7 +1619,25 @@ mod tests {
         wire::AudioCodecProfile,
     };
 
-    use super::carries_codec;
+    use std::time::Duration;
+
+    use super::{carries_codec, full_retry_wait};
+
+    #[test]
+    fn a_placed_watch_refused_full_tries_again_four_times_later_each_time() {
+        let waits: Vec<_> = (0..6).map(full_retry_wait).collect();
+        assert_eq!(
+            waits,
+            [
+                Some(Duration::from_secs(2)),
+                Some(Duration::from_secs(4)),
+                Some(Duration::from_secs(8)),
+                Some(Duration::from_secs(16)),
+                None,
+                None,
+            ]
+        );
+    }
 
     fn info(codec: AudioCodecProfile) -> StreamInfo {
         StreamInfo {

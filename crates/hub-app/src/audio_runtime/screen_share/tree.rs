@@ -6,14 +6,20 @@
 //! Each node's capacity is what it last reported, at the bitrate it
 //! reported it for; a lower bitrate gives every node more places in
 //! proportion. A viewer is placed at the node with a free place at the
-//! smallest depth, the sharer first; ties go to the most free places, then
-//! to the lowest round-trip time -- the sharer's to the candidate, the one
-//! it measures -- then to the lowest (account id, device id). A viewer is
-//! never placed under a node it may not be (a block either way, a refusal,
-//! a stall), inside its own subtree, or so deep that its subtree passes the
-//! depth limit: a viewer re-placed keeps its subtree. A child reached over a
-//! relay counts against the parent's relay budget; the sharer takes a
-//! viewer's path to itself for its path to anyone, the one path it sees.
+//! smallest depth, the sharer first; ties go to the lighter branch -- the
+//! fewer viewers under the sharer's child the candidate hangs from, so one
+//! child does not carry the whole audience while another has places --
+//! then to the most free places, then to the lowest round-trip time -- the
+//! sharer's to the candidate, the one it measures -- then to the lowest
+//! (account id, device id). A viewer is never placed under a node it may
+//! not be (a block either way, a refusal, a stall), inside its own subtree,
+//! or so deep that its subtree passes the depth limit: a viewer re-placed
+//! keeps its subtree. Subtrees that lost their parent are placed together
+//! ([`RelayTree::place_all`]): the strongest relays first, and a subtree no
+//! node can hold whole is rebuilt -- its head placed alone, then its old
+//! children, under it or elsewhere. A child reached over a relay counts
+//! against the parent's relay budget; the sharer takes a viewer's path to
+//! itself for its path to anyone, the one path it sees.
 
 use std::{
     cmp::Reverse,
@@ -60,6 +66,19 @@ struct Node {
     excluded: BTreeSet<StreamPeer>,
     /// Its stage is hidden: it takes no new children.
     paused: bool,
+}
+
+/// What [`RelayTree::place_all`] did.
+#[derive(Debug, Default)]
+pub(super) struct Replaced {
+    /// Each viewer placed, in order, and where.
+    pub(super) placed: Vec<(StreamPeer, Placement)>,
+    /// The viewers no node had a place for; none has children.
+    pub(super) unplaced: Vec<StreamPeer>,
+    /// (old parent, child) for each child taken off a subtree that was
+    /// rebuilt; the old parent no longer feeds it unless placed under it
+    /// again.
+    pub(super) released: Vec<(StreamPeer, StreamPeer)>,
 }
 
 /// One share's relay tree (see the module doc).
@@ -252,7 +271,9 @@ impl RelayTree {
         let height = self.height(viewer);
         let relayed = node.relayed;
         let subtree = self.subtree(viewer);
+        let loads = self.branch_loads();
         let root = (self.fits(None, relayed) && height < STREAM_MAX_DEPTH).then_some((
+            0,
             0,
             Reverse(self.free(None)),
             Duration::ZERO,
@@ -265,24 +286,131 @@ impl RelayTree {
                 !subtree.contains(*candidate)
                     && !node.excluded.contains(*candidate)
                     && !candidate_node.paused
-                    && self.reachable(**candidate)
                     && candidate_node.depth + 1 + height <= STREAM_MAX_DEPTH
                     && self.fits(Some(**candidate), relayed)
             })
-            .map(|(candidate, candidate_node)| {
-                (
+            .filter_map(|(candidate, candidate_node)| {
+                let branch = self.branch_of(*candidate)?;
+                Some((
                     candidate_node.depth,
+                    loads.get(&branch).copied().unwrap_or(0),
                     Reverse(self.free(Some(*candidate))),
                     candidate_node.rtt.unwrap_or(Duration::MAX),
                     Some(*candidate),
-                )
+                ))
             })
             .chain(root)
             .min()?;
-        let parent = best.3;
+        let parent = best.4;
         let depth = best.0 + 1;
         self.attach(viewer, parent, depth);
         Some(Placement { parent, depth })
+    }
+
+    /// Places `heads`, each waiting for a place with its subtree, all at
+    /// once: the ones with the most places to give first, so the strongest
+    /// relays take the places nearest the sharer and the rest can hang
+    /// below them. A subtree no node holds whole is rebuilt: its head waits
+    /// alone, a leaf now, and its old children each wait with their own
+    /// subtree -- the head, placed, can take them again. Only leaves are left
+    /// unplaced, and only when no node has a place for any of them.
+    pub(super) fn place_all(&mut self, heads: Vec<StreamPeer>) -> Replaced {
+        let mut replaced = Replaced::default();
+        let mut waiting = heads;
+        let mut placed_before = 0;
+        loop {
+            waiting.sort_by_key(|viewer| {
+                (
+                    Reverse(self.capacity(Some(*viewer)).children),
+                    Reverse(self.subtree(*viewer).len()),
+                    *viewer,
+                )
+            });
+            let mut failed = Vec::new();
+            for viewer in waiting {
+                match self.place(viewer) {
+                    Some(placement) => replaced.placed.push((viewer, placement)),
+                    None => failed.push(viewer),
+                }
+            }
+            if failed.is_empty() {
+                break;
+            }
+            let progressed = replaced.placed.len() > placed_before;
+            placed_before = replaced.placed.len();
+            if progressed {
+                waiting = failed;
+                continue;
+            }
+            // Nothing fitted: rebuild the largest subtree that failed.
+            let Some(head) = failed
+                .iter()
+                .copied()
+                .filter(|viewer| {
+                    self.nodes
+                        .get(viewer)
+                        .is_some_and(|node| !node.children.is_empty())
+                })
+                .max_by_key(|viewer| (self.subtree(*viewer).len(), Reverse(*viewer)))
+            else {
+                replaced.unplaced = failed;
+                break;
+            };
+            let children = self.orphan(head);
+            replaced
+                .released
+                .extend(children.iter().map(|child| (head, *child)));
+            failed.extend(children);
+            waiting = failed;
+        }
+        replaced
+    }
+
+    /// Whether any node, the sharer included, has a place for one more
+    /// viewer with no children, reached over a relay or not: a waiting
+    /// viewer that still finds none is not short of capacity, only of a
+    /// node it may be placed under.
+    pub(super) fn has_room(&self, relayed: bool) -> bool {
+        self.fits(None, relayed)
+            || self.nodes.iter().any(|(candidate, node)| {
+                !node.paused
+                    && node.depth < STREAM_MAX_DEPTH
+                    && self.reachable(*candidate)
+                    && self.fits(Some(*candidate), relayed)
+            })
+    }
+
+    /// How many viewers `viewer`'s subtree holds, itself included.
+    pub(super) fn subtree_len(&self, viewer: StreamPeer) -> usize {
+        self.subtree(viewer).len()
+    }
+
+    /// The sharer's child `viewer` hangs from, itself for one; `None` while
+    /// it or a node above it waits for a place.
+    fn branch_of(&self, viewer: StreamPeer) -> Option<StreamPeer> {
+        let mut current = viewer;
+        for _ in 0..=STREAM_MAX_DEPTH {
+            let node = self.nodes.get(&current)?;
+            if !node.attached {
+                return None;
+            }
+            match node.parent {
+                None => return Some(current),
+                Some(parent) => current = parent,
+            }
+        }
+        None
+    }
+
+    /// How many placed viewers hang from each of the sharer's children.
+    fn branch_loads(&self) -> BTreeMap<StreamPeer, usize> {
+        let mut loads = BTreeMap::new();
+        for viewer in self.nodes.keys() {
+            if let Some(branch) = self.branch_of(*viewer) {
+                *loads.entry(branch).or_insert(0) += 1;
+            }
+        }
+        loads
     }
 
     /// Places `viewer`, which waits for a place, under the sharer whatever
@@ -327,20 +455,7 @@ impl RelayTree {
 
     /// Whether `viewer` and every node above it is placed.
     fn reachable(&self, viewer: StreamPeer) -> bool {
-        let mut current = viewer;
-        for _ in 0..=STREAM_MAX_DEPTH {
-            let Some(node) = self.nodes.get(&current) else {
-                return false;
-            };
-            if !node.attached {
-                return false;
-            }
-            match node.parent {
-                None => return true,
-                Some(parent) => current = parent,
-            }
-        }
-        false
+        self.branch_of(viewer).is_some()
     }
 
     /// `viewer` and everything below it.
@@ -512,25 +627,44 @@ mod tests {
     }
 
     #[test]
-    fn a_viewer_goes_to_the_shallowest_node_then_the_one_with_most_places() {
+    fn a_viewer_goes_to_the_shallowest_node_then_the_lighter_branch_then_most_places() {
         let mut tree = RelayTree::new(capacity(2), BITRATE);
         let (a, b) = (peer(1), peer(2));
         assert_eq!(join(&mut tree, a), under(None, 1));
         assert_eq!(join(&mut tree, b), under(None, 1));
         tree.set_capacity(a, capacity(1), BITRATE);
         tree.set_capacity(b, capacity(3), BITRATE);
-        // Both at depth 1: the one with more free places first.
+        // Both at depth 1, both branches as light: more free places first.
         assert_eq!(join(&mut tree, peer(3)), under(Some(b), 2));
-        assert_eq!(join(&mut tree, peer(4)), under(Some(b), 2));
-        // Now each has one: the lower round-trip time wins.
-        tree.set_path(a, false, Some(Duration::from_millis(10)));
-        tree.set_path(b, false, Some(Duration::from_millis(30)));
-        assert_eq!(join(&mut tree, peer(5)), under(Some(a), 2));
-        // Depth 1 is full: a depth 2 node takes the next.
-        tree.set_capacity(peer(3), capacity(1), BITRATE);
+        // B's branch now carries more: A's lighter branch takes the next,
+        // though B has more places left.
+        assert_eq!(join(&mut tree, peer(4)), under(Some(a), 2));
+        // A is full: B takes the rest of depth 2.
+        assert_eq!(join(&mut tree, peer(5)), under(Some(b), 2));
         assert_eq!(join(&mut tree, peer(6)), under(Some(b), 2));
-        assert_eq!(join(&mut tree, peer(7)), under(Some(peer(3)), 3));
-        assert_eq!(join(&mut tree, peer(8)), None);
+        // Depth 2 next, the lighter branch first: A's child, though B's
+        // child has more places.
+        tree.set_capacity(peer(3), capacity(2), BITRATE);
+        tree.set_capacity(peer(4), capacity(1), BITRATE);
+        assert_eq!(join(&mut tree, peer(7)), under(Some(peer(4)), 3));
+        assert_eq!(join(&mut tree, peer(8)), under(Some(peer(3)), 3));
+        assert_eq!(join(&mut tree, peer(9)), under(Some(peer(3)), 3));
+        assert_eq!(join(&mut tree, peer(10)), None);
+    }
+
+    #[test]
+    fn equal_branches_and_places_go_to_the_lowest_round_trip_time() {
+        let mut tree = RelayTree::new(capacity(2), BITRATE);
+        let (a, b) = (peer(1), peer(2));
+        join(&mut tree, a);
+        join(&mut tree, b);
+        tree.set_capacity(a, capacity(2), BITRATE);
+        tree.set_capacity(b, capacity(2), BITRATE);
+        tree.set_path(a, false, Some(Duration::from_millis(30)));
+        tree.set_path(b, false, Some(Duration::from_millis(10)));
+        assert_eq!(join(&mut tree, peer(3)), under(Some(b), 2));
+        assert_eq!(join(&mut tree, peer(4)), under(Some(a), 2));
+        assert_eq!(join(&mut tree, peer(5)), under(Some(b), 2));
     }
 
     #[test]
@@ -648,5 +782,146 @@ mod tests {
         assert_eq!(join(&mut tree, peer(2)), None);
         tree.set_paused(a, false);
         assert_eq!(tree.place(peer(2)), under(Some(a), 2));
+    }
+
+    /// Places each of `layout`'s (viewer, parent, capacity) in order, under
+    /// its parent; the sharer for `None`.
+    fn build(tree: &mut RelayTree, layout: &[(StreamPeer, Option<StreamPeer>, u8)]) {
+        for (viewer, parent, places) in layout {
+            tree.add(*viewer, false, None);
+            // Only `parent` may take it, so the tree has the given shape.
+            for (other, _, _) in layout {
+                if Some(*other) != *parent && other != viewer {
+                    tree.exclude(*viewer, *other);
+                }
+            }
+            let placement = tree.place(*viewer).expect("the layout fits");
+            assert_eq!(placement.parent, *parent, "{viewer:?}");
+            tree.set_capacity(*viewer, capacity(*places), BITRATE);
+        }
+        // Exclusions were only there to shape the tree.
+        for (viewer, _, _) in layout {
+            if let Some(node) = tree.nodes.get_mut(viewer) {
+                node.excluded.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn eleven_viewers_under_the_sharers_one_child_are_all_placed_again_when_it_leaves() {
+        // The busy-swarm watch party: the sharer feeds one child, which
+        // carries the other eleven viewers, four hops deep at most.
+        let relay = peer(1);
+        let hub = peer(2);
+        let lean = peer(3);
+        let (h1, h2, h3) = (peer(10), peer(11), peer(12));
+        let (g1, g2, g3, g4) = (peer(20), peer(21), peer(22), peer(23));
+        let (l1, l2) = (peer(30), peer(31));
+        // The sharer's upload carries one child only.
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        build(
+            &mut tree,
+            &[
+                (relay, None, 2),
+                (hub, Some(relay), 8),
+                (lean, Some(relay), 1),
+                (h1, Some(hub), 2),
+                (h2, Some(hub), 1),
+                (h3, Some(hub), 1),
+                (g1, Some(h1), 0),
+                (g2, Some(h1), 0),
+                (g3, Some(h2), 0),
+                (g4, Some(h3), 0),
+                (l1, Some(lean), 1),
+                (l2, Some(l1), 0),
+            ],
+        );
+        assert_eq!(tree.root_children(), vec![relay]);
+        assert_eq!(tree.subtree_len(relay), 12);
+
+        let orphans = tree.remove(relay);
+        let replaced = tree.place_all(orphans);
+        assert!(
+            replaced.unplaced.is_empty(),
+            "nobody waits: {:?}",
+            replaced.unplaced
+        );
+        assert_eq!(tree.placed().len(), 11, "all eleven are placed again");
+        // The strongest relay takes the sharer's one place; the other
+        // subtree hangs below it whole.
+        assert_eq!(tree.root_children(), vec![hub]);
+        assert_eq!(tree.placement(lean), under(Some(hub), 2));
+        assert_eq!(tree.placement(l2), under(Some(l1), 4));
+        assert!(replaced.released.is_empty(), "no subtree was taken apart");
+    }
+
+    #[test]
+    fn a_subtree_no_node_holds_whole_is_rebuilt_around_its_head() {
+        // R feeds X (three children, each with one below) and Y. X loses
+        // R: no node left can hold X with its subtree two deep, but X alone
+        // fits under Y, and its old children and theirs fit under X and R.
+        let (r, x, y) = (peer(1), peer(2), peer(3));
+        let (x1, x2, x3) = (peer(10), peer(11), peer(12));
+        let (x1a, x2a, x3a) = (peer(20), peer(21), peer(22));
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        build(
+            &mut tree,
+            &[
+                (r, None, 2),
+                (x, Some(r), 5),
+                (y, Some(r), 1),
+                (x1, Some(x), 1),
+                (x2, Some(x), 1),
+                (x3, Some(x), 1),
+                (x1a, Some(x1), 0),
+                (x2a, Some(x2), 0),
+                (x3a, Some(x3), 0),
+            ],
+        );
+        tree.detach(x);
+        tree.exclude(x, r);
+        let replaced = tree.place_all(vec![x]);
+        assert!(replaced.unplaced.is_empty(), "{:?}", replaced.unplaced);
+        assert_eq!(tree.placed().len(), 9);
+        assert_eq!(tree.placement(x), under(Some(y), 3));
+        let deepest = tree
+            .placed()
+            .iter()
+            .map(|(_, placement)| placement.depth)
+            .max();
+        assert_eq!(deepest, Some(4));
+        // X's three children came off it, then two of them lost theirs.
+        assert_eq!(replaced.released.len(), 5);
+    }
+
+    #[test]
+    fn only_leaves_wait_and_only_when_no_node_has_a_place() {
+        let (r, x) = (peer(1), peer(2));
+        let (x1, x2) = (peer(10), peer(11));
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        build(
+            &mut tree,
+            &[
+                (r, None, 1),
+                (x, Some(r), 2),
+                (x1, Some(x), 0),
+                (x2, Some(x), 0),
+            ],
+        );
+        assert!(!tree.has_room(false), "every place is taken");
+        let orphans = tree.remove(r);
+        let replaced = tree.place_all(orphans);
+        assert!(replaced.unplaced.is_empty());
+        assert_eq!(tree.placement(x), under(None, 1));
+        assert!(!tree.has_room(false));
+
+        // X leaves: the sharer's one place for two leaves that feed nobody.
+        let orphans = tree.remove(x);
+        let replaced = tree.place_all(orphans);
+        assert_eq!(replaced.placed.len(), 1);
+        assert_eq!(replaced.unplaced.len(), 1);
+        assert!(!tree.has_room(false), "the one left waits for real room");
+        tree.set_root(capacity(2));
+        assert!(tree.has_room(false));
     }
 }
