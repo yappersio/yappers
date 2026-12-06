@@ -8,8 +8,8 @@
 // failing and showing never resize it. The bytes come from the owner
 // (`ViewerSource.load`) and are wrapped as `previewContent.ts` says.
 
-import { Download, FolderOpen } from "lucide-react";
-import { useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Download, FolderOpen } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -58,6 +58,8 @@ export interface AttachmentViewerProps {
   focusFallback?(): HTMLElement | null;
   /** The file's menu (copy, save, open with, forward), opened over the content; built on open. */
   menu?(): HubMenuEntry[];
+  /** The picture is one of a message's grid: steps to its neighbours (Arrow keys too). */
+  gallery?: { onPrevious?(): void; onNext?(): void };
 }
 
 export interface ViewerBodyProps {
@@ -257,6 +259,7 @@ export function AttachmentViewer({
   focusFallback,
   received = true,
   menu,
+  gallery,
 }: AttachmentViewerProps) {
   const { localeTag, messages, locale } = useI18n();
   const confirm = useConfirm();
@@ -296,6 +299,23 @@ export function AttachmentViewer({
       setSavedDestination(null);
     }
   }
+
+  const stepPrevious = gallery?.onPrevious;
+  const stepNext = gallery?.onNext;
+  useEffect(() => {
+    if (!open || (stepPrevious === undefined && stepNext === undefined)) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, [role=slider], audio, video") !== null) return;
+      const step = event.key === "ArrowLeft" ? stepPrevious : event.key === "ArrowRight" ? stepNext : undefined;
+      if (step === undefined) return;
+      event.preventDefault();
+      step();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, stepNext, stepPrevious]);
 
   async function save() {
     if (busy.current || onSave === undefined || !target.isCurrent()) return;
@@ -356,7 +376,9 @@ export function AttachmentViewer({
       closeLabel={messages.common.close}
       draggable={!isMobileRuntime()}
       headerActions={
-        onSave === undefined && onSystemOpen === undefined ? undefined : (<>
+        onSave === undefined && onSystemOpen === undefined && stepPrevious === undefined && stepNext === undefined ? undefined : (<>
+          {stepPrevious !== undefined && <HubIconButton label={text.galleryPrevious} icon={<ChevronLeft aria-hidden="true" />} onClick={stepPrevious} />}
+          {stepNext !== undefined && <HubIconButton label={text.galleryNext} icon={<ChevronRight aria-hidden="true" />} onClick={stepNext} />}
           {/* A phone's top bar: icon actions beside the title, like Photos and Telegram (#6). */}
           {isMobileRuntime() && onSystemOpen !== undefined && <HubIconButton label={text.openSystem} icon={<FolderOpen aria-hidden="true" />}
             disabled={!saveable || saving} onClick={() => void openSystem()} />}

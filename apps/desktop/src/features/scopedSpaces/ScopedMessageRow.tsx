@@ -7,6 +7,7 @@ import { Copy, Flag, Forward, Info, MessagesSquare, Pencil, Pin, PinOff, Reply, 
 import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
 import { ForwardedMarker } from "../../shared/ui/composite/ForwardedMarker";
 import { attachmentMenuAt, withAttachmentMenu } from "../../shared/ui/viewer/attachmentMenu";
+import { AttachmentGrid } from "../../shared/ui/viewer/AttachmentGrid";
 import { forwardPayload, type ForwardFile } from "../forward/forwardModel";
 import { startForward } from "../forward/forwardStart";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
@@ -100,6 +101,30 @@ export interface ScopedMessageRowProps {
   /** This locked message opens its run: the row carries the run's one (?), not one per row (#168). */
   keyPendingTip?: boolean;
 }
+
+/**
+ * A message's files: two or more pictures form one grid (`AttachmentGrid`), then every other file
+ * is a row below it, in the order sent. One picture stays as it is.
+ */
+export function renderAttachments(
+  attachments: readonly ScopedAvailableAttachment[],
+  renderAttachment: (attachment: ScopedAvailableAttachment) => ReactNode,
+): ReactNode {
+  const pictures = attachments.filter(isGridPicture);
+  if (pictures.length < 2) return <>{attachments.map(renderAttachment)}</>;
+  return (
+    <>
+      <AttachmentGrid tiles={pictures.map(renderAttachment)} />
+      {attachments.filter((attachment) => !isGridPicture(attachment)).map(renderAttachment)}
+    </>
+  );
+}
+
+/** A picture the grid takes (GIFs animate in their own frame, so they stay out). */
+function isGridPicture(attachment: ScopedAvailableAttachment): boolean {
+  return attachment.mediaType.startsWith("image/") && attachment.mediaType !== "image/gif";
+}
+
 
 /**
  * One Space message over P1E's `HubMessageRow` (design-system 6.47, 10.2):
@@ -935,7 +960,7 @@ export function rowContent(
         ) : sticker !== undefined ? sticker : body.embeds,
         attachments: expression || content.attachments.length === 0
           ? undefined
-          : <>{content.attachments.map(renderAttachment)}</>,
+          : renderAttachments(content.attachments, renderAttachment),
         emptyLabel: text.emptyMessageContent,
       };
     }

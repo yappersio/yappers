@@ -1032,3 +1032,67 @@
 .hub-scope-viewer.hub-part-menu-target {
   display: contents;
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* A message's pictures as one grid (`AttachmentGrid`): 2 side by side, 3 as one large tile with
+ * two stacked, 4 as two by two, and past four a "+N" on the fourth tile. Equal cover-cropped
+ * cells with a small gap; only the grid's outer corners are rounded. A tile has no file row: the
+ * band (name, size, download) shows over it on hover and focus, as on a single picture. */
+.hub-scope-attachment-grid.hub-part-root {
+  display: grid;
+  gap: 2px;
+  inline-size: min(100%, 420px);
+  min-inline-size: 0;
+  overflow: hidden;
+  border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
+}
+.hub-scope-attachment-grid.hub-part-root[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  aspect-ratio: 2 / 1;
+}
+.hub-scope-attachment-grid.hub-part-root[data-count="3"] {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  aspect-ratio: 4 / 3;
+}
+.hub-scope-attachment-grid.hub-part-root[data-count="3"] > .hub-part-tile:first-child { grid-row: 1 / span 2; }
+.hub-scope-attachment-grid.hub-part-root[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  aspect-ratio: 4 / 3;
+}
+.hub-scope-attachment-grid.hub-part-tile {
+  position: relative;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.hub-scope-attachment-grid.hub-part-tile[data-hidden] { display: none; }
+/* The tile's media fills its cell: no frame ratio, no radius of its own, the picture covers. */
+.hub-scope-attachment-grid.hub-part-tile > .hub-scope-inline-attachment.hub-part-root[data-grid] {
+  inline-size: 100%;
+  block-size: 100%;
+  max-inline-size: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.hub-scope-attachment-grid.hub-part-tile .hub-scope-inline-attachment.hub-part-image-open img {
+  object-fit: cover;
+}
+.hub-scope-attachment-grid.hub-part-more {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--hub-layer-local-raised) + 1);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font: var(--hub-type-panel-title);
+  cursor: pointer;
+}
+.hub-scope-attachment-grid.hub-part-more:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-border-focus);
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}

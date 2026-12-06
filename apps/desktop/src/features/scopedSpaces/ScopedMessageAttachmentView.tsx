@@ -20,6 +20,7 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useAttachmentWaitCause } from "./attachmentWaitCause";
+import { useAttachmentGridTile, useRegisterGridOpen } from "../../shared/ui/viewer/AttachmentGrid";
 import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
 import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
@@ -152,6 +153,13 @@ export function ScopedMessageAttachmentView({
   const [liveReceivedBytes, setLiveReceivedBytes] = useState<number | null>(null);
   const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
+  // One of a message's picture grid: its viewer steps to the neighbours, which open themselves.
+  const gridTile = useAttachmentGridTile();
+  useRegisterGridOpen(gridTile, () => setViewer("open"));
+  const gallery = gridTile === null ? undefined : {
+    onPrevious: gridTile.index > 0 ? () => { setViewer("closed"); gridTile.openSibling(-1); } : undefined,
+    onNext: gridTile.index < gridTile.count - 1 ? () => { setViewer("closed"); gridTile.openSibling(1); } : undefined,
+  };
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
@@ -460,6 +468,7 @@ export function ScopedMessageAttachmentView({
           onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
             () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           menu={fileMenu}
+          gallery={gallery}
           focusFallback={() => openRef.current}
         />
       )}
