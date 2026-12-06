@@ -9,7 +9,7 @@ import {
   centredTop,
   createAnnouncer,
   firstIndexBelow,
-  groupIndexOf,
+  groupIndex,
   heightScope,
   jumpPlan,
   measuredHeight,
@@ -24,7 +24,7 @@ import {
 } from "./timelineWindow";
 
 describe("shouldWindow", () => {
-  it("windows above 400 loaded messages", () => {
+  it("windows above 100 loaded messages", () => {
     expect(shouldWindow(WINDOW_THRESHOLD_MESSAGES)).toBe(false);
     expect(shouldWindow(WINDOW_THRESHOLD_MESSAGES + 1)).toBe(true);
   });
@@ -149,7 +149,7 @@ describe("centredTop", () => {
   });
 });
 
-describe("groupIndexOf", () => {
+describe("groupIndex", () => {
   const groups = [
     { key: "a", messages: ["a", "a2"] },
     { key: "b", messages: ["b", "b2", "b3"] },
@@ -158,10 +158,19 @@ describe("groupIndexOf", () => {
   const messages = (group: (typeof groups)[number]) => group.messages;
 
   it("finds a group by its key or by a message inside it", () => {
-    expect(groupIndexOf(groups, "b", key)).toBe(1);
-    expect(groupIndexOf(groups, "b3", key, messages)).toBe(1);
-    expect(groupIndexOf(groups, "a2", key, messages)).toBe(0);
-    expect(groupIndexOf(groups, "zz", key, messages)).toBe(-1);
+    expect(groupIndex(groups, key).of("b")).toBe(1);
+    expect(groupIndex(groups, key).of("b3")).toBe(-1);
+    const index = groupIndex(groups, key, messages);
+    expect(index.of("b3")).toBe(1);
+    expect(index.of("a2")).toBe(0);
+    expect(index.of("zz")).toBe(-1);
+    expect(index.ofGroup("b2")).toBe(-1);
+    expect(index.ofGroup("a")).toBe(0);
+  });
+
+  it("prefers the newest group where a key repeats", () => {
+    const repeated = [{ key: "a", messages: ["x"] }, { key: "b", messages: ["x"] }];
+    expect(groupIndex(repeated, key, messages).of("x")).toBe(1);
   });
 });
 
@@ -245,7 +254,7 @@ describe("resolveAnchorIndex", () => {
     ["an unchanged group by its key", { row: "x", group: "m0401", fromEnd: 7 }, false, 2],
     ["a place beyond the start clamps to the first group", { row: "x", group: "y", fromEnd: 9 }, false, 0],
   ])("%s", (_name, reader, withRows, index) => {
-    expect(resolveAnchorIndex(regrouped, reader, key, withRows ? rows : undefined)).toBe(index);
+    expect(resolveAnchorIndex(groupIndex(regrouped, key, withRows ? rows : undefined), reader)).toBe(index);
   });
 });
 

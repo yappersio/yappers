@@ -2,7 +2,7 @@
 // and direct messages. The owner passes groups oldest first and renders each
 // group; the timeline owns scrolling: stick-to-bottom, older pages with a
 // skeleton band that reserves their space, scroll anchoring, the date and
-// "New messages" dividers, the jump pill, windowing above 400 messages, the
+// "New messages" dividers, the jump pill, windowing above 100 messages, the
 // jump to a message with its 2 s highlight, arrival motion and throttled
 // announcements, and a row the reader toggles (a collapsed run shown or
 // hidden) held exactly where it is through the resize it causes. An owner
@@ -79,7 +79,7 @@ import {
   allSlices,
   arrivalsToSettle,
   createAnnouncer,
-  groupIndexOf,
+  groupIndex,
   heightScope,
   jumpPlan,
   measuredHeight,
@@ -170,6 +170,8 @@ const heightCache = new HeightCache();
 const one = () => 1;
 const never = () => false;
 const NO_GROWTH = { fromOthers: 0, own: false };
+/** A reader's scroll counts as resting once no scroll event came for this long. */
+const SCROLL_REST_MS = 150;
 /** The light follow after an own send (#59): short, eased out; instant under reduced motion or for a long way. */
 const OWN_SEND_SCROLL_MS = 200;
 
@@ -379,6 +381,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // wholly above it. Pinned, the measurement already wrote the bottom. Data commits are
   // corrected by the snapshot.
   const anchorIndex = useRef(-1);
+  /** The engine's range the last render mounted (windowed). */
+  const renderedRange = useRef<{ startIndex: number; endIndex: number } | null>(null);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
     if (stick.current.pinned) return false;
     if (anchorIndex.current >= 0) return item.index < anchorIndex.current;
@@ -386,26 +390,30 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     return instance.itemSizeCache.has(item.key) ? item.end <= offset : item.start < offset;
   };
 
+  // Every key's group, once per data change: renders and scrolls look keys up without walking.
+  const keyIndex = useMemo(() => groupIndex(groups, groupKey, messageKeys), [groups, groupKey, messageKeys]);
   const highlightIndex = useMemo(
-    () => (highlight === null ? -1 : groupIndexOf(groups, highlight.groupKey, groupKey)),
-    [groups, groupKey, highlight],
+    () => (highlight === null ? -1 : keyIndex.ofGroup(highlight.groupKey)),
+    [keyIndex, highlight],
   );
   const keptIndexes = useMemo(() => {
     const kept: number[] = [];
     if (highlightIndex >= 0) kept.push(highlightIndex);
     const keys = focusedKey === null ? (keepMounted ?? []) : [focusedKey, ...(keepMounted ?? [])];
     for (const key of keys) {
-      const index = groupIndexOf(groups, key, groupKey);
+      const index = keyIndex.ofGroup(key);
       if (index >= 0) kept.push(index);
     }
     return kept;
-  }, [groups, groupKey, highlightIndex, keepMounted, focusedKey]);
+  }, [keyIndex, highlightIndex, keepMounted, focusedKey]);
 
   // The group holding the reader's top row: kept mounted while windowed.
-  anchorIndex.current = resolveAnchorIndex(groups, anchor.current, groupKey, messageKeys);
+  anchorIndex.current = resolveAnchorIndex(keyIndex, anchor.current);
   let slices: WindowSlice[];
   if (windowed) {
     const range = virtualizer.getVirtualItems().map((item) => item.index);
+    const engineRange = virtualizer.calculateRange();
+    renderedRange.current = engineRange === null ? null : { startIndex: engineRange.startIndex, endIndex: engineRange.endIndex };
     // The reader's group stays mounted through a data commit, whatever the range, so the
     // snapshot finds its row after an older page lands (also on the commit that turns
     // windowing on); a pending focus keeps the newest group mounted.
@@ -447,6 +455,34 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const loadNewer = useRef(onLoadNewer);
   loadNewer.current = onLoadNewer;
   const intentAt = useRef(Number.NEGATIVE_INFINITY);
+  /** A jump to a message's scrolling and re-centring frames, cancelled by the reader's own input. */
+  const cancelJump = useRef<(() => void) | null>(null);
+  const stopJump = useCallback(() => {
+    cancelJump.current?.();
+    cancelJump.current = null;
+  }, []);
+  /** The reader's last wheel, touch or navigation key (never a pointer press). */
+  const gestureAt = useRef(Number.NEGATIVE_INFINITY);
+  /**
+   * While the reader wheels or swipes, the root carries `data-scrolling` and the rows stop
+   * hit-testing (`pointer-events: none`): a row sliding under a still cursor no longer changes
+   * its hover state every frame, which repainted and re-layerized the whole list on each frame
+   * (2026-12-06 measurement). The hover comes back once the scroll rests.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollingTimer = useRef<number | null>(null);
+  const endScrolling = useCallback(() => {
+    if (scrollingTimer.current !== null) window.clearTimeout(scrollingTimer.current);
+    scrollingTimer.current = null;
+    rootRef.current?.removeAttribute("data-scrolling");
+  }, []);
+  const markScrolling = useCallback(() => {
+    const root = rootRef.current;
+    if (root === null) return;
+    if (scrollingTimer.current === null) root.setAttribute("data-scrolling", "");
+    else window.clearTimeout(scrollingTimer.current);
+    scrollingTimer.current = window.setTimeout(endScrolling, SCROLL_REST_MS);
+  }, [endScrolling]);
   const newerRequested = useRef(false);
   /** The pill (or a send) asked for the newest while newer pages were missing: follow it once it lands. */
   const awaitingNewest = useRef(false);
@@ -488,7 +524,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     loadOlder.current();
   }, []);
 
-  /** Keeps the engine's offset equal to the DOM's; re-renders when the range may move. */
+  /**
+   * Keeps the engine's offset equal to the DOM's; re-renders only when that moves the range of
+   * mounted groups. A scroll inside the range (most wheel steps) renders nothing.
+   */
   const syncEngine = useCallback(
     (scrollTop: number) => {
       lastTop.current = scrollTop;
@@ -497,6 +536,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       virtualizer.scrollAdjustments = 0;
       if (virtualizer.scrollOffset === scrollTop) return;
       virtualizer.scrollOffset = scrollTop;
+      const range = virtualizer.calculateRange();
+      const shown = renderedRange.current;
+      if (range !== null && shown !== null && range.startIndex === shown.startIndex && range.endIndex === shown.endIndex) {
+        return;
+      }
       rerender((count) => count + 1);
     },
     [virtualizer],
@@ -660,7 +704,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     }
     let metrics = metricsOf(viewport);
     const wasPinned = stick.current.pinned;
-    const byReader = settleStop.current === null && performance.now() - intentAt.current <= READER_INTENT_MS;
+    const now = performance.now();
+    const byReader = settleStop.current === null && now - intentAt.current <= READER_INTENT_MS;
+    if (now - gestureAt.current <= READER_INTENT_MS) markScrolling();
     stick.current = stickOnScroll(stick.current, metrics, byReader);
     // Content shrank under a pinned reader (a group back at its placeholder height): back to the
     // newest, before anything decides from a scroll position nobody chose.
@@ -679,7 +725,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (!wasPinned && stick.current.pinned) reachNewest.current?.();
     requestOlder(metrics);
     requestNewer(metrics);
-  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, scrollToBottom, setSlack]);
+  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, scrollToBottom, setSlack, markScrolling]);
 
   /**
    * Keeps the held row at its offset after a resize (inside the ResizeObserver callback, before
@@ -764,8 +810,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observer.observe(viewport);
     observer.observe(content);
     const timeline = viewport.closest<HTMLElement>('[data-scope="timeline"][data-part="root"]');
-    const intent = () => {
+    const intent = (event: Event) => {
       intentAt.current = performance.now();
+      // A wheel, a touch or a key scrolls without a held pointer: the rows may stop hit-testing
+      // while it runs. A pointer (a selection drag, the scrollbar) keeps them.
+      gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : intentAt.current;
+      // The reader's own scrolling ends a jump's re-centring.
+      stopJump();
       stopGeometryRestore();
       stopFollow();
       stopSettle();
@@ -777,6 +828,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const navigation = (event: KeyboardEvent) => {
       if (!isNavigationKey(event)) return;
       intentAt.current = performance.now();
+      gestureAt.current = intentAt.current;
       stopSettle();
     };
     window.addEventListener("keydown", navigation, { capture: true, passive: true });
@@ -825,6 +877,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       }
       window.removeEventListener("keydown", navigation, true);
       observer.disconnect();
+      endScrolling();
     };
   }, [
     applyHold,
@@ -838,6 +891,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     stopSettle,
     reportReader,
     requestOlder,
+    endScrolling,
+    stopJump,
   ]);
 
   // Windowing turned on: hand the mounted groups to the engine.
@@ -933,7 +988,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const highlightKeyRef = useRef(highlightKey);
   highlightKeyRef.current = highlightKey;
   useEffect(() => {
-    const index = highlightKey === null ? -1 : groupIndexOf(groups, highlightKey, groupKey, messageKeys);
+    const index = highlightKey === null ? -1 : keyIndex.of(highlightKey);
     if (highlightKey === null || index < 0) {
       setHighlight(null);
       return;
@@ -944,16 +999,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         ? current
         : { key: highlightKey, groupKey: target },
     );
-  }, [highlightKey, groups, groupKey, messageKeys]);
+  }, [highlightKey, groups, groupKey, keyIndex]);
 
   const highlightEnd = useRef(onHighlightEnd);
   highlightEnd.current = onHighlightEnd;
   const jumpedTo = useRef<string | null>(null);
-  const cancelJump = useRef<(() => void) | null>(null);
-  const stopJump = useCallback(() => {
-    cancelJump.current?.();
-    cancelJump.current = null;
-  }, []);
   // Scrolls once the highlighted group is mounted (it stays mounted while highlighted).
   useLayoutEffect(() => {
     if (highlight === null) {
@@ -1080,9 +1130,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // -------------------------------------------------------------------------
   // Render.
 
+  // What the reader's row is held through. Unwindowed, the browser's own anchoring follows the page
+  // bands (a skin may collapse the older band while it loads) and only data commits are corrected.
+  // Windowed, that anchoring is off, so a band changing height above the reader is corrected too.
+  const bandVersion = useMemo(
+    () => ({ groups, hasOlder, olderStatus, hasNewer, newerStatus }),
+    [groups, hasOlder, olderStatus, hasNewer, newerStatus],
+  );
+  const anchorVersion = windowed ? bandVersion : groups;
   const setSize = windowed ? groups.length : undefined;
   return (
-    <div data-scope="timeline" data-part="root" data-message-count={total} data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
+    <div ref={rootRef} data-scope="timeline" data-part="root" data-message-count={total} data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
       <div
         ref={viewportRef}
         data-scope="timeline"
@@ -1105,7 +1163,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
             viewportRef={viewportRef}
             listRef={listRef}
             stick={stick}
-            dataVersion={groups}
+            dataVersion={anchorVersion}
             onCorrected={syncEngine}
           >
             <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-list">

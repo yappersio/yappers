@@ -75,12 +75,20 @@ export function firstVisibleRow(viewport: HTMLElement, list: HTMLElement): RowOf
   return { anchor: { row: key, group, index }, offset: row.getBoundingClientRect().top - top };
 }
 
+/** Frames a jump keeps re-centring its element while rows on the way are measured. */
+const JUMP_SETTLE_FRAMES = 90;
+/** The scroll position is resting once it held for this many frames. */
+const JUMP_QUIET_FRAMES = 3;
+
 /**
  * Scrolls an element to the centre (design-system 6.46): smoothly for three
  * viewports or fewer, else an instant teleport to one viewport short and a
- * smooth last viewport on the next frame. Returns a cancel for that frame.
+ * smooth last viewport on the next frame. Returns a cancel for its frames.
  * `scrollTo` performs the scroll (the windowing engine's own, while windowed,
- * so its size corrections never cut a smooth scroll short).
+ * so its size corrections never cut a smooth scroll short). Windowed, the rows
+ * between were never measured and their real heights move the element as they
+ * mount: once the scroll rests, the element is centred again where it ended
+ * up off-centre (bounded at 90 frames).
  */
 export function scrollElementIntoView(
   viewport: HTMLElement,
@@ -98,16 +106,42 @@ export function scrollElementIntoView(
       scrollHeight: viewport.scrollHeight,
     });
   };
+  let frame: number | null = null;
+  let frames = 0;
+  let quiet = 0;
+  let last = Number.NaN;
+  const settle = () => {
+    frame = null;
+    if (!element.isConnected || viewport.clientHeight === 0) return;
+    frames += 1;
+    const top = viewport.scrollTop;
+    quiet = Math.abs(top - last) < 0.5 ? quiet + 1 : 0;
+    last = top;
+    if (quiet >= JUMP_QUIET_FRAMES) {
+      const next = target();
+      if (Math.abs(next - top) < 2) return;
+      scrollTo(next, "auto");
+      quiet = 0;
+    }
+    if (frames < JUMP_SETTLE_FRAMES) frame = requestAnimationFrame(settle);
+  };
   const first = target();
   const plan = jumpPlan(first - viewport.scrollTop, viewport.clientHeight, reducedMotion);
   const behavior = plan.smooth ? "smooth" : "auto";
   if (plan.teleportBy === 0) {
     scrollTo(first, behavior);
-    return () => undefined;
+    frame = requestAnimationFrame(settle);
+  } else {
+    scrollTo(viewport.scrollTop + plan.teleportBy, "auto");
+    frame = requestAnimationFrame(() => {
+      scrollTo(target(), behavior);
+      frame = requestAnimationFrame(settle);
+    });
   }
-  scrollTo(viewport.scrollTop + plan.teleportBy, "auto");
-  const frame = requestAnimationFrame(() => scrollTo(target(), behavior));
-  return () => cancelAnimationFrame(frame);
+  return () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +153,7 @@ interface AnchorKeeperProps {
   viewportRef: RefObject<HTMLDivElement | null>;
   listRef: RefObject<HTMLOListElement | null>;
   stick: RefObject<StickState>;
-  /** Changes with the data; only data commits are corrected. */
+  /** Changes with the data (and, windowed, the page bands); only commits that change it are corrected. */
   dataVersion: unknown;
   /** The viewport's scrollTop after a correction. */
   onCorrected(scrollTop: number): void;

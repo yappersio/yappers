@@ -6,8 +6,13 @@
 // the engine's estimates, so a switch into windowing starts from the heights
 // the reader already saw.
 
-/** Above this many loaded messages the timeline windows its groups. */
-export const WINDOW_THRESHOLD_MESSAGES = 400;
+/**
+ * Above this many loaded messages the timeline windows its groups: one page (a Space channel reads
+ * 50) is drawn whole, the second already windows. At 400 (before 2026-12-06) a Space channel, which
+ * keeps eight pages of 50, never windowed, and 400 messages held ~10k nodes that every scroll
+ * frame painted and re-layerized.
+ */
+export const WINDOW_THRESHOLD_MESSAGES = 100;
 /** The windowing engine's estimate for a group never measured. */
 export const ESTIMATED_GROUP_HEIGHT_PX = 96;
 /** Groups mounted beyond each edge of the viewport while windowed. */
@@ -199,19 +204,37 @@ export function centredTop(input: {
   return Math.min(Math.max(0, centred), Math.max(0, input.scrollHeight - input.clientHeight));
 }
 
-/** Finds the group holding a message key (or the group whose own key it is). */
-export function groupIndexOf<G>(
+/**
+ * Where each key sits in one `groups` array, built once per data change so lookups on render and
+ * scroll never walk the groups: a group's own key or a message key inside it, the newest group
+ * winning where a key repeats.
+ */
+export interface GroupIndex {
+  /** The group whose key is `key` or which holds the message `key`, else -1. */
+  of(key: string): number;
+  /** The group whose own key is `key`, else -1. */
+  ofGroup(key: string): number;
+  readonly count: number;
+}
+
+export function groupIndex<G>(
   groups: readonly G[],
-  key: string,
   groupKey: (group: G) => string,
   messageKeys?: (group: G) => readonly string[],
-): number {
-  for (let index = groups.length - 1; index >= 0; index -= 1) {
-    const group = groups[index];
-    if (groupKey(group) === key) return index;
-    if (messageKeys?.(group).includes(key) === true) return index;
-  }
-  return -1;
+): GroupIndex {
+  const byGroup = new Map<string, number>();
+  const byKey = new Map<string, number>();
+  groups.forEach((group, index) => {
+    const key = groupKey(group);
+    byGroup.set(key, index);
+    byKey.set(key, index);
+    if (messageKeys !== undefined) for (const message of messageKeys(group)) byKey.set(message, index);
+  });
+  return {
+    of: (key) => byKey.get(key) ?? -1,
+    ofGroup: (key) => byGroup.get(key) ?? -1,
+    count: groups.length,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -245,18 +268,13 @@ export interface ReaderAnchor {
 }
 
 /** The index of the group holding the anchor row now, else of its old group, else -1. */
-export function resolveAnchorIndex<G>(
-  groups: readonly G[],
-  anchor: ReaderAnchor | null,
-  groupKey: (group: G) => string,
-  messageKeys?: (group: G) => readonly string[],
-): number {
-  if (anchor === null || groups.length === 0) return -1;
-  const byRow = groupIndexOf(groups, anchor.row, groupKey, messageKeys);
+export function resolveAnchorIndex(index: GroupIndex, anchor: ReaderAnchor | null): number {
+  if (anchor === null || index.count === 0) return -1;
+  const byRow = index.of(anchor.row);
   if (byRow >= 0) return byRow;
-  const byGroup = groupIndexOf(groups, anchor.group, groupKey);
+  const byGroup = index.ofGroup(anchor.group);
   if (byGroup >= 0) return byGroup;
-  return Math.max(0, groups.length - 1 - anchor.fromEnd);
+  return Math.max(0, index.count - 1 - anchor.fromEnd);
 }
 
 // ---------------------------------------------------------------------------

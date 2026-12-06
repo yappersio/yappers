@@ -67,11 +67,18 @@
   list-style: none;
 }
 
+/* While the reader wheels or swipes (`data-scrolling`, set by the timeline and cleared 150 ms after
+   the last scroll event), rows do not hit-test: a row passing under a still cursor would otherwise
+   switch hover states every frame and repaint the list each frame (2026-12-06). */
+.hub-scope-timeline.hub-part-root[data-scrolling] .hub-scope-timeline.hub-part-list {
+  pointer-events: none;
+}
+
 /* Every mounted group is drawn at its real height, in every engine: no `content-visibility: auto`.
    Its placeholder and remembered sizes outlived the group's real content -- a group that gained a
    row, or arrived, while its Space was parked came back at the old or the 96 px placeholder height,
    its rows clipped by the containment's paint clip (2026-11-25, WebView2; #69 on WebKit, painted
-   over the next group). Windowing (above 400 messages) bounds what is mounted, and there the engine,
+   over the next group). Windowing (above 100 messages) bounds what is mounted, and there the engine,
    not the browser's anchoring, holds the reader when a group above the viewport changes size. */
 .hub-scope-timeline.hub-part-root[data-windowed] .hub-scope-timeline.hub-part-viewport {
   overflow-anchor: none;

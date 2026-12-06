@@ -475,6 +475,9 @@ export function MessageTimeline({
     [peer.name, text],
   );
 
+  // One object per label: the divider's group keeps its memo through the timeline's renders.
+  const newDivider = useMemo(() => ({ label: text.newMessagesDivider, read: false }), [text.newMessagesDivider]);
+
   // The reader's top row: stale DMs there are read again after a change (audit FE-01).
   const readerRow = useCallback(
     (deliveryId: string | null) =>
@@ -509,7 +512,7 @@ export function MessageTimeline({
         onReachNewest={reachNewest}
         jumpLabel={text.jumpToNew}
         newDividerKey={groupKeyOf(groups, unreadKey)}
-        newDivider={{ label: text.newMessagesDivider, read: false }}
+        newDivider={newDivider}
         label={text.timelineLabel(peer.name)}
         messageCount={messageCount}
         messageKeys={messageKeys}
