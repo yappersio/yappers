@@ -218,6 +218,11 @@ async fn check_clear_content_cache(
     assert_eq!(cleared.removed_count, held.removable_count);
     assert_eq!(cleared.kept_count, 1, "a copy a mirror keeps too stays");
     assert_eq!(
+        cleared.kept_other_owner, 1,
+        "kept because another owner holds it"
+    );
+    assert_eq!(cleared.kept_mirrored + cleared.kept_failed, 0);
+    assert_eq!(
         state(&member.app, &member.device),
         ScopedAttachmentState::Available
     );
@@ -244,6 +249,9 @@ async fn check_clear_content_cache(
             removed_count: 1,
             removed_bytes: file.ciphertext_bytes,
             kept_count: 0,
+            kept_other_owner: 0,
+            kept_mirrored: 0,
+            kept_failed: 0,
         }
     );
     assert_eq!(

@@ -107,7 +107,7 @@ export async function downloadBinding(session: CurrentSession): Promise<NativeSe
 }
 
 export interface ContentCacheUsage { removableCount: number; removableBytes: number }
-export interface ContentCacheCleared { removedCount: number; removedBytes: number; keptCount: number }
+export interface ContentCacheCleared { removedCount: number; removedBytes: number; keptCount: number; keptOtherOwner: number; keptMirrored: number; keptFailed: number }
 
 /** What the cache holds that clearing it would remove: other people's Space files on this device. */
 export async function contentCacheUsage(binding: NativeSessionBinding): Promise<ContentCacheUsage> {
@@ -121,11 +121,17 @@ export async function contentCacheUsage(binding: NativeSessionBinding): Promise<
 /** Removes other people's Space files from this device; DM files and own uploads stay. */
 export async function clearContentCache(binding: NativeSessionBinding): Promise<ContentCacheCleared> {
   const value = record(await invoke<unknown>("clear_content_cache", { binding }), "Content cache clear");
-  exactKeys(value, ["removedCount", "removedBytes", "keptCount"], "Content cache clear");
+  exactKeys(value, ["removedCount", "removedBytes", "keptCount", "keptOtherOwner", "keptMirrored", "keptFailed"], "Content cache clear");
   assertSafeCount(value.removedCount, "Content cache removed count");
   assertSafeCount(value.removedBytes, "Content cache removed bytes");
   assertSafeCount(value.keptCount, "Content cache kept count");
-  return { removedCount: value.removedCount, removedBytes: value.removedBytes, keptCount: value.keptCount };
+  assertSafeCount(value.keptOtherOwner, "Content cache kept by another owner");
+  assertSafeCount(value.keptMirrored, "Content cache kept by a mirror");
+  assertSafeCount(value.keptFailed, "Content cache kept after a failed removal");
+  return {
+    removedCount: value.removedCount, removedBytes: value.removedBytes, keptCount: value.keptCount,
+    keptOtherOwner: value.keptOtherOwner, keptMirrored: value.keptMirrored, keptFailed: value.keptFailed,
+  };
 }
 
 /**

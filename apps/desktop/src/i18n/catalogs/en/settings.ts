@@ -52,6 +52,8 @@ export const settingsMessages = {
     `Removes ${size} of other people's Space files from this device. Direct message files and your own uploads stay.`,
   cacheCleared: (size: string, kept: number): string =>
     kept > 0 ? `${size} freed, ${kept} in use stay.` : `${size} freed.`,
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Kept: ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} held by another owner` : "", reasons.mirrored > 0 ? `${reasons.mirrored} in a mirrored Space` : "", reasons.failed > 0 ? `${reasons.failed} could not be removed` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "This file is in use right now. Try again later."

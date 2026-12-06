@@ -62,6 +62,8 @@ export const settingsMessages = {
       ? `Espace libéré : ${size}, ${kept} en cours d'utilisation ${verb}.`
       : `Espace libéré : ${size}.`;
   },
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Conservés : ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} détenus par un autre propriétaire` : "", reasons.mirrored > 0 ? `${reasons.mirrored} dans un Space en miroir` : "", reasons.failed > 0 ? `${reasons.failed} n’ont pas pu être retirés` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Ce fichier est en cours d'utilisation. Réessaie plus tard."

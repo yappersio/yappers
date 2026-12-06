@@ -32,12 +32,15 @@ export function createCurrentFriendCodeCache({ peek = currentFriendShortCode, cr
       if (!retry) return Promise.resolve();
     }
     const mine = ++epoch;
-    store.setState({ entry: { accountId, phase: "loading" } });
+    // Loading shows only on the first read: a refresh (focus, timer, invalidation) keeps the code
+    // already known on screen, and a failed refresh keeps it too.
+    const known = entry?.accountId === accountId && entry.phase === "ready" ? entry : null;
+    if (known === null) store.setState({ entry: { accountId, phase: "loading" } });
     const reading = peek(accountId).then((answer) => {
       if (answer.accountId !== accountId) throw new Error("Current friend code account is stale");
       if (current(accountId, mine)) ready(accountId, answer.code);
     }).catch((error: unknown) => {
-      if (current(accountId, mine)) store.setState({ entry: { accountId, phase: "failed", action: "peek",
+      if (known === null && current(accountId, mine)) store.setState({ entry: { accountId, phase: "failed", action: "peek",
         errorCode: commandErrorCode(error) } });
     }).finally(() => { if (current(accountId, mine)) pending = null; });
     pending = reading;

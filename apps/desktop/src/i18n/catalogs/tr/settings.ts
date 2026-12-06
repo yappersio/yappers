@@ -53,6 +53,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
     `Başkalarının Space dosyalarından ${size} bu cihazdan kaldırılır. Özel mesaj dosyaların ve kendi yüklemelerin kalır.`,
   cacheCleared: (size: string, kept: number): string =>
     kept > 0 ? `${size} boşaldı, kullanımdaki ${kept} kaldı.` : `${size} boşaldı.`,
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Kalanlar: ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} başka bir sahipte` : "", reasons.mirrored > 0 ? `${reasons.mirrored} yansıtılan bir Space'te` : "", reasons.failed > 0 ? `${reasons.failed} silinemedi` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Dosya şu an kullanımda. Sonra tekrar dene."

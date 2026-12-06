@@ -158,3 +158,24 @@ it("revalidates a shown code after expiry or native renewal without publishing",
   expect(cache.store.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
   expect(create).not.toHaveBeenCalled();
 });
+
+it("keeps the known code on screen while it refreshes and when a refresh fails", async () => {
+  const refresh = deferred<CurrentFriendShortCodeResponse>();
+  const peek = vi.fn().mockResolvedValueOnce({ accountId: AYLA, code: CODE })
+    .mockReturnValueOnce(refresh.promise)
+    .mockRejectedValueOnce({ code: "short_code_failed" });
+  const cache = createCurrentFriendCodeCache({ peek, create: vi.fn() });
+  const phases: string[] = [];
+  cache.store.subscribe((state) => phases.push(`${state.entry?.phase}`));
+  await cache.read(AYLA);
+  expect(phases).toEqual(["loading", "ready"]);
+  const refreshing = cache.read(AYLA, true);
+  // The refresh in flight shows the code, never "loading" again.
+  expect(cache.store.getState().entry).toEqual({ accountId: AYLA, phase: "ready", code: CODE });
+  refresh.resolve({ accountId: AYLA, code: CODE });
+  await refreshing;
+  await cache.read(AYLA, true);
+  expect(cache.store.getState().entry).toEqual({ accountId: AYLA, phase: "ready", code: CODE });
+  expect(phases.filter((phase) => phase === "loading")).toHaveLength(1);
+  expect(phases).not.toContain("failed");
+});

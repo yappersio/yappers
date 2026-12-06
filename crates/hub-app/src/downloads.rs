@@ -205,6 +205,12 @@ pub struct ContentCacheCleared {
     pub removed_count: u64,
     pub removed_bytes: u64,
     pub kept_count: u64,
+    /// Of `kept_count`: held by another owner too (an own upload, a mirror's copy, a DM file).
+    pub kept_other_owner: u64,
+    /// Of `kept_count`: a mirrored Space is interested in the file.
+    pub kept_mirrored: u64,
+    /// Of `kept_count`: removal was tried and failed.
+    pub kept_failed: u64,
 }
 
 /// How the content cache holds one blob.
@@ -213,7 +219,16 @@ enum CacheHolding {
     /// ids of their copy owners.
     Removable(Vec<ContentId>),
     /// A copy something else keeps too.
-    Kept,
+    Kept(KeptReason),
+}
+
+/// Why [`CacheHolding::Kept`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptReason {
+    /// Another owner holds the blob.
+    OtherOwner,
+    /// A mirrored Space is interested in the file.
+    Mirrored,
 }
 
 /// The cache is the copies of other people's Space files
@@ -226,11 +241,11 @@ fn cache_holding(
     custody: &PhysicalBlobCustody,
 ) -> Result<Option<CacheHolding>, &'static str> {
     let mut copies = Vec::new();
-    let mut kept = false;
+    let mut kept = None;
     for owner in &custody.owners {
         match owner {
             PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => copies.push(*content_id),
-            _ => kept = true,
+            _ => kept = Some(KeptReason::OtherOwner),
         }
     }
     if copies.is_empty() {
@@ -244,14 +259,13 @@ fn cache_holding(
                 .map_err(unavailable)?
                 .is_some()
             {
-                kept = true;
+                kept.get_or_insert(KeptReason::Mirrored);
             }
         }
     }
-    Ok(Some(if kept {
-        CacheHolding::Kept
-    } else {
-        CacheHolding::Removable(copies)
+    Ok(Some(match kept {
+        Some(reason) => CacheHolding::Kept(reason),
+        None => CacheHolding::Removable(copies),
     }))
 }
 
@@ -318,7 +332,10 @@ pub async fn clear_content_cache(
             break;
         };
         after = Some(next);
-        cleared.kept_count += page.kept;
+        cleared.kept_count += page.kept.total();
+        cleared.kept_other_owner += page.kept.other_owner;
+        cleared.kept_mirrored += page.kept.mirrored;
+        cleared.kept_failed += page.kept.failed;
         for (record, copies) in page.removed {
             cleared.removed_count += 1;
             cleared.removed_bytes = cleared.removed_bytes.saturating_add(record.exact_bytes);
@@ -342,7 +359,21 @@ pub async fn clear_content_cache(
 struct ClearedPage {
     next: Option<PhysicalBlobKey>,
     removed: Vec<(PhysicalBlobRecord, Vec<ContentId>)>,
-    kept: u64,
+    kept: KeptCounts,
+}
+
+/// One page's kept blobs by reason.
+#[derive(Default)]
+struct KeptCounts {
+    other_owner: u64,
+    mirrored: u64,
+    failed: u64,
+}
+
+impl KeptCounts {
+    fn total(&self) -> u64 {
+        self.other_owner + self.mirrored + self.failed
+    }
 }
 
 fn clear_page(
@@ -362,11 +393,12 @@ fn clear_page(
     let next = page.last().map(|custody| custody.record.key);
     let now = hub_core::time::unix_now_ms().map_err(unavailable)?;
     let mut planned = Vec::new();
-    let mut kept = 0;
+    let mut kept = KeptCounts::default();
     for custody in page {
         match cache_holding(app, mirrored, &custody)? {
             None => {}
-            Some(CacheHolding::Kept) => kept += 1,
+            Some(CacheHolding::Kept(KeptReason::OtherOwner)) => kept.other_owner += 1,
+            Some(CacheHolding::Kept(KeptReason::Mirrored)) => kept.mirrored += 1,
             Some(CacheHolding::Removable(copies)) => planned.push((custody.record, copies)),
         }
     }
@@ -386,7 +418,7 @@ fn clear_page(
         .collect::<Vec<_>>();
     let mut failed = BTreeSet::new();
     let released = crate::content_resource_policy::release_copies(app, &removals, &mut failed);
-    kept += failed.len() as u64;
+    kept.failed += failed.len() as u64;
     let removed = planned
         .into_iter()
         .filter(|(record, _)| released.contains(&record.key))

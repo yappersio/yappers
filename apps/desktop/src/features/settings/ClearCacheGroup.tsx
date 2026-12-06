@@ -61,7 +61,8 @@ export function ClearCacheGroup({ session, version, onCleared }: {
       if (answer.status !== "confirmed" || !current()) return;
       const result = await clearContentCache(await downloadBinding(session));
       if (!current()) return;
-      toast.show({ tone: "positive", title: text.cacheCleared(size(result.removedBytes), result.keptCount) });
+      toast.show({ tone: "positive", title: text.cacheCleared(size(result.removedBytes), result.keptCount),
+        ...(result.keptCount > 0 ? { description: text.cacheKeptReasons({ otherOwner: result.keptOtherOwner, mirrored: result.keptMirrored, failed: result.keptFailed }) } : {}) });
       onCleared();
     } catch (error) {
       if (current()) toast.show({ tone: "danger", title: text.downloadsError(commandErrorCode(error)) });

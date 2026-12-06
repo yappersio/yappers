@@ -58,6 +58,8 @@ export const settingsMessages = {
     const plural = new Intl.PluralRules("de-DE").select(kept);
     return `${size} freigegeben, ${kept} ${plural === "one" ? "bleibt" : "bleiben"} in Verwendung.`;
   },
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Behalten: ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} von einem anderen Besitzer gehalten` : "", reasons.mirrored > 0 ? `${reasons.mirrored} in einem gespiegelten Space` : "", reasons.failed > 0 ? `${reasons.failed} konnten nicht entfernt werden` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Diese Datei wird gerade verwendet. Versuche es später erneut."

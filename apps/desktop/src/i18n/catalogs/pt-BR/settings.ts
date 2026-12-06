@@ -60,6 +60,8 @@ export const settingsMessages = {
       ? `${size} liberados, ${plural.select(kept) === "one" ? `${kept} em uso fica` : `${kept} em uso ficam`}.`
       : `${size} liberados.`;
   },
+  cacheKeptReasons: (reasons: { otherOwner: number; mirrored: number; failed: number }): string =>
+    `Mantidos: ${[reasons.otherOwner > 0 ? `${reasons.otherOwner} retidos por outro dono` : "", reasons.mirrored > 0 ? `${reasons.mirrored} em um Space espelhado` : "", reasons.failed > 0 ? `${reasons.failed} não puderam ser removidos` : ""].filter((part) => part !== "").join(", ")}.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Este arquivo está em uso agora. Tente de novo mais tarde."
