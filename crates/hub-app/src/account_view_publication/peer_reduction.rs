@@ -762,12 +762,22 @@ fn prepare_refresh(
             })?
         else {
             if expected_mark.is_some() {
+                // A pair forgotten or retired and deleted leaves the peer unrelated, and its
+                // block (a private policy, never part of the pair) still stands: the index row
+                // follows the policies alone, as for any account blocked with no relationship.
+                // A peer-only refresh never reconciles unrelated blocks, so writing `None` here
+                // would lift the block until the next header rebuild (Cross-machine #6).
+                let (block, intervals) = super::unrelated_block(
+                    account_id,
+                    peer_account,
+                    policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
+                )?;
                 rows.push(RefreshedPeerRow {
                     peer_account,
                     expected_mark,
                     row: None,
-                    block: None,
-                    intervals: Vec::new(),
+                    block,
+                    intervals,
                 });
             }
             continue;
@@ -800,19 +810,15 @@ fn prepare_refresh(
             if reserved.contains(&peer_account) {
                 continue;
             }
-            let view = super::policy_only_view(
+            let (block, intervals) = super::unrelated_block(
                 account_id,
                 peer_account,
                 policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
             )?;
-            if !view.block_intervals().is_empty() {
-                unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
+            if !intervals.is_empty() {
+                unrelated_intervals.insert(peer_account, intervals);
             }
-            if let Some(contact) = view.contact() {
-                let block = contact
-                    .private_policy_operation_id
-                    .filter(|_| contact.state == hub_core::wire::ContactState::BLOCKED)
-                    .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+            if let Some(block) = block {
                 unrelated_blocks.insert(peer_account, block);
             }
         }

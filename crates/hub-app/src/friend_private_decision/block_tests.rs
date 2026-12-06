@@ -4273,3 +4273,52 @@ async fn a_decision_with_no_request_here_reserves_no_row() {
         "a decision with no request behind it must not take a row"
     );
 }
+
+/// Busy run 3 (Cross-machine #6): a block of an ex-friend stands once the ended pair is
+/// retired and deleted after the block. The block is the blocker's private policy, never the
+/// pair's, so it stays in the block index with no pair and lifts only by an explicit unblock.
+#[tokio::test]
+async fn a_block_stands_after_the_ended_pair_is_retired() {
+    let Friends { alice, bob } = friends().await;
+    let mut ended = bob
+        .app
+        .friend_private_decisions()
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    deliver_removal(&alice, ended.remove(0));
+    let decisions = alice.app.friend_private_decisions();
+    decisions
+        .block(&alice.device, bob.account_id, 3_100)
+        .unwrap();
+    assert!(
+        alice
+            .app
+            .store()
+            .account_block(alice.account_id, bob.account_id)
+            .unwrap()
+            .is_some()
+    );
+    decisions
+        .retire_ended(&alice.device, bob.account_id, 3_200)
+        .unwrap();
+    assert!(
+        alice
+            .app
+            .store()
+            .relationships()
+            .pair_is_retired(alice.account_id, bob.account_id)
+            .unwrap()
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .account_block(alice.account_id, bob.account_id)
+            .unwrap()
+            .is_some(),
+        "the block stands without the pair"
+    );
+    decisions
+        .unblock(&alice.device, bob.account_id, 3_300)
+        .expect("only an explicit unblock lifts the block");
+}

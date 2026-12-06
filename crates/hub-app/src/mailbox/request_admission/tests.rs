@@ -202,3 +202,94 @@ async fn admission_logging_never_names_the_peer() {
     assert!(!text.contains(&peer), "the peer prefix leaked: {text}");
     scene.endpoint.close().await;
 }
+
+/// Whether `blocker` still holds its block of `peer` in the block index, unread through any
+/// rebuild, and the block lifts only by an explicit unblock.
+fn assert_block_stands_then_unblock(blocker: &Account, peer: hub_core::ids::AccountId, now: u64) {
+    assert!(
+        blocker
+            .app
+            .store()
+            .account_block(blocker.id, peer)
+            .unwrap()
+            .is_some(),
+        "the block stands"
+    );
+    blocker
+        .app
+        .friend_private_decisions()
+        .unblock(&blocker.device, peer, now + 2)
+        .expect("only an explicit unblock lifts the block");
+    assert!(
+        blocker
+            .app
+            .store()
+            .account_block(blocker.id, peer)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Busy run 3 (Cross-machine #6): a blocked peer's friend request is dropped, never admitted
+/// as a pending request, and the request-expiry sweep that follows never lifts the block.
+#[tokio::test]
+async fn a_blocked_peers_request_is_dropped_and_the_sweep_keeps_the_block() {
+    let scene = Scene::new(Case::Normal).await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    scene
+        .bob
+        .app
+        .friend_private_decisions()
+        .block(&scene.bob.device, scene.alice.id, now)
+        .unwrap();
+    assert!(matches!(scene.enter(now).await, RequestAdmission::Blocked));
+    assert!(scene.event().handled);
+    scene
+        .bob
+        .app
+        .friend_private_decisions()
+        .expire_unanswered_requests(&scene.bob.device, now + 1)
+        .unwrap();
+    assert_block_stands_then_unblock(&scene.bob, scene.alice.id, now);
+    scene.endpoint.close().await;
+}
+
+/// Busy run 3 (Cross-machine #6): a request admitted before the block landed waits no more
+/// once the peer is blocked, so the expiry sweep forgets the stranger's pair at once. The
+/// pair going must leave the block standing: it is the owner's private policy, not the pair's.
+#[tokio::test]
+async fn a_request_admitted_before_the_block_expires_without_lifting_the_block() {
+    let scene = Scene::new(Case::Normal).await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    assert!(matches!(
+        scene.enter(now).await,
+        RequestAdmission::Published { .. }
+    ));
+    scene
+        .bob
+        .app
+        .friend_private_decisions()
+        .block(&scene.bob.device, scene.alice.id, now)
+        .unwrap();
+    assert!(
+        scene
+            .bob
+            .app
+            .store()
+            .account_block(scene.bob.id, scene.alice.id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        scene
+            .bob
+            .app
+            .friend_private_decisions()
+            .expire_unanswered_requests(&scene.bob.device, now + 1)
+            .unwrap(),
+        1,
+        "the blocked stranger's pair is forgotten"
+    );
+    assert_block_stands_then_unblock(&scene.bob, scene.alice.id, now);
+    scene.endpoint.close().await;
+}
