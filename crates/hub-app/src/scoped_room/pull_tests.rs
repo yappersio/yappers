@@ -9770,3 +9770,146 @@ async fn serving_full_topic_pulls_never_stalls_the_async_workers() {
         "the async workers stalled {lag} ms of a {served_in:?} serve"
     );
 }
+
+/// Bot swarm 2026-12-06 (a link joiner missing whole writer lanes): a
+/// channel's ranged pass whose page can never land -- here it rests on a
+/// member's acceptance this device never receives -- goes from session to
+/// session, each parking the page and giving it up in turn. With more
+/// sessions than fit in one mark's lifetime, no moment found every session
+/// given up, so the channel never fell back to ordinary sync, and every
+/// chain it held nothing of waited for a seed that never came: whole lanes
+/// missing for good, the joiner never taking what its peers kept offering.
+/// A pass that made no progress for as long as a mark lasts now falls back,
+/// however many sessions the Space has, and its cold chains are repaired
+/// like any other gap.
+#[tokio::test(start_paused = true)]
+async fn a_pass_stalled_on_a_page_that_never_lands_falls_back_with_many_sessions() {
+    let owner = TestAccount::create("stall-owner").await;
+    let joiner = TestAccount::create("stall-joiner").await;
+    let writer = TestAccount::create("stall-writer").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .unwrap()
+        .room_id;
+    register_all(&[&owner, &joiner, &writer], room_id);
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .unwrap();
+    rooms
+        .send_text(&owner.device, room_id, channel_id, "before", 1_100)
+        .unwrap();
+    for (member, at) in [(&joiner, 2_000), (&writer, 3_000)] {
+        let accept = invite_and_join(&owner, member, room_id, at);
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: accept,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                at + 40,
+            )
+            .unwrap();
+    }
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &writer, room_id, authoring::space_scope(room_id));
+    import_scope(&owner, &writer, room_id, channel);
+    let owner_lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    import_scope(&owner, &writer, room_id, owner_lane);
+    for index in 0..3 {
+        writer
+            .app
+            .scoped_rooms()
+            .send_text(
+                &writer.device,
+                room_id,
+                channel_id,
+                &format!("w{index}"),
+                4_000 + index,
+            )
+            .unwrap();
+    }
+    let lane = lane_scope(&owner, room_id, channel_id, writer.account_id());
+    import_scope(&writer, &owner, room_id, lane);
+    let writer_chain = authoring::fetch_scope_operations(writer.app.store(), lane).unwrap();
+    let body = writer_chain[0].unsigned.id_body.clone();
+    // The joiner holds the Space up to its own join: the writer's acceptance,
+    // and so every page carrying the writer's chain, never lands here.
+    import_scope(&owner, &joiner, room_id, channel);
+    joiner
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            5_000,
+        )
+        .unwrap();
+
+    let mut sessions: Vec<_> = (0..5)
+        .map(|_| {
+            let (queue, requests) = sync::WriterQueue::new_for_test();
+            let reader = sync::HistoryReadProbe::new(&joiner.app, room_id, owner.account_id());
+            (reader, queue, requests)
+        })
+        .collect();
+    {
+        let (reader, queue, _) = &mut sessions[0];
+        reader
+            .select(&joiner.app, room_id, channel_id, queue)
+            .unwrap();
+    }
+    let book = joiner.app.scoped_room_runtime.history_backfill();
+    let topic = channel_topic(room_id, channel_id);
+    let mut served = 0;
+    for _ in 0..240 {
+        for (reader, queue, requests) in &mut sessions {
+            while let Ok(frame) = requests.try_recv() {
+                if let RoomScopedFrameKind::HistoryPull(pull) = queue.written_for_test(frame).kind {
+                    let page = served_page(&owner, &joiner, room_id, pull);
+                    served += 1;
+                    reader.receive(&joiner.app, room_id, queue, page).unwrap();
+                }
+            }
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+        for (reader, queue, _) in &mut sessions {
+            reader.drive(&joiner.app, room_id, queue).unwrap();
+        }
+    }
+    assert!(
+        served >= 3,
+        "the page went round the sessions: {served} served"
+    );
+    assert!(
+        !authoring::fetch_scope_operations(joiner.app.store(), lane)
+            .unwrap()
+            .iter()
+            .any(|operation| operation.unsigned.id_body.author_account_id == writer.account_id()),
+        "the writer's chain never landed by a page"
+    );
+    assert_eq!(
+        book.lane_source(&joiner.app, room_id, topic).unwrap(),
+        super::history_backfill::LaneSource::Ordinary,
+        "a pass stalled past a mark's lifetime falls back to ordinary sync"
+    );
+    assert!(
+        !book
+            .holds_cold(
+                &joiner.app,
+                room_id,
+                &lane,
+                body.author_device_id,
+                body.author_device_generation
+            )
+            .unwrap(),
+        "the cold chain's gap is repaired, not left waiting for a seed"
+    );
+}
