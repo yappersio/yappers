@@ -711,6 +711,22 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
+    /// "My Yapps": a page of this account's Yapp sessions, most recently active first. A locked
+    /// chat's sessions are left out as its conversation is.
+    pub(crate) fn webxdc_my_sessions(
+        &self,
+        after: Option<&hub_store::WebxdcActivityCursor>,
+        limit: usize,
+    ) -> Result<hub_app::MyYappsPage, WebxdcHostError> {
+        let scoped = self.app.scoped_rooms();
+        hub_app::run_store_work(|| {
+            scoped.my_yapp_sessions(after, limit, &mut |record| {
+                !self.chat_lock_blocks(webxdc_lock_target(record))
+            })
+        })
+        .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
     /// The bundle bytes of `record` from this device's own store (its DM attachment or its
     /// channel file, decrypted from the local blobs), checked against the record's hash. Nothing
     /// is fetched: a bundle this device does not hold answers `BundleUnavailable`.

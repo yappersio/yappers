@@ -771,6 +771,7 @@ pub fn run() {
             webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
             webxdc::webxdc_instances,
+            webxdc::my_yapp_sessions,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
             webxdc::reminders::webxdc_permissions,

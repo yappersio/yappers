@@ -198,6 +198,7 @@ permissions = [
   "allow-mobile-audio-set-speaker",
   "allow-mobile-audio-state",
   "allow-move-data-aside-and-restart",
+  "allow-my-yapp-sessions",
   "allow-my-yapps-add-catalog",
   "allow-my-yapps-add-file",
   "allow-my-yapps-bundle",

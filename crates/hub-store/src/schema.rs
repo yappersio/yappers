@@ -751,6 +751,15 @@ pub(crate) const WEBXDC_OPENED_APP_ROOMS: TableDefinition<&[u8], &[u8]> =
 /// mark, so it opens the Yapp as a member. It goes with the instance.
 pub(crate) const WEBXDC_HOSTED_INSTANCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_hosted_instances");
+/// "My Yapps": the instances of an account by recency, account || (u64::MAX - last activity ms,
+/// big endian) || instance -> empty. One range read gives the newest instances first, so a page
+/// never scans the account's instances. Kept with the instance rows (`webxdc_state.rs`).
+pub(crate) const WEBXDC_ACTIVITY: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_activity");
+/// The reverse of [`WEBXDC_ACTIVITY`]: account || instance -> last activity ms (big endian), so a
+/// new update finds the index row to move without a scan.
+pub(crate) const WEBXDC_ACTIVITY_AT: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_activity_at");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

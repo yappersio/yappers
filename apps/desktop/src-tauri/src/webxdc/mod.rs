@@ -456,6 +456,137 @@ pub(crate) async fn webxdc_instances(
         .collect())
 }
 
+/// The event a Yapp update tells the window with: "My Yapps" may have changed (the window
+/// debounces it and reads again only while the list shows).
+pub(crate) const MY_YAPPS_CHANGED_EVENT: &str = "my-yapps-changed";
+
+/// Where a "My Yapps" session lives (`MyYappPlaceDto`).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub(crate) enum MyYappPlaceDto {
+    #[serde(rename_all = "camelCase")]
+    Dm { peer_account_id: String },
+    #[serde(rename_all = "camelCase")]
+    Channel {
+        room_id: String,
+        channel_id: String,
+        space_name: String,
+        channel_name: Option<String>,
+        app_room: bool,
+    },
+}
+
+/// One session of the "My Yapps" list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MyYappSessionDto {
+    pub(crate) instance: String,
+    pub(crate) manifest_name: String,
+    pub(crate) icon_hash: Option<String>,
+    pub(crate) created_by: String,
+    pub(crate) place: MyYappPlaceDto,
+    /// The message that carries the Yapp, to scroll its chat to: a DM's delivery id or a
+    /// channel's create operation; none for an app room (the room is the Yapp).
+    pub(crate) message_id: Option<String>,
+    pub(crate) last_activity_ms: u64,
+    pub(crate) is_host: bool,
+    pub(crate) has_unseen: bool,
+    pub(crate) needs_newer: bool,
+}
+
+/// One page of the "My Yapps" list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MyYappsPageDto {
+    pub(crate) sessions: Vec<MyYappSessionDto>,
+    pub(crate) next: Option<String>,
+}
+
+/// The cursor text: `<last activity ms>:<instance hex>`.
+fn encode_my_yapps_cursor(cursor: &hub_store::WebxdcActivityCursor) -> String {
+    format!(
+        "{}:{}",
+        cursor.at_ms,
+        hub_app::webxdc::encode_instance_hex(&cursor.instance)
+    )
+}
+
+fn parse_my_yapps_cursor(text: &str) -> Option<hub_store::WebxdcActivityCursor> {
+    let (at_ms, instance) = text.split_once(':')?;
+    Some(hub_store::WebxdcActivityCursor {
+        at_ms: at_ms.parse().ok()?,
+        instance: hub_app::webxdc::decode_instance_hex(instance)?,
+    })
+}
+
+fn my_yapp_session_dto(session: hub_app::MyYappSession) -> MyYappSessionDto {
+    let record = &session.record;
+    MyYappSessionDto {
+        instance: record.instance_hex(),
+        manifest_name: plain_manifest_name(&record.manifest_name),
+        icon_hash: record
+            .icon_hash
+            .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+        created_by: crate::state::encode_id(record.created_by.as_bytes()),
+        place: match &session.place {
+            hub_app::MyYappPlace::Dm { peer } => MyYappPlaceDto::Dm {
+                peer_account_id: crate::state::encode_id(peer.as_bytes()),
+            },
+            hub_app::MyYappPlace::Channel {
+                room_id,
+                channel_id,
+                space_name,
+                channel_name,
+                app_room,
+            } => MyYappPlaceDto::Channel {
+                room_id: crate::state::encode_id(room_id.as_bytes()),
+                channel_id: crate::state::encode_id(channel_id.as_bytes()),
+                space_name: space_name.clone(),
+                channel_name: channel_name.clone(),
+                app_room: *app_room,
+            },
+        },
+        message_id: match record.place {
+            hub_store::WebxdcPlace::Dm {
+                message_delivery_id,
+                ..
+            } => Some(crate::state::encode_id(message_delivery_id.as_bytes())),
+            hub_store::WebxdcPlace::Channel {
+                create_operation_id,
+                ..
+            } => Some(crate::state::encode_id(create_operation_id.as_bytes())),
+            hub_store::WebxdcPlace::AppRoom { .. } => None,
+        },
+        last_activity_ms: session.last_activity_ms,
+        is_host: session.is_host,
+        has_unseen: session.has_unseen,
+        needs_newer: !record.runs_in_this_build(),
+    }
+}
+
+/// "My Yapps": the Yapp sessions this account is part of in its DMs, groups and Space channels,
+/// most recently active first, one page at a time (`cursor` is the last page's `next`).
+#[tauri::command]
+pub(crate) async fn my_yapp_sessions(
+    state: Active,
+    cursor: Option<String>,
+) -> Result<MyYappsPageDto, CommandError> {
+    let after = match cursor.as_deref() {
+        None => None,
+        Some(text) => Some(
+            parse_my_yapps_cursor(text)
+                .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?,
+        ),
+    };
+    let page = state
+        .webxdc_my_sessions(after.as_ref(), hub_app::MY_YAPPS_PAGE)
+        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+    Ok(MyYappsPageDto {
+        sessions: page.sessions.into_iter().map(my_yapp_session_dto).collect(),
+        next: page.next.as_ref().map(encode_my_yapps_cursor),
+    })
+}
+
 /// One mini app instance the current account holds.
 #[tauri::command]
 pub(crate) async fn webxdc_instance(
@@ -1896,6 +2027,7 @@ pub(crate) fn spawn_update_forwarder(
         loop {
             match notices.recv().await {
                 Ok(notice) => {
+                    let _ = tauri::Emitter::emit(&app, MY_YAPPS_CHANGED_EVENT, ());
                     // A failed evaluation leaves the serial unadvanced, so the
                     // same notice is retried here instead of waiting for the
                     // next update the friend happens to send.
@@ -1920,6 +2052,7 @@ pub(crate) fn spawn_update_forwarder(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = tauri::Emitter::emit(&app, MY_YAPPS_CHANGED_EVENT, ());
                     let _ = status_slot().runner.deliver_all_pending(&app, &state).await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -2141,5 +2274,23 @@ next: milk"
             body.contains("chat_lock_blocks"),
             "webxdc_manifest never asks the chat lock"
         );
+    }
+}
+
+#[cfg(test)]
+mod my_yapps_tests {
+    use super::*;
+
+    #[test]
+    fn a_my_yapps_cursor_round_trips_and_refuses_anything_else() {
+        let cursor = hub_store::WebxdcActivityCursor {
+            at_ms: 1_700_000_000_123,
+            instance: [0xab; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES],
+        };
+        let text = encode_my_yapps_cursor(&cursor);
+        assert_eq!(parse_my_yapps_cursor(&text), Some(cursor));
+        for bad in ["", "1", "x:ab", "1:zz", "-1:00", "1:ab:cd"] {
+            assert_eq!(parse_my_yapps_cursor(bad), None, "{bad}");
+        }
     }
 }
