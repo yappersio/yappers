@@ -14,7 +14,7 @@ vi.mock("../../i18n/I18nProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../i18n/I18nProvider")>()),
   useI18n: () => ({
     messages: {
-      messageBody: { embed: { openLink: (title: string) => `Open ${title}`, openInBrowser: "Open in browser" } },
+      messageBody: { embed: { openLink: (title: string) => `Open ${title}` } },
     },
   }),
 }));
@@ -70,7 +70,6 @@ describe("the embedded link preview card", () => {
     const detail = textContent(part(html, "detail")[0]!);
     expect(detail).toContain("evil.example");
     expect(detail).toBe("Google \u00b7 evil.example");
-    expect(textContent(part(html, "provider-glyph")[0]!)).toBe("EV");
     const hostile = draw({ url: "https://evil.example/", siteName: "google.com" }).html;
     expect(textContent(part(hostile, "title")[0]!)).toBe("evil.example");
     expect(textContent(part(hostile, "detail")[0]!)).toContain("evil.example");
@@ -108,23 +107,37 @@ describe("the embedded link preview card", () => {
     expect(part(draw({ url: "https://example.com/" }).html, "thumbnail")).toHaveLength(0);
   });
 
-  it("opens nothing on its own and offers the link by name and in the browser", () => {
+  it("opens nothing on its own, offers the link by name, and has no separate Open in browser row", () => {
     const { html, onOpenLink } = draw({ url: "https://example.com/", title: "A story" });
     expect(onOpenLink).not.toHaveBeenCalled();
     expect(byRole(html, "button", "Open A story")).not.toBeNull();
-    expect(byRole(html, "button", "Open in browser")).not.toBeNull();
+    expect(html).not.toContain("Open in browser");
+    expect(part(html, "side")).toHaveLength(0);
   });
 
-  it("asks onOpenLink once per press, with the preview's address, on the card and on the button", () => {
+  it("puts the site first, then the title and description, and a play button only for a video site with a picture", () => {
+    const text = draw({ url: "https://example.com/", title: "T", description: "D", siteName: "S" }).html;
+    expect(text.indexOf('data-part="detail"')).toBeLessThan(text.indexOf('data-part="title"'));
+    expect(text.indexOf('data-part="title"')).toBeLessThan(text.indexOf('data-part="description"'));
+    expect(part(text, "media")).toHaveLength(0);
+    const picture = <i data-test="p" />;
+    const page = draw({ url: "https://example.com/" }, vi.fn(), picture).html;
+    expect(part(page, "media")).toHaveLength(1);
+    expect(part(page, "play-icon")).toHaveLength(0);
+    const video = draw({ url: "https://www.youtube.com/watch?v=x" }, vi.fn(), picture).html;
+    expect(part(video, "root")[0]?.attrs["data-media"]).toBe("video");
+    expect(part(video, "play-icon")).toHaveLength(1);
+    expect(part(draw({ url: "https://youtu.be/x" }).html, "play-icon")).toHaveLength(0);
+  });
+
+  it("asks onOpenLink once per press, with the preview's address, from the one card button", () => {
     const onOpenLink = vi.fn();
     const tree = LinkPreviewCard({ preview: { url: "https://example.com/story" }, onOpenLink });
     const controls = pressables(tree);
-    expect(controls).toHaveLength(2);
+    expect(controls).toHaveLength(1);
     expect(onOpenLink).not.toHaveBeenCalled();
     controls[0]!.props.onClick?.();
     expect(onOpenLink).toHaveBeenCalledTimes(1);
     expect(onOpenLink).toHaveBeenLastCalledWith("https://example.com/story");
-    controls[1]!.props.onClick?.();
-    expect(onOpenLink).toHaveBeenCalledTimes(2);
   });
 });

@@ -789,3 +789,92 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
     box-shadow: var(--hub-shadow-features-message-body-4);
   }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* The sender's link preview card (`LinkPreviewCard`): one surface, as a chat app draws a link
+ * embed. The picture runs to the card's edges at a reserved ratio (16:9 for a video site, else
+ * the 1.91:1 of a page's preview image) so nothing jumps while it loads, the card's own radius
+ * clips it, and a video site gets a centred play button. Under it, the site (small, muted), the
+ * title and the description, two lines each at most. The card's look comes from the look's
+ * `--msg-card-*` tokens, so square looks stay square. The whole card is one overlay button. */
+.hub-scope-link-embed[data-card="preview"] {
+  display: grid;
+  gap: 0;
+  inline-size: min(100%, 26rem);
+  padding: 0;
+  overflow: hidden;
+}
+
+.hub-scope-link-embed[data-card="preview"] > .hub-part-media {
+  position: relative;
+  display: block;
+  aspect-ratio: 1.91 / 1;
+  background: var(--hub-surface-sunken);
+}
+
+.hub-scope-link-embed[data-card="preview"][data-media="video"] > .hub-part-media { aspect-ratio: 16 / 9; }
+
+.hub-scope-link-embed[data-card="preview"] .hub-part-thumbnail :is(img, canvas, video) {
+  object-fit: cover;
+  object-position: center;
+}
+
+.hub-scope-link-embed[data-card="preview"] .hub-part-play-icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  translate: -50% -50%;
+  inline-size: var(--hub-space-14);
+  block-size: var(--hub-space-14);
+  border-radius: var(--msg-card-icon-radius, var(--hub-radius-avatar, 999px));
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  pointer-events: none;
+}
+
+.hub-scope-link-embed[data-card="preview"] .hub-part-play-icon > svg {
+  inline-size: var(--hub-icon-lg);
+  block-size: var(--hub-icon-lg);
+  fill: currentColor;
+}
+
+.hub-scope-link-embed[data-card="preview"] > .hub-part-poster-copy {
+  position: static;
+  display: grid;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-3) var(--hub-space-4);
+  background: transparent;
+}
+
+.hub-scope-link-embed[data-card="preview"] .hub-part-detail {
+  order: -1;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-link-embed[data-card="preview"] :is(.hub-part-title, .hub-part-description) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.hub-scope-link-embed[data-card="preview"] .hub-part-title { color: var(--hub-text-primary); }
+
+/* The card is one press target; the picture and text under it stay inert. */
+.hub-scope-link-embed[data-card="preview"] > .hub-part-open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.hub-scope-link-embed[data-card="preview"] > .hub-part-open:hover { background: color-mix(in srgb, var(--hub-text-primary) 5%, transparent); }
+.hub-scope-link-embed[data-card="preview"] > .hub-part-open:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-border-focus);
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}
