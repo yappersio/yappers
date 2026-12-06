@@ -754,7 +754,7 @@ describe.each(LOCALES)("HubTimeline (%s)", (locale) => {
     expect(text(jump)).toBe(copy.jump(0));
   });
 
-  it("windows above 400 messages", () => {
+  it("windows above 100 messages", () => {
     const html = render(<HubTimeline {...props({ groups: groups(120, 4) })} />);
     expect(part(html, "timeline", "root").attrs["data-windowed"]).toBe("");
   });
