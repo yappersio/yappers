@@ -363,6 +363,17 @@ impl PathMode {
             Self::Direct => "direct",
         }
     }
+
+    /// The mode an endpoint configured as `mode` binds as under this path mode: relay binds
+    /// a public endpoint as a relay-only one, direct a relay-only one as a public one.
+    #[must_use]
+    pub const fn binds(self, mode: crate::EndpointMode) -> crate::EndpointMode {
+        match (self, mode) {
+            (Self::Relay, crate::EndpointMode::Public) => crate::EndpointMode::RelayOnly,
+            (Self::Direct, crate::EndpointMode::RelayOnly) => crate::EndpointMode::Public,
+            _ => mode,
+        }
+    }
 }
 
 static PATH_MODE: Mutex<PathMode> = Mutex::new(PathMode::Default);
@@ -608,5 +619,29 @@ mod isolated_tests {
         assert!(set_endpoint_hints(vec![relayed]).is_err());
         assert!(set_dht_bootstrap(vec!["192.0.2.1:1234".into()]).is_err());
         assert!(set_dht_bootstrap(Vec::new()).is_err());
+    }
+
+    /// Swarm run 2026-12-06 (busy, seed 14, relay path mode): the relay path mode bound every
+    /// public endpoint relay-only, socketless, while the app still reasoned as public, so its
+    /// transport readiness found no socket and every pairing approval failed. The mode a path
+    /// mode binds is the one the app reasons with ([`crate::EndpointMode::bound`]).
+    #[test]
+    fn path_modes_bind_the_mode_the_app_reasons_with() {
+        use crate::EndpointMode::{LocalOnly, Public, RelayOnly};
+        for (path, configured, bound) in [
+            (PathMode::Default, Public, Public),
+            (PathMode::Default, RelayOnly, RelayOnly),
+            (PathMode::Relay, Public, RelayOnly),
+            (PathMode::Relay, RelayOnly, RelayOnly),
+            (PathMode::Direct, Public, Public),
+            (PathMode::Direct, RelayOnly, Public),
+            (PathMode::Relay, LocalOnly, LocalOnly),
+            (PathMode::Direct, LocalOnly, LocalOnly),
+        ] {
+            assert_eq!(path.binds(configured), bound, "{path:?} {configured:?}");
+        }
+        // No test here sets the process's path mode, so `bound` is the identity.
+        assert_eq!(Public.bound(), Public);
+        assert_eq!(RelayOnly.bound(), RelayOnly);
     }
 }

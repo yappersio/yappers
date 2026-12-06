@@ -79,6 +79,21 @@ pub enum EndpointMode {
     LocalOnly,
 }
 
+impl EndpointMode {
+    /// The mode an endpoint configured as `self` binds as ([`EndpointConfig::bind`]): `self`
+    /// in every shipped build. Test-only: the bot swarm's path modes (`swarm_hooks`) bind
+    /// another one. Whatever reasons about a bound endpoint by its mode -- transport
+    /// readiness, pairing addresses -- takes this one.
+    #[must_use]
+    pub fn bound(self) -> Self {
+        #[cfg(feature = "swarm-hooks")]
+        let mode = crate::swarm_hooks::path_mode().binds(self);
+        #[cfg(not(feature = "swarm-hooks"))]
+        let mode = self;
+        mode
+    }
+}
+
 /// Inputs required to bind one stable device transport identity.
 pub struct EndpointConfig {
     secret_key: SecretKey,
@@ -251,22 +266,8 @@ impl EndpointConfig {
         // Test-only: the bot swarm's path modes (`swarm_hooks`). Relay binds a public endpoint
         // as a relay-only one (and no local-network socket, below); direct binds a relay-only
         // one as a public one, with no relay.
-        #[cfg(feature = "swarm-hooks")]
-        let this = {
-            let mut this = self;
-            match (crate::swarm_hooks::path_mode(), this.mode) {
-                (crate::swarm_hooks::PathMode::Relay, EndpointMode::Public) => {
-                    this.mode = EndpointMode::RelayOnly;
-                }
-                (crate::swarm_hooks::PathMode::Direct, EndpointMode::RelayOnly) => {
-                    this.mode = EndpointMode::Public;
-                }
-                _ => {}
-            }
-            this
-        };
-        #[cfg(not(feature = "swarm-hooks"))]
-        let this = self;
+        let mut this = self;
+        this.mode = this.mode.bound();
         this.bind_with_discovery(DiscoveryMode::Published).await
     }
 
