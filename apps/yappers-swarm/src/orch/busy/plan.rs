@@ -2065,11 +2065,16 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         }
     }
     // Channels and categories the mods make, rename and archive.
+    // Only the owner and the admin manage channels: the busy mod role has no
+    // `manage_channels` (2026-12-05 busy run: mods got `ChannelCreatePermissionDenied`).
+    let channel_makers: Vec<String> = std::iter::once(owner.clone())
+        .chain(admin.iter().cloned())
+        .collect();
     let mut created: Vec<String> = Vec::new();
     for index in 0..busy.channel_creates {
         let at = rng.range(window(0.1), window(0.7));
         let tag = format!("ch{index}");
-        let actor = first_device(&moderators[index as usize % moderators.len()]);
+        let actor = first_device(&channel_makers[index as usize % channel_makers.len()]);
         events.push(BusyEvent {
             at_ms: at,
             device: actor.clone(),

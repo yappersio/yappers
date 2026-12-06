@@ -1284,7 +1284,6 @@ impl Fleet {
                 continue;
             };
             slot.expected_exit.store(true, Ordering::Release);
-            let fleet = Arc::clone(self);
             tasks.spawn(async move {
                 if graceful {
                     let _ = stdin.send(
@@ -1305,11 +1304,77 @@ impl Fleet {
                     })
                     .await;
                 }
-                fleet.shutdown_remote(&slot).await;
-                let _ = kill.send(());
+                (slot, kill)
             });
         }
-        while tasks.join_next().await.is_some() {}
+        let mut stopped = Vec::new();
+        while let Some(done) = tasks.join_next().await {
+            if let Ok(done) = done {
+                stopped.push(done);
+            }
+        }
+        // One ssh call per host (many parallel calls hit sshd's MaxStartups and were
+        // closed: 2026-12-05 busy run), still before the local ssh clients close.
+        let mut by_host: BTreeMap<String, Vec<Arc<BotSlot>>> = BTreeMap::new();
+        for (slot, _) in &stopped {
+            if slot.host.is_ssh() {
+                by_host
+                    .entry(slot.host.name.clone())
+                    .or_default()
+                    .push(Arc::clone(slot));
+            }
+        }
+        for slots in by_host.values() {
+            self.shutdown_remote_host(slots).await;
+        }
+        for (_, kill) in stopped {
+            let _ = kill.send(());
+        }
+    }
+
+    /// Resumes and kills every bot of one ssh host in one ssh call: by pid when it
+    /// reached ready, by command line when it never did.
+    async fn shutdown_remote_host(&self, slots: &[Arc<BotSlot>]) {
+        let Some(first) = slots.first() else {
+            return;
+        };
+        let pids: Vec<String> = slots
+            .iter()
+            .map(|slot| slot.pid())
+            .filter(|pid| *pid != 0)
+            .map(|pid| pid.to_string())
+            .collect();
+        let mut script = String::new();
+        if !pids.is_empty() {
+            let pids = pids.join(" ");
+            script.push_str(&format!(
+                "kill -CONT {pids} 2>/dev/null; kill -9 {pids} 2>/dev/null; "
+            ));
+        }
+        for slot in slots.iter().filter(|slot| slot.pid() == 0) {
+            script.push_str(&format!("pkill -9 -f \"name {}\" 2>/dev/null; ", slot.id));
+        }
+        script.push_str("true");
+        let tokens = vec!["sh".to_owned(), "-c".to_owned(), script];
+        let mut result = Ok(());
+        for attempt in 0..3 {
+            result = self.run_remote_signal(first, &tokens).await;
+            if result.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2 * (attempt + 1))).await;
+        }
+        if let Err(error) = result {
+            let devices: Vec<&str> = slots.iter().map(|slot| slot.id.as_str()).collect();
+            self.shutdown_errors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(format!(
+                    "host `{}` processes of {} could not be stopped: {error}",
+                    first.host.name,
+                    devices.join(", ")
+                ));
+        }
     }
 }
 
@@ -1710,7 +1775,7 @@ mod tests {
         slot.pid.store(0, std::sync::atomic::Ordering::Release);
         fleet.stop_all(false).await;
         let log = std::fs::read_to_string(temp.path().join("fake-ssh.log")).unwrap();
-        assert!(log.contains("pkill -9 -f 'name a00-d1'"), "{log}");
+        assert!(log.contains("pkill -9 -f \"name a00-d1\""), "{log}");
     }
 
     #[tokio::test]

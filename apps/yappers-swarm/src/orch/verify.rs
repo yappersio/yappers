@@ -77,6 +77,11 @@ pub struct Verification {
     /// Those of them the device shows, whose files can be fetched.
     #[serde(skip)]
     pub shown: Vec<(String, String)>,
+    /// People in the Space under check that the swarm did not create (a share
+    /// link joiner, the owner's watch client). They can add a reaction of
+    /// their own, so a count may exceed the plan by up to this many.
+    #[serde(skip)]
+    pub outside_reactors: u64,
 }
 
 impl Verification {
@@ -969,6 +974,7 @@ pub fn verify(
                     space_expect(&mut result, &device.id, space, item, account, history),
                     item,
                 );
+                result.outside_reactors = outside_member_count(ledger, detail);
                 judge_space(
                     &mut result,
                     ledger,
@@ -1836,6 +1842,7 @@ pub fn verify_catch_up(ledger: &Ledger, scope: &CatchUpScope<'_>, dump: &Value) 
                 continue;
             }
             check.items += 1;
+            raw.outside_reactors = outside_member_count(ledger, detail);
             judge_space(
                 &mut raw,
                 &as_of,
@@ -2140,6 +2147,21 @@ fn check_text(
     }
 }
 
+/// Members of a Space detail whose account the swarm did not create; only
+/// counted in a run that lets outside people join.
+fn outside_member_count(ledger: &Ledger, detail: &Value) -> u64 {
+    if !ledger.allow_outside_accounts {
+        return 0;
+    }
+    detail["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member["accountId"].as_str())
+        .filter(|account_id| !ledger.knows_account(account_id))
+        .count() as u64
+}
+
 fn check_reactions(
     result: &mut Verification,
     device: &str,
@@ -2171,7 +2193,9 @@ fn check_reactions(
             ))
         })
         .collect();
+    let outside = result.outside_reactors;
     let mut problems = Vec::new();
+    let mut outside_seen = Vec::new();
     for (emoji, accounts) in &certain {
         if unsure.contains(emoji) {
             continue;
@@ -2179,13 +2203,35 @@ fn check_reactions(
         let expected = (accounts.len() as u64, accounts.contains(account));
         match shown.get(emoji) {
             Some(found) if *found == expected => {}
+            Some((count, mine))
+                if *mine == expected.1 && *count > expected.0 && *count <= expected.0 + outside =>
+            {
+                outside_seen.push(format!("{emoji}: {count} shown, {} planned", expected.0));
+            }
             found => problems.push(format!("{emoji}: shows {found:?}, expected {expected:?}")),
         }
     }
-    for emoji in shown.keys() {
+    for (emoji, (count, mine)) in &shown {
         if !certain.contains_key(emoji) && !unsure.contains(emoji) {
-            problems.push(format!("{emoji}: shows, expected none"));
+            if !mine && *count <= outside {
+                outside_seen.push(format!("{emoji}: {count} shown, none planned"));
+            } else {
+                problems.push(format!("{emoji}: shows, expected none"));
+            }
         }
+    }
+    if !outside_seen.is_empty() {
+        result.find(
+            "outside_reactions",
+            false,
+            device,
+            account,
+            Some(item),
+            format!(
+                "outside members reacted ({outside} outside): {}",
+                outside_seen.join("; ")
+            ),
+        );
     }
     if !problems.is_empty() {
         result.find(

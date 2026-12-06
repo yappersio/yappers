@@ -557,6 +557,13 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     };
     person.play().await?;
     person.pace().await?;
+    // The pace's honest member spent its whole burst; round 2 writes from the same
+    // members, so it starts when their window is empty again (2026-12-05 busy run:
+    // the bot round's first update was refused `scoped_send_paced` 2 s early).
+    tokio::time::sleep(Duration::from_millis(
+        hub_core::webxdc_records::APP_UPDATE_PACE.window_ms() + 2_000,
+    ))
+    .await;
 
     // Round 2: posted by a bot.
     let root = exec

@@ -129,6 +129,10 @@ pub struct LifeSpace {
     pub members: BTreeMap<String, MemberState>,
     pub created_at: Option<u64>,
     pub error: Option<String>,
+    /// Copied from the main ledger at life start (a busy Space). Busy keeps
+    /// changing its members, roles and channels, so life does not judge it.
+    #[serde(default)]
+    pub seeded: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

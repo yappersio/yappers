@@ -230,6 +230,7 @@ impl Life {
                     members,
                     created_at: record.created_at,
                     error: None,
+                    seeded: true,
                 },
             );
         }
@@ -1573,7 +1574,9 @@ impl Life {
             device: Some(device),
             outcome,
             link_found: true,
-            expected_join: member_before || !action.approval || action.approve,
+            expected_join: member_before
+                || !(action.approval && link.kind != "invite_link")
+                || action.approve,
             admin_decision,
             pre_join_nonce: pre_join.0,
             pre_join_visible: pre_join.1,
@@ -1767,6 +1770,7 @@ impl Life {
                     )]),
                     created_at: Some(done.answer.finished_ms),
                     error: None,
+                    seeded: false,
                 },
             );
         }
@@ -3145,8 +3149,12 @@ impl Life {
                 .entry(action.actor.clone())
                 .or_default()
                 .remove(&device);
-            ledger.removed_devices.insert(device);
+            ledger.removed_devices.insert(device.clone());
         }
+        // The main plan stops sending from it at once, not at the end check.
+        main_ledger::lock(&exec.ledger)
+            .life_removed_devices
+            .insert(device);
         Ok(None)
     }
 
@@ -3161,7 +3169,7 @@ impl Life {
             checks += 1;
             findings.extend(oracle::check_block(block, &observation));
         }
-        let spaces: Vec<String> = self.lock().spaces.keys().cloned().collect();
+        let spaces = self.judged_spaces();
         for space in spaces.iter().take(2) {
             let expectation = self.membership_expectation(space);
             for device in self.sample_member_devices(exec, space, 2).await {
@@ -3299,7 +3307,7 @@ impl Life {
                 }),
             );
         }
-        let spaces: Vec<String> = self.lock().spaces.keys().cloned().collect();
+        let spaces = self.judged_spaces();
         for space in &spaces {
             let expectation = self.membership_expectation(space);
             for device in self.sample_member_devices(exec, space, 4).await {
@@ -3356,6 +3364,17 @@ impl Life {
             ));
         }
         findings
+    }
+
+    /// The Spaces life created itself: only those have a life-owned view of
+    /// members, roles and channels to judge.
+    fn judged_spaces(&self) -> Vec<String> {
+        self.lock()
+            .spaces
+            .iter()
+            .filter(|(_, space)| !space.seeded)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn membership_expectation(&self, space: &str) -> MembershipExpectation {
