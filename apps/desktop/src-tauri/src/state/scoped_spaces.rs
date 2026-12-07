@@ -871,6 +871,9 @@ pub(super) struct ScopedMessageDto {
     /// The link preview its author embedded, when it passed every reader check; omitted then.
     #[serde(skip_serializing_if = "Option::is_none")]
     link_preview: Option<super::LinkPreviewSnapshot>,
+    /// The video posters its author embedded, when they passed every reader check; omitted then.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    video_posters: Vec<super::VideoPosterSnapshot>,
 }
 
 /// Polls: one option of a poll card.
@@ -1309,6 +1312,11 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .link_preview
             .as_deref()
             .map(super::LinkPreviewSnapshot::from),
+        video_posters: view
+            .video_posters
+            .iter()
+            .map(super::VideoPosterSnapshot::from)
+            .collect(),
     }
 }
 
@@ -1358,6 +1366,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         bot_rich: None,
         forwarded: false,
         link_preview: None,
+        video_posters: Vec::new(),
     }
 }
 
@@ -4399,6 +4408,7 @@ mod tests {
                 bot_rich: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: Vec::new(),
             }
         }
 
@@ -4450,6 +4460,7 @@ mod tests {
             bot_rich: None,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -4538,6 +4549,7 @@ mod tests {
             bot_rich: None,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         };
         let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
@@ -4591,6 +4603,7 @@ mod tests {
             bot_rich: None,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -4659,6 +4672,7 @@ mod tests {
             bot_rich: None,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

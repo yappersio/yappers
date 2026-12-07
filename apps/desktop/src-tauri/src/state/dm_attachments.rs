@@ -758,12 +758,15 @@ impl DesktopState {
             reply_to,
             attachment_selection,
             false,
+            Vec::new(),
         )
         .await
     }
 
     /// [`Self::dm_send_attachments`], labelled forwarded from another chat when `forwarded`
-    /// (the DM's even field 32, display only).
+    /// (the DM's even field 32, display only). `video_posters` are the posters the webview drew
+    /// for the selection's videos (`hub_core::video_poster`): each good one goes out as one more
+    /// file of the DM, named by index in its extension region; any other is left out.
     pub async fn dm_send_attachments_labelled(
         &self,
         peer_account_id: String,
@@ -771,6 +774,7 @@ impl DesktopState {
         reply_to: Option<String>,
         attachment_selection: DmAttachmentSelectionRef,
         forwarded: bool,
+        video_posters: Vec<super::VideoPosterInput>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
@@ -801,6 +805,7 @@ impl DesktopState {
                 &lease,
                 attachment_selection.allow_unstripped,
                 forwarded,
+                &video_posters,
                 now,
             )
             .await;
@@ -827,6 +832,7 @@ impl DesktopState {
         lease: &AttachmentSelectionLease,
         allow_unstripped: bool,
         forwarded: bool,
+        video_posters: &[super::VideoPosterInput],
         now: u64,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let _content_operation = self
@@ -856,7 +862,7 @@ impl DesktopState {
             allow_unstripped,
         )
         .await?;
-        let outgoing = lease
+        let mut outgoing: Vec<DirectMessageOutgoingAttachment> = lease
             .files
             .iter()
             .zip(&sources.paths)
@@ -866,6 +872,23 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        // The posters follow the files as files of their own; deleted when the send ends.
+        let posters = super::video_posters::VideoPosterFiles::prepare(
+            video_posters,
+            &lease.files,
+            &staging_directory,
+        );
+        let (poster_name, poster_type) = super::video_posters::VideoPosterFiles::travelling_names();
+        outgoing.extend(
+            posters
+                .paths
+                .iter()
+                .map(|path| DirectMessageOutgoingAttachment {
+                    source_path: path.clone(),
+                    file_name: poster_name.clone(),
+                    media_type: poster_type.clone(),
+                }),
+        );
         let upload_bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
         let upload = (!lease.files.is_empty()).then(|| self.sync_uploads.begin(upload_bytes));
         let (device, _binding) = self
@@ -899,6 +922,13 @@ impl DesktopState {
                             text,
                             reply_to,
                             staged.clone(),
+                        )
+                        // Posters that do not fit are left out; the DM goes without them.
+                        .map(
+                            |draft| match draft.clone().with_video_posters(&posters.pairs) {
+                                Ok(posted) => posted,
+                                Err(_) => draft,
+                            },
                         )
                         .and_then(|draft| {
                             if forwarded {

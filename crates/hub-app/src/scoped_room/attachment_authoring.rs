@@ -258,6 +258,8 @@ pub struct ScopedStagedAttachments {
     /// The link preview the message carries, its thumbnail one of these attachments
     /// ([`ScopedRoomUseCases::send_text_with_link_thumbnail`]).
     link_preview: Option<hub_core::link_preview::LinkPreview>,
+    /// The video posters the message carries ([`ScopedStagedAttachments::set_video_posters`]).
+    video_posters: Vec<hub_core::video_poster::VideoPoster>,
     /// The send request the message's commit completes (FE-02), when it has one.
     completes: Option<hub_store::PendingSendRequest>,
 }
@@ -281,6 +283,15 @@ impl ScopedStagedAttachments {
     /// payload's even field 32, display only, naming neither the original author nor the chat.
     pub fn set_forwarded(&mut self, forwarded: bool) {
         self.forwarded = forwarded;
+    }
+
+    /// Names the video posters of the message these attachments commit into
+    /// (`hub_core::video_poster`, the payload's even field 36): each pair says which staged
+    /// attachment is a video and which is its JPEG poster. The commit checks them against the
+    /// attachments as a reader will; pairs that do not pass are left out, and the message goes
+    /// without posters.
+    pub fn set_video_posters(&mut self, posters: Vec<hub_core::video_poster::VideoPoster>) {
+        self.video_posters = posters;
     }
 
     /// Webxdc S5: makes the message these attachments commit into start a mini app whose
@@ -961,6 +972,7 @@ impl ScopedRoomUseCases {
             bot_rich: None,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
             completes: None,
         })
     }
@@ -1166,6 +1178,7 @@ impl ScopedRoomUseCases {
             staged.bot_rich.as_ref(),
             staged.forwarded,
             None,
+            &staged.video_posters,
         )?;
         if staged.bot_rich.is_some()
             && !super::member_profiles::local_automated(&self.app, self.local_account_id()?)
@@ -1212,6 +1225,19 @@ impl ScopedRoomUseCases {
             .link_preview
             .clone()
             .filter(|preview| sticker.is_none() && preview.for_message(text, &files).is_ok());
+        // Posters that do not pass a reader's check are left out, never the message.
+        let video_posters = if hub_core::video_poster::validate_video_posters(
+            &staged.video_posters,
+            &files,
+        )
+        .is_ok()
+            && sticker.is_none()
+            && app.is_none()
+        {
+            staged.video_posters.clone()
+        } else {
+            Vec::new()
+        };
         // A thumbnail message whose preview was dropped would leave the picture as a plain file:
         // nothing is signed, and the caller sends the text alone.
         if staged.link_preview.is_some() && link_preview.is_none() {
@@ -1396,6 +1422,7 @@ impl ScopedRoomUseCases {
             staged.bot_rich.as_ref(),
             staged.forwarded,
             link_preview.as_ref(),
+            &video_posters,
         )?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -1518,9 +1545,14 @@ fn attachment_message_body(
     rich: Option<&super::ScopedBotRich>,
     forwarded: bool,
     link_preview: Option<&hub_core::link_preview::LinkPreview>,
+    video_posters: &[hub_core::video_poster::VideoPoster],
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt {
         link_preview: link_preview.cloned(),
+        video_posters: (!video_posters.is_empty())
+            .then(|| hub_core::video_poster::VideoPosters::new(video_posters.to_vec()))
+            .transpose()
+            .map_err(|_| ScopedRoomError::AttachmentSourceChanged)?,
         ..Default::default()
     };
     ext.set_text_refs(text_refs);

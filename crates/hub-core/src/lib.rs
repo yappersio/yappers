@@ -148,6 +148,7 @@ pub mod time;
 pub mod typing_signal;
 mod validation;
 pub mod video_media;
+pub mod video_poster;
 pub mod view;
 pub mod voice_bundle;
 pub mod voice_link;

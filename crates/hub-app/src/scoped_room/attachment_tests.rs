@@ -1816,6 +1816,105 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
     }
 }
 
+/// Sends one video with a second attachment (`poster_media_type`) named as its poster and
+/// reads the message back: the posters the view carries, and the message's own attachments.
+async fn send_video_with_poster(
+    name: &str,
+    poster_media_type: &str,
+    pairs: Vec<hub_core::video_poster::VideoPoster>,
+) -> (
+    Vec<hub_core::video_poster::VideoPoster>,
+    Option<String>,
+    Vec<String>,
+) {
+    let owner = TestAccount::create(name).await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let video = outgoing_attachment(source_dir.path(), "clip.mp4", "video/mp4", &[7_u8; 4_000]);
+    let poster = outgoing_attachment(
+        source_dir.path(),
+        hub_core::video_poster::VIDEO_POSTER_FILE_NAME,
+        poster_media_type,
+        // Past the identity prefix a Space reference counts before the file.
+        &[0xff; 3_000],
+    );
+    let scoped = owner.app.scoped_rooms();
+    let mut staged = scoped
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![video, poster],
+            1_100,
+            None,
+        )
+        .await
+        .unwrap();
+    staged.set_video_posters(pairs);
+    scoped
+        .commit_staged_attachments(owner.device(), &mut staged, "my clip", &[], None, 1_200)
+        .unwrap();
+    scoped
+        .finish_staged_attachments(&owner.blobs, staged)
+        .await
+        .unwrap();
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let view = &page.messages[0];
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = &view.content
+    else {
+        panic!("expected available content, got {:?}", view.content);
+    };
+    (
+        view.video_posters.clone(),
+        text.clone(),
+        attachments
+            .iter()
+            .map(|attachment| attachment.file_name.clone())
+            .collect(),
+    )
+}
+
+/// Sender-made video posters: a pair the sender names is read back from the message.
+#[tokio::test]
+async fn a_sent_video_poster_is_read_back_with_its_pair() {
+    let pair = hub_core::video_poster::VideoPoster {
+        video: 0,
+        poster: 1,
+    };
+    let (posters, text, files) =
+        send_video_with_poster("poster-ok", "image/jpeg", vec![pair]).await;
+    assert_eq!(posters, vec![pair]);
+    assert_eq!(text.as_deref(), Some("my clip"));
+    assert_eq!(files, ["clip.mp4", "poster.jpg"]);
+}
+
+/// A poster that is no JPEG is dropped with every pair; the message and its files still show.
+#[tokio::test]
+async fn an_invalid_video_poster_is_left_out_and_the_message_still_shows() {
+    let pair = hub_core::video_poster::VideoPoster {
+        video: 0,
+        poster: 1,
+    };
+    let (posters, text, files) =
+        send_video_with_poster("poster-bad", "image/png", vec![pair]).await;
+    assert!(posters.is_empty());
+    assert_eq!(text.as_deref(), Some("my clip"));
+    assert_eq!(files.len(), 2);
+}
+
 /// ADR 0055 plan slice S23d: a message this device authors in the same
 /// writer lane between the stage and the commit simply comes first -- the
 /// commit chains its origin right after it and the message right after the

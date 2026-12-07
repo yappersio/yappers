@@ -343,6 +343,30 @@ export interface ScopedMessage {
   forwarded?: boolean;
   /** The preview the sender embedded for a link in the text; absent when none. */
   linkPreview?: LinkPreview;
+  /** The sender-made posters of this message's videos, as pairs of its attachment indexes. */
+  videoPosters?: VideoPosterPair[];
+}
+
+/** A video and its poster, the indexes of two of one message's attachments. */
+export interface VideoPosterPair {
+  video: number;
+  poster: number;
+}
+
+/** A message's `videoPosters`, strictly: a non-empty list of exact pairs of byte-sized indexes. */
+export function parseVideoPosters(value: unknown): VideoPosterPair[] {
+  const pairs = array(value, "Message video posters");
+  if (pairs.length === 0 || pairs.length > 8) throw new BridgeValidationError("Message video posters are invalid");
+  return pairs.map((entry) => {
+    const pair = record(entry, "Message video poster");
+    exactKeys(pair, ["video", "poster"], "Message video poster");
+    for (const index of [pair.video, pair.poster]) {
+      if (!Number.isInteger(index) || (index as number) < 0 || (index as number) > 255) {
+        throw new BridgeValidationError("Message video poster index is invalid");
+      }
+    }
+    return { video: pair.video as number, poster: pair.poster as number };
+  });
 }
 
 /** The longest text a message's `linkPreview` carries, in UTF-16 units (`LinkPreview`). */
@@ -716,6 +740,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       ...(Object.prototype.hasOwnProperty.call(message, "botRich") ? ["botRich"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "forwarded") ? ["forwarded"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "linkPreview") ? ["linkPreview"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "videoPosters") ? ["videoPosters"] : []),
     ],
     "Scoped message",
   );
@@ -753,6 +778,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
   if (message.forwarded !== undefined) assertBoolean(message.forwarded, "forwarded");
   const linkPreview = message.linkPreview === undefined ? undefined : parseLinkPreview(message.linkPreview);
+  const videoPosters = message.videoPosters === undefined ? undefined : parseVideoPosters(message.videoPosters);
   // A bot's cards and buttons that do not read are left out; the message itself stays.
   let botRich: BotRich | undefined;
   try {
@@ -788,6 +814,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     ...(botRich === undefined ? {} : { botRich }),
     ...(message.forwarded === true ? { forwarded: true } : {}),
     ...(linkPreview === undefined ? {} : { linkPreview }),
+    ...(videoPosters === undefined ? {} : { videoPosters }),
   };
 }
 

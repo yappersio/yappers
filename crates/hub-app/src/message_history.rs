@@ -139,6 +139,10 @@ pub struct ConversationMessage {
     /// every reader check against the text as last edited; its thumbnail names one of
     /// `attachments` by index, which a reader shows in the card and not as a file.
     pub link_preview: Option<hub_core::link_preview::LinkPreview>,
+    /// The video posters its sender embedded (`hub_core::video_poster`), only when every pair
+    /// passes the reader check against `attachments`; each names a video and its poster file by
+    /// index, and a reader shows the poster on the video and not as a file.
+    pub video_posters: Vec<hub_core::video_poster::VideoPoster>,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -307,6 +311,9 @@ pub(crate) struct OpenedDirectMessage {
     /// The link preview its sender embedded, unchecked: a reader takes it only through
     /// [`crate::readable_link_preview`] against the text as last edited.
     pub(crate) link_preview: Option<hub_core::link_preview::LinkPreview>,
+    /// The video posters its sender embedded, unchecked: a reader takes them only through
+    /// [`hub_core::video_poster::readable_video_posters`].
+    pub(crate) video_posters: Option<hub_core::video_poster::VideoPosters>,
 }
 
 impl OpenedDirectMessage {
@@ -481,6 +488,40 @@ impl DirectMessageDraft {
         Ok(Self {
             content_type: self.content_type,
             payload,
+        })
+    }
+}
+
+impl DirectMessageDraft {
+    /// This draft carrying `posters` (the DM's even extension field 36): pairs of file indexes,
+    /// a video and its poster, a JPEG the sender drew. Only a DM with files takes them, and only
+    /// when every pair passes a reader's check against this draft's own files; an empty list
+    /// leaves the draft as it is. Anything else is [`MessageHistoryError::InvalidVideoPosters`].
+    pub fn with_video_posters(
+        self,
+        posters: &[hub_core::video_poster::VideoPoster],
+    ) -> Result<Self, MessageHistoryError> {
+        if posters.is_empty() {
+            return Ok(self);
+        }
+        if self.content_type.as_str() != DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE {
+            return Err(MessageHistoryError::InvalidVideoPosters);
+        }
+        let mut body = decode_canonical_body::<DirectMessageAttachments>(&self.payload)?;
+        let files = crate::link_preview::dm_preview_attachments(body.attachments.as_slice());
+        if body.ext.app.is_some()
+            || body.ext.sticker.is_some()
+            || hub_core::video_poster::validate_video_posters(posters, &files).is_err()
+        {
+            return Err(MessageHistoryError::InvalidVideoPosters);
+        }
+        body.ext.video_posters = Some(
+            hub_core::video_poster::VideoPosters::new(posters.to_vec())
+                .map_err(|_| MessageHistoryError::InvalidVideoPosters)?,
+        );
+        Ok(Self {
+            content_type: self.content_type,
+            payload: encode_canonical_body(&body)?,
         })
     }
 }
@@ -1828,12 +1869,17 @@ impl<'app> MessageHistoryUseCases<'app> {
                 sticker: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: None,
             });
             let poll_marker = body.poll;
             let link_preview = {
                 let files = crate::link_preview::dm_preview_attachments(&body.attachments);
                 crate::readable_link_preview(body.link_preview.as_ref(), &body.text, &files)
             };
+            let video_posters = hub_core::video_poster::readable_video_posters(
+                body.video_posters.as_ref(),
+                &crate::link_preview::dm_preview_attachments(&body.attachments),
+            );
             let direction = message.direction();
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
@@ -1892,6 +1938,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 friend_copy: message.is_friend_copy(),
                 forwarded: body.forwarded,
                 link_preview,
+                video_posters,
             });
         }
         Ok(ConversationHistoryPage {
@@ -2062,6 +2109,7 @@ pub(crate) fn open_archived(
                     .ext
                     .link_preview
                     .filter(|preview| preview.thumbnail.is_none()),
+                video_posters: None,
                 text: body.text.into_inner(),
                 attachments: Vec::new(),
                 gif: None,
@@ -2080,6 +2128,7 @@ pub(crate) fn open_archived(
                 poll: false,
                 forwarded: body.ext.forwarded.is_some(),
                 link_preview: body.ext.link_preview,
+                video_posters: body.ext.video_posters,
                 text: body.text.into_inner(),
                 attachments,
                 gif: None,
@@ -2099,6 +2148,7 @@ pub(crate) fn open_archived(
                 sticker: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: None,
             }
         }
     })
@@ -2251,6 +2301,9 @@ pub enum MessageHistoryError {
     /// A link preview that does not fit its draft (`DirectMessageDraft::with_link_preview`).
     #[error("the link preview does not fit this message")]
     InvalidLinkPreview,
+    /// Video posters that do not fit their draft (`DirectMessageDraft::with_video_posters`).
+    #[error("the video posters do not fit this message")]
+    InvalidVideoPosters,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

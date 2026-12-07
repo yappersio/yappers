@@ -101,6 +101,7 @@ pub async fn dm_send_attachments(
     reply_to: Option<String>,
     attachment_selection: DmAttachmentSelectionRef,
     forwarded: Option<bool>,
+    video_posters: Option<Vec<crate::state::VideoPosterInput>>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
@@ -111,6 +112,7 @@ pub async fn dm_send_attachments(
             reply_to,
             attachment_selection,
             forwarded.unwrap_or(false),
+            video_posters.unwrap_or_default(),
         )
         .await;
     emit_dm_result(&app, &state, result)

@@ -40,6 +40,7 @@ permissions = [
   "allow-attachment-selection-image-preview",
   "allow-attachment-selection-thumbnail",
   "allow-attachment-selection-unstrippable",
+  "allow-attachment-selection-video-source",
   "allow-attachment-stored-image-preview",
   "allow-attachment-stored-thumbnail",
   "allow-back-up-to-buddies",

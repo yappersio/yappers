@@ -1161,6 +1161,7 @@ pub fn run() {
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,
+            attachment_thumbnail_commands::attachment_selection_video_source,
             attachment_thumbnail_commands::attachment_stored_thumbnail,
             attachment_image_preview_commands::attachment_selection_image_preview,
             attachment_image_preview_commands::attachment_selection_unstrippable,

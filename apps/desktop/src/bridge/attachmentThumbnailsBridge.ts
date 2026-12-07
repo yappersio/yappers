@@ -41,6 +41,27 @@ export async function attachmentSelectionThumbnail(
   return parseThumbnail(value);
 }
 
+/**
+ * A selected video's raw bytes (an `ArrayBuffer`, no JSON), for the sender to draw its poster
+ * from (`hub_core::video_poster`). Empty when the file is no video, is larger than the host
+ * hands out, or changed since it was picked.
+ */
+export async function attachmentSelectionVideoSource(
+  target: AttachmentThumbnailTarget,
+  selection: { selectionToken: string; generation: number },
+  attachmentIndex: number,
+): Promise<ArrayBuffer> {
+  validateAttachmentThumbnailTarget(target);
+  assertSpaceAttachmentSelectionToken(selection.selectionToken);
+  assertSafeCount(selection.generation, "generation", U32_MAX);
+  assertSafeCount(attachmentIndex, "attachmentIndex", U32_MAX);
+  const value = await invoke<ArrayBuffer>("attachment_selection_video_source", {
+    target, selectionToken: selection.selectionToken, generation: selection.generation, attachmentIndex,
+  });
+  if (!(value instanceof ArrayBuffer)) throw new BridgeValidationError("Attachment video source is invalid");
+  return value;
+}
+
 export function validateAttachmentThumbnailTarget(target: AttachmentThumbnailTarget): void {
   if (target.kind === "spaceChannel") {
     exactKeys(record(target, "Attachment thumbnail target"), ["kind", "spaceId", "channelId"], "Attachment thumbnail target");

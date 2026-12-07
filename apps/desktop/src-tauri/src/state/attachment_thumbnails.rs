@@ -105,8 +105,18 @@ fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnail> 
     attachment_thumbnail(&selected_preview_bytes(file)?)
 }
 
+/// The largest selected video the sender's webview is handed to draw its poster from
+/// (`hub_core::video_poster`); a larger one is sent without a poster.
+pub(super) const VIDEO_POSTER_SOURCE_MAX_BYTES: u64 = 96 * 1024 * 1024;
+
 pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8>> {
-    if file.size_bytes > ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES as u64 {
+    selected_file_bytes(file, ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES as u64)
+}
+
+/// The whole of a selected file when it is still the file that was picked and at most `max`
+/// bytes.
+fn selected_file_bytes(file: &SelectedAttachment, max: u64) -> Option<Vec<u8>> {
+    if file.size_bytes > max {
         return None;
     }
     let source = File::open(&file.source_path).ok()?;
@@ -115,10 +125,7 @@ pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8
         return None;
     }
     let mut bytes = Vec::with_capacity(file.size_bytes as usize);
-    source
-        .take(ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    source.take(max + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 != file.size_bytes {
         return None;
     }
@@ -126,6 +133,56 @@ pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8
 }
 
 impl DesktopState {
+    /// A selected video's bytes, for the sender's webview to draw its poster from, read without
+    /// acquiring or consuming the selection. Empty when the file is larger than
+    /// [`VIDEO_POSTER_SOURCE_MAX_BYTES`] or changed since it was picked.
+    pub(crate) async fn attachment_selection_video_source(
+        &self,
+        target: AttachmentThumbnailTarget,
+        selection_token: String,
+        generation: u32,
+        attachment_index: u32,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        let target = target.resolve()?;
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let permit = THUMBNAIL_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let selected = self
+            .attachment_selections
+            .lock_unpoisoned()
+            .thumbnail_file(
+                &selection_token,
+                account_id,
+                self.session_id,
+                target,
+                generation,
+                attachment_index,
+                now_ms(),
+            )
+            .map_err(map_attachment_selection_error)?;
+        if !super::scoped_attachments::scoped_attachment_media_type(selected.file_name.as_str())
+            .as_str()
+            .starts_with("video/")
+        {
+            return Ok(Vec::new());
+        }
+        Ok(tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            selected_file_bytes(&selected, VIDEO_POSTER_SOURCE_MAX_BYTES)
+        })
+        .await
+        .unwrap_or(None)
+        .unwrap_or_default())
+    }
+
     pub(crate) async fn attachment_stored_thumbnail(
         &self,
         target: StoredAttachmentThumbnailTarget,

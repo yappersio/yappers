@@ -52,6 +52,12 @@ export interface ScopedAttachmentSelectionRef {
 }
 
 /** Distinct from `ScopedMessageSentResponse` even though the shape is identical -- the Rust response type is its own from-scratch struct, not a reuse of that sibling type, so this mirrors that choice rather than importing across bridge modules. */
+/** A poster the sender drew for one selected video: its file's index in the selection, and its JPEG in base64. */
+export interface OutgoingVideoPoster {
+  fileIndex: number;
+  jpeg: string;
+}
+
 export interface ScopedSendAttachmentsResponse {
   messageId: string;
   operationId: string;
@@ -199,6 +205,7 @@ export async function scopedSendAttachments(
   references: readonly import("../state/sendIntents").SpaceReference[] = [],
   thread: string | null = null,
   forwarded = false,
+  videoPosters: readonly OutgoingVideoPoster[] = [],
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -221,6 +228,7 @@ export async function scopedSendAttachments(
     ...(references.length === 0 ? {} : { references: [...references] }),
     // Forwarding: the caption and files go labelled forwarded from another chat.
     ...(forwarded ? { forwarded: true } : {}),
+    ...(videoPosters.length === 0 ? {} : { videoPosters: videoPosters.map(({ fileIndex, jpeg }) => ({ fileIndex, jpeg })) }),
   }).then(parseScopedSendAttachmentsResponse);
 }
 

@@ -702,6 +702,10 @@ extensions! {
         /// its thumbnail names one of the files. Even: an older build shows the caption and the
         /// thumbnail as a plain image.
         34 => link_preview: crate::link_preview::LinkPreview,
+        /// The posters of the DM's videos, built by the sender (`crate::video_poster`): pairs of
+        /// file indexes, a video and its JPEG poster. Even: an older build shows the poster as
+        /// one more plain image.
+        36 => video_posters: crate::video_poster::VideoPosters,
     }
 }
 

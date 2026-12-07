@@ -1027,6 +1027,7 @@ const KNOWN_EXT_FIELDS: &[(u8, &str, [bool; 4])] = &[
     (30, "components", [false, true, false, false]),
     (32, "forwarded", [true, false, false, false]),
     (34, "link_preview", [false; 4]),
+    (36, "video_posters", [false, true, false, false]),
 ];
 /// The text bounds the decoder holds a body to: characters, text bytes, attachment
 /// references, body bytes.

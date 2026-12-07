@@ -24,6 +24,7 @@ import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { renderAttachments } from "../../shared/ui/viewer/AttachmentGrid";
+import { posterPairs } from "../../shared/ui/viewer/senderPoster";
 import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonProfileHost } from "../profile/PersonProfileHost";
@@ -712,6 +713,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // (or nowhere, when the card is not shown), never again in the file list.
   const thumbnailFile = message.linkPreview?.thumbnail === undefined
     ? undefined : message.attachments[message.linkPreview.thumbnail];
+  // A video's poster is one of the message's own files: it shows on the video, never as a file.
+  const posters = posterPairs(message.videoPosters, message.attachments.length);
   const renderThumbnail = (index: number): ReactNode => {
     const file = message.attachments[index];
     return file === undefined || file.state !== "available" ? null : fileCard(file);
@@ -1199,7 +1202,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const files = message.attachments.filter(
     // The preview's picture leaves the list only where the card draws it; a file that cannot be
     // drawn there (not downloaded yet) stays an ordinary file the reader can see and open.
-    (file) => file !== appBundle && (file !== thumbnailFile || file.state !== "available"),
+    (file, index) => file !== appBundle && !posters.isPoster(index)
+      && (file !== thumbnailFile || file.state !== "available"),
   );
   const appCard = app === undefined || appBundle === undefined ? null : (
     <WebxdcCard
@@ -1232,6 +1236,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       friend={peerFriend}
       peerName={peerName}
       senderName={message.direction === "outgoing" ? selfName : peerName}
+      posterAttachment={message.attachments[posters.posterOf(message.attachments.indexOf(file)) ?? -1]}
     />
   );
   const stickerView = stickerFile !== undefined && message.sticker !== undefined

@@ -327,6 +327,7 @@ export async function dmSendAttachments(
   attachmentSelection: DmAttachmentSelectionRef,
   replyTo: string | null = null,
   forwarded = false,
+  videoPosters: readonly import("./scopedAttachmentsBridge").OutgoingVideoPoster[] = [],
 ): Promise<PacketDeliveryResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
   assertSelectionRef(attachmentSelection);
@@ -344,6 +345,7 @@ export async function dmSendAttachments(
       ...(attachmentSelection.allowUnstripped === true ? { allowUnstripped: true } : {}),
     },
     ...(forwarded ? { forwarded: true } : {}),
+    ...(videoPosters.length === 0 ? {} : { videoPosters: videoPosters.map(({ fileIndex, jpeg }) => ({ fileIndex, jpeg })) }),
   }).then(parsePacketDelivery);
 }
 

@@ -73,7 +73,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     const { queue } = freshQueue();
     queue.enqueue({ ...TARGET, files: FILES }, "the report and a photo");
     await settle();
-    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the report and a photo", FILES.selection, null);
+    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the report and a photo", FILES.selection, null, false, []);
     expect(sendDirectMessage).not.toHaveBeenCalled();
   });
 

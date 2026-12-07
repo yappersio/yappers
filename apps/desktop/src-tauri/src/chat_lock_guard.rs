@@ -166,6 +166,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Typed("target"),
     ),
     (
+        "attachment_selection_video_source",
+        TargetSpec::Typed("target"),
+    ),
+    (
         "attachment_selection_image_preview",
         TargetSpec::Typed("target"),
     ),

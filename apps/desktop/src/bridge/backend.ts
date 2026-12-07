@@ -587,6 +587,8 @@ export interface ConversationMessageSnapshot {
   forwarded?: boolean;
   /** The preview the sender embedded for a link in the text; absent when none. */
   linkPreview?: import("./scopedMessageDto").LinkPreview;
+  /** The sender-made posters of this DM's videos, as pairs of its attachment indexes. */
+  videoPosters?: import("./scopedMessageDto").VideoPosterPair[];
   /** #220: stable references, spans in UTF-16 units of the shown text. */
   references?: readonly import("./scopedMessageDto").ScopedMessageReference[];
 }

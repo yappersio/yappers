@@ -142,6 +142,8 @@ describe("sendScopedAttachmentsAction", () => {
       [],
       [],
       null,
+      false,
+      [],
     );
     expect(result).toEqual({ ok: true });
   });
@@ -163,6 +165,8 @@ describe("sendScopedAttachmentsAction", () => {
       [],
       [],
       null,
+      false,
+      [],
     );
   });
 
@@ -182,6 +186,8 @@ describe("sendScopedAttachmentsAction", () => {
       [],
       [],
       null,
+      false,
+      [],
     );
   });
 
@@ -204,6 +210,8 @@ describe("sendScopedAttachmentsAction", () => {
       [mentioned],
       [],
       null,
+      false,
+      [],
     );
   });
 
@@ -268,6 +276,8 @@ describe("attach -> remove -> send (the composer's own full sequence)", () => {
       [],
       [],
       null,
+      false,
+      [],
     );
     expect(sendOutcome).toEqual({ ok: true });
   });

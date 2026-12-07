@@ -640,6 +640,36 @@ impl DesktopState {
         references: Option<Vec<super::ScopedTextReferenceInput>>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        self.scoped_send_attachments_with_posters(
+            space_id,
+            channel_id,
+            text,
+            reply_to,
+            thread,
+            mentions,
+            references,
+            attachment_selection,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// [`Self::scoped_send_attachments`] with the posters the webview drew for the selection's
+    /// videos (`hub_core::video_poster`): each good one goes out as one more attachment of the
+    /// message, named by index in its extension region; any other is left out.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn scoped_send_attachments_with_posters(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: Option<String>,
+        reply_to: Option<String>,
+        thread: Option<String>,
+        mentions: Vec<String>,
+        references: Option<Vec<super::ScopedTextReferenceInput>>,
+        attachment_selection: ScopedAttachmentSelectionRef,
+        video_posters: Vec<super::VideoPosterInput>,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         self.scoped_send_attachments_with_rich(
             space_id,
             channel_id,
@@ -651,6 +681,7 @@ impl DesktopState {
             attachment_selection,
             None,
             false,
+            video_posters,
         )
         .await
     }
@@ -676,6 +707,7 @@ impl DesktopState {
             attachment_selection,
             None,
             true,
+            Vec::new(),
         )
         .await
     }
@@ -704,6 +736,7 @@ impl DesktopState {
             attachment_selection,
             Some(rich),
             false,
+            Vec::new(),
         )
         .await
     }
@@ -721,6 +754,7 @@ impl DesktopState {
         attachment_selection: ScopedAttachmentSelectionRef,
         rich: Option<hub_app::ScopedBotRich>,
         forwarded: bool,
+        video_posters: Vec<super::VideoPosterInput>,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let thread = thread
             .as_deref()
@@ -770,6 +804,7 @@ impl DesktopState {
                 attachment_selection.allow_unstripped,
                 rich.as_ref(),
                 forwarded,
+                &video_posters,
                 now,
             )
             .await;
@@ -824,6 +859,7 @@ impl DesktopState {
         allow_unstripped: bool,
         rich: Option<&hub_app::ScopedBotRich>,
         forwarded: bool,
+        video_posters: &[super::VideoPosterInput],
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -858,7 +894,7 @@ impl DesktopState {
             allow_unstripped,
         )
         .await?;
-        let outgoing: Vec<ScopedOutgoingAttachment> = lease
+        let mut outgoing: Vec<ScopedOutgoingAttachment> = lease
             .files
             .iter()
             .zip(&sources.paths)
@@ -868,6 +904,18 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        // The posters follow the files as attachments of their own; deleted when the send ends.
+        let posters = super::video_posters::VideoPosterFiles::prepare(
+            video_posters,
+            &lease.files,
+            &staging_directory,
+        );
+        let (poster_name, poster_type) = super::video_posters::VideoPosterFiles::travelling_names();
+        outgoing.extend(posters.paths.iter().map(|path| ScopedOutgoingAttachment {
+            source_path: path.clone(),
+            file_name: poster_name.clone(),
+            media_type: poster_type.clone(),
+        }));
         self.stage_and_commit_scoped_attachments(
             room_id,
             channel_id,
@@ -879,6 +927,7 @@ impl DesktopState {
                 thread,
                 rich: rich.cloned(),
                 forwarded,
+                video_posters: posters.pairs.clone(),
             },
             outgoing,
             &blobs,
@@ -988,6 +1037,7 @@ impl DesktopState {
                     thread: None,
                     rich: None,
                     forwarded: false,
+                    video_posters: Vec::new(),
                 },
                 outgoing,
                 &blobs,
@@ -1031,6 +1081,7 @@ impl DesktopState {
             thread,
             rich,
             forwarded,
+            video_posters,
         } = message;
         let started = std::time::Instant::now();
         let files = outgoing.len();
@@ -1080,6 +1131,7 @@ impl DesktopState {
         staged.set_thread(thread);
         staged.set_bot_rich(rich);
         staged.set_forwarded(forwarded);
+        staged.set_video_posters(video_posters);
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -2152,6 +2204,8 @@ struct ScopedAttachmentMessage<'a> {
     rich: Option<hub_app::ScopedBotRich>,
     /// The message is forwarded from another chat.
     forwarded: bool,
+    /// The video posters among `outgoing`, named by index.
+    video_posters: Vec<hub_core::video_poster::VideoPoster>,
 }
 
 #[cfg(test)]

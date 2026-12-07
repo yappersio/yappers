@@ -1,7 +1,7 @@
 import type { ConversationPageResponse, ConversationAroundResponse, ConversationMessageSnapshot,
   ConversationReplySnapshot, DirectPinnedMessagesResponse } from "./backend";
 import { parseDmAttachment } from "./dmAttachmentDto";
-import { parseLinkPreview, parseScopedPoll, parseStickerPackRef } from "./scopedMessageDto";
+import { parseLinkPreview, parseScopedPoll, parseStickerPackRef, parseVideoPosters } from "./scopedMessageDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalString,
@@ -15,7 +15,7 @@ const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "c
 /** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy, a poll,
  * a GIF reference that does not validate, a sticker, the forwarded label, a link preview). */
 const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
-  "poll", "gifInvalid", "sticker", "forwarded", "linkPreview"];
+  "poll", "gifInvalid", "sticker", "forwarded", "linkPreview", "videoPosters"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -94,6 +94,7 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   const sticker = message.sticker === undefined || message.sticker === null
     ? null : parseSticker(message.sticker);
   const linkPreview = message.linkPreview === undefined ? undefined : parseLinkPreview(message.linkPreview);
+  const videoPosters = message.videoPosters === undefined ? undefined : parseVideoPosters(message.videoPosters);
   return {
     ...message,
     replyTo,
@@ -101,6 +102,7 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
     gif,
     sticker,
     ...(linkPreview === undefined ? {} : { linkPreview }),
+    ...(videoPosters === undefined ? {} : { videoPosters }),
     pinned: message.pinned === true,
     friendCopy: message.friendCopy === true,
     ...(message.poll === undefined ? {} : { poll }),

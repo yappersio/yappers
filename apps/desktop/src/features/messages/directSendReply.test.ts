@@ -90,9 +90,9 @@ describe("a direct message that answers another (test round 1, T20)", () => {
   it("passes the delivery id along with the files it carries", async () => {
     vi.mocked(dmSendAttachments).mockResolvedValue(delivered("d3"));
     await sendDirect({ ...TARGET, files: FILES, replyTo: REPLY }, "the photo");
-    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the photo", FILES.selection, REPLY.targetId);
+    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the photo", FILES.selection, REPLY.targetId, false, []);
     await sendDirect({ ...TARGET, files: FILES }, "");
-    expect(vi.mocked(dmSendAttachments).mock.calls[1]).toEqual([PEER, null, FILES.selection, null]);
+    expect(vi.mocked(dmSendAttachments).mock.calls[1]).toEqual([PEER, null, FILES.selection, null, false, []]);
   });
 
   it("keeps its answer through the queue and through a retry", async () => {
