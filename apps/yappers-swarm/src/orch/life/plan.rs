@@ -532,6 +532,7 @@ pub fn generate(config: &Config, plan: &mut Plan) -> LifePlan {
     prologue(config, &mut world, &mut actions, &mut rng, &mut notes);
     random_loop(config, &mut world, &mut actions, &mut rng);
     actions.sort_by_key(|action| (action.at_ms, action.id.clone()));
+    end_main_dms_of_broken_friendships(plan, &actions);
     let checkpoints = checkpoints(config);
     LifePlan {
         seed: config.seed,
@@ -541,6 +542,41 @@ pub fn generate(config: &Config, plan: &mut Plan) -> LifePlan {
         spares,
         notes,
     }
+}
+
+/// A block or a removal ends the friendship for good: an unblock restores no contact
+/// (ADR 0009), and the planner never asks the pair again. The main plan's DMs of that pair
+/// are written without knowing this, so from the break on they are cut -- a DM, an edit, a
+/// delete or a reaction sent after it is refused with `ContactNotAccepted` by design (the
+/// 2026-12-06 intensive run s14: 144 `send_dm` and 29 `send_dm_files` failures, all between
+/// pairs the life plan had blocked or removed).
+fn end_main_dms_of_broken_friendships(plan: &mut Plan, actions: &[LifeAction]) {
+    let mut broken: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for action in actions {
+        if matches!(action.kind.as_str(), "block" | "remove_friend") {
+            let at = broken
+                .entry(pair(&action.actor, &action.peer))
+                .or_insert(action.at_ms);
+            *at = (*at).min(action.at_ms);
+        }
+    }
+    plan.dms.retain_mut(|dm| {
+        let Some(at) = broken.get(&pair(&dm.from, &dm.to)) else {
+            return true;
+        };
+        if dm.at_ms >= *at {
+            return false;
+        }
+        dm.reactions.retain(|reaction| reaction.at_ms < *at);
+        if dm.edit.as_ref().is_some_and(|edit| edit.at_ms >= *at) {
+            dm.edit = None;
+        }
+        if dm.delete_at_ms.is_some_and(|delete| delete >= *at) {
+            dm.delete_at_ms = None;
+            dm.delete_device_pref = None;
+        }
+        true
+    });
 }
 
 fn add_spares(
@@ -2516,6 +2552,50 @@ mod tests {
                             action.kind,
                             action.at_ms,
                             action.space
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_main_dm_is_planned_after_the_pair_is_blocked_or_removed() {
+        // 2026-12-06 intensive run s14: the busy DM plan kept sending between pairs the
+        // life plan had blocked or removed, 173 refusals by design.
+        for config in [Config::intensive(7_200), config()] {
+            for seed in 1..=8_u64 {
+                let mut config = config.clone();
+                config.seed = seed;
+                let mut base = plan::generate(&config);
+                let life = generate(&config, &mut base);
+                let broken: Vec<_> = life
+                    .actions
+                    .iter()
+                    .filter(|action| matches!(action.kind.as_str(), "block" | "remove_friend"))
+                    .collect();
+                for action in broken {
+                    let pair = pair(&action.actor, &action.peer);
+                    for dm in &base.dms {
+                        if super::pair(&dm.from, &dm.to) != pair {
+                            continue;
+                        }
+                        let last = [
+                            Some(dm.at_ms),
+                            dm.edit.as_ref().map(|edit| edit.at_ms),
+                            dm.delete_at_ms,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .chain(dm.reactions.iter().map(|reaction| reaction.at_ms))
+                        .max()
+                        .unwrap_or(0);
+                        assert!(
+                            last < action.at_ms,
+                            "seed {seed}: {} touches a DM of {pair:?} at {last}, after {} at {}",
+                            dm.key,
+                            action.kind,
+                            action.at_ms
                         );
                     }
                 }
