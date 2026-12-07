@@ -28,6 +28,23 @@ pub async fn attachment_selection_thumbnail(
         .map_err(Into::into)
 }
 
+/// A selected video's raw bytes (an `ArrayBuffer`) for the sender's webview to draw its poster
+/// from; empty when it is no video, too large, or changed since it was picked.
+#[tauri::command]
+pub async fn attachment_selection_video_source(
+    target: AttachmentThumbnailTarget,
+    selection_token: String,
+    generation: u32,
+    attachment_index: u32,
+    state: Active,
+) -> Result<tauri::ipc::Response, CommandError> {
+    state
+        .attachment_selection_video_source(target, selection_token, generation, attachment_index)
+        .await
+        .map(tauri::ipc::Response::new)
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn attachment_stored_thumbnail(
     target: StoredAttachmentThumbnailTarget,

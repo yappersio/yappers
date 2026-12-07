@@ -24,6 +24,7 @@ import { previewRetryDelay } from "./previewRetry";
 import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
 import { useCurrentSession } from "../../../state/session/currentSession";
 import { useAttachmentGridTile } from "./AttachmentGrid";
+import { useSenderPoster, type PosterFileRef } from "./senderPoster";
 import { cachedVideoPoster, takeVideoPoster, videoPosterEligible, type VideoPoster } from "./videoPoster";
 
 /**
@@ -174,7 +175,7 @@ export function InlineAttachmentBody({ source, kind, preview, poster, requested,
  * budget, and past it Play opens the viewer (or downloads the file first). A preview that fails
  * to decode gives its box up, and the card stands alone as a row (#69).
  */
-export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, cancelAutomaticFetch, trustedSender = true, children }: {
+export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, cancelAutomaticFetch, trustedSender = true, posterFile, children }: {
   /** Account and attachment identity; another account cannot inherit the old media URL. */
   identity: string;
   automaticDownloadId: string;
@@ -188,6 +189,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   cancelAutomaticFetch?(): void;
   thumbnail?(live: () => boolean, reducedMotion: boolean): Promise<string | null>;
   onOpen(): void;
+  /** The picture the video's sender made for it: another file of the message, drawn before Play. */
+  posterFile?: PosterFileRef;
   children(slots: AttachmentSlots): ReactNode;
 }) {
   const { messages } = useI18n();
@@ -367,6 +370,10 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, kind, visible, available]);
 
+  // The sender's own poster comes first; the frame drawn from a local copy stays its fallback.
+  const senderPoster = useSenderPoster(posterFile, kind === "video" && visible && observed.current, trustedSender);
+  const shownPoster = senderPoster === null ? poster : { ...senderPoster, duration: poster?.duration ?? null };
+
   const shown = visible && observed.current ? preview : null;
   const audioUrl = shown?.kind === "audio" ? shown.url : undefined;
   const sound = useMediaSnapshot(audio, () => fail());
@@ -454,7 +461,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       style={sized ? frameStyle(imageSize) : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
-      <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={poster} requested={requested}
+      <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={shownPoster} requested={requested}
         playable={playable} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
         band={children({ variant: "band" })} />
     </div>

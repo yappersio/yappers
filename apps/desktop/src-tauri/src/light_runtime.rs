@@ -1145,6 +1145,7 @@ mod tests {
             friend_copy: false,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         }
     }
 

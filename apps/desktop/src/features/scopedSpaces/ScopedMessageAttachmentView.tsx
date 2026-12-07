@@ -124,6 +124,7 @@ export function ScopedMessageAttachmentView({
   received = true,
   automatic = true,
   newcomerSentAtMs,
+  posterAttachment,
 }: {
   accountId: string;
   spaceId: string;
@@ -141,6 +142,8 @@ export function ScopedMessageAttachmentView({
   automatic?: boolean;
   /** When a newcomer on probation sent the message: its risky files are held back for a while. */
   newcomerSentAtMs?: number;
+  /** The picture the sender made for this video, another file of the message: drawn before Play. */
+  posterAttachment?: ScopedMessageAttachment;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -419,6 +422,20 @@ export function ScopedMessageAttachmentView({
       source={viewerSource} available={attachment.state === "available"} downloadable={automatic && attachment.state === "not_downloaded"}
       download={download} onOpen={() => setViewer("open")}
       cancelAutomaticFetch={() => void cancelScopedAttachmentFetch(spaceId, channelId, attachment.originOperationId)}
+      posterFile={posterAttachment === undefined ? undefined : {
+        identity: `${accountId}:${spaceId}:${channelId}:${createOperationId}:${posterAttachment.originOperationId}`,
+        automaticDownloadId: `space:${posterAttachment.originOperationId}`,
+        available: posterAttachment.state === "available",
+        downloadable: automatic && posterAttachment.state === "not_downloaded",
+        expected: attachmentMetadataSnapshot(posterAttachment),
+        download: async (purpose, metadata) => {
+          const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
+            posterAttachment.originOperationId, purpose, metadata);
+          return result.ok && !result.waiting;
+        },
+        thumbnail: (live, reducedMotion) => loadStoredAttachmentImage(posterAttachment, { kind: "spaceChannel", spaceId, channelId,
+          createOperationId, originOperationId: posterAttachment.originOperationId }, live, reducedMotion, 1024),
+      }}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
     {(slots) => (

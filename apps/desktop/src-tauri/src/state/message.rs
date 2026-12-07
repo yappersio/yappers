@@ -188,6 +188,9 @@ struct ConversationMessageSnapshot {
     /// The link preview its sender embedded, when it passed every reader check; sent only then.
     #[serde(skip_serializing_if = "Option::is_none")]
     link_preview: Option<super::LinkPreviewSnapshot>,
+    /// The video posters its sender embedded, when they passed every reader check; sent only then.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    video_posters: Vec<super::VideoPosterSnapshot>,
 }
 
 /// #142: one page of a conversation's shared pinned list, newest change
@@ -1514,6 +1517,7 @@ impl ConversationMessageSnapshot {
                 sticker: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: Vec::new(),
             };
         }
         Self {
@@ -1557,6 +1561,11 @@ impl ConversationMessageSnapshot {
                 .link_preview
                 .as_ref()
                 .map(super::LinkPreviewSnapshot::from),
+            video_posters: message
+                .video_posters
+                .iter()
+                .map(super::VideoPosterSnapshot::from)
+                .collect(),
         }
     }
 }
@@ -1653,6 +1662,7 @@ mod tests {
             friend_copy: false,
             forwarded: false,
             link_preview: None,
+            video_posters: Vec::new(),
         }
     }
 

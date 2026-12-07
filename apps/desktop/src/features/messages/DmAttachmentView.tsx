@@ -95,6 +95,7 @@ export function DmAttachmentView({
   senderName,
   received = true,
   friend = true,
+  posterAttachment,
 }: {
   accountId: string;
   peerAccountId: string;
@@ -107,6 +108,8 @@ export function DmAttachmentView({
   received?: boolean;
   /** Whether the peer is a friend: a stranger's photos wait for a tap unless the reader allows everyone. */
   friend?: boolean;
+  /** The picture the sender made for this video, another file of the message: drawn before Play. */
+  posterAttachment?: DmAttachmentSnapshot;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.dmFiles;
@@ -285,6 +288,17 @@ export function DmAttachmentView({
       automaticDownloadId={`dm:${attachment.contentId}`} trustedSender={friend}
       source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
       download={fetchFile} onOpen={() => setViewer("open")}
+      posterFile={posterAttachment === undefined ? undefined : {
+        identity: `${accountId}:${peerAccountId}:${deliveryId}:${posterAttachment.contentId}`,
+        automaticDownloadId: `dm:${posterAttachment.contentId}`,
+        available: posterAttachment.state === "available",
+        downloadable: posterAttachment.state === "not_downloaded",
+        expected: attachmentMetadataSnapshot(posterAttachment),
+        download: async (purpose, metadata) => (await dmTransfers.download(
+          { accountId, peerAccountId, deliveryId, contentId: posterAttachment.contentId }, purpose, metadata)).kind === "done",
+        thumbnail: (live, reducedMotion) => loadStoredAttachmentImage(posterAttachment, { kind: "directMessage", peerAccountId,
+          deliveryId, contentId: posterAttachment.contentId }, live, reducedMotion, 1024),
+      }}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
         deliveryId, contentId: attachment.contentId }, live, reducedMotion, 1024)}>
     {(slots) => (

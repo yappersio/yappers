@@ -359,6 +359,8 @@ mod server_link;
 pub use server_link::{ServerLink, ServerLinkAppliedResponse, ServerLinkError, ServerLinkResponse};
 mod reporting;
 mod scoped_attachments;
+mod video_posters;
+pub use video_posters::{VideoPosterInput, VideoPosterSnapshot};
 mod scoped_fetch_cancellation;
 use scoped_fetch_cancellation::ScopedFetchCancellations;
 mod scoped_channel_access;

@@ -32,6 +32,7 @@ pub async fn scoped_send_attachments(
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     attachment_selection: ScopedAttachmentSelectionRef,
     forwarded: Option<bool>,
+    video_posters: Option<Vec<crate::state::VideoPosterInput>>,
     state: Active,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
     // Forwarding (the message menu's Forward) sends the caption and files alone, labelled.
@@ -42,7 +43,7 @@ pub async fn scoped_send_attachments(
             .map_err(Into::into);
     }
     state
-        .scoped_send_attachments(
+        .scoped_send_attachments_with_posters(
             space_id,
             channel_id,
             text,
@@ -51,6 +52,7 @@ pub async fn scoped_send_attachments(
             mentions.unwrap_or_default(),
             references,
             attachment_selection,
+            video_posters.unwrap_or_default(),
         )
         .await
         .map_err(Into::into)

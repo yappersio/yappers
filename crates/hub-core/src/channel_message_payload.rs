@@ -291,6 +291,10 @@ extensions! {
         /// thumbnail names one of the attachments by index. Only a create's value counts. Even:
         /// an older build shows the text and the thumbnail as a plain image.
         34 => link_preview: crate::link_preview::LinkPreview,
+        /// The posters of the message's videos, built by the sender (`crate::video_poster`):
+        /// pairs of attachment indexes, a video and its JPEG poster. Only a create's value
+        /// counts. Even: an older build shows the poster as one more plain image.
+        36 => video_posters: crate::video_poster::VideoPosters,
     }
 }
 

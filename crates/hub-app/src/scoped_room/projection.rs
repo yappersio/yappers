@@ -1044,6 +1044,11 @@ pub struct ScopedMessageView {
     /// passes every reader check against the shown text and attachments; its thumbnail names
     /// one of the attachments by index, which a reader shows in the card and not as a file.
     pub link_preview: Option<Box<hub_core::link_preview::LinkPreview>>,
+    /// The video posters the create's author embedded (`hub_core::video_poster`), only when
+    /// every pair passes the reader check against the shown attachments; each names a video
+    /// and its poster file by index, and a reader shows the poster on the video and not as a
+    /// file.
+    pub video_posters: Vec<hub_core::video_poster::VideoPoster>,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -3044,6 +3049,7 @@ impl ScopedRoomUseCases {
                 bot_rich: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: Vec::new(),
             });
         }
         let Some(current) = &message.current else {
@@ -3073,6 +3079,7 @@ impl ScopedRoomUseCases {
                 bot_rich: None,
                 forwarded: false,
                 link_preview: None,
+                video_posters: Vec::new(),
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3125,6 +3132,22 @@ impl ScopedRoomUseCases {
             }
             _ => None,
         };
+        let video_posters = match (&content, review.is_none()) {
+            (ScopedMessageContent::Available { attachments, .. }, true) => {
+                let files: Vec<_> = attachments
+                    .iter()
+                    .map(|attachment| {
+                        crate::link_preview::space_preview_attachment(
+                            &attachment.media_type,
+                            &attachment.file_name,
+                            attachment.plaintext_bytes,
+                        )
+                    })
+                    .collect();
+                hub_core::video_poster::readable_video_posters(ext.video_posters.as_ref(), &files)
+            }
+            _ => Vec::new(),
+        };
 
         Ok(ScopedMessageView {
             message_id,
@@ -3168,6 +3191,7 @@ impl ScopedRoomUseCases {
             }),
             forwarded: ext.forwarded.is_some(),
             link_preview,
+            video_posters,
         })
     }
 
@@ -3675,6 +3699,7 @@ pub(super) fn shown_revision(
     // Only the create says whether the message was forwarded, and what its link preview is.
     ext.forwarded = create.payload.ext.forwarded;
     ext.link_preview = create.payload.ext.link_preview;
+    ext.video_posters = create.payload.ext.video_posters;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             ext,

@@ -25,6 +25,7 @@ import {
   type SpaceAttachmentSelection,
 } from "../../bridge/backend";
 import { scopedSendAttachments } from "../../bridge/scopedAttachmentsBridge";
+import { outgoingVideoPosters } from "../attachments/outgoingVideoPosters";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
 
@@ -123,6 +124,7 @@ export async function sendScopedAttachmentsAction(
   thread: string | null = null,
 ): Promise<ScopedSendAttachmentsResult> {
   try {
+    const videoPosters = await outgoingVideoPosters({ kind: "spaceChannel", spaceId, channelId }, selection, selection.files);
     await scopedSendAttachments(
       spaceId,
       channelId,
@@ -136,6 +138,8 @@ export async function sendScopedAttachmentsAction(
       mentions,
       references,
       thread,
+      false,
+      videoPosters,
     );
     await loadScopedChannelMessages(store, spaceId, channelId);
     uiSound("transferDone");

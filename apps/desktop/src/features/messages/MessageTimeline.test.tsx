@@ -366,6 +366,41 @@ describe("MessageTimeline embedded link previews", () => {
   });
 });
 
+// The poster a video's sender made is one more file of the message, named by the message's pairs:
+// it never shows in the list of files, while a message without pairs lists every file it has.
+describe("MessageTimeline sender-made video posters", () => {
+  const video: DmAttachmentSnapshot = {
+    contentId: "a".repeat(64),
+    fileName: "clip.mp4",
+    mediaType: "video/mp4",
+    plaintextBytes: 4_000_000,
+    state: "available",
+    failure: null,
+    fetchCancelId: null,
+  };
+  const poster: DmAttachmentSnapshot = {
+    ...video,
+    contentId: "b".repeat(64),
+    fileName: "poster.jpg",
+    mediaType: "image/jpeg",
+    plaintextBytes: 20_000,
+  };
+
+  it("hides the poster file and keeps the video", () => {
+    const html = render([fixture({ text: "my clip", attachments: [video, poster], videoPosters: [{ video: 0, poster: 1 }] })]);
+    expect(html).toContain("clip.mp4");
+    expect(html).not.toContain("poster.jpg");
+  });
+
+  it("lists the poster as an ordinary file when the message names no pair, or a bad one", () => {
+    const plain = render([fixture({ text: "my clip", attachments: [video, poster] })]);
+    expect(plain).toContain("clip.mp4");
+    expect(plain).toContain("poster.jpg");
+    const bad = render([fixture({ text: "my clip", attachments: [video, poster], videoPosters: [{ video: 0, poster: 7 }] })]);
+    expect(bad).toContain("poster.jpg");
+  });
+});
+
 // Test round 1, wave 4: a DM's text is drawn as markup with pills for the two people's names, and a
 // reply quotes the message it answers above its text, in a conversation as in a Space.
 describe("MessageTimeline text", () => {

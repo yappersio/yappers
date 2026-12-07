@@ -9,6 +9,7 @@ import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
 import { ForwardedMarker } from "../../shared/ui/composite/ForwardedMarker";
 import { attachmentMenuAt, withAttachmentMenu } from "../../shared/ui/viewer/attachmentMenu";
 import { renderAttachments } from "../../shared/ui/viewer/AttachmentGrid";
+import { posterPairs } from "../../shared/ui/viewer/senderPoster";
 import { forwardPayload, type ForwardFile } from "../forward/forwardModel";
 import { startForward } from "../forward/forwardStart";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
@@ -185,6 +186,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     dateTime: new Date(message.createdAtMs).toISOString(),
   }), [message.createdAtMs, timeFormat]);
   const attachments = message.content.kind === "available" ? message.content.attachments : [];
+  // A video's poster is one of the message's own files: it shows on the video, never as a file.
+  const posters = posterPairs(message.videoPosters, attachments.length);
   // A picture a card shows (a bot embed's or the link preview's) is one of the message's own files.
   const renderAttachmentThumbnail = (index: number): ReactNode => {
     const file = attachments[index];
@@ -637,17 +640,19 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         newcomerSentAtMs={message.newcomer === true ? message.createdAtMs : undefined}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
         senderAccountId={message.authorAccountId}
+        posterAttachment={attachments[posters.posterOf(attachments.indexOf(attachment)) ?? -1]}
       />
     );
   const botRich = live && authorFacts?.bot === true && message.botRich !== undefined ? message.botRich : null;
   // An embed's thumbnail is one of the message's own files: it shows in its card, not again below.
-  const thumbnails = new Set(
-    [...(botRich?.embeds ?? []).map((embed) => embed.thumbnail), message.linkPreview?.thumbnail].flatMap(
+  const thumbnails = new Set([
+    ...[...(botRich?.embeds ?? []).map((embed) => embed.thumbnail), message.linkPreview?.thumbnail].flatMap(
       (index) => (index === undefined || attachments[index] === undefined
         || attachments[index].state !== "available"
         ? [] : [attachments[index].originOperationId]),
     ),
-  );
+    ...attachments.filter((_, index) => posters.isPoster(index)).map((file) => file.originOperationId),
+  ]);
   const bodyWithBot: MessageBodyParts = botRich === null
     ? bodyWithPoll
     : {

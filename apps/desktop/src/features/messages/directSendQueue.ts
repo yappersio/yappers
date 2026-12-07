@@ -30,6 +30,7 @@ import {
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
+import { outgoingVideoPosters } from "../attachments/outgoingVideoPosters";
 import {
   discardPendingSend,
   markPendingSend,
@@ -91,11 +92,18 @@ export async function sendDirect(
 ): Promise<PacketDeliveryResponse> {
   const replyTo = target.replyTo?.targetId ?? null;
   if (target.files !== undefined) {
+    const videoPosters = await outgoingVideoPosters(
+      { kind: "directMessage", peerAccountId: target.peerAccountId },
+      target.files.selection,
+      target.files.files,
+    );
     return dmSendAttachments(
       target.peerAccountId,
       text.trim().length > 0 ? text : null,
       target.files.selection,
       replyTo,
+      false,
+      videoPosters,
     );
   }
   const payload = encodeMessageDraft(text);
