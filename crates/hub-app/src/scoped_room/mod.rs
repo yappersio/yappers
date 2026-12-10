@@ -552,7 +552,9 @@ pub use join_request::{
 };
 pub use member_moderation::ScopedJoinGuard;
 pub use member_profiles::ScopedMemberPhoto;
-pub(crate) use member_profiles::{ScopedMemberPhotoReference, custody_own_member_photo};
+pub(crate) use member_profiles::{
+    ScopedMemberPhotoReference, custody_own_member_photo, local_automated, member_automated,
+};
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,

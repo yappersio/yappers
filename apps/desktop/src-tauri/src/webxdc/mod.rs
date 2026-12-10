@@ -1259,6 +1259,7 @@ async fn open_input(
         self_name,
         deployer_name: String::new(),
         is_host: state.webxdc_is_host(&prepared.record),
+        deployer_is_bot: state.webxdc_deployer_is_bot(&prepared.record),
         context,
         can_write: prepared.can_write,
         batch: prepared,
@@ -1492,6 +1493,8 @@ pub(crate) struct OpenInput {
     pub(crate) deployer_name: String,
     /// ADR 0069: this device sent the instance and hosts it.
     pub(crate) is_host: bool,
+    /// ADR 0069: the deployer's signed profile, as this device holds it, marks a bot account.
+    pub(crate) deployer_is_bot: bool,
     pub(crate) context: WebxdcContext,
     pub(crate) can_write: bool,
     pub(crate) batch: crate::state::webxdc::WebxdcPreparedStorage,
@@ -1772,6 +1775,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
             self_name: "Hostile probe".to_owned(),
             deployer_name: String::new(),
             is_host: false,
+            deployer_is_bot: false,
             context: WebxdcContext::Dm,
             can_write: true,
             batch: prepared,

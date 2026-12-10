@@ -928,6 +928,9 @@
     deployerName: typeof initial.deployerName === "string" ? initial.deployerName : "",
     // ADR 0069: this exact device sent the Yapp, so this page is its one host.
     isHost: initial.isHost === true,
+    // ADR 0069: the deployer's signed profile, as this host holds it, marks a bot account. A
+    // referee-style Yapp treats the deployer's state as authoritative only when this is true.
+    deployerIsBot: initial.deployerIsBot === true,
     get storageFull() {
       return storageFull;
     },

@@ -301,7 +301,12 @@ impl RunnerSlot {
             input.can_write,
             prepared.local.clone(),
         )
-        .with_deployer(deployer_addr, input.deployer_name.clone(), input.is_host);
+        .with_deployer(
+            deployer_addr,
+            input.deployer_name.clone(),
+            input.is_host,
+            input.deployer_is_bot,
+        );
         // Cost item (hunt 2026-11-21): nothing of the update log is read at open. The page
         // asks for the tail after the serial its app passes to `setUpdateListener` (its own
         // snapshot, kept in its storage, makes that the newest it has applied; 0 replays
@@ -1298,6 +1303,7 @@ mod tests {
             self_name: String::new(),
             deployer_name: String::new(),
             is_host: false,
+            deployer_is_bot: false,
             context: WebxdcContext::Dm,
             can_write: true,
             batch: crate::state::webxdc::WebxdcPreparedStorage {

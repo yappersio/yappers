@@ -152,6 +152,39 @@ impl<'app> WebxdcUseCases<'app> {
             .is_hosted(account, instance)?)
     }
 
+    /// ADR 0069: whether `record`'s deployer (the account that sent it into the chat) declares
+    /// itself automated, a bot (docs/design/bot-accounts.md), by the signed profile this device
+    /// holds: the local account's own profile, a DM peer's accepted contact card, or the
+    /// deployer's member card in the record's Space. Anything this device does not hold reads
+    /// false. Nothing the page says is consulted.
+    pub fn deployer_automated(&self, record: &WebxdcInstance) -> bool {
+        let deployer = record.created_by;
+        let local = record.account;
+        match record.place {
+            hub_store::WebxdcPlace::Dm { peer, .. } => {
+                if deployer == local {
+                    crate::scoped_room::local_automated(self.app, local)
+                } else if deployer == peer {
+                    self.app
+                        .store()
+                        .profile_cache()
+                        .get(local, peer)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|snapshot| {
+                            snapshot.card().unsigned.ext.automated == Some(true)
+                        })
+                } else {
+                    false
+                }
+            }
+            hub_store::WebxdcPlace::Channel { room_id, .. }
+            | hub_store::WebxdcPlace::AppRoom { room_id, .. } => {
+                crate::scoped_room::member_automated(self.app, room_id, deployer, local)
+            }
+        }
+    }
+
     /// The instance with `hex` as the host's opaque handle.
     pub fn instance_by_hex(
         &self,
