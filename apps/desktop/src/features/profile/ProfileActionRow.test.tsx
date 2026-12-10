@@ -18,7 +18,7 @@ function all(html: string, match: (node: MarkupNode) => boolean): MarkupNode[] {
 describe("the profile action row", () => {
   const html = renderToStaticMarkup(
     <ProfileActionGroup label="History">
-      <ProfileActionRow icon={<i data-test="icon" />} chevron state="Asked" tip={<b data-test="tip" />} onClick={vi.fn()}>
+      <ProfileActionRow icon={<i data-test="icon" />} state="Asked" tip={<b data-test="tip" />} onClick={vi.fn()}>
         Request history from a friend whose name is rather long
       </ProfileActionRow>
       <ProfileActionRow icon={<i />} tone="danger" onClick={vi.fn()}>Remove friend</ProfileActionRow>
@@ -32,7 +32,6 @@ describe("the profile action row", () => {
     const [first] = presses;
     expect(all(html, (node) => node.attrs["data-test"] === "icon")[0]?.parent?.attrs["data-part"]).toBe("icon");
     expect(all(html, (node) => node.attrs["data-part"] === "state")).toHaveLength(1);
-    expect(all(html, (node) => node.attrs["data-part"] === "chevron")).toHaveLength(1);
     // The tip is a sibling of the press button, never nested inside it (no button in a button).
     const tip = all(html, (node) => node.attrs["data-test"] === "tip")[0]!;
     for (let node = tip.parent; node !== null; node = node.parent) expect(node).not.toBe(first);

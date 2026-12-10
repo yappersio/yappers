@@ -262,7 +262,7 @@ export const messagesMessages = {
   localControls: "Neste dispositivo",
   localControlsDetail:
     "Cada um dos seus dispositivos mantém o próprio histórico.",
-  clearThisDeviceEllipsis: "Limpar a cópia deste dispositivo…",
+  clearThisDeviceEllipsis: "Limpar neste dispositivo…",
   clearThisDeviceTitle: "Limpar a cópia deste dispositivo?",
   clearThisDeviceDetail: (name: string) =>
     `Sua conversa com ${name} é removida deste dispositivo. Isso não pode ser desfeito.`,

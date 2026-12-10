@@ -114,6 +114,7 @@ export const inboxTitles = {
 export const backupBuddyMessages = {
   title: "Güvenilir arkadaş",
   action: (name: string) => `${name} güvenilir arkadaş olsun`,
+  actionShort: "Güvenilir arkadaş yap",
   manage: "Güvenilir arkadaş ayarları",
   stop: "Kaldır",
   benefit:

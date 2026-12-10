@@ -218,7 +218,6 @@ export function ConversationProfileDrawer({
           <LockChatAction accountId={accountId} chat={`dm:${profile.accountId}`} />
           {!isMobileRuntime() && <ProfileActionRow
             icon={<Eraser aria-hidden="true" />}
-            chevron
             data-focus-origin="conversation-clear-trigger"
             onClick={(event) => {
               markConversationClearOpener(event.currentTarget, profile.accountId);

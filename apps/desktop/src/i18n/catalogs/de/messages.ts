@@ -265,7 +265,7 @@ export const messagesMessages = {
   localControls: "Auf diesem Gerät",
   localControlsDetail:
     "Jedes deiner Geräte führt seinen eigenen Verlauf.",
-  clearThisDeviceEllipsis: "Kopie dieses Geräts löschen…",
+  clearThisDeviceEllipsis: "Auf diesem Gerät löschen…",
   clearThisDeviceTitle: "Kopie dieses Geräts löschen?",
   clearThisDeviceDetail: (name: string) =>
     `Dein Chat mit ${name} wird von diesem Gerät entfernt. Das kann nicht rückgängig gemacht werden.`,

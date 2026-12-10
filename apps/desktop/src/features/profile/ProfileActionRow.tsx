@@ -1,11 +1,10 @@
 // One action of a profile panel (a person's profile in the context column or the profile dialog):
 // the same row for every action, so the list reads as one set of buttons. A left icon slot, a
 // left-aligned label (never centred, wrapping to a second line rather than cutting mid-word), an
-// optional state or chevron at the end, and the help (?) as its own trailing icon button. The row
+// optional state at the end, and the help (?) as its own trailing icon button. The row
 // is a real button with the look's hover, focus and pressed states; only a destructive action
 // takes the danger tone. `ProfileActionGroup` gives a few rows a small section label.
 
-import { ChevronRight } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 
 const part = (name: string) =>
@@ -17,7 +16,6 @@ export function ProfileActionRow({
   onClick,
   tip,
   state,
-  chevron = false,
   tone,
   busy = false,
   disabled = false,
@@ -30,8 +28,6 @@ export function ProfileActionRow({
   tip?: ReactNode;
   /** A short state at the end of the row ("Asked", "Added"). */
   state?: ReactNode;
-  /** The row opens something: a chevron says so. */
-  chevron?: boolean;
   tone?: "danger";
   busy?: boolean;
   disabled?: boolean;
@@ -45,11 +41,6 @@ export function ProfileActionRow({
         <span data-scope="profile-action" data-part="label" data-type="row-title" className={part("label")}>{children}</span>
         {state !== undefined && state !== null && (
           <span data-scope="profile-action" data-part="state" data-type="caption" className={part("state")}>{state}</span>
-        )}
-        {chevron && (
-          <span data-scope="profile-action" data-part="chevron" aria-hidden="true" className={part("chevron")}>
-            <ChevronRight focusable={false} />
-          </span>
         )}
       </button>
       {tip !== undefined && <span data-scope="profile-action" data-part="tip" className={part("tip")}>{tip}</span>}

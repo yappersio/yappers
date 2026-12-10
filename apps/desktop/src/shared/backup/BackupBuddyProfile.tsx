@@ -57,11 +57,10 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
       ) : (
         <ProfileActionRow
           icon={<Star aria-hidden="true" />}
-          chevron
           tip={<HubTermTip term="trustedFriend" />}
           onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
         >
-          {text.action(name)}
+          {text.actionShort}
         </ProfileActionRow>
       )}
     </div>

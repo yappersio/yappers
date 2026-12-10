@@ -289,7 +289,6 @@ export function FriendSafetyEntry({
     <>
       <ProfileActionRow
         icon={<KeyRound aria-hidden="true" />}
-        chevron
         data-friend-safety-verify=""
         tip={<HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>}
         onClick={() => {
