@@ -6,29 +6,34 @@
 import { webxdcSetTheme, type YappTheme } from "../../bridge/webxdcBridge";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 
-/** `--yp-<name>` ← the app token it mirrors. */
+/**
+ * `--yp-<name>` ← the app token it mirrors. Colours come only from tokens every look defines (the
+ * 148-name colour contract in `styles/tokens/looks/*.css`): a token only the default theme in
+ * `semantic.css` defines (the old `--hub-surface-canvas`, `--hub-text-muted`, `--hub-state-*`)
+ * would hand every Yapp that dark teal, whatever the look. `webxdcTheme.test.ts` checks it.
+ */
 export const YAPP_THEME_TOKENS: Readonly<Record<string, string>> = {
-  bg: "--hub-surface-canvas",
-  surface: "--hub-surface-content",
-  "surface-muted": "--hub-surface-content-muted",
+  bg: "--hub-surface-reading-solid",
+  surface: "--hub-surface-overlay-solid",
+  "surface-muted": "--hub-surface-sunken",
   field: "--hub-field-bg",
   interactive: "--hub-action-secondary-bg",
   "interactive-hover": "--hub-action-secondary-bg-hover",
   text: "--hub-text-primary",
   "text-secondary": "--hub-text-secondary",
-  "text-muted": "--hub-text-muted",
+  "text-muted": "--hub-text-tertiary",
   accent: "--hub-action-primary-bg",
   "accent-hover": "--hub-action-primary-bg-hover",
   "accent-soft": "--hub-accent-soft",
   "on-accent": "--hub-action-primary-fg",
   "accent-text": "--hub-accent-ink",
-  border: "--hub-border-subtle",
-  "border-strong": "--hub-border-interactive",
-  focus: "--hub-border-focus",
+  border: "--hub-line-subtle",
+  "border-strong": "--hub-line-strong",
+  focus: "--hub-focus-ring",
   danger: "--hub-danger-ink",
-  "danger-soft": "--hub-state-danger-soft",
-  success: "--hub-state-success",
-  warning: "--hub-state-warning",
+  "danger-soft": "--hub-danger-soft",
+  success: "--hub-positive",
+  warning: "--hub-warning",
   "radius-control": "--hub-radius-control",
   "radius-panel": "--hub-radius-panel",
   "radius-pill": "--hub-radius-pill",
