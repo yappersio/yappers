@@ -10,6 +10,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { FriendCopyMarker } from "./FriendCopyMarker";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { DmCallLine } from "./calls/DmCallLine";
@@ -703,6 +704,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const actions = useRef<DeliveryActions | null>(null);
   const actionable = delivery?.actionable === true;
   const own = message.direction === "outgoing";
+  // Your own message that came back from a friend's copy after a restore: it is not author-verified.
+  const restoredFromFriend = own && message.friendCopy === true;
   // "Bring back to chat": a reply to this Yapp's own message, so the same instance shows at the bottom.
   const bringBack = useBringBack(app === undefined || appBundle === undefined || app.needsNewer || pendingId !== null ? null : {
     kind: "dm",
@@ -1483,12 +1486,18 @@ const DirectMessageRow = memo(function DirectMessageRow({
         messageKey={directMessageKey(message)}
         content={content}
         edited={
-          message.editedAtMs != null && !editing ? (
-            <HubTooltip kind="description" content={editTimeFormat.format(message.editedAtMs)}>
-              <time dateTime={new Date(message.editedAtMs).toISOString()} tabIndex={0}>
-                {text.editedMarker}
-              </time>
-            </HubTooltip>
+          (message.editedAtMs != null && !editing) || restoredFromFriend ? (
+            <>
+              {message.editedAtMs != null && !editing && (
+                <HubTooltip kind="description" content={editTimeFormat.format(message.editedAtMs)}>
+                  <time dateTime={new Date(message.editedAtMs).toISOString()} tabIndex={0}>
+                    {text.editedMarker}
+                  </time>
+                </HubTooltip>
+              )}
+              {message.editedAtMs != null && !editing && restoredFromFriend ? " " : null}
+              {restoredFromFriend && <FriendCopyMarker friendName={peerName} />}
+            </>
           ) : undefined
         }
         editing={editing}

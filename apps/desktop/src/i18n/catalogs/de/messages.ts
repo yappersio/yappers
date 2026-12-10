@@ -334,6 +334,8 @@ export const messagesMessages = {
     restoreAction: "Verlauf anfordern",
     dismiss: "Verwerfen",
     messageInfo: (name: string) => `Aus der Kopie von ${name}`,
+    restoredMarker: (name: string) => `(aus der Kopie von ${name} wiederhergestellt)`,
+    restoredTip: (name: string) => `Diese Nachricht kam nach einer Wiederherstellung aus der Kopie von ${name} zurück. Spätere Bearbeitungen von dir fehlen möglicherweise.`,
     bellRow: (name: string, range: string) => `${name} bittet um deinen Chatverlauf · ${range}`,
     deviceLine: (time: string) => `Von einem Gerät gefragt, das vor ${time} hinzugefügt wurde`,
     cardSend: "Senden",

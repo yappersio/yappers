@@ -334,6 +334,8 @@ export const messagesMessages = {
     restoreAction: "Demander l'historique",
     dismiss: "Ignorer",
     messageInfo: (name: string) => `Depuis la copie de ${name}`,
+    restoredMarker: (name: string) => `(restauré depuis la copie de ${name})`,
+    restoredTip: (name: string) => `Ce message est revenu de la copie de ${name} après une restauration. Les modifications que vous avez faites ensuite peuvent manquer.`,
     bellRow: (name: string, range: string) => `${name} demande ton historique de conversation · ${range}`,
     deviceLine: (time: string) => `Demandé depuis un appareil ajouté il y a ${time}`,
     cardSend: "Envoyer",

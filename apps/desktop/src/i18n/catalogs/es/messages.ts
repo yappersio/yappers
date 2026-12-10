@@ -328,6 +328,8 @@ export const messagesMessages = {
     restoreAction: "Solicitar historial",
     dismiss: "Descartar",
     messageInfo: (name: string) => `De la copia de ${name}`,
+    restoredMarker: (name: string) => `(restaurado de la copia de ${name})`,
+    restoredTip: (name: string) => `Este mensaje volvió desde la copia de ${name} tras una restauración. Es posible que falten las ediciones que hiciste después.`,
     bellRow: (name: string, range: string) => `${name} pide tu historial de chat · ${range}`,
     deviceLine: (time: string) => `Solicitado desde un dispositivo añadido hace ${time}`,
     cardSend: "Enviar",

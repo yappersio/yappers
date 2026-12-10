@@ -330,6 +330,8 @@ export const messagesMessages = {
     restoreAction: "Request history",
     dismiss: "Dismiss",
     messageInfo: (name: string) => `From ${name}'s copy`,
+    restoredMarker: (name: string) => `(restored from ${name})`,
+    restoredTip: (name: string) => `This message came back from ${name}'s copy after a restore. Edits you made later may be missing.`,
     bellRow: (name: string, range: string) => `${name} asks for your chat history · ${range}`,
     deviceLine: (time: string) => `Asked from a device added ${time} ago`,
     cardSend: "Send",

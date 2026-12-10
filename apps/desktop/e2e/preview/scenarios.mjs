@@ -78,6 +78,8 @@ export const PREVIEW_SCENARIOS = {
     "Like default, with no holder of a file online: Aiko's itinerary and Kenji's menu in Tokyo Crew's #general wait for one, and every download waits",
   "dm-edited":
     "Like default, with two of Aiko's conversation's DMs edited (one each way): the (edited) marker",
+  "dm-restored":
+    "Like default, with two of Elif's own DMs restored from her copy: the (restored from ...) marker",
   "dm-update-required":
     "Like default, with two of Aiko's DMs written by a newer Yappers: placeholder lines in her conversation",
   "voice-forwarded":
@@ -627,6 +629,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     directMessages: directMessagesFor(empty, scenario),
     // The DMs their authors edited (P-MULTI-DEVICE-DM, D4), by their index in the fixture.
     dmEdited: scenario === "dm-edited" ? { [accountId("aiko")]: [10, 11] } : {},
+    // Own DMs that came back from a friend's copy after a restore, by index in the fixture.
+    dmRestored: scenario === "dm-restored" ? { [accountId("elif")]: [1, 3] } : {},
     // The DMs a newer Yappers wrote, parked by this build (P-FORWARD-COMPAT): minutes ago and type.
     dmPlaceholders:
       scenario === "dm-update-required"

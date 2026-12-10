@@ -3,6 +3,7 @@
 import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const aiko = `/messages/classic/${accountId("aiko")}`;
+const elif = `/messages/classic/${accountId("elif")}`;
 const tokyoGeneral = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
 const crossingShot = '[data-scope="space-attachment"][data-part="root"]:has([aria-label*="izakaya-menu"])';
 const forwardedRow = '[data-scope="message-row"][data-part="row"]:has([data-marker="forwarded"])';
@@ -239,6 +240,9 @@ export const MESSAGES_SCENARIOS = [
       { kind: "wait", ms: 400 },
     ],
   },
+
+  // Own DMs that came back from a friend's copy after a restore: the "(restored from ...)" marker.
+  { id: "messages-classic-restored", world: "dm-restored", route: elif },
 
   // P-MULTI-DEVICE-DM, D4: the (edited) marker, an own DM edited in place, and the delete question.
   { id: "messages-classic-edited", world: "dm-edited", route: aiko },

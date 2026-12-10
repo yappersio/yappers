@@ -574,3 +574,18 @@ describe("MessageTimeline DM sticker", () => {
     expect(byRole(html, "button", "Download")).toBeNull();
   });
 });
+
+// After a restore, your own message that came back from a friend's copy is not author-verified:
+// it wears a marker saying so. A friend's own messages from the same copy need none.
+describe("MessageTimeline friend-copy marker", () => {
+  it("marks your own message that came from a friend's copy, naming the friend", () => {
+    const html = render([fixture({ direction: "outgoing", text: "mine", friendCopy: true })]);
+    expect(html).toContain("data-friend-copy-marker");
+    expect(html).toContain("restored from Aiko Tanaka");
+  });
+
+  it("does not mark an ordinary own message or a friend's message from their copy", () => {
+    expect(render([fixture({ direction: "outgoing", text: "mine" })])).not.toContain("data-friend-copy-marker");
+    expect(render([fixture({ direction: "incoming", text: "theirs", friendCopy: true })])).not.toContain("data-friend-copy-marker");
+  });
+});
