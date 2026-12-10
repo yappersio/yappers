@@ -139,7 +139,9 @@ use hub_crypto::{
     ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret, seal_permanent_ticket,
     seal_short_ticket, short_code_publish_days, short_code_record_day,
 };
-use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry, publish_all};
+use hub_net::short_code_registry::{
+    ShortCodeLookup, ShortCodeLookupError, ShortCodeRegistry, publish_all,
+};
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -2022,10 +2024,7 @@ impl<'app> ShortCodes<'app> {
                 .resolve_ticket(ShortCodeLookup::Permanent(&code), now_ms)
                 .await?
         } else {
-            let records = short_records_today(ShortCode::parse(input)?, now_ms).await?;
-            registry
-                .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
-                .await?
+            resolve_short_ticket(registry, ShortCode::parse(input)?, now_ms).await?
         };
         match opened.kind {
             ShortTicketKind::FriendInvite => {
@@ -2660,10 +2659,49 @@ pub(crate) async fn short_records_today(
     code: ShortCode,
     now_ms: u64,
 ) -> Result<ShortCodeRecords, ShortCodeUseError> {
-    tokio::task::spawn_blocking(move || code.records(short_code_record_day(now_ms)))
+    short_records_for_day(code, short_code_record_day(now_ms)).await
+}
+
+/// `code`'s record keys for record day `day`, off the async workers.
+async fn short_records_for_day(
+    code: ShortCode,
+    day: u32,
+) -> Result<ShortCodeRecords, ShortCodeUseError> {
+    tokio::task::spawn_blocking(move || code.records(day))
         .await
         .map_err(|_| ShortCodeUseError::BindingUnavailable)?
         .map_err(ShortCodeUseError::from)
+}
+
+/// Opens the ticket a short code names as of `now_ms`: the records of today's record day, and
+/// when there are none, those of the day before, which a ticket that ended a moment ago, or
+/// one only its first day was written for, still holds. A ticket found there is past its end,
+/// so the lookup says it expired instead of that no one shares the code; any other answer
+/// there leaves the first one standing. Costs a stranger's guess one more memory-hard step
+/// and lookup, never more (bounded).
+pub(crate) async fn resolve_short_ticket(
+    registry: &dyn ShortCodeRegistry,
+    code: ShortCode,
+    now_ms: u64,
+) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
+    let today = short_code_record_day(now_ms);
+    let records = short_records_for_day(code.clone(), today).await?;
+    let first = registry
+        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
+        .await;
+    if !matches!(first, Err(ShortCodeLookupError::NotFound)) || today == 0 {
+        return first.map_err(ShortCodeUseError::from);
+    }
+    let yesterday = short_records_for_day(code, today - 1).await?;
+    match registry
+        .resolve_ticket(ShortCodeLookup::Short(&yesterday), now_ms)
+        .await
+    {
+        Err(ShortCodeLookupError::Ticket(ShortCodeError::Expired)) => {
+            Err(ShortCodeUseError::Expired)
+        }
+        _ => Err(ShortCodeUseError::NotFound),
+    }
 }
 
 /// A [`ShortTicket`] held by value, so a seal that runs once per record day off the async
