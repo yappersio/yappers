@@ -164,15 +164,27 @@ pub struct PlayoutStats {
     pub max_delay_ms: u16,
 }
 
-/// The receive side of one sender's reports (RFC 3550 style): frames expected and received
-/// since the last report, late arrivals and the interarrival jitter.
-#[derive(Debug, Default)]
+/// The receive side of one sender's reports (RFC 3550 style): frames received and lost since
+/// the last report, late arrivals and the interarrival jitter.
+///
+/// A missing frame counts as lost only once it falls a reorder window behind the newest frame
+/// ([`ReceiveCounter::new`]), never at the report that happens to fall between it and a newer
+/// frame: jitter reorders frames, and a frame overtaken across a report's boundary that still
+/// arrives is late, not lost. Counting it lost would make jitter lower the sender's bitrate and
+/// turn its FEC on, which only real loss may do. A frame that turns up after its window closed
+/// was lost to playout and stays counted so, besides being received.
+#[derive(Debug)]
 struct ReceiveCounter {
     highest: Option<u64>,
     /// Which of the 128 sequences up to `highest` arrived; bit 0 is `highest` itself.
     seen: u128,
-    expected: u32,
+    /// Which sequences inside the reorder window were sent as far as the receiver can tell
+    /// (no marked pause skipped them) and are not settled yet; bit 0 is `highest`.
+    pending: u64,
+    /// How far behind the newest frame a missing one is still awaited, in frames.
+    window: u32,
     received: u32,
+    lost: u32,
     late: u32,
     previous_transit_us: Option<i128>,
     jitter_us: u64,
@@ -188,24 +200,76 @@ pub struct ReceiveInterval {
 }
 
 impl ReceiveCounter {
+    /// A counter that awaits a missing frame until it falls `max_delay_ms`, NetEq's delay cap,
+    /// behind the newest one: a frame further behind can no longer play.
+    fn new(max_delay_ms: u16) -> Self {
+        let window = u32::from(max_delay_ms / FRAME_DURATION_MS).clamp(1, u64::BITS);
+        Self {
+            highest: None,
+            seen: 0,
+            pending: 0,
+            window,
+            received: 0,
+            lost: 0,
+            late: 0,
+            previous_transit_us: None,
+            jitter_us: 0,
+        }
+    }
+
+    /// The bits of the reorder window's positions at or after `from` (bit 0 is the newest).
+    fn window_from(&self, from: u64) -> u64 {
+        let below_window = if self.window >= u64::BITS {
+            u64::MAX
+        } else {
+            (1_u64 << self.window) - 1
+        };
+        let below_from = if from >= u64::from(u64::BITS) {
+            u64::MAX
+        } else {
+            (1_u64 << from) - 1
+        };
+        below_window & !below_from
+    }
+
+    /// Moves the newest frame `step` sequences on: frames still missing that fall out of the
+    /// reorder window are lost, and the skipped ones join it unless a marked pause skipped them.
+    fn advance(&mut self, step: u64, discontinuous: bool) {
+        let window = u64::from(self.window);
+        let leaving =
+            u128::from(self.pending & self.window_from(window.saturating_sub(step))) & !self.seen;
+        self.lost = self.lost.saturating_add(leaving.count_ones());
+        let skipped = step - 1;
+        self.pending = if step >= window {
+            0
+        } else {
+            (self.pending << step) & self.window_from(0)
+        };
+        self.seen = if step >= 128 { 0 } else { self.seen << step };
+        if !discontinuous && skipped > 0 {
+            // Skipped frames past the window are lost at once; the rest are awaited.
+            let beyond = skipped.saturating_sub(window - 1);
+            self.lost = self
+                .lost
+                .saturating_add(u32::try_from(beyond).unwrap_or(u32::MAX));
+            self.pending |= self.window_from(1) & !self.window_from(step);
+        }
+        self.seen |= 1;
+        self.pending |= 1;
+    }
+
     /// Counts one arrival; `false` for a copy of a frame already counted.
     fn observe(&mut self, sequence: u64, discontinuous: bool, arrival_us: u64) -> bool {
         match self.highest {
             None => {
                 self.highest = Some(sequence);
                 self.seen = 1;
-                self.expected = self.expected.saturating_add(1);
+                self.pending = 1;
             }
             Some(highest) if sequence > highest => {
-                let step = sequence - highest;
-                self.seen = if step >= 128 { 0 } else { self.seen << step };
-                self.seen |= 1;
-                self.highest = Some(sequence);
                 // A gap before a frame that resumes after a pause was the sender's silence.
-                let expected = if discontinuous { 1 } else { step };
-                self.expected = self
-                    .expected
-                    .saturating_add(u32::try_from(expected).unwrap_or(u32::MAX));
+                self.advance(sequence - highest, discontinuous);
+                self.highest = Some(sequence);
             }
             Some(highest) => {
                 let back = highest - sequence;
@@ -239,12 +303,12 @@ impl ReceiveCounter {
     fn take(&mut self) -> ReceiveInterval {
         let interval = ReceiveInterval {
             received: self.received,
-            lost: self.expected.saturating_sub(self.received),
+            lost: self.lost,
             late: self.late,
             highest_sequence: self.highest.unwrap_or(0),
         };
-        self.expected = 0;
         self.received = 0;
+        self.lost = 0;
         self.late = 0;
         interval
     }
@@ -316,7 +380,7 @@ impl NetEqPlayout {
             played_until: None,
             gain: (profile.level && profile.channels == 1).then(ReceiveGain::new),
             timeline: Timeline::default(),
-            counter: ReceiveCounter::default(),
+            counter: ReceiveCounter::new(profile.max_delay_ms),
             stats: PlayoutStats::default(),
         })
     }
@@ -625,5 +689,41 @@ mod tests {
         // A 10 000-frame blackout whose marked frame was lost moves it by 50 at most.
         assert_eq!(timeline.rtp(50_006, at(50_006), false).1, 56);
         assert_eq!(timeline.rtp(50_006, at(50_006), false).0, 50_006 * 960);
+    }
+
+    /// Jitter reorders frames across a report's boundary: the overtaken frame still arrives,
+    /// so it is late, never lost. Only a frame that falls the reorder window (NetEq's 300 ms
+    /// voice cap, 15 frames) behind the newest is lost, and a marked pause never is.
+    #[test]
+    fn a_frame_overtaken_across_a_report_is_not_lost_and_a_missing_one_is_once_settled() {
+        let mut counter = ReceiveCounter::new(PlayoutProfile::VOICE.max_delay_ms);
+        let at = |sequence: u64| 1_000_000 + sequence * FRAME_TIMESTAMP_STEP_US;
+        for sequence in 1..=24 {
+            assert!(counter.observe(sequence, false, at(sequence)));
+        }
+        // Frame 25 is overtaken by 26..=28, and the report falls between them.
+        for sequence in 26..=28 {
+            assert!(counter.observe(sequence, false, at(sequence)));
+        }
+        let first = counter.take();
+        assert_eq!((first.received, first.lost), (27, 0));
+        assert!(counter.observe(25, false, at(25) + 80_000));
+        assert!(!counter.observe(25, false, at(25) + 90_000), "a copy");
+        // Frame 30 never arrives: it is lost once the newest frame is 15 past it, at frame 45.
+        for sequence in (29..=44).filter(|sequence| *sequence != 30) {
+            assert!(counter.observe(sequence, false, at(sequence)));
+        }
+        assert_eq!(counter.take().lost, 0, "frame 30 may still arrive");
+        assert!(counter.observe(45, false, at(45)));
+        let settled = counter.take();
+        assert_eq!(settled.lost, 1);
+        assert_eq!(settled.highest_sequence, 45);
+        // A marked pause from 45 to 200 is the sender's silence, an unmarked gap of 100 is loss.
+        assert!(counter.observe(200, true, at(200)));
+        assert!(counter.observe(301, false, at(301)));
+        for sequence in 302..=320 {
+            assert!(counter.observe(sequence, false, at(sequence)));
+        }
+        assert_eq!(counter.take().lost, 100);
     }
 }

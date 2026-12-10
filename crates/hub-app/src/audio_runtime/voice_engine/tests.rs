@@ -1031,3 +1031,54 @@ fn a_refused_frame_is_dropped_and_the_link_plays_on() {
     assert!(heard > 10_000.0, "both speakers play on: {heard}");
     assert!(engine.has_speaker(speaker(3)));
 }
+
+/// A link's end-of-call report gives the lowest bitrate the shared encoder ran at while that
+/// link was up: loss another link had before it joined is not its own (swarm finding
+/// `intensive_bitrate_dropped_on_jitter`, read from a session-wide minimum).
+#[test]
+fn a_links_lowest_bitrate_counts_only_while_it_was_up() {
+    let (first, second) = (VoiceLinkId::new(1), VoiceLinkId::new(2));
+    let mut engine = engine();
+    engine
+        .add_link(first, VoiceLinkKind::Peer, binding(1), speaker(1))
+        .unwrap();
+    let report = |highest_sequence: u64, lost_frames: u16| ReceiverReport {
+        transport_epoch: EPOCH,
+        highest_sequence,
+        received_frames: 25 - lost_frames,
+        lost_frames,
+        late_frames: 0,
+        jitter_ms: 5,
+        queue_frames: 3,
+        send_pressure_drops: 0,
+        rtt_ms: 0,
+        interval_ms: hub_audio::RECEIVER_REPORT_INTERVAL_MS,
+    };
+    let mut sequence = 0;
+    // 20 % loss four reports running: three steps down.
+    for _ in 0..4 {
+        sequence += 25;
+        engine
+            .apply_receiver_report(first, report(sequence, 5))
+            .unwrap();
+    }
+    let lowest = engine.encoder_settings().bitrate_bps;
+    assert_eq!(lowest, hub_audio::INITIAL_BITRATE_BPS - 3 * 4_000);
+    // Four clean seconds bring it back up four steps.
+    for _ in 0..8 {
+        sequence += 25;
+        engine
+            .apply_receiver_report(first, report(sequence, 0))
+            .unwrap();
+    }
+    let joined_at = engine.encoder_settings().bitrate_bps;
+    assert!(joined_at > lowest);
+
+    engine
+        .add_link(second, VoiceLinkKind::Peer, binding(2), speaker(2))
+        .unwrap();
+    engine.apply_receiver_report(second, report(25, 0)).unwrap();
+    assert_eq!(engine.link_min_bitrate_bps(first), Some(lowest));
+    assert_eq!(engine.link_min_bitrate_bps(second), Some(joined_at));
+    assert_eq!(engine.link_min_bitrate_bps(VoiceLinkId::new(3)), None);
+}

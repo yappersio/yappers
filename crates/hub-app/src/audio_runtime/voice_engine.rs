@@ -157,6 +157,9 @@ struct EngineLink {
     binding: MediaBinding,
     /// The speaker whose voice the link carries itself: its peer.
     peer: VoiceSpeaker,
+    /// The lowest bitrate the shared encoder ran at while the link was up, for its
+    /// end-of-call report: what an earlier link's loss did before it joined is not its own.
+    min_bitrate_bps: u32,
 }
 
 /// One remote speaker (see the module doc).
@@ -226,8 +229,6 @@ pub(super) struct VoiceEngine {
     /// The last capture frame encoded to a packet, for a large call's signed
     /// frame; `None` when the last one was not.
     own: Option<OwnFrame>,
-    /// The lowest bitrate the shared encoder ran at, for the end-of-call report.
-    min_bitrate_bps: u32,
 }
 
 impl VoiceEngine {
@@ -246,7 +247,6 @@ impl VoiceEngine {
             last_packet: None,
             capture: None,
             own: None,
-            min_bitrate_bps: bitrate.initial_bps,
         })
     }
 
@@ -300,6 +300,7 @@ impl VoiceEngine {
                 kind,
                 binding,
                 peer,
+                min_bitrate_bps: self.sender.encoder_settings().bitrate_bps,
             },
         );
         Ok(())
@@ -634,15 +635,17 @@ impl VoiceEngine {
         report: ReceiverReport,
     ) -> Result<(), VoiceMediaError> {
         self.sender.apply_receiver_report(link, report)?;
-        self.min_bitrate_bps = self
-            .min_bitrate_bps
-            .min(self.sender.encoder_settings().bitrate_bps);
+        let bitrate_bps = self.sender.encoder_settings().bitrate_bps;
+        for state in self.links.values_mut() {
+            state.min_bitrate_bps = state.min_bitrate_bps.min(bitrate_bps);
+        }
         Ok(())
     }
 
-    /// The lowest bitrate the shared encoder ran at so far.
-    pub(super) const fn min_bitrate_bps(&self) -> u32 {
-        self.min_bitrate_bps
+    /// The lowest bitrate the shared encoder ran at while `link` was up, `None` for a link
+    /// not in the session.
+    pub(super) fn link_min_bitrate_bps(&self, link: VoiceLinkId) -> Option<u32> {
+        self.links.get(&link).map(|state| state.min_bitrate_bps)
     }
 }
 

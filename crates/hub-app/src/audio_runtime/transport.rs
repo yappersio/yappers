@@ -85,8 +85,8 @@ pub struct LiveAudioSessionReport {
     pub max_queue_frames: u16,
     /// The highest delay target NetEq set.
     pub max_target_ms: u16,
-    /// The shared encoder's bitrate as the link ended and the lowest it went during the
-    /// call, and whether in-band FEC was on at the end.
+    /// The shared encoder's bitrate as the link ended and the lowest it went while the link
+    /// was up, and whether in-band FEC was on at the end.
     pub final_bitrate_bps: u32,
     pub min_bitrate_bps: u32,
     pub final_fec: bool,
