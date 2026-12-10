@@ -70,9 +70,12 @@ pub struct WebxdcInstancePage {
 }
 
 /// What one stale sweep over a page of instances did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebxdcStaleSweep {
     pub cleared: usize,
+    /// The instances whose state was cleared: their rows stay, and the caller queues their
+    /// updates again so the next sync builds the state back.
+    pub cleared_instances: Vec<WebxdcInstanceId>,
     pub freed_bytes: u64,
     /// Stale instances this device hosts, left as they are.
     pub kept_hosted: usize,
@@ -109,6 +112,40 @@ fn decode_ms(value: &[u8]) -> Result<u64, WebxdcStateError> {
         .map_err(|_| WebxdcStateError::Corrupt("opened time row is invalid"))
 }
 
+/// Drops `instance`'s materialized updates and what is derived from them, keeping the instance
+/// row, its webview storage, its sequence counters and its purge markers. The next sync builds
+/// the state again from the channel's lane objects.
+fn clear_state_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<(), WebxdcStateError> {
+    let prefix = update_prefix(account, instance);
+    for definition in [
+        schema::WEBXDC_UPDATES,
+        schema::WEBXDC_UPDATE_AUTHORS,
+        schema::WEBXDC_UPDATE_CURSORS,
+        schema::WEBXDC_UPDATE_USAGE,
+    ] {
+        let mut table = write.open_table(definition)?;
+        let mut keys = Vec::new();
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, _) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            keys.push(row_key.value().to_vec());
+        }
+        for row_key in keys {
+            table.remove(row_key.as_slice())?;
+        }
+    }
+    write
+        .open_table(schema::WEBXDC_RECENT_AUTHORS)?
+        .remove(prefix.as_slice())?;
+    Ok(())
+}
+
 /// Clear `record` inside `write`: its state when that comes back, and with `web_storage` its
 /// webview storage too (only the person's own delete asks for that).
 fn clear_in_write(
@@ -133,21 +170,14 @@ fn clear_in_write(
             &update_prefix(account, &record.instance),
         )?;
         if state > 0 {
-            // Deleting the instance also drops its webview storage row; the automatic cleanup
-            // puts it back, so only the person's own delete (or the message going) removes it.
-            let kept_storage = if web_storage {
-                None
+            if web_storage {
+                // The person's own delete: the instance goes, and its storage row with it.
+                delete_instance_in_write(write, account, &record.instance)?;
             } else {
-                write
-                    .open_table(schema::WEBXDC_STORAGE)?
-                    .get(storage_key(account, &record.instance).as_slice())?
-                    .map(|row| row.value().to_vec())
-            };
-            delete_instance_in_write(write, account, &record.instance)?;
-            if let Some(row) = kept_storage {
-                write
-                    .open_table(schema::WEBXDC_STORAGE)?
-                    .insert(storage_key(account, &record.instance).as_slice(), row.as_slice())?;
+                // The automatic cleanup keeps the instance row (and so its webview storage,
+                // which message-gone cleanup and Settings still find through it) and drops
+                // only the materialized state.
+                clear_state_in_write(write, account, &record.instance)?;
             }
             cleared.freed_bytes = cleared.freed_bytes.saturating_add(state);
             cleared.state = true;
@@ -287,8 +317,8 @@ impl WebxdcStateRepository<'_> {
 
     /// The automatic cleanup's stale part for `instances` (one page): each one not opened here
     /// for longer than [`WEBXDC_STALE_AFTER_MS`] at `now_ms` -- or, never opened, created that
-    /// long ago -- loses its rebuildable channel state, unless this device hosts it. Its webview
-    /// storage always stays. One read picks them; one write clears them, and none when nothing
+    /// long ago -- loses its rebuildable channel state, unless this device hosts it. Its instance
+    /// row and webview storage always stay. One read picks them; one write clears them, and none when nothing
     /// is due.
     pub fn clear_stale(
         &self,
@@ -338,6 +368,7 @@ impl WebxdcStateRepository<'_> {
             let cleared = clear_in_write(&write, account, record, false, false)?;
             if cleared != WebxdcLocalClear::default() {
                 sweep.cleared += 1;
+                sweep.cleared_instances.push(record.instance);
                 sweep.freed_bytes = sweep.freed_bytes.saturating_add(cleared.freed_bytes);
             }
         }
@@ -592,10 +623,14 @@ mod tests {
         assert_eq!(sweep.freed_bytes, expected);
         // Stale: the channel app's state rebuilds from its lane and its localStorage stays;
         // the DM keeps its history state and its localStorage.
-        assert_eq!(
-            state.instance(ACCOUNT, &stale_channel.instance).unwrap(),
-            None
+        assert!(
+            state
+                .instance(ACCOUNT, &stale_channel.instance)
+                .unwrap()
+                .is_some(),
+            "the instance row stays, so nothing is orphaned"
         );
+        assert_eq!(sweep.cleared_instances, vec![stale_channel.instance]);
         assert_eq!(
             bytes(&store, &stale_channel),
             WebxdcLocalBytes {
@@ -618,6 +653,38 @@ mod tests {
         // A second pass finds nothing to do and writes nothing.
         let again = state.clear_stale(ACCOUNT, &ids, NOW).unwrap();
         assert_eq!((again.cleared, again.freed_bytes), (0, 0));
+    }
+
+    /// Stale sweep, then the message is deleted: Settings still lists the instance before the
+    /// delete, and the delete takes the webview storage with it (no orphan row).
+    #[test]
+    fn a_swept_yapp_is_still_found_and_its_storage_goes_with_its_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        let row = channel(1, 5);
+        held(&store, &row);
+        state
+            .mark_opened(ACCOUNT, &row.instance, NOW - WEBXDC_STALE_AFTER_MS - 1)
+            .unwrap();
+        let sweep = state.clear_stale(ACCOUNT, &[row.instance], NOW).unwrap();
+        assert_eq!(sweep.cleared, 1);
+        let storage = store.webxdc_storage();
+        assert!(
+            storage
+                .load(ACCOUNT, &row.instance_hex())
+                .unwrap()
+                .is_some()
+        );
+        // Settings reads instances through the page and their bytes through the row.
+        let page = state.instances_page(ACCOUNT, None, 10).unwrap();
+        assert_eq!(page.instances.len(), 1);
+        let listed = bytes(&store, &page.instances[0]);
+        assert!(listed.web_storage > 0 && listed.state == 0);
+        // The message goes: the same forget the message-gone cleanup runs.
+        assert!(state.forget_instance(ACCOUNT, &row.instance).unwrap());
+        assert_eq!(storage.load(ACCOUNT, &row.instance_hex()).unwrap(), None);
+        assert!(storage.instances(ACCOUNT).unwrap().is_empty());
     }
 
     /// A pass reads at most its limit, and pages chain without repeats.

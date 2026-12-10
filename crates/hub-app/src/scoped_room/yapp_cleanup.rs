@@ -11,7 +11,8 @@
 //!   notes a pass here ([`note_gone`]), so the cleanup follows the delete within a worker turn
 //!   instead of waiting for the app to be opened again.
 //! - **Not opened for 30 days.** Only the materialized state of a text channel app, which the
-//!   channel builds again ([`hub_store::WebxdcStateRepository::clear_stale`]). The Yapp's own
+//!   channel builds again from its queued updates; the instance row stays, so the webview storage
+//!   is never orphaned ([`hub_store::WebxdcStateRepository::clear_stale`]). The Yapp's own
 //!   webview storage (its `localStorage`) is never part of this: it goes only when the person
 //!   deletes it in Settings or its message is gone. A DM's state is its history log, an app room
 //!   keeps its log, and a Yapp this device hosts is never touched.
@@ -164,6 +165,20 @@ pub(crate) fn run_due(app: &Arc<HubApp>, now_ms: u64) -> bool {
     schedule.running
 }
 
+/// The room and lane of a channel instance whose updates the queue holds.
+fn lane_ids(
+    record: &hub_store::WebxdcInstance,
+) -> Option<(RoomId, hub_core::ids::RoomOperationId)> {
+    match record.place {
+        hub_store::WebxdcPlace::Channel {
+            room_id,
+            create_operation_id,
+            ..
+        } => Some((room_id, create_operation_id)),
+        _ => None,
+    }
+}
+
 impl ScopedRoomUseCases {
     /// One page of the cleanup (see the module doc): reads at most `limit` instances after
     /// `after`, forgets those whose message or app room epoch is gone (only in `rooms`, when
@@ -216,6 +231,18 @@ impl ScopedRoomUseCases {
         if stale {
             let sweep = webxdc.clear_stale(account, &kept, now_ms)?;
             done.cleared = sweep.cleared;
+            // The rows stay; their updates wait in the queue for the next open or sync.
+            for instance in &sweep.cleared_instances {
+                if let Some(record) = webxdc.instance(account, instance)?
+                    && let Some((room_id, create_operation_id)) = lane_ids(&record)
+                {
+                    super::index::requeue_app_updates(
+                        self.app.store(),
+                        room_id,
+                        create_operation_id,
+                    )?;
+                }
+            }
             done.kept_hosted = sweep.kept_hosted;
             done.freed_bytes = done.freed_bytes.saturating_add(sweep.freed_bytes);
         }
