@@ -256,6 +256,9 @@ export const messagesMessages = {
   profileUnavailableDetail:
     "Ce n'est plus ton ami, son profil est donc masqué.",
   profileAbout: "À propos",
+  profileGroupTrust: "Confiance",
+  profileGroupHistory: "Historique",
+  profileGroupFriendship: "Amitié",
   localControls: "Sur cet appareil",
   localControlsDetail:
     "Chacun de tes appareils garde son propre historique.",

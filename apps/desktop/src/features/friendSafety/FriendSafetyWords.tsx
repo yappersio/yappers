@@ -1,4 +1,4 @@
-import { ShieldCheck } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -8,6 +8,7 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { ProfileActionRow } from "../profile/ProfileActionRow";
 import {
   loadFriendSafety,
   markFriendSafetyVerified,
@@ -285,25 +286,19 @@ export function FriendSafetyEntry({
   const [origin, setOrigin] = useState<DOMRect | null>(null);
   if (!friend) return null;
   return (
-    <div
-      data-scope="friend-safety"
-      data-part="entry"
-      className="hub-has-scope hub-scope-friend-safety hub-has-part hub-part-entry"
-    >
-      <HubButton
-        type="button"
-        variant="ghost"
-        size="sm"
-        icon={<ShieldCheck aria-hidden="true" size={16} />}
+    <>
+      <ProfileActionRow
+        icon={<KeyRound aria-hidden="true" />}
+        chevron
         data-friend-safety-verify=""
+        tip={<HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>}
         onClick={() => {
           setOrigin(recentPress()?.getBoundingClientRect() ?? null);
           setOpen(true);
         }}
       >
         {text.verify}
-      </HubButton>
-      <HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>
+      </ProfileActionRow>
       <FriendSafetyWordsDialog
         open={open}
         accountId={accountId}
@@ -312,7 +307,7 @@ export function FriendSafetyEntry({
         morphFrom={origin}
         onClose={() => setOpen(false)}
       />
-    </div>
+    </>
   );
 }
 

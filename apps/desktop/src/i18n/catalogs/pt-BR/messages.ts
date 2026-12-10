@@ -256,6 +256,9 @@ export const messagesMessages = {
   profileUnavailableDetail:
     "Vocês não são mais amigos, então o perfil dessa pessoa fica oculto.",
   profileAbout: "Sobre",
+  profileGroupTrust: "Confiança",
+  profileGroupHistory: "Histórico",
+  profileGroupFriendship: "Amizade",
   localControls: "Neste dispositivo",
   localControlsDetail:
     "Cada um dos seus dispositivos mantém o próprio histórico.",

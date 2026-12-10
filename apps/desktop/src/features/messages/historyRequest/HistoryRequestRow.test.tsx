@@ -25,8 +25,8 @@ function render(): string {
 describe("the history drawer row under the chat lock", () => {
   it("shows only while a locked chat's session is open", () => {
     lock.hidden = true;
-    expect(render()).not.toContain('data-part="drawer-row"');
+    expect(render()).not.toContain('data-scope="profile-action" data-part="row"');
     lock.hidden = false;
-    expect(render()).toContain('data-part="drawer-row"');
+    expect(render()).toContain('data-scope="profile-action" data-part="row"');
   });
 });

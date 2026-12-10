@@ -28,6 +28,8 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
 import { LockChatAction } from "../chatLock/LockChatAction";
+import { ProfileActionGroup, ProfileActionRow } from "../profile/ProfileActionRow";
+import { BackupBuddyProfile } from "../../shared/backup/BackupBuddyProfile";
 import {
   conversationBlockRequest,
   projectConversationProfile,
@@ -183,6 +185,7 @@ export function ConversationProfileDrawer({
         about={profile.about}
         aboutLabel={text.profileAbout}
         banner={current.profile?.banner}
+        backupBuddies={false}
         bot={current.profile?.automated === true}
         ai={current.profile?.aiOperated === true}
         fields={
@@ -194,79 +197,53 @@ export function ConversationProfileDrawer({
           </div>
         }
       />
-      <HistoryRequestRow
-        accountId={accountId}
-        peerAccountId={profile.accountId}
-        name={name}
-      />
-      <FriendSafetyEntry
-        accountId={accountId}
-        peerAccountId={profile.accountId}
-        name={name}
-        friend
-      />
+      <ProfileActionGroup label={text.profileGroupTrust}>
+        <BackupBuddyProfile peer={profile.accountId} name={name} />
+        <FriendSafetyEntry
+          accountId={accountId}
+          peerAccountId={profile.accountId}
+          name={name}
+          friend
+        />
+      </ProfileActionGroup>
+      <ProfileActionGroup label={text.profileGroupHistory}>
+        <HistoryRequestRow
+          accountId={accountId}
+          peerAccountId={profile.accountId}
+          name={name}
+        />
+      </ProfileActionGroup>
       <ProfileAdvanced key={profile.accountId}>
-      <section
-        data-scope="messages-profile"
-        data-part="local"
-        aria-labelledby="conversation-profile-local"
-        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local"
-      >
-        <h4
-          id="conversation-profile-local"
-          data-scope="messages-profile"
-          data-part="local-title"
-          data-type="section-label"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local-title"
-        >
-          {text.localControls}
-        </h4>
-        <p data-scope="messages-profile" data-part="local-detail" data-type="caption"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local-detail"
-        >
-          {text.localControlsDetail}
-        </p>
-        <LockChatAction accountId={accountId} chat={`dm:${profile.accountId}`} />
-        {!isMobileRuntime() && <HubButton
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon={<Eraser aria-hidden="true" />}
-          data-focus-origin="conversation-clear-trigger"
-          onClick={(event) => {
-            markConversationClearOpener(event.currentTarget, profile.accountId);
-            void openModal({
-              kind: "clear-conversation",
-              target: { accountId, peerAccountId: profile.accountId },
-              origin: "conversation-clear-trigger",
-            });
-          }}
-        >
-          {text.clearThisDeviceEllipsis}
-        </HubButton>}
-        <HubButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          icon={<UserMinus aria-hidden="true" />}
-          data-tone="danger"
-          onClick={() => void removeFriend()}
-        >
-          {messages.people.removeFriend}
-        </HubButton>
-        {current.canBlock && (
-          <HubButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            icon={<Ban aria-hidden="true" />}
-            data-tone="danger"
-            onClick={() => void block()}
+        <ProfileActionGroup label={text.localControls} detail={text.localControlsDetail}>
+          <LockChatAction accountId={accountId} chat={`dm:${profile.accountId}`} />
+          {!isMobileRuntime() && <ProfileActionRow
+            icon={<Eraser aria-hidden="true" />}
+            chevron
+            data-focus-origin="conversation-clear-trigger"
+            onClick={(event) => {
+              markConversationClearOpener(event.currentTarget, profile.accountId);
+              void openModal({
+                kind: "clear-conversation",
+                target: { accountId, peerAccountId: profile.accountId },
+                origin: "conversation-clear-trigger",
+              });
+            }}
           >
-            {text.blockEllipsis}
-          </HubButton>
-        )}
-      </section>
+            {text.clearThisDeviceEllipsis}
+          </ProfileActionRow>}
+        </ProfileActionGroup>
+        <ProfileActionGroup label={text.profileGroupFriendship}>
+          <ProfileActionRow icon={<UserMinus aria-hidden="true" />} tone="danger"
+            onClick={() => void removeFriend()}>
+            {messages.people.removeFriend}
+          </ProfileActionRow>
+          {current.canBlock && (
+            <ProfileActionRow icon={<Ban aria-hidden="true" />} tone="danger"
+              onClick={() => void block()}>
+              {text.blockEllipsis}
+            </ProfileActionRow>
+          )}
+        </ProfileActionGroup>
       </ProfileAdvanced>
     </section>
   );

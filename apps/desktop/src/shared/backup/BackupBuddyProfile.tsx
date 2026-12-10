@@ -1,7 +1,8 @@
 import { useStore } from "zustand";
-import { ShieldCheck } from "lucide-react";
+import { ShieldCheck, Star } from "lucide-react";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { HubButton } from "../ui/primitive/HubButton";
+import { ProfileActionRow } from "../../features/profile/ProfileActionRow";
 import { HubInfoTip, HubTermTip } from "../ui/primitive/HubInfoTip";
 import { HubTooltip } from "../ui/primitive/HubTooltip";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -54,17 +55,14 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
           <HubTermTip term="trustedFriend" />
         </p>
       ) : (
-        <span className="backup-buddy-action">
-          <HubButton
-            size="sm"
-            variant="ghost"
-            icon={<ShieldCheck size={16} />}
-            onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
-          >
-            {text.action(name)}
-          </HubButton>
-          <HubTermTip term="trustedFriend" />
-        </span>
+        <ProfileActionRow
+          icon={<Star aria-hidden="true" />}
+          chevron
+          tip={<HubTermTip term="trustedFriend" />}
+          onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
+        >
+          {text.action(name)}
+        </ProfileActionRow>
       )}
     </div>
   );

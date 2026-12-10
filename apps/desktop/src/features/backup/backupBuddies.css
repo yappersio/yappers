@@ -1,16 +1,9 @@
 @layer hub.features {
   .backup-buddy-flow { display: grid; gap: var(--hub-space-3); color: var(--hub-text-primary); }
   .backup-buddy-flow p { margin: 0; }
-  .backup-buddy-profile { padding-block: var(--hub-space-3); display: grid; gap: var(--hub-space-2); min-width: 0; }
+  .backup-buddy-profile { padding-block: var(--hub-space-1); display: grid; gap: var(--hub-space-2); min-width: 0; }
   .backup-protection { display: flex; align-items: center; flex-wrap: wrap; gap: var(--hub-space-1) var(--hub-space-2); color: var(--hub-text-secondary); font: var(--hub-type-caption); }
   .backup-protection > span { min-inline-size: 0; overflow-wrap: anywhere; }
-  /* #216: the trusted-friend action is one centred row, as wide as the profile's other actions;
-   * its (?) keeps the shared info-tip spacing right after the label. */
-  .backup-buddy-action { display: flex; align-items: center; justify-content: center; inline-size: 100%; }
-  /* #177: the action names the person; it may take two lines in a narrow profile rather than
-   * ending with an ellipsis. */
-  .backup-buddy-action .hub-scope-button.hub-part-root { block-size: auto; min-block-size: var(--hub-control-md); padding-block: var(--hub-space-1); }
-  .backup-buddy-action .hub-scope-button.hub-part-label { white-space: normal; overflow: visible; text-overflow: clip; }
   /* The "Trusted" tag sits in the profile's chip row as one more chip; its press opens the settings. */
   .backup-buddy-tag { display: inline-flex; align-items: center; gap: var(--hub-space-1); padding: 0; border: 0; color: inherit; background: none; font: inherit; cursor: pointer; }
   .backup-buddy-tag:hover { text-decoration: underline; }

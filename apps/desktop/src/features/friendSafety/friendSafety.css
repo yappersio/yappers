@@ -1,13 +1,4 @@
 @layer hub.features {
-  .hub-scope-friend-safety.hub-part-entry {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--hub-space-1) var(--hub-space-2);
-    padding-block: var(--hub-space-3);
-    min-inline-size: 0;
-  }
-
   .hub-scope-friend-safety.hub-part-content {
     display: grid;
     gap: var(--hub-space-3);

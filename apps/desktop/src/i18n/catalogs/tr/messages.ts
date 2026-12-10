@@ -255,6 +255,9 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileUnavailableDetail:
     "Bu kişiyle artık arkadaş değilsin; profili gösterilmiyor.",
   profileAbout: "Hakkında",
+  profileGroupTrust: "Güven",
+  profileGroupHistory: "Geçmiş",
+  profileGroupFriendship: "Arkadaşlık",
   localControls: "Bu cihazda",
   localControlsDetail:
     "Her cihazın kendi geçmişini tutar.",
