@@ -2727,6 +2727,61 @@ async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
     );
 }
 
+/// Audit: a block of the requester that lands between the acceptance's view read and its
+/// decision write leaves no acceptance queued for the blocked peer: the write's view CAS
+/// loses, and the retry reads the block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_block_racing_an_acceptance_queues_no_acceptance() {
+    let alice = local_account(ALICE_WORDS, "accept-block-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "accept-block-bob", 57).await;
+    let requested = request(&bob, &alice, 1_100, 67);
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &requested.request,
+        bob.authority.operations(),
+        1_101,
+    )
+    .unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let device = Arc::clone(&alice.device);
+    let blocked = bob.account_id;
+    crate::friend_test_hooks::arm(
+        crate::friend_test_hooks::Keyed::BeforeDecisionEnqueue,
+        crate::friend_test_hooks::app(&alice.app),
+        Box::new(move |app| {
+            app.friend_private_decisions()
+                .block(&device, blocked, 1_150)
+                .unwrap();
+        }),
+    );
+    let accepted = alice.app.friend_authoring().accept(
+        &*alice.device,
+        alice.authority.clone(),
+        &alice.card,
+        bob.account_id,
+        requested.request_id,
+        1_200,
+        &mut PatternEntropy(95),
+    );
+    assert!(accepted.is_err(), "an acceptance of a blocked peer stood");
+    let queued =
+        crate::queued_friend_control::find_pending(&alice.app, alice.account_id, |delivery| {
+            Ok((delivery.envelope.to_account == bob.account_id
+                && delivery.envelope.kind == hub_core::wire::PacketKind::FRIEND_DECISION)
+                .then_some(()))
+        })
+        .unwrap();
+    assert!(
+        queued.is_none(),
+        "an acceptance is queued for the blocked peer"
+    );
+    assert_ne!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
 /// US-03 (`live_dm_rate.rs`): a contact's live DM burst past 30 is refused without a receipt --
 /// deferred, not dropped -- and the refused DM is taken once the bucket refilled, as the
 /// sender's outbox retries it. Its mailbox copy is not metered.
