@@ -311,6 +311,18 @@
     scroll-snap-align:start;
   }
   .call-grid[data-scroll] { scroll-snap-type:y proximity; }
+  /* A grid that scrolls in a short stage shows a cut row: the edge fade says "more this way", as
+   * the sideways strips below do (`useStripOverflow`). */
+  .call-grid[data-scroll][data-overflow-end] {
+    mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 28px),transparent 100%);
+  }
+  .call-grid[data-scroll][data-overflow-start] {
+    mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 100%);
+  }
+  .call-grid[data-scroll][data-overflow-start][data-overflow-end] {
+    mask-image:linear-gradient(to bottom,transparent 0,#000 28px,
+      #000 calc(100% - 28px),transparent 100%);
+  }
   /* A camera or screen tile keeps its 16:9 box; the picture covers it, the avatar fills it. A
    * voice-only call gives every tile the same square box, so an avatar is never a wide strip.
    * Whole rows wrap and centre, so an incomplete last row (5 or 9) is centred too, never a hole
@@ -822,6 +834,19 @@
     font:var(--hub-type-caption);
     text-align:center;
     pointer-events:none;
+    /* In a small tile the note stays above the name: it ends in an ellipsis after a few lines. */
+    display:-webkit-box;
+    -webkit-box-orient:vertical;
+    -webkit-line-clamp:3;
+    overflow:hidden;
+  }
+  @container (max-inline-size:240px) {
+    .call-tile-note {
+      inset-block-start:var(--hub-space-1);
+      inset-inline:var(--hub-space-1);
+      padding:var(--hub-space-0-5) var(--hub-space-1);
+      -webkit-line-clamp:2;
+    }
   }
   .call-tile-watch {
     position:absolute;
@@ -924,6 +949,58 @@
   @container (max-inline-size:560px) {
     .call-tile:has(> .call-tile-bar) .call-tile-label {
       inset-block-end:calc(var(--hub-control-md) + 3 * var(--hub-space-2));
+    }
+  }
+  /* A watched screen in a small tile (a focused share in a 640 px window, a strip beside the
+   * stage): the picture is the point. Under 300px the bar keeps mute, full screen and stop (draw,
+   * request control and stats are in the full-screen and enlarged picture); under 240px the bar
+   * and the name come with the pointer or the keyboard and leave the picture clear otherwise.
+   * Drawing and controlling keep their keys, so a mode that is on is never one the person cannot
+   * leave. */
+  @container (max-inline-size:300px) {
+    .call-tile:not([data-drawing]):not([data-controlling]) .call-tile-bar >
+      :is([data-call-part="viewer-stats"], [data-call-part="draw"], [data-call-part="control"]) {
+      display:none;
+    }
+  }
+  @container (max-inline-size:240px) {
+    .call-tile[data-state="screen-watched"]:not([data-drawing]):not([data-controlling]) >
+      :is(.call-tile-bar, .call-tile-label) {
+      opacity:0;
+      transition:opacity var(--hub-motion-control) var(--hub-ease-standard);
+    }
+    .call-tile[data-state="screen-watched"]:is(:hover, :focus-within) >
+      :is(.call-tile-bar, .call-tile-label) {
+      opacity:1;
+    }
+  }
+  /* A card or this device's own share in a tile too small for its words beside its key: the key
+   * stays, the words stay for a screen reader. */
+  @container (max-inline-size:240px) {
+    .call-tile-watch[data-own-screen] {
+      justify-content:center;
+    }
+    .call-tile-watch[data-own-screen] > [data-truncate],
+    .call-tile-card-live {
+      position:absolute;
+      inline-size:1px;
+      block-size:1px;
+      overflow:hidden;
+      clip-path:inset(50%);
+      white-space:nowrap;
+    }
+    .call-tile-card > svg {
+      display:none;
+    }
+    /* The key and the name sit on a smaller edge, so the two never touch in a 110 px tile. */
+    .call-tile-watch[data-card] {
+      inset-block-start:var(--hub-space-1);
+      inset-inline-end:var(--hub-space-1);
+    }
+    .call-tile-label {
+      inset-block-end:var(--hub-space-1);
+      inset-inline-start:var(--hub-space-1);
+      max-inline-size:calc(100% - 2 * var(--hub-space-1));
     }
   }
   .call-tile-controls {
@@ -1075,6 +1152,14 @@
   .call-chat-layout > .call-chat {
     flex:1;
     min-block-size:120px;
+  }
+  /* A 480 px window (a look with a tall header, Horizon's): the strip over the chat takes its half
+   * and the chat's floor eases to its heading, one line and the composer, so the composer stays
+   * on the window instead of under its edge. */
+  @media (max-height:560px) {
+    .call-chat-layout > .call-chat {
+      min-block-size:96px;
+    }
   }
   .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-size="large"]) > .call-chat,
   .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-size="large"])

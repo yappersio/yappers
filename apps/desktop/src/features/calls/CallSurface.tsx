@@ -358,8 +358,8 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
         data-audio-only={audioOnly || undefined}
         data-sized={tileSize !== null || undefined}
         data-voice-strip={voiceStrip ? stripFit.scroll ? "scroll" : "wrap" : undefined}
-        data-overflow-start={(voiceStrip && gridEdges.start) || undefined}
-        data-overflow-end={(voiceStrip && gridEdges.end) || undefined}
+        data-overflow-start={((voiceStrip || fit.scroll) && gridEdges.start) || undefined}
+        data-overflow-end={((voiceStrip || fit.scroll) && gridEdges.end) || undefined}
         data-scroll={(!voiceStrip && fit.scroll) || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
