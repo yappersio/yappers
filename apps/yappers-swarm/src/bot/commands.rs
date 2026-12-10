@@ -990,8 +990,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "call_state" => Ok(to_json(&bot.state.dm_call_state().await?)?),
         "call_log" => Ok(to_json(&bot.state.dm_call_log(a.str("peer")?)?)?),
         "call_start" | "call_accept" | "call_decline" | "call_hang_up" => {
-            let account = info(bot).await?;
-            let owner=serde_json::from_value(json!({"accountId":account["accountId"],"localDeviceId":account["deviceId"],"localDeviceGeneration":account["deviceGeneration"],"callSession":bot.state.event_session_id().to_string()})).map_err(|e|CmdError::bad_args(e.to_string()))?;
+            let state = to_json(&bot.state.dm_call_state().await?)?;
+            let owner = serde_json::from_value(call_owner(&state)?)
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
             match cmd {
                 "call_start" => Ok(to_json(
                     &bot.state
@@ -3106,6 +3107,54 @@ async fn file_safety_probe(bot: &Bot, args: &Value) -> CmdResult {
     let folder = bot.work_dir.join("safety-export");
     let (hash, size, _) = verify_inner(bot, args, &folder, &std::sync::Mutex::new("begin")).await?;
     Ok(json!({"sha256":hash,"size":size}))
+}
+
+/// The owner a DM call command names, as the app's own commands take it
+/// (`dmCallActions.ts`): the one the call state shows -- the call's, or the
+/// attached call network's -- whose `callSession` is that network's
+/// attachment, which every network restart moves. A bot that made it up from
+/// the desktop session instead named a lifetime the restarted network no
+/// longer has, and every call command was refused `dm_call_state_changed`
+/// (swarm s12: bz26's accept of bz17's ringing call). No owner: no network.
+fn call_owner(state: &Value) -> Result<Value, CmdError> {
+    state
+        .get("owner")
+        .filter(|owner| !owner.is_null())
+        .cloned()
+        .ok_or_else(|| {
+            CmdError::new(
+                "dm_call_network_unavailable",
+                "the call state names no owner: the account network is not attached",
+            )
+        })
+}
+
+#[cfg(test)]
+mod call_owner_tests {
+    use super::call_owner;
+    use serde_json::json;
+
+    /// After a network restart the call network is attached as 2 while the
+    /// desktop session is still 1: the command must carry the state's 2.
+    #[test]
+    fn a_call_command_names_the_owner_the_call_state_shows() {
+        let owner = json!({
+            "accountId": "01".repeat(32),
+            "localDeviceId": "02".repeat(32),
+            "localDeviceGeneration": 1,
+            "callSession": "2",
+        });
+        let state = json!({
+            "owner": owner,
+            "call": {"callId": "0a".repeat(16), "phase": "ringing", "direction": "incoming"},
+        });
+        assert_eq!(call_owner(&state).unwrap(), owner);
+        let idle = json!({"owner": null, "call": null});
+        assert_eq!(
+            call_owner(&idle).unwrap_err().code,
+            "dm_call_network_unavailable"
+        );
+    }
 }
 
 #[cfg(test)]

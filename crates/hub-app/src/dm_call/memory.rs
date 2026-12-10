@@ -92,6 +92,22 @@ impl MemoryNetwork {
             }))
     }
 
+    /// Attaches `app`'s DM calls anew as the device that already joined, as
+    /// its account network's restart does: a new attachment number.
+    pub(crate) fn restart(
+        self: &Arc<Self>,
+        app: &Arc<HubApp>,
+        account_id: AccountId,
+        device_id: DeviceId,
+    ) -> u64 {
+        app.dm_calls()
+            .attach(DmCallTransport::Memory(MemoryTransport {
+                network: Arc::clone(self),
+                account_id,
+                device_id,
+            }))
+    }
+
     /// Takes `device_id` off the network: its account still lists it, but
     /// a ring to it goes nowhere.
     pub(crate) fn go_offline(&self, device_id: DeviceId) {
