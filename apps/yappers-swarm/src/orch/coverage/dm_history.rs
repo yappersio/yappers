@@ -13,9 +13,6 @@ const HISTORY_MESSAGES: usize = 30;
 const EDITED: [usize; 10] = [1, 4, 7, 10, 13, 16, 19, 22, 25, 28];
 /// Messages both accounts react to with a full set each, so one page cannot carry the history.
 const REACTED: [usize; 4] = [2, 9, 16, 23];
-/// Entries the full share carries: messages, edits, and both reaction sets.
-const HISTORY_ENTRIES: u64 =
-    HISTORY_MESSAGES as u64 + EDITED.len() as u64 + (REACTED.len() * 40) as u64;
 
 const A_REACTIONS: [&str; 20] = [
     "😀", "😁", "😂", "😃", "😄", "😅", "😆", "😉", "😊", "😋", "😎", "😍", "😘", "😗", "😙", "😚",
@@ -197,13 +194,22 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
     }
     let activity_before = foreign_activity_count(exec, source, &bid).await?;
 
-    let asked = call(
+    // Every restore asks each friend once by itself (25bfc7e19): when that ask is already out,
+    // it is the one this probe follows.
+    let asked = match call(
         exec,
         source,
         "dm_history_share_ask",
         json!({"peer": bid, "days": 0}),
     )
-    .await?;
+    .await
+    {
+        Err(code) if code == "history_share_pending" => {
+            call(exec, source, "dm_history_share_state", json!({"peer": bid})).await?["outgoing"]
+                .clone()
+        }
+        asked => asked?,
+    };
     if asked["state"] != "asked" {
         return Err(format!("an ask did not start asked: {asked}"));
     }
@@ -274,11 +280,13 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
         |v| v["outgoing"]["state"] == "done",
     )
     .await?;
-    if done["outgoing"]["imported"].as_u64() != Some(HISTORY_ENTRIES) {
-        return Err(format!(
-            "the resumed transfer imported {} entries, not {HISTORY_ENTRIES}: {done}",
-            done["outgoing"]["imported"]
-        ));
+    // Since 49ce48395 each reactor's reaction set is one latest-state record, so the entry
+    // count no longer equals one per reaction; what came back is judged by its content below.
+    if done["outgoing"]["imported"]
+        .as_u64()
+        .is_none_or(|imported| imported == 0)
+    {
+        return Err(format!("the resumed transfer imported nothing: {done}"));
     }
 
     check_imported(exec, source, &bid, &nonces, &edits).await?;

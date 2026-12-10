@@ -78,6 +78,17 @@ pub(super) async fn finish(
     .map_err(|_| Reason::InvalidHistory)?
 }
 
+/// Why a restore whose reached friend histories were all left out, with no mailbox candidate,
+/// stops this attempt. Only a history this app cannot read is permanent; any other left-out
+/// history came from the friends reached this time, and a later attempt may reach others.
+fn no_source_left(unsupported: bool) -> Reason {
+    if unsupported {
+        Reason::Unsupported
+    } else {
+        Reason::HistoryNotFound
+    }
+}
+
 fn install(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
@@ -120,11 +131,7 @@ fn install(
         .map(|source| source.candidates)
         .unwrap_or_default();
     if candidates.is_empty() && histories.is_empty() {
-        return Err(if unsupported {
-            Reason::Unsupported
-        } else {
-            Reason::InvalidHistory
-        });
+        return Err(no_source_left(unsupported));
     }
     let catalog = app
         .mailbox_catalog()
@@ -354,4 +361,20 @@ fn install(
     app.rebuild_account_view(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
     Ok(finalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A friend history that does not prepare says nothing about the next attempt: another
+    /// friend that comes online later can still answer, so the driver keeps retrying. Only
+    /// a history this app cannot read stops it.
+    #[test]
+    fn histories_left_out_keep_the_restore_retrying() {
+        assert!(!crate::account_restore::permanent_reason(no_source_left(
+            false
+        )));
+        assert_eq!(no_source_left(true), Reason::Unsupported);
+    }
 }

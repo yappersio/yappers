@@ -132,6 +132,29 @@ async fn restore_on(
     })
     .await
     .map_err(|error| format!("{device} lost the Space: {error}"))?;
+    // The buddy's state copy holds no messages (25bfc7e19): the history comes back through
+    // the "Request history" every restore sends each friend, which the friend approves, as a
+    // person would.
+    let friend = buddy.devices.first().ok_or("the buddy has no device")?;
+    let pending = poll(exec, friend, "dm_history_share_pending", json!({}), |v| {
+        v.as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["peerAccountId"] == expected.aid.as_str())
+        })
+    })
+    .await
+    .map_err(|error| format!("{device}'s history request never reached {friend}: {error}"))?;
+    for row in pending.as_array().into_iter().flatten() {
+        if row["peerAccountId"] == expected.aid.as_str() && row["state"] == "pending" {
+            call(
+                exec,
+                friend,
+                "dm_history_share_approve",
+                json!({"peer": expected.aid, "requestId": row["requestId"]}),
+            )
+            .await?;
+        }
+    }
     for nonce in &expected.history {
         wait_dm(exec, device, &expected.friends[0], nonce)
             .await

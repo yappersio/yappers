@@ -2584,6 +2584,52 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
     ));
 }
 
+/// Swarm rank 45 (audit 2026-12-10): a DM to Bob sent while another peer's relationship
+/// publication is in flight waits for that publication to settle, within the send's deadline,
+/// instead of failing at once as `packet_delivery_failed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_waits_out_another_peers_publication_in_flight() {
+    let alice = local_account(ALICE_WORDS, "inflight-alice", 35).await;
+    let bob = local_account(BOB_WORDS, "inflight-bob", 65).await;
+    let carol = local_account(CAROL_WORDS, "inflight-carol", 95).await;
+    befriend(&alice, &bob, 1_200, 92);
+    befriend(&alice, &carol, 1_600, 122);
+    let removal = carol
+        .app
+        .friend_private_decisions()
+        .remove_friend(&carol.device, alice.account_id, 5_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::decision(removal.decision);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
+    let packet = receive_held(&alice, decision, &authority);
+    let current = std::thread::scope(|scope| {
+        let finisher = scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+                .reconcile_one(alice.account_id, packet)
+                .unwrap()
+        });
+        let current = alice.app.await_current_account_view(
+            alice.account_id,
+            std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT,
+        );
+        assert_eq!(
+            finisher.join().unwrap(),
+            crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+        );
+        current
+    });
+    assert!(
+        current,
+        "the send gave up while another peer's publication was in flight"
+    );
+    send_dm(&alice, &bob, 6_000, true).expect("the DM to Bob is sent");
+}
+
 /// #37: a DM written after the friend's last one was seen sorts after it, though the writer's
 /// clock is behind the friend's.
 #[tokio::test]
@@ -2724,6 +2770,61 @@ async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
             .unwrap()
             .len()
             == 1
+    );
+}
+
+/// Audit: a block of the requester that lands between the acceptance's view read and its
+/// decision write leaves no acceptance queued for the blocked peer: the write's view CAS
+/// loses, and the retry reads the block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_block_racing_an_acceptance_queues_no_acceptance() {
+    let alice = local_account(ALICE_WORDS, "accept-block-alice", 27).await;
+    let bob = local_account(BOB_WORDS, "accept-block-bob", 57).await;
+    let requested = request(&bob, &alice, 1_100, 67);
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &requested.request,
+        bob.authority.operations(),
+        1_101,
+    )
+    .unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let device = Arc::clone(&alice.device);
+    let blocked = bob.account_id;
+    crate::friend_test_hooks::arm(
+        crate::friend_test_hooks::Keyed::BeforeDecisionEnqueue,
+        crate::friend_test_hooks::app(&alice.app),
+        Box::new(move |app| {
+            app.friend_private_decisions()
+                .block(&device, blocked, 1_150)
+                .unwrap();
+        }),
+    );
+    let accepted = alice.app.friend_authoring().accept(
+        &*alice.device,
+        alice.authority.clone(),
+        &alice.card,
+        bob.account_id,
+        requested.request_id,
+        1_200,
+        &mut PatternEntropy(95),
+    );
+    assert!(accepted.is_err(), "an acceptance of a blocked peer stood");
+    let queued =
+        crate::queued_friend_control::find_pending(&alice.app, alice.account_id, |delivery| {
+            Ok((delivery.envelope.to_account == bob.account_id
+                && delivery.envelope.kind == hub_core::wire::PacketKind::FRIEND_DECISION)
+                .then_some(()))
+        })
+        .unwrap();
+    assert!(
+        queued.is_none(),
+        "an acceptance is queued for the blocked peer"
+    );
+    assert_ne!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
     );
 }
 

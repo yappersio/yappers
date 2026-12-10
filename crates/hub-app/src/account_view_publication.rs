@@ -488,14 +488,29 @@ impl HubApp {
         crate::run_store_work(|| {
             let refresh = self.account_view_refresh(account_id);
             loop {
-                if let Some(_claim) = refresh.try_claim() {
+                if let Some(claim) = refresh.try_claim() {
                     if let Some(view) = self.stored_current_view(account_id)? {
                         return Ok(Some(view));
                     }
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return Ok(self.rebuild_current_view(account_id).ok());
+                    let seen = self.relationship_publication_settlement.generation();
+                    match self.rebuild_current_view(account_id) {
+                        Ok(view) => return Ok(Some(view)),
+                        // SW-23: a relationship publication in flight refuses the rebuild
+                        // until it publishes its own view, within milliseconds; the read
+                        // waits for it until `deadline` and reads again, instead of failing
+                        // a send at once (swarm rank 45).
+                        Err(error) if error.publication_in_flight() => {
+                            drop(claim);
+                            if !self.wait_for_relationship_publication(account_id, seen, deadline) {
+                                return Ok(None);
+                            }
+                            continue;
+                        }
+                        Err(_) => return Ok(None),
+                    }
                 }
                 let idle = refresh.wait_idle_until(deadline);
                 if let Some(view) = self.stored_current_view_after_wait(account_id)? {
