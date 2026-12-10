@@ -26,6 +26,8 @@ export function connectionPrivacyHandlers(context) {
         readReceipts = args.readReceipts;
         return { readReceipts };
       },
+      // The reveal row of Settings > Privacy shows where the words live on this device; the preview never reveals any.
+      recovery_words_available: () => true,
       link_previews_get: previews,
       link_previews_set(args) {
         if (typeof args.enabled !== "boolean") throw { code: "link_previews_unavailable" };

@@ -1,3 +1,4 @@
+import { ShieldAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { recoveryWordsAvailable, revealRecoveryWords, commandErrorCode } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -60,7 +61,7 @@ export function RecoveryWordsRow({ accountId }: { accountId: string }) {
   if (!available) return null;
   return <>
     <SettingsRow label={text.showWords}>
-      <HubButton type="button" state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reveal()}>{text.showWords}</HubButton>
+      <HubButton type="button" variant="danger" icon={<ShieldAlert aria-hidden="true" />} state={Boolean(busy) ? "busy" : "idle"} onClick={() => void reveal()}>{text.showWords}</HubButton>
     </SettingsRow>
     {words !== null && <RecoveryWordsModal words={words} onClose={() => setWords(null)} />}
   </>;
