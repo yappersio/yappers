@@ -2053,10 +2053,13 @@ async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_parent_is_replaced_within_three_seconds() {
-    let sharer = Node::new(0, relay(5_000_000));
+    // The sharer feeds one child directly; a free place of its own would
+    // lift the child out from under the relayer before it stalls.
+    let sharer = Node::new(0, relay(NARROW_UPLOAD));
     let relayer = Node::new(1, relay(WIDE_UPLOAD));
     let child = Node::new(2, relay(WIDE_UPLOAD));
-    mesh(&[&sharer, &relayer, &child]);
+    let spare = Node::new(3, relay(WIDE_UPLOAD));
+    mesh(&[&sharer, &relayer, &child, &spare]);
     let (_, _encoder) = go_live(&sharer, 1_000).await;
     let mut relayer_watch = relayer.watch(&sharer).await;
     next_frame(&mut relayer_watch).await;
@@ -2064,6 +2067,10 @@ async fn a_stalled_parent_is_replaced_within_three_seconds() {
     let mut child_watch = child.watch(&sharer).await;
     let last = next_frame(&mut child_watch).await.sequence;
     until_state(&sharer, |state| placed_in(state, &child, Some(&relayer), 2)).await;
+    // Another relaying viewer under the relayer: the child's other parent.
+    let mut spare_watch = keeping_up(spare.watch(&sharer).await);
+    next_frame(&mut spare_watch).await;
+    until_state(&sharer, |state| placed_in(state, &spare, Some(&relayer), 2)).await;
 
     // The relayer stops passing frames on, its link still up.
     relayer.end_to(&child).set_flow(Flow::Stalled);

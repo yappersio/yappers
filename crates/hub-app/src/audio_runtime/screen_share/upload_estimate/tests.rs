@@ -814,3 +814,295 @@ fn delivery_is_the_busiest_links_bytes_over_the_sampled_time() {
     );
     assert_eq!(third.busiest_delivered_bps, Some(1_100_000));
 }
+
+#[test]
+fn one_slow_child_among_many_holds_the_estimate_while_most_children_congested_halve_it() {
+    let start = Instant::now();
+    let children: Vec<UploadBinding> = (1..=3)
+        .map(|serial| UploadBinding {
+            serial,
+            ..binding()
+        })
+        .collect();
+    let links = |bytes: u64, backlogged: usize| -> Vec<_> {
+        children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                let mut snapshot = snapshot(child, bytes);
+                if index < backlogged {
+                    snapshot.queued_bytes = snapshot.bound;
+                }
+                (child.clone(), HubTransportPath::Direct, snapshot)
+            })
+            .collect()
+    };
+    let mut sampler = UploadSampler::default();
+    let mut estimate = UploadEstimate::new(8_000_000, start);
+    let at = |second: u64| start + Duration::from_secs(second);
+    assert!(sampler.sample(links(0, 0), at(0)).reset);
+    // One child's own path backs its queue up: the other two are fed fine.
+    let one = sampler.sample(links(312_500, 1), at(1));
+    assert!(one.backlog);
+    assert_eq!((one.measured_links, one.negative_links), (3, 1));
+    assert!(!estimate.record(one, at(1)));
+    assert_eq!(
+        estimate.admission_bps(),
+        8_000_000,
+        "one slow child never halves"
+    );
+    // Two of three back up: the shared upload is congested.
+    let two = sampler.sample(links(625_000, 2), at(2));
+    assert_eq!((two.measured_links, two.negative_links), (3, 2));
+    assert!(estimate.record(two, at(2)));
+    assert_eq!(estimate.admission_bps(), 4_000_000);
+    // With two children, one congested is half of them: it halves as before.
+    let mut pair = UploadSampler::default();
+    let mut halved = UploadEstimate::new(8_000_000, start);
+    let two_links = |bytes: u64, backlogged: usize| -> Vec<_> {
+        links(bytes, backlogged).into_iter().take(2).collect()
+    };
+    pair.sample(two_links(0, 0), at(0));
+    let window = pair.sample(two_links(312_500, 1), at(1));
+    assert_eq!((window.measured_links, window.negative_links), (2, 1));
+    assert!(halved.record(window, at(1)));
+    assert_eq!(halved.admission_bps(), 4_000_000);
+}
+
+#[test]
+fn admission_for_is_the_inverse_of_the_childrens_video_share() {
+    for (children, bitrate, reserved) in [
+        (1_u64, 2_250_000_u64, 0_u64),
+        (3, 2_250_000, 0),
+        (4, 3_500_000, 251_000),
+        (7, 150_000, 1_000_000),
+    ] {
+        // Up to its seed the places are the video share's alone.
+        let mut estimate = UploadEstimate::new(u64::MAX, Instant::now());
+        estimate.admission_bps = admission_for(children, bitrate, reserved);
+        assert_eq!(
+            u64::from(estimate.budget().children(bitrate, reserved, false)),
+            children
+        );
+        estimate.admission_bps -= 1;
+        assert_eq!(
+            u64::from(estimate.budget().children(bitrate, reserved, false)),
+            children - 1
+        );
+    }
+}
+
+/// A sharer and its relay tree over a simulated upload of `link_bps`, second
+/// by second, as `ShareHub`'s upload check drives them: the estimate sets the
+/// sharer's places, a full sharer whose viewers hang deeper asks for room,
+/// a free place lifts one viewer a hop, and a load past the link backs every
+/// child's queue up. Each viewer relays to two more.
+struct Party {
+    estimate: UploadEstimate,
+    tree: super::super::tree::RelayTree,
+    bitrate_bps: u64,
+    link_bps: u64,
+    fed_before: Vec<StreamPeer>,
+    start: Instant,
+    /// Per second: (own children, overcommitted).
+    history: Vec<(usize, bool)>,
+}
+
+impl Party {
+    fn new(link_bps: u64, bitrate_bps: u64, viewers: u16) -> Self {
+        use super::super::tree::{Capacity, RelayTree};
+        let start = Instant::now();
+        let estimate = UploadEstimate::new(
+            crate::audio_runtime::screen_share::rate::ADVISORY_UPLOAD_ESTIMATE_BPS,
+            start,
+        );
+        let bitrate = u32::try_from(bitrate_bps).unwrap();
+        let mut tree = RelayTree::new(Self::root(&estimate, bitrate_bps), bitrate);
+        // Every viewer arrives at once, at the advisory estimate's places.
+        for index in 0..viewers {
+            let viewer = party_peer(index);
+            tree.add(viewer, false, Some(Duration::from_millis(20)));
+            tree.set_capacity(
+                viewer,
+                Capacity {
+                    children: 2,
+                    relayed: 2,
+                },
+                bitrate,
+            );
+            assert!(tree.place(viewer).is_some(), "every viewer finds a place");
+        }
+        Self {
+            estimate,
+            tree,
+            bitrate_bps,
+            link_bps,
+            fed_before: Vec::new(),
+            start,
+            history: Vec::new(),
+        }
+    }
+
+    fn root(estimate: &UploadEstimate, bitrate_bps: u64) -> super::super::tree::Capacity {
+        let children = estimate.budget().children(bitrate_bps, 0, false).max(1);
+        super::super::tree::Capacity {
+            children,
+            relayed: children,
+        }
+    }
+
+    fn second(&mut self, second: u64) {
+        let now = self.start + Duration::from_secs(second);
+        let fed = self.tree.root_children();
+        let load = self.bitrate_bps * u64::try_from(fed.len()).unwrap();
+        let overcommitted = load > self.link_bps;
+        let measured = if fed == self.fed_before { fed.len() } else { 0 };
+        let mut window = UploadWindow {
+            active_children: fed.len(),
+            reset: fed != self.fed_before,
+            measured_links: measured,
+            ..UploadWindow::default()
+        };
+        if overcommitted {
+            window.backlog = true;
+            window.negative_links = measured;
+            window.completed_bytes = self.link_bps / 8;
+        } else {
+            window.offered_bytes = load / 8;
+            window.completed_bytes = load / 8;
+            window.receivers_clean = Some(true);
+        }
+        let full = fed.len() >= usize::from(self.tree.capacity(None).children);
+        let deeper = self
+            .tree
+            .placed()
+            .iter()
+            .any(|(_, placement)| placement.depth >= 2);
+        if full && deeper {
+            window.room_bps =
+                admission_for(u64::try_from(fed.len() + 1).unwrap(), self.bitrate_bps, 0);
+        }
+        self.fed_before = fed.clone();
+        self.estimate.record(window, now);
+        // `reconsider_upload_room`: the places follow the estimate; excess
+        // children are placed again, else one viewer is lifted.
+        let root = Self::root(&self.estimate, self.bitrate_bps);
+        self.tree.set_root(root);
+        let excess: Vec<_> = fed.into_iter().skip(usize::from(root.children)).collect();
+        if excess.is_empty() {
+            if let Some(viewer) = self.tree.promotion() {
+                self.tree.detach(viewer);
+                assert!(self.tree.place(viewer).is_some());
+                assert_eq!(self.tree.placement(viewer).unwrap().depth, 1);
+            }
+        } else {
+            for viewer in &excess {
+                self.tree.detach(*viewer);
+            }
+            assert!(self.tree.place_all(excess).unplaced.is_empty());
+        }
+        self.history
+            .push((self.tree.root_children().len(), overcommitted));
+    }
+}
+
+fn party_peer(index: u16) -> StreamPeer {
+    let mut account = [0x40; 32];
+    account[..2].copy_from_slice(&index.to_be_bytes());
+    StreamPeer {
+        account_id: AccountId::from_bytes(account),
+        device_id: DeviceId::from_bytes(account),
+    }
+}
+
+/// 1080p30 starts its encoding at half of its 4.5 Mbit/s target.
+const PARTY_BITRATE_BPS: u64 = 2_250_000;
+
+#[test]
+fn a_fast_sharer_finds_room_for_more_direct_children_within_seconds() {
+    let mut party = Party::new(20_000_000, PARTY_BITRATE_BPS, 11);
+    assert_eq!(
+        party.tree.root_children().len(),
+        2,
+        "the advisory 6 Mbit/s seats two at 2.25 Mbit/s, the rest hang deeper"
+    );
+    for second in 1..=15 {
+        party.second(second);
+    }
+    let fed = party.tree.root_children().len();
+    assert!(
+        fed >= 4,
+        "{fed} direct children after 15 s: {:?}",
+        party.history
+    );
+    for second in 16..=120 {
+        party.second(second);
+    }
+    let (fed, _) = *party.history.last().unwrap();
+    // 0.8 x 20 Mbit/s carries seven at 2.25 Mbit/s.
+    assert!(
+        fed >= 6,
+        "{fed} direct children after two minutes: {:?}",
+        party.history
+    );
+    let overcommitted = party.history.iter().filter(|(_, over)| *over).count();
+    assert!(
+        overcommitted <= 6,
+        "{overcommitted} overcommitted seconds: {:?}",
+        party.history
+    );
+    assert!(party.tree.placed().len() == 11, "every viewer stays placed");
+}
+
+#[test]
+fn a_slow_sharer_does_not_keep_overcommitting_its_upload() {
+    let mut party = Party::new(3_000_000, PARTY_BITRATE_BPS, 11);
+    for second in 1..=300 {
+        party.second(second);
+    }
+    // It carries one 2.25 Mbit/s child; trying a second costs a second or two,
+    // ever more rarely.
+    let late = &party.history[60..];
+    let overcommitted = late.iter().filter(|(_, over)| *over).count();
+    assert!(
+        overcommitted * 100 <= late.len() * 5,
+        "{overcommitted} of {} seconds overcommitted: {:?}",
+        late.len(),
+        party.history
+    );
+    assert_eq!(party.history.last().unwrap().0, 1);
+    assert!(party.estimate.admission_bps() < 6_000_000);
+}
+
+#[test]
+fn congestion_after_growth_still_steps_down() {
+    let mut party = Party::new(20_000_000, PARTY_BITRATE_BPS, 11);
+    for second in 1..=60 {
+        party.second(second);
+    }
+    let grown = party.estimate.admission_bps();
+    let fed = party.tree.root_children().len();
+    assert!(fed >= 6);
+    // The upload falls to 5 Mbit/s (someone else's upload took the rest).
+    party.link_bps = 5_000_000;
+    party.second(61);
+    assert!(
+        party.tree.root_children().len() <= 2,
+        "the first congested second sheds the children: {:?}",
+        party.history
+    );
+    for second in 62..=180 {
+        party.second(second);
+    }
+    assert!(party.estimate.admission_bps() < grown / 2);
+    // Two 2.25 Mbit/s children fit 5 Mbit/s; a third is tried ever more rarely.
+    let late = &party.history[120..];
+    let overcommitted = late.iter().filter(|(_, over)| *over).count();
+    assert!(
+        overcommitted <= 3,
+        "{overcommitted} overcommitted seconds in the last minute: {:?}",
+        party.history
+    );
+    assert_eq!(party.history.last().unwrap().0, 2);
+    assert!(party.tree.placed().len() == 11, "every viewer stays placed");
+}

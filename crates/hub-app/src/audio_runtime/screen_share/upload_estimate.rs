@@ -38,6 +38,15 @@ const IDLE_RESTART: Duration = Duration::from_secs(10);
 const FEEDBACK_GRACE: Duration = Duration::from_secs(2);
 const BACKLOG_AGE: Duration = Duration::from_millis(250);
 const MIN_ADMISSION_BPS: u64 = 64_000;
+/// How long after a raise a congestion counts as that raise's failure: the
+/// children it let in are placed and fed within it.
+const PROBE_FAIL_WINDOW: Duration = Duration::from_secs(10);
+/// How long after the first failed raise the estimate waits before it tries
+/// that level again; every further failure doubles it, up to
+/// [`PROBE_HOLD_MAX`], so an upload that cannot carry a level is not
+/// overcommitted again and again (TCP's and WebRTC's probe back-off).
+const PROBE_HOLD_MIN: Duration = Duration::from_secs(8);
+const PROBE_HOLD_MAX: Duration = Duration::from_secs(60);
 
 pub(super) struct RelayMemory {
     pub settings: RelaySettings,
@@ -119,6 +128,19 @@ pub(super) struct UploadWindow {
     pub receiver_unfed: bool,
     pub reset: bool,
     pub invalidate_proof: bool,
+    /// The links fed video over the whole window, and how many of them showed
+    /// a negative of their own (a failure, drop, stall, backlog, congested
+    /// loss or an unfed receiver). A negative only a minority of the children
+    /// show is their own paths', not this upload's: the upload is shared by
+    /// every child, so its congestion shows on most of them.
+    pub measured_links: usize,
+    pub negative_links: usize,
+    /// The admission one more own child of a publication needs while its own
+    /// places are all taken and viewers it could feed hang deeper or wait
+    /// ([`admission_for`]); 0 when no publication wants room. Admission, not
+    /// the upload, limits the share then: what it sends can never use 40% of
+    /// a larger estimate, so this, not utilization, lets the estimate grow.
+    pub room_bps: u64,
 }
 
 impl UploadWindow {
@@ -126,11 +148,30 @@ impl UploadWindow {
     /// congestion. A lost packet now and then on an Internet path is not; a
     /// loss with too little sent to tell is not either.
     fn congested_loss(&self) -> bool {
-        self.transport_losses > 0
-            && self.transport_sent_bytes >= LOSS_MIN_SENT_BYTES
-            && u128::from(self.transport_losses) * u128::from(PACKET_BYTES) * 100
-                > u128::from(self.transport_sent_bytes) * u128::from(LOSS_PERCENT)
+        congested_loss(self.transport_losses, self.transport_sent_bytes)
     }
+
+    /// Whether a negative is this upload's: shown by at least half of the
+    /// measured children, or the only one, or not attributed to any link.
+    fn uplink_negative(&self) -> bool {
+        self.negative_links == 0 || self.negative_links * 2 >= self.measured_links.max(1)
+    }
+}
+
+fn congested_loss(losses: u64, sent_bytes: u64) -> bool {
+    losses > 0
+        && sent_bytes >= LOSS_MIN_SENT_BYTES
+        && u128::from(losses) * u128::from(PACKET_BYTES) * 100
+            > u128::from(sent_bytes) * u128::from(LOSS_PERCENT)
+}
+
+/// The admission at which [`UploadBudget::children`] gives `children` places
+/// at `bitrate_bps` beside `reserved_bps`: the inverse of its video share.
+pub(super) fn admission_for(children: u64, bitrate_bps: u64, reserved_bps: u64) -> u64 {
+    let video = u128::from(children)
+        .saturating_mul(u128::from(bitrate_bps))
+        .saturating_add(u128::from(reserved_bps));
+    u64::try_from(video.saturating_mul(100).div_ceil(80)).unwrap_or(u64::MAX)
 }
 
 pub(super) struct UploadEstimate {
@@ -144,6 +185,14 @@ pub(super) struct UploadEstimate {
     last_sample: Instant,
     last_raise: Instant,
     bootstrap: bool,
+    /// The level the last raise went to, the level it went from, and when: a
+    /// congestion within [`PROBE_FAIL_WINDOW`] makes it a failed one.
+    probe: Option<(u64, u64, Instant)>,
+    /// The lowest level a raise failed at; raises to it or past it wait
+    /// [`Self::hold_off`] after the last congestion.
+    failed_level: Option<u64>,
+    hold_off: Duration,
+    last_negative: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +252,20 @@ impl UploadEstimate {
             last_sample: now,
             last_raise: now,
             bootstrap: seed_bps > 0,
+            probe: None,
+            failed_level: None,
+            hold_off: Duration::ZERO,
+            last_negative: None,
         }
+    }
+
+    /// Whether a raise to `next` waits: a raise to that level failed, and the
+    /// last congestion is more recent than the hold-off.
+    fn raise_held(&self, next: u64, now: Instant) -> bool {
+        self.failed_level.is_some_and(|failed| next >= failed)
+            && self
+                .last_negative
+                .is_some_and(|at| now.duration_since(at) < self.hold_off)
     }
 
     pub(super) fn admission_bps(&self) -> u64 {
@@ -237,16 +299,37 @@ impl UploadEstimate {
             || window.congested_loss()
             || window.backlog
             || window.receiver_unfed;
-        if negative {
+        if negative && !window.uplink_negative() {
+            // One slow child among many: its own path, which its lane's
+            // skipping and the encoder's majority rule handle. It blocks a
+            // raise, never halves what every other child is fed.
             self.clean_since = None;
+            return false;
+        }
+        if negative {
+            self.last_negative = Some(now);
+            self.clean_since = None;
+            self.bootstrap = false;
+            self.last_raise = now;
+            let previous = self.admission_bps;
+            // A congestion right after a raise is that raise's: the estimate
+            // goes back to the level its children were proven at, which keeps
+            // its proof, and that level waits a hold-off. A congestion
+            // again, or one no raise explains, halves.
+            if let Some((level, before, at)) = self.probe.take()
+                && now.duration_since(at) <= PROBE_FAIL_WINDOW
+                && before < previous
+            {
+                self.failed_level = Some(self.failed_level.map_or(level, |old| old.min(level)));
+                self.hold_off = (self.hold_off * 2).clamp(PROBE_HOLD_MIN, PROBE_HOLD_MAX);
+                self.admission_bps = before;
+                return true;
+            }
             self.observed = None;
             self.proven_video_bps = 0;
-            self.bootstrap = false;
-            let previous = self.admission_bps;
             if previous > 0 {
                 self.admission_bps = (previous / 2).max(MIN_ADMISSION_BPS.min(previous));
             }
-            self.last_raise = now;
             return self.admission_bps != previous;
         }
         if window.active_children == 0 {
@@ -267,6 +350,17 @@ impl UploadEstimate {
             }
         } else {
             self.idle_since = None;
+        }
+        // A raise that carried its children through the fail window held: a
+        // level it reached is no failed level any longer.
+        if let Some((level, _, at)) = self.probe
+            && now.duration_since(at) > PROBE_FAIL_WINDOW
+        {
+            self.probe = None;
+            if self.failed_level.is_some_and(|failed| level >= failed) {
+                self.failed_level = None;
+                self.hold_off = Duration::ZERO;
+            }
         }
         if window.reset {
             self.clean_since = None;
@@ -301,14 +395,20 @@ impl UploadEstimate {
         }
         // Below its seed the estimate recovers on any clean service: a
         // congestion lowered it, the congestion is over. Past the seed it
-        // grows only on service that uses a good part of it.
+        // grows on service that uses a good part of it, or -- the share being
+        // limited by admission, not by the upload -- to the room one more
+        // child needs, which the next clean seconds prove or refute
+        // ([`UploadBudget::children`] lets in one child beyond proven service).
         let recovering = self.admission_bps < self.seed_bps;
         let utilized = u128::from(bps) * 100 >= u128::from(self.admission_bps) * 40;
-        if !recovering && !utilized {
+        let wants_room = window.room_bps > self.admission_bps;
+        if !recovering && !utilized && !wants_room {
             self.clean_since = None;
             return false;
         }
-        let wait = if recovering {
+        // Probing for room no raise has failed at goes at the recovery's
+        // pace; after a failure, at the cautious one.
+        let wait = if recovering || (wants_room && self.failed_level.is_none()) {
             RECOVER_RAISE
         } else {
             CLEAN_RAISE
@@ -318,16 +418,28 @@ impl UploadEstimate {
             return false;
         }
         let previous = self.admission_bps;
-        self.admission_bps = if recovering {
+        let next = if recovering {
             previous.saturating_mul(2).min(self.seed_bps)
         } else {
             let step = u64::try_from(u128::from(previous) * u128::from(GROWTH_PERCENT) / 100)
                 .unwrap_or(u64::MAX);
-            previous.saturating_add(step.max(1))
+            let grown = previous.saturating_add(step.max(1));
+            match (wants_room, utilized) {
+                (true, true) => grown.max(window.room_bps),
+                (true, false) => window.room_bps,
+                (false, _) => grown,
+            }
         };
+        if self.raise_held(next, now) {
+            return false;
+        }
+        self.admission_bps = next;
         self.last_raise = now;
         self.clean_since = Some(now);
-        self.admission_bps != previous
+        if next != previous {
+            self.probe = Some((next, previous, now));
+        }
+        next != previous
     }
 }
 
@@ -549,6 +661,7 @@ impl UploadSampler {
                 previous.snapshot.counters.congested_drops,
             );
             let stalls = delta(snapshot.counters.stalls, previous.snapshot.counters.stalls);
+            let mut link_negative = failures > 0 || drops > 0 || stalls > 0;
             let demand = offered > 0
                 || completed > 0
                 || snapshot.pending_video > 0
@@ -560,12 +673,11 @@ impl UploadSampler {
             {
                 // Link-wide packet loss lowers admission conservatively during
                 // actual video demand. QUIC bytes are never video ACK/throughput.
-                window.transport_losses = window
-                    .transport_losses
-                    .saturating_add(after.lost_packets.saturating_sub(before.lost_packets));
-                window.transport_sent_bytes = window
-                    .transport_sent_bytes
-                    .saturating_add(after.sent_bytes.saturating_sub(before.sent_bytes));
+                let lost = after.lost_packets.saturating_sub(before.lost_packets);
+                let sent = after.sent_bytes.saturating_sub(before.sent_bytes);
+                link_negative |= congested_loss(lost, sent);
+                window.transport_losses = window.transport_losses.saturating_add(lost);
+                window.transport_sent_bytes = window.transport_sent_bytes.saturating_add(sent);
             }
             window.offered_bytes = window.offered_bytes.saturating_add(offered);
             window.completed_bytes = window.completed_bytes.saturating_add(completed);
@@ -577,12 +689,15 @@ impl UploadSampler {
                 snapshot.counters.local_errors > previous.snapshot.counters.local_errors;
             // Presence of a newly queued frame is not sustained backlog. Preserve
             // normal tick/encoder phase while rejecting aged/half-bound/growing queues.
-            window.backlog |= snapshot.queued_bytes > snapshot.bound / 2
+            let backlog = snapshot.queued_bytes > snapshot.bound / 2
                 || snapshot
                     .oldest_queued_age
                     .is_some_and(|age| age >= BACKLOG_AGE)
                 || previous.snapshot.queued_bytes > 0
                     && snapshot.queued_bytes > previous.snapshot.queued_bytes;
+            window.backlog |= backlog;
+            link_negative |= backlog;
+            let mut unfed = false;
             let mut unfed_since = previous.unfed_since;
             if !demand {
                 unfed_since = None;
@@ -608,7 +723,7 @@ impl UploadSampler {
                         // initial keyframe. Only sustained unexplained silence
                         // is an uplink failure; it blocks growth immediately.
                         let since = *unfed_since.get_or_insert(now);
-                        window.receiver_unfed |= now
+                        unfed |= now
                             .checked_duration_since(since)
                             .is_some_and(|age| age >= FEEDBACK_GRACE);
                     } else {
@@ -629,11 +744,20 @@ impl UploadSampler {
                             .checked_duration_since(feedback.at)
                             .is_some_and(|age| age > FEEDBACK_GRACE) =>
                 {
-                    window.receiver_unfed = true;
+                    unfed = true;
                     Some(false)
                 }
                 _ => None,
             };
+            window.receiver_unfed |= unfed;
+            // A link this device feeds nothing on (a viewer it watches, a
+            // peer of the channel) tells nothing of the upload either way.
+            if demand || link_negative || unfed {
+                window.measured_links += 1;
+            }
+            if link_negative || unfed {
+                window.negative_links += 1;
+            }
             if demand {
                 match (window.receivers_clean, clean) {
                     (_, Some(false)) => window.receivers_clean = Some(false),

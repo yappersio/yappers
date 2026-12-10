@@ -380,6 +380,35 @@ impl RelayTree {
             })
     }
 
+    /// The viewer to lift a hop, under the sharer, while the sharer has a
+    /// place for it: one a sharer's child feeds, from the branch carrying
+    /// the most viewers, then the one with the largest subtree (it lifts the
+    /// most viewers), then the lowest round-trip time, then the lowest
+    /// (account id, device id). Its subtree moves with it, so no depth
+    /// grows. `None` when the sharer has no place for any.
+    pub(super) fn promotion(&self) -> Option<StreamPeer> {
+        let loads = self.branch_loads();
+        self.nodes
+            .iter()
+            .filter(|(viewer, node)| {
+                node.attached
+                    && node.depth == 2
+                    && self.reachable(**viewer)
+                    && self.fits(None, node.relayed)
+            })
+            .filter_map(|(viewer, node)| {
+                let branch = self.branch_of(*viewer)?;
+                Some((
+                    Reverse(loads.get(&branch).copied().unwrap_or(0)),
+                    Reverse(self.subtree(*viewer).len()),
+                    node.rtt.unwrap_or(Duration::MAX),
+                    *viewer,
+                ))
+            })
+            .min()
+            .map(|(_, _, _, viewer)| viewer)
+    }
+
     /// How many viewers `viewer`'s subtree holds, itself included.
     pub(super) fn subtree_len(&self, viewer: StreamPeer) -> usize {
         self.subtree(viewer).len()
