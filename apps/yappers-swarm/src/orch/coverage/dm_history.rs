@@ -197,13 +197,22 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
     }
     let activity_before = foreign_activity_count(exec, source, &bid).await?;
 
-    let asked = call(
+    // Every restore asks each friend once by itself (25bfc7e19): when that ask is already out,
+    // it is the one this probe follows.
+    let asked = match call(
         exec,
         source,
         "dm_history_share_ask",
         json!({"peer": bid, "days": 0}),
     )
-    .await?;
+    .await
+    {
+        Err(code) if code == "history_share_pending" => {
+            call(exec, source, "dm_history_share_state", json!({"peer": bid})).await?["outgoing"]
+                .clone()
+        }
+        asked => asked?,
+    };
     if asked["state"] != "asked" {
         return Err(format!("an ask did not start asked: {asked}"));
     }
