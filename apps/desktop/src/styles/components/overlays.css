@@ -496,7 +496,7 @@
   --_scale: 1;
   display: flex;
   align-items: center;
-  max-width: min(280px, calc(100vw - var(--hub-space-4)));
+  max-width: min(420px, calc(100vw - var(--hub-space-4)));
   gap: var(--hub-space-2);
   padding: var(--hub-space-1) var(--hub-space-2-5);
   border-radius: var(--hub-tooltip-radius, var(--hub-radius-md));
@@ -515,7 +515,7 @@
 }
 
 .hub-scope-tooltip.hub-part-label {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .hub-scope-tooltip.hub-part-shortcut {

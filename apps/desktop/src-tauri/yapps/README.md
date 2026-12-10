@@ -12,7 +12,6 @@ Current files, built from yappers-official-yapps `3150f09`:
 - `watch-together.xdc`
 - `poll.xdc`
 - `xox-arena.xdc`
-- `boncuk.xdc`
 - `chess.xdc`
 - `whiteboard.xdc`
 - `dice.xdc`
