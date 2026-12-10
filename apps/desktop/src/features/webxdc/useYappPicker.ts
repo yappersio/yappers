@@ -52,6 +52,7 @@ export type YappPickerStep =
   | { kind: "details"; catalog: WebxdcCatalog; app: WebxdcCatalogApp };
 
 const PRIVACY_REQUIRED = "webxdc_catalog_privacy_required";
+const CATALOG_UNAVAILABLE = "webxdc_catalog_unavailable";
 
 /** A kept Yapp (official or My Yapps) as the picker hands it on. */
 export async function keptYappPick(key: string, id: string, name: string): Promise<YappPick> {
@@ -106,6 +107,8 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
   const [step, setStep] = useState<YappPickerStep>({ kind: "sources" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The site is not published yet: the catalog is simply not there, which is not an error.
+  const [catalogUnavailable, setCatalogUnavailable] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -186,6 +189,7 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
 
   async function loadCatalog(acknowledgeIp: boolean) {
     setError(null);
+    setCatalogUnavailable(false);
     setStep({ kind: "loading" });
     try {
       setStep({ kind: "list", catalog: await webxdcCatalogFetch(acknowledgeIp) });
@@ -196,7 +200,8 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
         return;
       }
       setStep({ kind: "sources" });
-      setError(commandErrorMessage(locale, code));
+      if (code === CATALOG_UNAVAILABLE) setCatalogUnavailable(true);
+      else setError(commandErrorMessage(locale, code));
     }
   }
 
@@ -240,6 +245,7 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
     step,
     busy,
     error,
+    catalogUnavailable,
     catalogText,
     bytes,
     pickOfficial,

@@ -24,6 +24,27 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// an arbitrary host.
 const MAX_REDIRECTS: usize = 5;
 
+/// Whether `url`, on our own domain, answers 200 itself: one request, no redirect followed. The
+/// site redirects the whole domain elsewhere until it is published, so a redirect (or any failure)
+/// means "not there yet".
+pub(crate) async fn answers_directly(url: &str) -> bool {
+    let Ok(target) = Url::parse(url) else {
+        return false;
+    };
+    if !catalog_host(&target) {
+        return false;
+    }
+    let Ok(client) = catalog_client() else {
+        return false;
+    };
+    match client.get(target).send().await {
+        Ok(response) => {
+            response.status() == reqwest::StatusCode::OK && catalog_host(response.url())
+        }
+        Err(_) => false,
+    }
+}
+
 /// Fetch and verify the catalog. The pinned keys are checked before any socket
 /// is opened, so an unconfigured build leaks nothing.
 pub(crate) async fn fetch_catalog(
@@ -34,6 +55,8 @@ pub(crate) async fn fetch_catalog(
         return Err(CatalogError::NotConfigured);
     }
     let client = catalog_client()?;
+    // The site redirects the whole domain elsewhere until it is published: the catalog is then
+    // simply not available yet, which is not a broken catalog.
     let bytes = get_bytes(
         &client,
         CATALOG_JSON_URL,
@@ -41,7 +64,11 @@ pub(crate) async fn fetch_catalog(
         catalog_host,
         CatalogError::OversizeCatalog,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        CatalogError::WrongHost => CatalogError::Unavailable,
+        other => other,
+    })?;
     let signature = get_bytes(
         &client,
         CATALOG_SIG_URL,

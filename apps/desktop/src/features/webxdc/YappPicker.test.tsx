@@ -39,6 +39,7 @@ function model(overrides: Partial<YappPickerModel> = {}): YappPickerModel {
     step: { kind: "sources" },
     busy: false,
     error: null,
+    catalogUnavailable: false,
     catalogText: (value) => value.en,
     bytes: (value) => formatBytes(value, "en", enCatalog.common.units),
     pickOfficial: vi.fn(async () => {}),
@@ -145,6 +146,16 @@ describe("YappPickerView", () => {
     expect(details).toContain("Checksum");
     expect(details).toContain("a".repeat(64));
     expect(details).toContain("Use this Yapp");
+  });
+
+  it("says calmly that the catalog is not there yet, with no error notice, and keeps the built-in Yapps", () => {
+    const unavailable = model({ catalogUnavailable: true });
+    const add = render(unavailable, { tab: "add" });
+    expect(add).toContain("The Yapp catalog isn&#x27;t available yet. The built-in Yapps are ready to use.");
+    expect(add).not.toContain('role="alert"');
+    expect(add).toContain("Browse the catalog");
+    expect(render(unavailable)).toContain("Checklist");
+    expect(render(model(), { tab: "add" })).not.toContain("isn&#x27;t available yet");
   });
 
   it("speaks Turkish", () => {

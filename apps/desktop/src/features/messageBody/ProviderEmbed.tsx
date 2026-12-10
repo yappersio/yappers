@@ -6,6 +6,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { frameProvider, providerEmbedUrl, type EmbedPlan } from "./embedModel";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
+import { needsVideoWrapper, youtubeRoute } from "./videoWrapper";
 
 /** The sender-embedded preview of the card's own link: its title and its picture. */
 export interface ProviderEmbedPoster {
@@ -18,19 +19,21 @@ export interface ProviderEmbedViewProps {
   playing: boolean;
   poster?: ProviderEmbedPoster;
   origin?: string;
+  /** YouTube plays through the yappers.io wrapper page (Apple webviews, while it is published). */
+  wrapper?: boolean;
   onPlay(): void;
   onStop(): void;
   onOpenLink(href: string): void;
 }
 
 export function ProviderEmbedView({ plan, playing, poster = { title: null, thumbnailNode: null },
-  origin = typeof window === "undefined" ? "" : window.location.origin,
+  origin = typeof window === "undefined" ? "" : window.location.origin, wrapper = false,
   onPlay, onStop, onOpenLink,
 }: ProviderEmbedViewProps) {
   const { messages } = useI18n();
   const text = messages.messageBody.embed;
   const provider = frameProvider(plan);
-  const url = providerEmbedUrl(plan, origin);
+  const url = providerEmbedUrl(plan, origin, wrapper);
   const active = playing && url !== null;
   const spotify = plan.kind === "provider" && plan.provider === "spotify";
   return (
@@ -80,11 +83,21 @@ export function ProviderEmbed({ plan, poster, onOpenLink }: {
   plan: EmbedPlan; poster?: ProviderEmbedPoster; onOpenLink(href: string): void;
 }) {
   const [playing, setPlaying] = useState(false);
-  useEffect(() => setPlaying(false), [plan.href]);
+  const [wrapper, setWrapper] = useState(false);
+  useEffect(() => { setPlaying(false); setWrapper(false); }, [plan.href]);
+  // The click decides how YouTube plays; nothing is asked or loaded before it.
+  const play = () => {
+    if (plan.kind !== "youtube") { setPlaying(true); return; }
+    void youtubeRoute(needsVideoWrapper()).then((route) => {
+      if (route === "browser") { onOpenLink(plan.href); return; }
+      setWrapper(route === "wrapper");
+      setPlaying(true);
+    });
+  };
   return <div data-scope="link-embed-observer"
     className="hub-has-scope hub-scope-link-embed-observer"
   >
-    <ProviderEmbedView plan={plan} playing={playing} poster={poster}
-      onPlay={() => setPlaying(true)} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
+    <ProviderEmbedView plan={plan} playing={playing} poster={poster} wrapper={wrapper}
+      onPlay={play} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
   </div>;
 }

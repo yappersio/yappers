@@ -178,6 +178,7 @@ permissions = [
   "allow-keep-unused-device",
   "allow-link-previews-get",
   "allow-link-previews-set",
+  "allow-link-video-wrapper-available",
   "allow-list-old-data",
   "allow-local-bot-control",
   "allow-local-bot-create",

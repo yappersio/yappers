@@ -92,7 +92,7 @@ it("explains a mini app that needs a newer host or has a mismatched file", () =>
 it("covers every Yapp catalog refusal in every locale", () => {
   const codes = [
     "webxdc_catalog_not_configured", "webxdc_catalog_privacy_required", "webxdc_catalog_not_fetched",
-    "webxdc_catalog_unknown_app", "webxdc_catalog_needs_newer_app", "webxdc_catalog_offline",
+    "webxdc_catalog_unknown_app", "webxdc_catalog_needs_newer_app", "webxdc_catalog_offline", "webxdc_catalog_unavailable",
     "webxdc_catalog_too_large", "webxdc_catalog_size_mismatch", "webxdc_catalog_sha_mismatch",
     "webxdc_catalog_signature", "webxdc_catalog_invalid", "webxdc_catalog_stale",
   ];

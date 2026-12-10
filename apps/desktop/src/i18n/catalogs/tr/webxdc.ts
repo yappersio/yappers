@@ -114,6 +114,7 @@ export const webxdcMessages = {
   catalogTitle: "Uygulama kataloğu",
   catalogLoading: "Katalog denetleniyor",
   catalogEmpty: "Katalogda henüz uygulama yok",
+  catalogUnavailable: "Yapp kataloğu henüz kullanılamıyor. Yerleşik Yapp'ler kullanıma hazır.",
   catalogNeedsNewer: "Daha yeni bir Yappers gerekiyor",
   catalogVersion: "Sürüm",
   catalogSize: "Boyut",
