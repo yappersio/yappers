@@ -44,6 +44,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Store, StoreError, schema};
 
+mod local_data;
+pub use local_data::{
+    WEBXDC_STALE_AFTER_MS, WebxdcInstancePage, WebxdcLocalBytes, WebxdcLocalClear, WebxdcStaleSweep,
+};
+
 /// Update rows carry the carry flag (compaction).
 const ROW_VERSION: u8 = 1;
 /// Instance rows carry the plaintext app hash and the instance's mode (Yapps 0.0.2).
@@ -1663,38 +1668,6 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(page)
     }
 
-    /// The bytes one instance keeps on this device: its sealed update rows
-    /// and its sealed `localStorage` row. The bundle is an ordinary attachment
-    /// and is counted where that file is listed.
-    pub fn instance_bytes(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstance,
-    ) -> Result<u64, WebxdcStateError> {
-        let read = self.store.database().begin_read()?;
-        let mut total = 0_u64;
-        {
-            let table = read.open_table(schema::WEBXDC_UPDATES)?;
-            let prefix = update_prefix(account, &instance.instance);
-            for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
-                let (key, value) = entry?;
-                if !key.value().starts_with(&prefix) {
-                    break;
-                }
-                total = total.saturating_add(value.value().len() as u64);
-            }
-        }
-        {
-            let table = read.open_table(schema::WEBXDC_STORAGE)?;
-            if let Some(value) = table
-                .get(crate::webxdc_storage::row_key(account, &instance.instance_hex()).as_slice())?
-            {
-                total = total.saturating_add(value.value().len() as u64);
-            }
-        }
-        Ok(total)
-    }
-
     /// Updates after local `after_serial`, oldest first, at most `limit`.
     pub fn updates(
         &self,
@@ -2938,6 +2911,9 @@ pub(crate) fn delete_instance_in_write(
         .open_table(schema::WEBXDC_HOSTED_INSTANCES)?
         .remove(key.as_slice())?;
     forget_activity_in_write(write, account, instance)?;
+    write
+        .open_table(schema::WEBXDC_OPENED_AT)?
+        .remove(key.as_slice())?;
     if let Some(delivery) = record.dm_delivery() {
         write
             .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?

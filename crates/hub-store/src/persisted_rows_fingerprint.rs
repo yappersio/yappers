@@ -262,6 +262,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_opened_app_rooms",
     "webxdc_activity",
     "webxdc_activity_at",
+    "webxdc_opened_at",
     "webxdc_hosted_instances",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +430,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "webxdc_activity_at",
     "webxdc_hosted_instances",
     "webxdc_opened_app_rooms",
+    "webxdc_opened_at",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
     "webxdc_update_usage",
@@ -861,7 +863,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            267 + crate::mailbox::schema::TABLES.len()
+            268 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

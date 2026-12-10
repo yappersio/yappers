@@ -823,6 +823,32 @@ fn copied_peer_items_written_during_a_block_are_never_shown() {
 /// F1: a sibling's delete names the side that wrote the deleted message. One of the other
 /// side never removes a held message, and its copied tombstone never suppresses the
 /// account's own message arriving later; the own side's delete still removes it.
+/// Yapp data cleanup: this account deleting its own Yapp DM on another device takes the Yapp's
+/// local rows on this one.
+#[test]
+fn a_sibling_delete_of_an_own_yapp_dm_takes_every_local_yapp_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(93);
+    let (account, peer) = (test_account(93), test_account(94));
+    assert!(matches!(
+        copied(
+            &store,
+            &device,
+            account,
+            peer,
+            1,
+            1_000,
+            LocalMessageDirection::Outgoing
+        ),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    let own = bound_id(account, 1);
+    let record = seeded_dm_yapp(&store, account, peer, account, own);
+    assert!(copied_delete(&store, account, peer, own, 2_500));
+    assert_no_yapp_rows(&store, &record);
+}
+
 #[test]
 fn a_sibling_delete_of_the_other_side_never_removes_or_suppresses_the_own_message() {
     let device = test_device(91);

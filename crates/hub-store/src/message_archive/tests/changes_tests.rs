@@ -737,6 +737,45 @@ fn delete_removes_the_dm_and_its_edit() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// Yapp data cleanup: a DM that starts a Yapp takes every local row of that Yapp when it goes,
+/// whether its author deletes it or this device clears the conversation.
+#[test]
+fn a_deleted_or_cleared_yapp_dm_takes_every_local_yapp_row() {
+    for clear in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let device = test_device(150);
+        let account = test_account(150);
+        let peer = test_account(151);
+        let (_, target) = receive(&store, &device, account, peer, 7, "a Yapp");
+        let record = seeded_dm_yapp(&store, account, peer, peer, target);
+        assert!(
+            store
+                .webxdc_state()
+                .local_bytes(account, &record)
+                .unwrap()
+                .total()
+                > 0
+        );
+        if clear {
+            store
+                .message_archive()
+                .clear_conversation(account, peer)
+                .unwrap();
+        } else {
+            assert_eq!(
+                incoming_delete(&store, &device, account, peer, target, [93; 16], 30_010),
+                ChangeOutcome::Applied
+            );
+        }
+        assert_eq!(
+            store.message_archive().message(account, target).unwrap(),
+            None
+        );
+        assert_no_yapp_rows(&store, &record);
+    }
+}
+
 /// A peer-authored pending delete that leaves the bound must never become this account's own
 /// tombstone: the peer cannot delete the account's message, and the account's own devices sync
 /// a native `Delete` row as their own delete.

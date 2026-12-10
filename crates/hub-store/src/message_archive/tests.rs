@@ -1368,3 +1368,95 @@ fn a_share_cursor_past_until_ms_never_reads_newer_messages() {
             .all(|message| message.created_at_ms() <= 10_002)
     );
 }
+
+/// Yapp data cleanup: the Yapp the DM `delivery` between `account` and `peer` starts, sent by
+/// `sender`, with an update, a webview storage row, a hosted mark and an open time on this
+/// device.
+fn seeded_dm_yapp(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    sender: AccountId,
+    delivery: DeliveryId,
+) -> crate::WebxdcInstance {
+    let salt = [0x44; 32];
+    let recipient = if sender == account { peer } else { account };
+    let record = crate::WebxdcInstance {
+        account,
+        instance: hub_core::webxdc::dm_instance_id(sender, recipient, &salt),
+        created_by: sender,
+        place: crate::WebxdcPlace::Dm {
+            peer,
+            message_delivery_id: delivery,
+        },
+        salt,
+        manifest_name: "Checklist".to_owned(),
+        icon_hash: None,
+        bundle_hash: [0x45; 32],
+        bundle: crate::WebxdcBundleRef {
+            content_id: ContentId::from_bytes([0x46; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x47; 32]),
+            ciphertext_bytes: 10,
+            plaintext_bytes: 8,
+            file_name: "checklist.xdc".to_owned(),
+            media_type: "application/zip".to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms: 1,
+        mode: Default::default(),
+    };
+    let device = test_device(0x48);
+    let key = hub_crypto::WebxdcStorageKey::for_device(&device);
+    let state = store.webxdc_state();
+    assert!(state.insert_instance(&key, &record).unwrap());
+    state
+        .append_update(
+            &key,
+            account,
+            &record.instance,
+            peer,
+            DeviceId::from_bytes([0x49; 32]),
+            1,
+            br#"{"move":1}"#.to_vec(),
+            String::new(),
+            Vec::new(),
+            1_000,
+            Some(1_000),
+        )
+        .unwrap();
+    store
+        .webxdc_storage()
+        .save(account, &record.instance_hex(), &[0x55; 48])
+        .unwrap();
+    state.mark_hosted(account, &record.instance).unwrap();
+    state.mark_opened(account, &record.instance, 2_000).unwrap();
+    record
+}
+
+/// Nothing of `record` is left on this device: instance, updates, webview storage, hosted mark,
+/// open time and activity row.
+fn assert_no_yapp_rows(store: &Store, record: &crate::WebxdcInstance) {
+    let (account, instance) = (record.account, &record.instance);
+    let state = store.webxdc_state();
+    assert_eq!(state.instance(account, instance).unwrap(), None);
+    assert_eq!(state.local_bytes(account, record).unwrap().total(), 0);
+    assert!(!state.is_hosted(account, instance).unwrap());
+    assert_eq!(state.opened_at(account, instance).unwrap(), None);
+    assert!(
+        state
+            .recent_instances(account, None, 10, 10, &mut |_| true)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .webxdc_storage()
+            .load(account, &record.instance_hex())
+            .unwrap(),
+        None
+    );
+}
