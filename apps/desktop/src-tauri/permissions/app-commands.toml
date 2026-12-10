@@ -73,6 +73,7 @@ permissions = [
   "allow-clear-content-cache",
   "allow-clear-conversation-history",
   "allow-clear-system-notifications",
+  "allow-clipboard-read-text",
   "allow-community-catalog",
   "allow-community-check-mailbox",
   "allow-community-check-relay",

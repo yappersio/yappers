@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { readClipboardText } from "../bridge/clipboardTextBridge";
 import { useI18n } from "../i18n/I18nProvider";
+import { toast } from "../shared/ui/overlay/toast";
 import {
   HubContextMenuLayer,
   type ContextMenuPosition,
@@ -10,6 +12,7 @@ import {
   applyAsyncTextIfCurrent,
   captureDesktopTextEditor,
   desktopTextActionAvailability,
+  readPasteText,
   replaceSnapshotSelection,
   selectSnapshotText,
   snapshotIsCurrent,
@@ -175,16 +178,16 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
         keyShortcuts: "Control+V",
         disabled: !available.paste,
         onSelect: async () => {
-          if (clipboard?.readText === undefined) return;
           try {
             await applyAsyncTextIfCurrent(
-              () => clipboard.readText(),
+              () => readPasteText(readClipboardText, clipboard?.readText?.bind(clipboard)),
               isCurrent,
               (text) =>
                 replaceSnapshotSelection(session.snapshot, text, "insertFromPaste"),
             );
           } catch {
-            // Clipboard denial leaves target and application state unchanged.
+            // A denied clipboard leaves the field untouched, and the person is told, not left guessing.
+            toast.show({ tone: "warning", title: messages.common.textEditing.pasteFailed });
           }
         },
       },
@@ -217,7 +220,8 @@ function clipboardCapabilities(snapshot: DesktopTextEditorSnapshot) {
   const clipboard = navigator.clipboard;
   const secure = window.isSecureContext === true;
   return {
-    readClipboard: secure && typeof clipboard?.readText === "function",
+    // The host reads the clipboard itself, so Paste is offered even where the webview's read is not.
+    readClipboard: true,
     writeClipboard: secure && typeof clipboard?.writeText === "function",
     undo: !snapshot.facts.readOnly && safeUndoEnabled(),
   };

@@ -57,6 +57,8 @@ mod build_guard;
 mod chat_lock_commands;
 #[cfg(feature = "gui")]
 mod chat_lock_guard;
+#[cfg(feature = "gui")]
+mod clipboard_text;
 mod command_error;
 #[cfg(feature = "gui")]
 mod commands;
@@ -833,6 +835,7 @@ pub fn run() {
             commands::enable_device_admin,
             commands::recovery_words_available,
             commands::reveal_recovery_words,
+            clipboard_text::clipboard_read_text,
             recovery_clipboard::recovery_clipboard_copy,
             secret_capture::recovery_words_capture,
             commands::start_device_pairing,

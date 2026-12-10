@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   applyAsyncTextIfCurrent,
+  readPasteText,
   desktopTextActionAvailability,
   isDesktopTextEditorFacts,
   type DesktopContextTargetFacts,
@@ -118,5 +119,19 @@ describe("desktop context-menu async editing", () => {
 
     await expect(operation).resolves.toBe(false);
     expect(apply).not.toHaveBeenCalled();
+  });
+});
+
+describe("the text a Paste takes", () => {
+  it("prefers the host's clipboard, so a webview that denies clipboard reads still pastes", async () => {
+    const web = vi.fn(async () => "from the webview");
+    expect(await readPasteText(async () => "from the host", web)).toBe("from the host");
+    expect(web).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the webview when the host has no path, and fails loudly when neither does", async () => {
+    expect(await readPasteText(async () => null, async () => "from the webview")).toBe("from the webview");
+    await expect(readPasteText(async () => null, undefined)).rejects.toThrow("clipboard_unavailable");
+    await expect(readPasteText(async () => null, async () => { throw new Error("denied"); })).rejects.toThrow("denied");
   });
 });

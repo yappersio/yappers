@@ -1031,6 +1031,7 @@ pub(crate) const FREE: &[&str] = &[
     "check_mailbox_change",
     "clear_content_cache",
     "clear_system_notifications",
+    "clipboard_read_text",
     "community_catalog",
     "community_check_mailbox",
     "community_check_relay",

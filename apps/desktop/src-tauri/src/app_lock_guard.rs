@@ -268,6 +268,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "check_mailbox_change",
     "clear_content_cache",
     "clear_conversation_history",
+    "clipboard_read_text",
     "community_catalog",
     "community_check_mailbox",
     "community_check_relay",

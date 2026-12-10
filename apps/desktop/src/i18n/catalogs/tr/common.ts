@@ -24,6 +24,7 @@ export const commonMessages: MessageCatalog["common"] = {
     cut: "Kes",
     copy: "Kopyala",
     paste: "Yapıştır",
+    pasteFailed: "Yapıştırılamadı. Bunun yerine Ctrl+V'ye bas.",
     selectAll: "Tümünü seç",
   },
   dialog: {
