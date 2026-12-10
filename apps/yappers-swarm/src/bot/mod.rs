@@ -19,6 +19,7 @@ mod expressions;
 mod faults;
 mod hosted;
 mod intensive;
+mod mac_keychain;
 mod mem_map;
 #[cfg(feature = "mem-profile")]
 pub mod mem_profile;
@@ -118,6 +119,12 @@ pub fn main_entry() -> ExitCode {
     let profile = args.work_dir.join("mem-profile.json");
     #[cfg(feature = "mem-profile")]
     mem_profile::start(profile.clone());
+    // A macOS host reached over ssh cannot use the login keychain: a dedicated keychain file,
+    // when the host's env asks for one (`HUB_SWARM_MAC_KEYCHAIN`), takes the keystore's items.
+    if let Err(error) = mac_keychain::prepare() {
+        eprintln!("yappers-bot: mac keychain: {error}");
+        return ExitCode::from(2);
+    }
     // Audio lab: a headless Linux host has no OS keystore; seal the data folder's key under a
     // password instead, as yappers-server does (`HUB_SWARM_DATA_KEY_PASSWORD`).
     if let Some(password) = std::env::var_os("HUB_SWARM_DATA_KEY_PASSWORD") {

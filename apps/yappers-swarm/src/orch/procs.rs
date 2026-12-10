@@ -105,7 +105,7 @@ pub fn keystore_refusal(host: &str, error: &CallError) -> String {
         _ => error.code(),
     };
     format!(
-        "host `{host}`: the OS keystore refused a device record ({detail}). A device that joins          by pairing or comes back through a restore keeps its keys there even on a          password-sealed bot, so every pairing to this host would fail. On a Mac over ssh the          login keychain is locked: run `security unlock-keychain ~/Library/Keychains/login.keychain-db`          in an ssh session there first (and `security set-keychain-settings          ~/Library/Keychains/login.keychain-db` so it does not lock again); on Linux the session          keyring must be unlocked (`DBUS_SESSION_BUS_ADDRESS`)"
+        "host `{host}`: the OS keystore refused a device record ({detail}). A device that joins          by pairing or comes back through a restore keeps its keys there even on a          password-sealed bot, so every pairing to this host would fail. On a Mac over ssh the          login keychain is locked: run `security unlock-keychain ~/Library/Keychains/login.keychain-db`          in an ssh session there first (and `security set-keychain-settings          ~/Library/Keychains/login.keychain-db` so it does not lock again); on Linux the session          keyring must be unlocked (`DBUS_SESSION_BUS_ADDRESS`). Or give the Mac host's env          `HUB_SWARM_MAC_KEYCHAIN` (a keychain file path) and `HUB_SWARM_MAC_KEYCHAIN_PASSWORD`: its bots          make and unlock that keychain themselves"
     )
 }
 
