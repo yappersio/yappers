@@ -5,11 +5,12 @@
   .mobile-context-body [data-mobile-retained-region="context"]:has(.mobile-members-panel) { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; }
   /* m30: the find field and the add-person key are one row of one height; the key's glyph
      matches the channel tools above. */
-  .mobile-members-tools { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 48px; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
+  .mobile-members-tools { flex: none; display: flex; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
   .mobile-members-tools > .hub-scope-search-field.hub-part-root { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; }
   .mobile-members-tools > .hub-scope-search-field .hub-part-control { inline-size: 100%; block-size: 48px; min-block-size: 48px; }
   .mobile-members-tools > button { inline-size: 48px; min-inline-size: 48px; block-size: 48px; min-block-size: 48px; }
   .mobile-members-tools > button svg { inline-size: var(--hub-icon-2xl); width: var(--hub-icon-2xl); height: var(--hub-icon-2xl); stroke-width: var(--hub-icon-stroke); }
+  .mobile-members-tools > .hub-scope-button.hub-part-root { flex: none; inline-size: auto; min-inline-size: 48px; padding-inline: 12px; gap: 6px; }
   .mobile-members-scroll { flex: 1; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
   .mobile-members-heading { display: flex; align-items: center; gap: 8px; min-block-size: 40px; margin: 0; font: var(--hub-type-section-label); font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
     font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);

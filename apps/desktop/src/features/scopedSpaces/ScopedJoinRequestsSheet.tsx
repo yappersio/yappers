@@ -101,3 +101,19 @@ export function ScopedJoinRequestsNotice({ spaceId }: { spaceId: string }) {
     </div>
   );
 }
+
+/**
+ * The phone's member list: the same count and the same sheet as the notice, as one 48 px button
+ * in the search row ("Inbox 4") instead of a row of its own above the list.
+ */
+export function ScopedJoinRequestsChip({ spaceId }: { spaceId: string }) {
+  const { messages } = useI18n();
+  const count = useScopedJoinRequestCount(spaceId);
+  if (count === 0) return null;
+  return (
+    <HubButton variant="secondary" icon={<Inbox aria-hidden="true" size={20} />} aria-label={messages.scopedSpaces.joinRequestsCount(count)}
+      onClick={() => scopedJoinsStore.getState().openSheet(spaceId)}>
+      {count}
+    </HubButton>
+  );
+}
