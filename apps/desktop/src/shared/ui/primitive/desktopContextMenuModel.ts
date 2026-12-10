@@ -202,6 +202,20 @@ export function snapshotIsCurrent(
   );
 }
 
+/**
+ * The text a Paste puts in: the host's clipboard first (no permission needed), then the webview's.
+ * Rejects when neither holds text, so the caller can say the paste did not happen.
+ */
+export async function readPasteText(
+  host: () => Promise<string | null>,
+  web: (() => Promise<string>) | undefined,
+): Promise<string> {
+  const hosted = await host();
+  if (hosted !== null) return hosted;
+  if (web === undefined) throw new Error("clipboard_unavailable");
+  return web();
+}
+
 export async function applyAsyncTextIfCurrent(
   readText: () => Promise<string>,
   isCurrent: () => boolean,

@@ -21,6 +21,7 @@ export const commonMessages = {
     cut: "Recortar",
     copy: "Copiar",
     paste: "Colar",
+    pasteFailed: "Não foi possível colar. Use Ctrl+V.",
     selectAll: "Selecionar tudo",
   },
   dialog: {

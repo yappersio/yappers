@@ -149,6 +149,8 @@ pub mod push_commands;
 mod reads_elsewhere;
 mod received_file_safety;
 #[cfg(feature = "gui")]
+mod clipboard_text;
+#[cfg(feature = "gui")]
 mod recovery_clipboard;
 #[cfg(feature = "gui")]
 mod relay_commands;
@@ -833,6 +835,7 @@ pub fn run() {
             commands::enable_device_admin,
             commands::recovery_words_available,
             commands::reveal_recovery_words,
+            clipboard_text::clipboard_read_text,
             recovery_clipboard::recovery_clipboard_copy,
             secret_capture::recovery_words_capture,
             commands::start_device_pairing,
