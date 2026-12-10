@@ -185,7 +185,8 @@ export function WorkspaceRoute(props: Props) {
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const observer = new ResizeObserver(schedule); observer.observe(element);
-    const themes = new MutationObserver(schedule); themes.observe(document.documentElement, { attributes: true, attributeFilter: ["class"], subtree: true });
+    const themes = new MutationObserver(schedule); // The look is a class on <html>; watching the whole tree would re-measure on every hover and focus class in the app.
+    themes.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     measure();
     return () => { observer.disconnect(); themes.disconnect(); cancelAnimationFrame(frame); };
   }, [ready]);
