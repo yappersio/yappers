@@ -171,23 +171,8 @@ impl ScopedRoomUseCases {
     ) -> Result<ChannelAppSync, ScopedRoomError> {
         let (room_id, channel_id, create_operation_id) =
             lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
-        // A text channel's app lives as long as its message: a moderator's (or the author's)
-        // delete ends it here. An app room's epoch lives as long as the pin keeps it.
-        let live = match record.place {
-            WebxdcPlace::AppRoom { state_epoch, .. } => {
-                self.app_room_epoch_is_current(room_id, channel_id, state_epoch)?
-            }
-            _ => self
-                .resolve_message(room_id, channel_id, create_operation_id)?
-                .is_some_and(|message| !message.deleted),
-        };
-        if !live {
-            self.app
-                .store()
-                .webxdc_state()
-                .forget_instance(record.account, &record.instance)?;
-            // HUNT-apps-8: nothing reads this queue again; it goes with the app.
-            index::drop_app_update_queue(self.app.store(), room_id, create_operation_id)?;
+        if !self.lane_app_live(record)? {
+            self.forget_lane_app(record)?;
             return Err(ScopedRoomError::AppInstanceNotFound);
         }
         let store = self.app.store();
@@ -815,6 +800,35 @@ fn lane_of(record: &WebxdcInstance) -> Option<(RoomId, RoomChannelId, RoomOperat
 }
 
 impl ScopedRoomUseCases {
+    /// Whether `record`, a channel or app room instance, still has its place: a text channel's
+    /// app lives as long as its message (a moderator's or the author's delete ends it), an app
+    /// room's epoch as long as the pin keeps it.
+    pub(super) fn lane_app_live(&self, record: &WebxdcInstance) -> Result<bool, ScopedRoomError> {
+        let (room_id, channel_id, create_operation_id) =
+            lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        Ok(match record.place {
+            WebxdcPlace::AppRoom { state_epoch, .. } => {
+                self.app_room_epoch_is_current(room_id, channel_id, state_epoch)?
+            }
+            _ => self
+                .resolve_message(room_id, channel_id, create_operation_id)?
+                .is_some_and(|message| !message.deleted),
+        })
+    }
+
+    /// Forgets `record`, whose place is gone ([`Self::lane_app_live`]), with everything it holds
+    /// and its update queue: HUNT-apps-8, nothing reads that queue again.
+    pub(super) fn forget_lane_app(&self, record: &WebxdcInstance) -> Result<(), ScopedRoomError> {
+        let (room_id, _, create_operation_id) =
+            lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        self.app
+            .store()
+            .webxdc_state()
+            .forget_instance(record.account, &record.instance)?;
+        index::drop_app_update_queue(self.app.store(), room_id, create_operation_id)?;
+        Ok(())
+    }
+
     /// Contract 4.5, the honest side: refuses an app update that every reader would judge past
     /// this device's pace ([`index::app_pace_free_at`]) before anything is signed, as
     /// [`ScopedRoomError::SendPaced`] with the time it has effect again. Like a message's rate

@@ -21,8 +21,8 @@ mod model;
 mod scan;
 
 pub use model::{
-    DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES, StorageFile, StorageKind, StorageKindUsage, StoragePrune,
-    StorageScope, StorageSnapshot, StorageTarget, StorageUsageRow, StorageYapp, YappQuotaDecision,
+    StorageFile, StorageKind, StorageKindUsage, StoragePrune, StorageScope, StorageSnapshot,
+    StorageTarget, StorageUsageRow, StorageYapp, StorageYappContext, YappQuotaDecision,
     evict_to_limit, eviction_order, prune_candidates, yapp_storage_quota,
 };
 pub use scan::{MAX_STORAGE_FILES, StorageScanError, storage_snapshot};

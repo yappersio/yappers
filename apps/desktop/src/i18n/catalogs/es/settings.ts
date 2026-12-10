@@ -452,8 +452,42 @@ export const settingsMessages = {
   storageFilesTitle: "Archivos",
   storageFilesDescription: (count: number): string =>
     `${count} archivos descargados que este dispositivo puede eliminar o dejar de compartir.`,
-  storageYappsTitle: "Estado de Yapp",
-  storageYappsDescription: "Estado guardado de los Yapp de tus chats.",
+  storageYappsTitle: "Yapps",
+  storageYappsDescription:
+    "Datos de Yapp que guarda este dispositivo. Borrarlos aquí nunca borra el mensaje, y los demás miembros conservan sus copias.",
+  storageYappsEmpty: "Ningún Yapp guarda datos en este dispositivo.",
+  storageYappWhere: {
+    dm: (chat: string): string => `Mensaje directo con ${chat}`,
+    channel: (chat: string): string => chat,
+    room: (chat: string): string => `Sala de app ${chat}`,
+  },
+  storageYappOpened: (date: string): string => `Abierto por última vez el ${date}`,
+  storageYappNeverOpened: "No abierto en este dispositivo",
+  storageYappSize: (size: string): string => `Unos ${size}`,
+  storageYappParts: (state: string, storage: string, app: string): string =>
+    `estado compartido ${state}, almacenamiento local ${storage}, app ${app}`,
+  storageYappHosted: "Lo alojas tú",
+  storageYappDelete: "Borrar datos",
+  storageYappDeleteLabel: (name: string): string => `Borrar los datos de ${name}`,
+  storageYappDeleteTitle: (name: string): string => `¿Borrar los datos de ${name}?`,
+  storageYappDeleteConfirm: (size: string): string =>
+    `Unos ${size} salen de este dispositivo: el almacenamiento local del Yapp y su copia del estado compartido. El mensaje se queda en el chat y los demás miembros conservan sus copias. Cuando vuelvas a abrir el Yapp, el estado compartido vuelve de ellos.`,
+  storageYappDeleteKeptConfirm: (size: string, hosted: boolean): string =>
+    `Unos ${size} del almacenamiento local de este Yapp salen de este dispositivo. ${hosted ? "Como alojas este Yapp," : "En este chat,"} su estado compartido se queda aquí. El mensaje se queda y los demás miembros conservan sus copias.`,
+  storageYappDeleteAll: "Borrar todos los datos de Yapp",
+  storageYappDeleteAllTitle: "¿Borrar todos los datos de Yapp de este dispositivo?",
+  storageYappDeleteAllConfirm: (count: number, size: string): string =>
+    `${count} Yapps, unos ${size}. Los mensajes se quedan en sus chats y los demás miembros conservan sus copias. Un Yapp que sigue en un chat recupera de ellos su estado compartido al volver a abrirlo; el almacenamiento local que solo guardaba este dispositivo se pierde para siempre.`,
+  storageYappDeleted: (size: string): string => `Datos de Yapp borrados, ${size} liberados.`,
+  storageYappDeleteResult: (cleared: number, failed: number): string =>
+    `Borrados ${cleared}; ${failed} se quedaron.`,
+  storageYappAutoTitle: "Limpieza automática",
+  storageYappAuto:
+    "Los datos locales de un Yapp se borran cuando se borra su mensaje y tras 30 días sin abrirlo aquí. Los Yapps que alojas se conservan, y no se quita nada que los demás miembros no puedan volver a enviar.",
+  storageYappAutoPending: "La primera revisión se hace poco después de abrir la app.",
+  storageYappAutoNone: (date: string): string => `Nada que limpiar. Última revisión: ${date}.`,
+  storageYappAutoFreed: (size: string, count: number, date: string): string =>
+    `${size} liberados de ${count} Yapps desde que se abrió la app. Última revisión: ${date}.`,
   storageLimitTitle: "Límite automático de caché",
   storageLimitDescription:
     "Al llegar al límite se eliminan primero los archivos más antiguos de otras personas. Tus subidas y archivos de MD se quedan, y un archivo que abras se descarga de nuevo.",

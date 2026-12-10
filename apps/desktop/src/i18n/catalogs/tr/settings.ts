@@ -443,8 +443,42 @@ export const settingsMessages: MessageCatalog["settings"] = {
   storageFilesTitle: "Dosyalar",
   storageFilesDescription: (count: number): string =>
     `Bu cihazın kaldırabileceği veya paylaşımını durdurabileceği ${count} indirilmiş dosya.`,
-  storageYappsTitle: "Yapp durumu",
-  storageYappsDescription: "Sohbetlerindeki Yapp'lerin kayıtlı durumu.",
+  storageYappsTitle: "Yapp'ler",
+  storageYappsDescription:
+    "Bu cihazın tuttuğu Yapp verileri. Burada silmek mesajı silmez, diğer üyeler de kendi kopyalarını tutar.",
+  storageYappsEmpty: "Bu cihazda veri tutan Yapp yok.",
+  storageYappWhere: {
+    dm: (chat: string): string => `Özel mesaj: ${chat}`,
+    channel: (chat: string): string => chat,
+    room: (chat: string): string => `Uygulama odası: ${chat}`,
+  },
+  storageYappOpened: (date: string): string => `Son açılış: ${date}`,
+  storageYappNeverOpened: "Bu cihazda açılmadı",
+  storageYappSize: (size: string): string => `Yaklaşık ${size}`,
+  storageYappParts: (state: string, storage: string, app: string): string =>
+    `ortak durum ${state}, yerel depolama ${storage}, uygulama ${app}`,
+  storageYappHosted: "Sunucusu sensin",
+  storageYappDelete: "Verileri sil",
+  storageYappDeleteLabel: (name: string): string => `Verileri sil: ${name}`,
+  storageYappDeleteTitle: (name: string): string => `Veriler silinsin mi? (${name})`,
+  storageYappDeleteConfirm: (size: string): string =>
+    `Yaklaşık ${size} bu cihazdan silinir: Yapp'in yerel depolaması ve ortak durumun kopyası. Mesaj sohbette kalır, diğer üyeler de kopyalarını tutar. Yapp'i yeniden açtığında ortak durum onlardan geri gelir.`,
+  storageYappDeleteKeptConfirm: (size: string, hosted: boolean): string =>
+    `Bu Yapp'in yerel depolamasından yaklaşık ${size} bu cihazdan silinir. ${hosted ? "Yapp'in sunucusu sen olduğun için" : "Bu sohbette"} ortak durum burada kalır. Mesaj kalır, diğer üyeler de kopyalarını tutar.`,
+  storageYappDeleteAll: "Tüm Yapp verilerini sil",
+  storageYappDeleteAllTitle: "Bu cihazdaki tüm Yapp verileri silinsin mi?",
+  storageYappDeleteAllConfirm: (count: number, size: string): string =>
+    `${count} Yapp, yaklaşık ${size}. Mesajlar sohbetlerinde kalır, diğer üyeler de kopyalarını tutar. Hâlâ bir sohbette olan Yapp'i yeniden açtığında ortak durumu onlardan geri gelir; yalnızca bu cihazın tuttuğu yerel depolama ise geri gelmez.`,
+  storageYappDeleted: (size: string): string => `Yapp verileri silindi, ${size} boşaldı.`,
+  storageYappDeleteResult: (cleared: number, failed: number): string =>
+    `${cleared} silindi; ${failed} kaldı.`,
+  storageYappAutoTitle: "Otomatik temizlik",
+  storageYappAuto:
+    "Bir Yapp'in yerel verileri, mesajı silinince ve bu cihazda 30 gün açılmayınca silinir. Sunucusu olduğun Yapp'ler kalır, diğer üyelerin yeniden gönderemeyeceği hiçbir şey silinmez.",
+  storageYappAutoPending: "İlk kontrol, uygulama açıldıktan kısa süre sonra yapılır.",
+  storageYappAutoNone: (date: string): string => `Temizlenecek bir şey yok. Son kontrol: ${date}.`,
+  storageYappAutoFreed: (size: string, count: number, date: string): string =>
+    `Uygulama açıldığından beri ${count} Yapp için ${size} boşaltıldı. Son kontrol: ${date}.`,
   storageLimitTitle: "Otomatik önbellek sınırı",
   storageLimitDescription:
     "Sınıra ulaşınca önce başkalarının en eski dosyaları kaldırılır. Senin yüklemelerin ve DM dosyaların kalır; açtığın dosya yeniden indirilir.",

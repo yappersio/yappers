@@ -292,10 +292,10 @@ pub use sticker_pack_net::{
 };
 pub use sticker_store::{local_sticker_bytes, store_local_sticker};
 pub use storage::{
-    DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES, MAX_STORAGE_FILES, StorageFile, StorageKind,
-    StorageKindUsage, StoragePrune, StorageScanError, StorageScope, StorageSnapshot, StorageTarget,
-    StorageUsageRow, StorageYapp, YappQuotaDecision, evict_to_limit, eviction_order,
-    prune_candidates, storage_snapshot, yapp_storage_quota,
+    MAX_STORAGE_FILES, StorageFile, StorageKind, StorageKindUsage, StoragePrune, StorageScanError,
+    StorageScope, StorageSnapshot, StorageTarget, StorageUsageRow, StorageYapp, StorageYappContext,
+    YappQuotaDecision, evict_to_limit, eviction_order, prune_candidates, storage_snapshot,
+    yapp_storage_quota,
 };
 /// The token that stops a sticker pack copy, the request in flight included.
 pub use tokio_util::sync::CancellationToken as StickerPackCancel;
@@ -701,9 +701,10 @@ pub use scoped_room::{
     ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
     ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
     ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, YappMethodRule,
-    YappParamSpec, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, YAPP_CLEANUP_PAGE,
+    YappCleanupPage, YappCleanupStatus, YappMethodRule, YappParamSpec,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync, yapp_cleanup_status,
 };
 pub use scoped_room::{
     BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,

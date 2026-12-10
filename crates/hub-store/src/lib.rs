@@ -492,9 +492,11 @@ pub use vault::{
     remove_vault_directory,
 };
 pub use webxdc_state::{
-    WebxdcActivityCursor, WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcCarry, WebxdcCarrySource,
-    WebxdcContext, WebxdcInstance, WebxdcLaneUpdate, WebxdcMode, WebxdcPlace, WebxdcRecentInstance,
-    WebxdcRecentPage, WebxdcStateError, WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
+    WEBXDC_STALE_AFTER_MS, WebxdcActivityCursor, WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcCarry,
+    WebxdcCarrySource, WebxdcContext, WebxdcInstance, WebxdcInstancePage, WebxdcLaneUpdate,
+    WebxdcLocalBytes, WebxdcLocalClear, WebxdcMode, WebxdcPlace, WebxdcRecentInstance,
+    WebxdcRecentPage, WebxdcStaleSweep, WebxdcStateError, WebxdcStateRepository, WebxdcUpdate,
+    WebxdcUpdateOutcome,
 };
 pub use webxdc_storage::{
     MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,

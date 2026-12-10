@@ -219,7 +219,8 @@ pub use content::{
 };
 pub use storage::{
     StorageDeleteInput, StorageDeleteResponse, StoragePruneInput, StoragePruneResponse,
-    StorageSnapshotResponse, StorageUnshareInput,
+    StorageSnapshotResponse, StorageUnshareInput, StorageYappDeleteInput,
+    StorageYappDeleteResponse,
 };
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};

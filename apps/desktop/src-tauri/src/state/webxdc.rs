@@ -1427,6 +1427,18 @@ impl DesktopState {
         result
     }
 
+    /// Notes that this device opened `record` now: the Yapp data cleanup clears an instance
+    /// not opened for 30 days (`hub_store::WEBXDC_STALE_AFTER_MS`).
+    pub(crate) fn webxdc_mark_opened(&self, record: &WebxdcInstance) {
+        if let Err(error) = self.app.store().webxdc_state().mark_opened(
+            record.account,
+            &record.instance,
+            super::now_ms(),
+        ) {
+            tracing::debug!(?error, "a Yapp's open time could not be noted");
+        }
+    }
+
     /// Remove one instance of `account` from its chat on this device: the
     /// instance row, its updates and storage row go, and a tombstone keeps a
     /// re-delivered instance message from bringing it back, in one write.

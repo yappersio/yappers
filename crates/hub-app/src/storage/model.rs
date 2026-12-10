@@ -9,8 +9,6 @@
 
 use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
 
-pub const DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES: u64 = 5 * 1024 * 1024;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StorageKind {
     Attachments,
@@ -77,16 +75,49 @@ impl StorageFile {
     }
 }
 
+/// Where a Yapp instance lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageYappContext {
+    Dm,
+    /// A group or Space text channel, or a thread in one.
+    Channel,
+    /// A Space app room.
+    AppRoom,
+}
+
+impl From<hub_store::WebxdcPlace> for StorageYappContext {
+    fn from(place: hub_store::WebxdcPlace) -> Self {
+        match place {
+            hub_store::WebxdcPlace::Dm { .. } => Self::Dm,
+            hub_store::WebxdcPlace::Channel { .. } => Self::Channel,
+            hub_store::WebxdcPlace::AppRoom { .. } => Self::AppRoom,
+        }
+    }
+}
+
+/// One Yapp instance's data on this device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StorageYapp {
     pub instance: [u8; 16],
     pub name: String,
+    /// The hash of the icon its message names, if any (`webxdc_icon` reads it).
+    pub icon_hash: Option<[u8; 32]>,
+    pub context: StorageYappContext,
     pub scope: StorageScope,
     pub chat_name: String,
+    /// What deleting its data can free: `state_bytes` plus `web_storage_bytes`. The totals
+    /// count this; the bundle is counted with the files.
     pub bytes: u64,
-    pub updated_at_ms: u64,
-    pub declared_quota_bytes: Option<u64>,
-    pub effective_quota_bytes: u64,
+    pub state_bytes: u64,
+    pub web_storage_bytes: u64,
+    /// Its share of the bundle this device holds (the bundle's size over the instances that
+    /// run it), shown with the row only.
+    pub bundle_bytes: u64,
+    pub created_at_ms: u64,
+    /// When this device last opened it; `None` when it never did.
+    pub last_opened_at_ms: Option<u64>,
+    /// This device hosts it (ADR 0069): the automatic cleanup never touches it.
+    pub hosted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,10 +389,15 @@ mod tests {
                 peer_account_id: account(2),
             },
             chat_name: "Friend".into(),
+            icon_hash: None,
+            context: StorageYappContext::Dm,
             bytes: 10,
-            updated_at_ms: 12,
-            declared_quota_bytes: Some(10),
-            effective_quota_bytes: 10,
+            state_bytes: 6,
+            web_storage_bytes: 4,
+            bundle_bytes: 100,
+            created_at_ms: 12,
+            last_opened_at_ms: None,
+            hosted: false,
         };
         let snapshot = StorageSnapshot::from_parts(files, vec![yapp], false);
         assert_eq!(snapshot.total_bytes, 185);

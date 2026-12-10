@@ -51,6 +51,10 @@ mod app_lane;
 mod my_yapps;
 pub use app_lane::ChannelAppSync;
 pub use my_yapps::{MY_YAPPS_PAGE, MY_YAPPS_SCAN_BUDGET, MyYappPlace, MyYappSession, MyYappsPage};
+pub(crate) mod yapp_cleanup;
+pub use yapp_cleanup::{
+    YAPP_CLEANUP_PAGE, YappCleanupPage, YappCleanupStatus, yapp_cleanup_status,
+};
 mod app_live;
 pub(crate) use app_live::leave_room as leave_app_live_room;
 pub use app_live::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};

@@ -1243,6 +1243,7 @@ async fn open_input(
             }
         })?;
     let _ = app;
+    state.webxdc_mark_opened(&prepared.record);
     // A text channel's app runs as a group's (`webxdc.yappers.context`), an app room's as a room's.
     let context = match prepared.record.context() {
         hub_store::WebxdcContext::Dm => WebxdcContext::Dm,
@@ -1352,6 +1353,44 @@ pub(crate) async fn webxdc_remove_instance(
         ((), removed > 0)
     });
     Ok(())
+}
+
+/// Settings > Storage "Delete data": clears the local data of the listed Yapps (or, with `all`,
+/// of every Yapp of an unlocked chat) on this device. A Yapp whose view is open is closed first,
+/// so the view never writes back what was cleared. The messages stay; reopening starts from the
+/// shared state again.
+#[tauri::command]
+pub(crate) async fn storage_yapp_delete(
+    app: AppHandle,
+    state: Active,
+    input: crate::state::StorageYappDeleteInput,
+) -> Result<crate::state::StorageYappDeleteResponse, CommandError> {
+    if input.all != input.instances.is_empty() || input.instances.len() > 1_000 {
+        return Err(CommandError::from_code("storage_invalid_selection"));
+    }
+    let instances = if input.all {
+        state.storage_yapp_all().map_err(CommandError::from_code)?
+    } else {
+        let mut ids = Vec::with_capacity(input.instances.len());
+        for instance in &input.instances {
+            validate_instance(instance)?;
+            ids.push(
+                hub_app::webxdc::decode_instance_hex(instance)
+                    .ok_or_else(|| CommandError::from_code("storage_invalid_selection"))?,
+            );
+        }
+        ids
+    };
+    if let Some(open) = status_slot().runner.status().instance
+        && instances
+            .iter()
+            .any(|id| hub_app::webxdc::encode_instance_hex(id) == open)
+    {
+        let _ = status_slot().runner.close(&app).await;
+    }
+    let result = state.storage_yapp_delete(&instances);
+    crate::commands::emit_revision(&app, &state, state.revision());
+    result.map_err(CommandError::from_code)
 }
 
 fn validate_rect(x: f64, y: f64, width: f64, height: f64) -> Result<(), CommandError> {

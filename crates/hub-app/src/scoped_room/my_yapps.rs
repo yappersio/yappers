@@ -153,6 +153,19 @@ impl ScopedRoomUseCases {
         })
     }
 
+    /// Where a channel or app room Yapp lives, by name: the group's or Space's name and, in a
+    /// Space, the channel's. `None` once `account` is no longer a member or the channel is gone.
+    pub(crate) fn yapp_place_names(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account: AccountId,
+    ) -> Option<(String, Option<String>)> {
+        let (space_name, is_space) = self.room_names(room_id, account)?;
+        let channel_name = self.channel_name(room_id, channel_id)?;
+        Some((space_name, is_space.then_some(channel_name)))
+    }
+
     /// The room's name and whether it is a Space (not a group), when `account` is a current
     /// member of a room that still exists.
     fn room_names(&self, room_id: RoomId, account: AccountId) -> RoomNames {

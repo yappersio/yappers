@@ -1,5 +1,5 @@
 // Settings > Storage: one view of the local storage core. Usage by chat and
-// kind, the downloaded files with select/delete/unshare, Yapp state, the
+// kind, the downloaded files with select/delete/unshare, Yapp data, the
 // automatic cache limit, and pruning by age or down to a size. The host
 // enforces last-copy protection; this screen only asks for the one
 // confirmation it needs.
@@ -45,6 +45,7 @@ import {
   SettingsLoading,
   SettingsPage,
   SettingsSaveBar, SettingsTabs } from "./SettingsPage";
+import { StorageYappsGroup } from "./StorageYappsGroup";
 import {
   UNLIMITED_CACHE_BYTES,
   cacheSizeChoices,
@@ -411,22 +412,11 @@ function BoundStorage({ session }: { session: CurrentSession }) {
               </div>}
           </SettingsGroup>
 
-          {snapshot.yapps.length > 0 && (
-            <SettingsGroup title={text.storageYappsTitle} description={text.storageYappsDescription}>
-              {snapshot.yapps.map((yapp) => (
-                <div className="storage-yapp" key={yapp.instance}>
-                  <div>
-                    <bdi data-type="row-title">{yapp.name}</bdi>
-                    <span data-type="caption">{yapp.chat} · {size(yapp.bytes)} / {size(yapp.effectiveQuotaBytes)}</span>
-                  </div>
-                  <HubProgress value={yapp.effectiveQuotaBytes === 0 ? 0 : yapp.bytes / yapp.effectiveQuotaBytes}
-                    label={yapp.name} valueText={size(yapp.bytes)} />
-                </div>
-              ))}
-            </SettingsGroup>
-          )}
-
         </> },
+        { id: "yapps", label: text.storageYappsTitle, content: (
+          <StorageYappsGroup yapps={snapshot.yapps} cleanup={snapshot.yappCleanup}
+            epoch={session.epoch} isCurrent={current} onChanged={() => load(false)} />
+        ) },
         { id: "limits", label: messages.settings.tabLimits, content: <>
           <form className="storage-limit" aria-busy={saving || undefined}
             onSubmit={(event) => { event.preventDefault(); void saveLimit(); }}>

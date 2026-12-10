@@ -598,6 +598,7 @@ permissions = [
   "allow-storage-prune",
   "allow-storage-snapshot",
   "allow-storage-unshare",
+  "allow-storage-yapp-delete",
   "allow-submit-private-report",
   "allow-summon-main-window",
   "allow-swarm-poke-flood",

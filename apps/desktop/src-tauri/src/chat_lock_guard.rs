@@ -898,6 +898,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
 pub(crate) const REDACTED: &[&str] = &[
     "storage_snapshot",
     "storage_delete",
+    "storage_yapp_delete",
     "storage_unshare",
     "storage_prune",
     "dm_call_log",
@@ -2265,6 +2266,7 @@ mod tests {
         for name in [
             "storage_snapshot",
             "storage_delete",
+            "storage_yapp_delete",
             "storage_unshare",
             "storage_prune",
         ] {
