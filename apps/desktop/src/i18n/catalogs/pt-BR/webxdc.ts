@@ -226,4 +226,10 @@ export const webxdcMessages = {
   mySessionsNeedsNewer: "Precisa de um Yappers mais novo",
   mySessionsGone: "Essa conversa não está disponível agora.",
   mySessionsLastActivity: (when: string): string => `Última atividade ${when}`,
+  bringBack: "Trazer de volta para a conversa",
+  bringBackMessage: (name: string): string => `Vamos continuar com ${name}`,
+  bringBackSent: "Trazido de volta para a conversa",
+  bringBackNoPost: "Você não pode escrever nesta conversa agora",
+  bringBackWait: (seconds: number): string => `Acabou de ser trazido de volta. Tente de novo em ${seconds} s`,
+  replyYappLabel: (name: string): string => `Abrir ${name}`,
 } as const;

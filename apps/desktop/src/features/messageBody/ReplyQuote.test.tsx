@@ -195,7 +195,7 @@ describe("the quote above a Space reply", () => {
   const draw = (patch: Partial<ScopedMessageReply> = {}, jump: SpaceReplyJump | null = vi.fn()) =>
     html(
       <SpaceReplyJumpProvider value={jump}>
-        <SpaceReplyQuote reply={reply(patch)} naming={naming} />
+        <SpaceReplyQuote reply={reply(patch)} naming={naming} spaceId="s1" channelId="c1" />
       </SpaceReplyJumpProvider>,
     );
 

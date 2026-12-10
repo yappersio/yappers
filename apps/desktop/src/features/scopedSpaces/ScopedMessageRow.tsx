@@ -49,6 +49,9 @@ import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { WebxdcCard } from "../webxdc/WebxdcCard";
 import { useSaveYappMenuEntry } from "../webxdc/SaveYappAction";
 import { useChannelApp } from "../webxdc/webxdcStore";
+import { webxdcDisplayName } from "../webxdc/WebxdcCard";
+import type { BringBackTarget } from "../webxdc/yappBringBack";
+import { bringBackMenuEntry, bringBackToolbarItem, useBringBack } from "../webxdc/yappBringBackUi";
 import { ScopedReactionBar } from "./ScopedReactionBar";
 import { PollCard, spacePollVoters } from "../messageBody/PollCard";
 import { scopedEndPoll, scopedSetPollVote } from "../../bridge/scopedMessagesBridge";
@@ -215,9 +218,23 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     : message.content.attachments.find((file) => file.originOperationId === app.bundleOriginId);
   const saveYapp = useSaveYappMenuEntry(app, appBundle === undefined ? null
     : { chat: { kind: "channel", roomId: spaceId, channelId, name: channelName }, bundle: appBundle });
+  // "Bring back to chat": a reply to this Yapp's own message, so the same instance shows at the bottom.
+  const bringBackTarget: BringBackTarget | null = app == null || appBundle === undefined || pendingId !== null ? null : {
+    kind: "channel",
+    accountId: localAccountId,
+    spaceId,
+    channelId,
+    ...(message.threadId === undefined ? {} : { thread: message.threadId }),
+    operationId: message.createOperationId,
+    instance: app.instance,
+    name: webxdcDisplayName(app),
+    authorAccountId: message.authorAccountId,
+    authorName: scopedAuthor(message.authorAccountId, naming).name,
+  };
+  const bringBack = useBringBack(app?.needsNewer === true ? null : bringBackTarget);
   const reply =
     message.replyTo !== null && live ? (
-      <SpaceReplyQuote reply={message.replyTo} naming={naming} />
+      <SpaceReplyQuote reply={message.replyTo} naming={naming} spaceId={spaceId} channelId={channelId} />
     ) : undefined;
 
   // Reply (test round 1, T20): offered on a message the reader can read that is not a pending send
@@ -422,6 +439,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       ),
     });
   }
+  const bringBackToolbar = bringBackToolbarItem(bringBack, messages.webxdc.bringBack);
+  if (bringBackToolbar !== null) toolbarItems.push(bringBackToolbar);
   if (mutable && onEdit !== null) {
     toolbarItems.push({
       id: "edit",
@@ -543,6 +562,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         confirm, messages.forward),
     });
   }
+  const bringBackEntry = bringBackMenuEntry(bringBack, messages.webxdc.bringBack);
+  if (bringBackEntry !== null) menuItems.push(bringBackEntry);
   if (saveYapp !== null) menuItems.push(saveYapp);
   if (pending === undefined) {
     menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });

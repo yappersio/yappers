@@ -1020,6 +1020,18 @@
   list-style: none;
 }
 
+.hub-scope-webxdc-sessions.hub-part-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.hub-scope-webxdc-sessions.hub-part-action {
+  display: grid;
+  place-items: center;
+  padding-inline-end: var(--hub-space-1);
+}
+
 .hub-scope-webxdc-sessions.hub-part-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -93,6 +93,18 @@ export const WEBXDC_SCENARIOS = [
     { kind: "wait", ms: 400 },
   ] },
   { id: "webxdc-card", world: "default", route: KENJI_ROUTE, steps: SHOW_CARDS },
+  // 2026-12-10: Bring back to chat: the Yapp message's menu entry, and the reply's compact Yapp card.
+  { id: "webxdc-bring-menu", world: "default", route: KENJI_ROUTE, params: { bring: "1" }, steps: [
+    ...SHOW_CARDS,
+    { kind: "context-menu", selector: "[data-scope=webxdc-card]" },
+    { kind: "wait-for", selector: "[role=menuitem]:has-text(\"Bring back to chat\")" },
+    { kind: "wait", ms: 300 },
+  ] },
+  { id: "webxdc-bring-reply", world: "default", route: KENJI_ROUTE, params: { bring: "1" }, steps: [
+    { kind: "wait-for", selector: "[data-scope=reply-quote][data-yapp]" },
+    { kind: "scroll-target", selector: "[data-scope=reply-quote][data-yapp]" },
+    { kind: "wait", ms: 400 },
+  ] },
   { id: "webxdc-intro", world: "default", route: KENJI_ROUTE, params: { webxdc: "gate" }, steps: [
     ...OPEN_FIRST_APP,
     { kind: "wait-for", selector: "[data-scope=webxdc-gate][data-part=intro]" },

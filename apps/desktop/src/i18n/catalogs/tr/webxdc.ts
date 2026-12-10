@@ -225,4 +225,10 @@ export const webxdcMessages = {
   mySessionsNeedsNewer: "Daha yeni bir Yappers gerekiyor",
   mySessionsGone: "Bu sohbet şu an kullanılamıyor.",
   mySessionsLastActivity: (when: string): string => `Son hareket ${when}`,
+  bringBack: "Sohbete geri getir",
+  bringBackMessage: (name: string): string => `${name} ile devam edelim`,
+  bringBackSent: "Sohbete geri getirildi",
+  bringBackNoPost: "Şu an bu sohbette yazamıyorsun",
+  bringBackWait: (seconds: number): string => `Az önce geri getirildi. ${seconds} sn sonra tekrar dene`,
+  replyYappLabel: (name: string): string => `${name} uygulamasını aç`,
 } as const;
