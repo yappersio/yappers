@@ -950,6 +950,12 @@
   display: grid;
   gap: var(--hub-space-2);
   padding: var(--hub-space-2);
+  /* A voice panel with a live share folded out is taller than a short window leaves it: the footer
+   * keeps to what the header above it leaves and scrolls inside, instead of the two laying over
+   * each other (a 600 px window, the 480 px drawer). */
+  max-block-size: max(180px, calc(100dvh - 300px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .hub-scope-shell.hub-part-voice-slot:empty {

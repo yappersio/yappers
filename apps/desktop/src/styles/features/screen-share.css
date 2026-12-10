@@ -310,6 +310,23 @@
   color: var(--hub-accent-ink);
 }
 
+/* A short window (a 480 px one): the cards' pictures shrink to a strip, so the fields under them
+ * (the screens to pick from, the resolution, the device) keep their room above the footer. */
+@media (max-height: 560px) {
+  .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item {
+    padding-block: var(--hub-space-2);
+  }
+
+  .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-preview {
+    aspect-ratio: auto;
+    block-size: 40px;
+  }
+
+  .hub-scope-go-live.hub-part-art {
+    max-block-size: 40px;
+  }
+}
+
 /* The tag slot holds no tag here: the card is its picture, its name and one line. */
 .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-tag {
   display: none;
@@ -843,6 +860,17 @@
 
 .hub-scope-share-watching.hub-part-name:hover {
   color: var(--_fg);
+}
+
+/* A long name ends in an ellipsis before the Stop key: the span inside the button is a block that
+ * clips, as an inline span would run under the key (any look, 320 px wide panels and stress names). */
+.hub-scope-share-watching.hub-part-name {
+  display: block;
+  overflow: hidden;
+}
+
+.hub-scope-share-watching.hub-part-name > [data-truncate] {
+  display: block;
 }
 
 .hub-scope-share-watching.hub-part-name:disabled {
