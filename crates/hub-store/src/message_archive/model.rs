@@ -12,13 +12,21 @@ use crate::{Store, StoreError};
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
 
-/// What automatic DM attachment downloads may retain for one sender: the ciphertext their
-/// archived files declare. Past it every new file waits for the reader's Download; explicit
-/// downloads are never capped. This is not an archive bound: the file itself is stored only when
-/// downloaded.
+/// What automatic DM attachment downloads may take from one sender within
+/// [`AUTOMATIC_DM_DOWNLOAD_WINDOW_MS`]: the ciphertext the files of the messages admitted in that
+/// window declare. Past it every new file waits for the reader's Download until the window moves
+/// on; explicit downloads are never capped. This is not an archive bound: the file itself is
+/// stored only when downloaded.
 ///
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_AUTOMATIC_DM_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The rolling window [`MAX_AUTOMATIC_DM_DOWNLOAD_BYTES`] counts over, measured from when this
+/// device admitted each message (never the sender's claimed time): a long photo chat gets its
+/// budget back as the days pass instead of losing automatic downloads for good.
+///
+/// bound: object -- a duration; nothing accumulates.
+pub const AUTOMATIC_DM_DOWNLOAD_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
 /// What an archived DM's sealed body holds (test round 1, T29h): the whole
 /// canonical plaintext of its content type, extension region included, opened
 /// with `hub_crypto::open_local_message_body`.

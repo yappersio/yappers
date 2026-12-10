@@ -50,6 +50,45 @@ fn insert_files(
     packet
 }
 
+/// The automatic-download budget reads a rolling window of what this device admitted, not the
+/// chat's lifetime: older files and the account's own files do not count.
+#[test]
+fn incoming_attachment_bytes_count_only_what_was_admitted_in_the_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(172);
+    let account = test_account(172);
+    let peer = test_account(173);
+    let admit = |marker: u8, direction: LocalMessageDirection, at: u64| {
+        let packet = attachments_envelope(&device, account, peer, direction, marker);
+        insert(
+            &store,
+            &device,
+            account,
+            direction,
+            &packet,
+            &attachments_body(None, "files", marker),
+            at,
+        )
+        .unwrap();
+    };
+    admit(1, LocalMessageDirection::Incoming, 20_000);
+    admit(2, LocalMessageDirection::Incoming, 30_000);
+    admit(3, LocalMessageDirection::Outgoing, 35_000);
+    admit(4, LocalMessageDirection::Incoming, 40_000);
+    let archive = store.message_archive();
+    let since = |ms: u64| {
+        archive
+            .incoming_attachment_bytes_since(account, peer, ms)
+            .unwrap()
+    };
+    // Each incoming message declares one 400-byte file; the account's own file never counts.
+    assert_eq!(since(0), 1_200);
+    assert_eq!(since(30_000), 800, "the message admitted exactly at the edge counts");
+    assert_eq!(since(30_001), 400, "an older one leaves as the window moves on");
+    assert_eq!(since(40_001), 0);
+}
+
 #[test]
 fn archive_keeps_local_messages_under_the_incoming_bound() {
     let directory = tempfile::tempdir().unwrap();

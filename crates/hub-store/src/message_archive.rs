@@ -56,8 +56,8 @@ pub(crate) use reactions::incoming_history_suppressed;
 
 pub use model::{
     ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
-    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, AttachmentIndexBackfill,
-    CopiedArchiveMessage, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
+    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, AUTOMATIC_DM_DOWNLOAD_WINDOW_MS,
+    AttachmentIndexBackfill, CopiedArchiveMessage, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
     MessageArchiveCursor, MessageArchiveHistoryEntry, MessageArchiveHistoryPage,
     MessageArchiveInsertOutcome, MessageArchivePage, MessageArchiveRepository,
     MessageArchiveStoreError, MessageArchiveUsage,

@@ -11,8 +11,8 @@ use super::{
     codec::decode_record,
     history::LogSubject,
     keys::{
-        conversation_key, decode_delivery_marker, decode_sequence, decode_timeline_key,
-        delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
+        conversation_index_range, conversation_key, decode_conversation_index_key,
+        decode_delivery_marker, decode_sequence, decode_timeline_key, delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
     },
     model::{
         ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
@@ -661,6 +661,54 @@ impl MessageArchiveRepository<'_> {
             conversation_encoded_bytes: conversation.bytes.saturating_sub(cleared.remaining_bytes),
             conversation_incoming_attachment_bytes: conversation.incoming_attachment_bytes,
         })
+    }
+
+    /// The ciphertext bytes the files of this peer's incoming DMs declare, counting only the
+    /// messages this device admitted at or after `since_ms` and not cleared from the chat: what
+    /// the automatic-download budget reads. Walks the conversation newest first by archive
+    /// sequence (admission order) and stops at the first message admitted before `since_ms`, so
+    /// the work is the window's messages, never the whole history.
+    pub fn incoming_attachment_bytes_since(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        since_ms: u64,
+    ) -> Result<u64, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+        let attachments = read.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+        let cut = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?
+        .through_seq;
+        let (start, end) = conversation_index_range(account_id, peer_account_id);
+        let mut total = 0_u64;
+        for row in index.range(start.as_slice()..=end.as_slice())?.rev() {
+            let (key, _) = row?;
+            let (_, _, archive_seq) = decode_conversation_index_key(key.value())?;
+            if archive_seq <= cut {
+                break;
+            }
+            let Some(value) = records.get(record_key(account_id, archive_seq).as_slice())? else {
+                continue;
+            };
+            let message = decode_record(account_id, archive_seq, value.value())?;
+            if message.admitted_at_ms < since_ms {
+                break;
+            }
+            if message.direction == LocalMessageDirection::Incoming {
+                total = total.saturating_add(super::attachments::delivery_attachment_bytes(
+                    &attachments,
+                    account_id,
+                    message.delivery_id,
+                )?);
+            }
+        }
+        Ok(total)
     }
 
     pub fn mark_read_through(

@@ -207,8 +207,17 @@ pub(super) fn delivery_attachment_bytes_in_write(
     account_id: AccountId,
     delivery_id: DeliveryId,
 ) -> Result<u64, MessageArchiveStoreError> {
-    let delivery = *delivery_id.as_bytes();
     let table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+    delivery_attachment_bytes(&table, account_id, delivery_id)
+}
+
+/// [`delivery_attachment_bytes_in_write`] over any view of the attachments table.
+pub(super) fn delivery_attachment_bytes(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<u64, MessageArchiveStoreError> {
+    let delivery = *delivery_id.as_bytes();
     let start = reverse_key(account_id, delivery, [0; HASH_BYTES]);
     let end = reverse_key(account_id, delivery, [u8::MAX; HASH_BYTES]);
     let mut total = 0_u64;

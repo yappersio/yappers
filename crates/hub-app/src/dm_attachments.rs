@@ -1725,10 +1725,17 @@ pub fn preflight_direct_message_attachment_fetch(
     ))
 }
 
-/// Whether this peer's archived files have used up the automatic-download budget. The reader
-/// may still download a file explicitly; the budget only stops silent growth.
-pub(crate) fn automatic_download_budget_exhausted(usage: &hub_store::MessageArchiveUsage) -> bool {
-    usage.conversation_incoming_attachment_bytes >= hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES
+/// Whether `window_bytes`, what this peer's incoming files declared within the rolling window
+/// ([`window_start_ms`]), have used up the automatic-download budget. The reader may still
+/// download a file explicitly; the budget only stops silent growth, and it frees up as the window
+/// moves on.
+pub(crate) fn automatic_download_budget_exhausted(window_bytes: u64) -> bool {
+    window_bytes >= hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES
+}
+
+/// The start of the window the automatic-download budget counts over, at `now_ms`.
+pub(crate) fn window_start_ms(now_ms: u64) -> u64 {
+    now_ms.saturating_sub(hub_store::AUTOMATIC_DM_DOWNLOAD_WINDOW_MS)
 }
 
 fn validate_fetch_attachment(
@@ -1747,12 +1754,16 @@ fn validate_fetch_attachment(
     if intent.purpose == AttachmentFetchPurpose::Automatic
         && resolved.direction == LocalMessageDirection::Incoming
     {
-        let usage = app
+        let window_bytes = app
             .store()
             .message_archive()
-            .usage(local_account, peer_account_id)
+            .incoming_attachment_bytes_since(
+                local_account,
+                peer_account_id,
+                window_start_ms(hub_core::time::unix_now_ms_saturating()),
+            )
             .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
-        if automatic_download_budget_exhausted(&usage) {
+        if automatic_download_budget_exhausted(window_bytes) {
             return Err(DirectMessageAttachmentFetchError::AutomaticDownloadBudget);
         }
     }
@@ -2468,23 +2479,26 @@ mod tests {
         assert_eq!(incoming.reason, ContentPinReason::ReceivedCopy);
     }
 
-    /// A sender's automatic downloads stop at the per-peer budget; its explicit downloads do
-    /// not consult this flag.
+    /// A sender's automatic downloads stop at the per-peer budget of the rolling window; its
+    /// explicit downloads do not consult this flag, and the budget frees up as the window moves.
     #[test]
     fn the_automatic_download_budget_is_per_sender_and_stops_at_its_bound() {
-        let usage = |bytes| hub_store::MessageArchiveUsage {
-            total_messages: 1,
-            total_encoded_bytes: bytes,
-            conversation_messages: 1,
-            conversation_encoded_bytes: bytes,
-            conversation_incoming_attachment_bytes: bytes,
-        };
-        assert!(!automatic_download_budget_exhausted(&usage(
+        assert!(!automatic_download_budget_exhausted(
             hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES - 1
-        )));
-        assert!(automatic_download_budget_exhausted(&usage(
+        ));
+        assert!(automatic_download_budget_exhausted(
             hub_store::MAX_AUTOMATIC_DM_DOWNLOAD_BYTES
-        )));
+        ));
+    }
+
+    /// Files older than a day no longer count: the window starts a day before `now`, and a clock
+    /// near the epoch never underflows.
+    #[test]
+    fn the_automatic_download_window_is_a_rolling_day() {
+        let day = 24 * 60 * 60 * 1_000;
+        assert_eq!(hub_store::AUTOMATIC_DM_DOWNLOAD_WINDOW_MS, day);
+        assert_eq!(window_start_ms(10 * day), 9 * day);
+        assert_eq!(window_start_ms(1_000), 0);
     }
 
     #[test]
