@@ -33,7 +33,7 @@ pub(crate) struct RelationshipPublicationSettlement {
 }
 
 impl RelationshipPublicationSettlement {
-    fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         *self
             .generation
             .lock()
@@ -257,7 +257,7 @@ impl HubApp {
         }
     }
 
-    fn wait_for_relationship_publication(
+    pub(crate) fn wait_for_relationship_publication(
         &self,
         account_id: AccountId,
         seen: u64,

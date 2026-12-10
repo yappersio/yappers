@@ -2584,6 +2584,52 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
     ));
 }
 
+/// Swarm rank 45 (audit 2026-12-10): a DM to Bob sent while another peer's relationship
+/// publication is in flight waits for that publication to settle, within the send's deadline,
+/// instead of failing at once as `packet_delivery_failed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_waits_out_another_peers_publication_in_flight() {
+    let alice = local_account(ALICE_WORDS, "inflight-alice", 35).await;
+    let bob = local_account(BOB_WORDS, "inflight-bob", 65).await;
+    let carol = local_account(CAROL_WORDS, "inflight-carol", 95).await;
+    befriend(&alice, &bob, 1_200, 92);
+    befriend(&alice, &carol, 1_600, 122);
+    let removal = carol
+        .app
+        .friend_private_decisions()
+        .remove_friend(&carol.device, alice.account_id, 5_000)
+        .unwrap()
+        .remove(0);
+    let decision = FriendControlBody::decision(removal.decision);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
+    let packet = receive_held(&alice, decision, &authority);
+    let current = std::thread::scope(|scope| {
+        let finisher = scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::relationship_publication::RelationshipPublicationRecovery::new(&alice.app)
+                .reconcile_one(alice.account_id, packet)
+                .unwrap()
+        });
+        let current = alice.app.await_current_account_view(
+            alice.account_id,
+            std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT,
+        );
+        assert_eq!(
+            finisher.join().unwrap(),
+            crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
+        );
+        current
+    });
+    assert!(
+        current,
+        "the send gave up while another peer's publication was in flight"
+    );
+    send_dm(&alice, &bob, 6_000, true).expect("the DM to Bob is sent");
+}
+
 /// #37: a DM written after the friend's last one was seen sorts after it, though the writer's
 /// clock is behind the friend's.
 #[tokio::test]
