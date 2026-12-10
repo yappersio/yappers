@@ -535,7 +535,8 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             {text.paneFrom(senderName)}
           </span>
         </div>
-        {(layout.mode === "full" || layout.mode === "sheet") && (
+        {/* On the phone sheet the header is full of controls; the warning strip below already says "Yapp". */}
+        {layout.mode === "full" && (
           <span data-scope="webxdc-pane" data-part="mark"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-mark"
           >

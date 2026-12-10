@@ -4,4 +4,7 @@
   .mobile-shell .device-map-archive > ul { display: grid; gap: 0; padding: 0; }
   .mobile-shell .device-map-archive-item { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-3); inline-size: 100%; min-block-size: var(--hub-hit-min); padding: var(--hub-space-3) 0; border: 0; border-block-end: 1px solid var(--hub-line-default); border-radius: 0; box-shadow: none; background: transparent; }
   .mobile-shell .device-map-archive-item strong { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* The map card's heading and its two actions share one line on a phone; the title gives way first. */
+  .mobile-shell .hub-scope-home-panel[data-panel="device-map"] .hub-scope-home-panel.hub-part-title { flex: 1 1 3rem; }
+  .mobile-shell .hub-scope-home-panel[data-panel="device-map"] .hub-scope-home-panel.hub-part-header { flex-wrap: nowrap; }
 }

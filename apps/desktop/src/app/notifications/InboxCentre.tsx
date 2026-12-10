@@ -106,6 +106,7 @@ export function InboxCentre({ accountId }: { accountId: string }) {
       open={open}
       onClose={() => inboxStore.setState({ open: false })}
       title={<InboxTitle />}
+      headerActions={<InboxMarkAll />}
       closeLabel={messages.common.close}
       size="md"
       mobilePresentation="compact"
@@ -126,6 +127,23 @@ export function InboxCentre({ accountId }: { accountId: string }) {
 }
 function InboxTitle() {
   return <>{inboxCopy(useI18n().locale).title}</>;
+}
+/** The one bulk action lives in the header, so the list starts right under the title. */
+function InboxMarkAll() {
+  const items = useStore(inboxStore, (s) => s.document.items);
+  const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
+  const { locale } = useI18n();
+  if (items.length === 0) return null;
+  return (
+    <HubButton
+      variant="ghost"
+      size="sm"
+      disabled={!items.some((item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))}
+      onClick={() => acknowledgeInbox()}
+    >
+      {inboxCopy(locale).markAll}
+    </HubButton>
+  );
 }
 function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigate(): void }) {
   const items = useStore(inboxStore, (s) => s.document.items);
@@ -284,20 +302,6 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   }
   return (
     <div className="inbox-centre-layout">
-      {items.length > 0 && (
-        <div className="inbox-toolbar">
-          <HubButton
-            variant="ghost"
-            size="sm"
-            disabled={
-              !items.some((item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))
-            }
-            onClick={() => acknowledgeInbox()}
-          >
-            {text.markAll}
-          </HubButton>
-        </div>
-      )}
       {failed && (
         <p className="inbox-save-error" role="status">
           {text.storage}
