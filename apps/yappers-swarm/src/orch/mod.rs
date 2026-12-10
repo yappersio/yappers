@@ -2972,7 +2972,12 @@ mod tests {
         assert_eq!(super::parse_duration("5400"), Ok(5_400));
         assert!(super::parse_duration("1m").is_err());
         assert!(super::parse_duration("10x").is_err());
-        assert!(parse(&["--duration", "10m"]).is_err());
+        // `--duration` alone parses (the busy run takes it too); `run` refuses it without
+        // `--intensive` or `--busy`.
+        let alone = parse(&["--duration", "10m"]).unwrap();
+        assert!(!alone.intensive && !alone.busy);
+        assert_eq!(alone.duration, Some(600));
+        assert!(parse(&["--busy", "--duration", "10m"]).is_ok());
         for other in ["--life", "--smoke", "--chaos", "--faults", "--bloat"] {
             assert!(parse(&["--intensive", other]).is_err(), "{other}");
         }

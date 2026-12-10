@@ -655,7 +655,7 @@ async fn forward_attachment(bot: &Bot, args: &Value) -> CmdResult {
         let selection: DmAttachmentSelectionRef = input(selection)?;
         let sent = to_json(
             &bot.state
-                .dm_send_attachments_labelled(peer, caption, None, selection, true)
+                .dm_send_attachments_labelled(peer, caption, None, selection, true, Vec::new())
                 .await?,
         )?;
         Ok(json!({"deliveryId": sent["deliveryId"]}))
