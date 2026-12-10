@@ -1436,6 +1436,7 @@ impl SessionCore {
         };
         tracing::debug!(?link, ?end, "voice session: a link ended");
         tracing::info!(call_kind = "voice", link = ?link, "media: link down");
+        let min_bitrate_bps = self.engine.link_min_bitrate_bps(link).unwrap_or_default();
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
             Err(error) => {
@@ -1452,7 +1453,7 @@ impl SessionCore {
                 let encoder = self.engine.encoder_settings();
                 let report = LiveAudioSessionReport {
                     final_bitrate_bps: encoder.bitrate_bps,
-                    min_bitrate_bps: self.engine.min_bitrate_bps(),
+                    min_bitrate_bps,
                     final_fec: encoder.fec,
                     ..entry.finish(end, receive)
                 };
@@ -1465,7 +1466,7 @@ impl SessionCore {
                 let encoder = self.engine.encoder_settings();
                 let report = LiveAudioSessionReport {
                     final_bitrate_bps: encoder.bitrate_bps,
-                    min_bitrate_bps: self.engine.min_bitrate_bps(),
+                    min_bitrate_bps,
                     final_fec: encoder.fec,
                     ..entry.finish(LiveAudioSessionEnd::Failed, receive)
                 };

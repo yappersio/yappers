@@ -937,3 +937,107 @@ fn a_red_payload_is_rfc_2198_with_a_960_sample_offset() {
     assert_eq!(hub_audio::red_payload(&[], &[9]), None);
     assert_eq!(hub_audio::red_payload(&[0; 600], &[0; 600]), None);
 }
+
+/// Runs `frames` of a tone from a fresh sender to a fresh receiver: frame `n` arrives at its
+/// capture time plus `delay_us(n)` (`None` drops it), every 20 ms tick plays one frame, and
+/// every 25 ticks the receiver's report, with `send_pressure_drops` set as the sender's own
+/// transport would, goes back to the sender. Returns the sender and every report.
+fn run_call(
+    frames: u64,
+    delay_us: impl Fn(u64) -> Option<u64>,
+    send_pressure_drops: u16,
+) -> (VoiceSender, Vec<ReceiverReport>) {
+    let link = VoiceLinkId::new(1);
+    let mut sender = sender_with_links(&[link]);
+    let speech = tone(300, 8_000.0);
+    let mut arrivals = (0..frames)
+        .filter_map(|frame| {
+            let encoded = sender
+                .encode(&speech, timestamp(frame), false)
+                .unwrap()
+                .expect("a tone is never left to DTX");
+            let datagram = encoded.datagram(encoded.recipients[0], binding(1));
+            delay_us(frame).map(|delay| (datagram.capture_timestamp_us + delay, datagram))
+        })
+        .collect::<Vec<_>>();
+    arrivals.sort_by_key(|(arrival, _)| *arrival);
+    let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
+    let mut pending = arrivals.into_iter().peekable();
+    let mut reports = Vec::new();
+    for tick in 0..frames + 20 {
+        let now = timestamp(tick);
+        while let Some((arrival, frame)) = pending.next_if(|(arrival, _)| *arrival <= now) {
+            receiver.ingest(&frame, arrival).unwrap();
+        }
+        receiver.playout().unwrap();
+        if tick % 25 == 24
+            && let Some(mut report) = receiver.take_receiver_report()
+        {
+            report.send_pressure_drops = send_pressure_drops;
+            sender.apply_receiver_report(link, report).unwrap();
+            reports.push(report);
+        }
+    }
+    (sender, reports)
+}
+
+/// A deterministic delay of 0-200 ms per frame (a splitmix64 hash of its number), heavy
+/// enough that frames overtake each other across almost every report's boundary.
+fn jittered(frame: u64) -> u64 {
+    let mut hash = frame.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (hash ^ (hash >> 31)) % 201 * 1_000
+}
+
+/// The rule (`docs/audio/ses-motoru-onemli.md` K4): jitter and late frames never lower the
+/// bitrate and never turn FEC on. The receiver once counted a frame overtaken across a
+/// report's boundary as lost, so a jittery path without loss stepped the bitrate down (swarm
+/// finding `intensive_bitrate_dropped_on_jitter`).
+#[test]
+fn heavy_jitter_without_loss_keeps_the_bitrate_and_fec_off() {
+    let overtaken = (0..499_u64)
+        .filter(|frame| {
+            frame * FRAME_US + jittered(*frame) > (frame + 1) * FRAME_US + jittered(frame + 1)
+        })
+        .count();
+    assert!(overtaken > 100, "only {overtaken} frames were overtaken");
+
+    let (sender, reports) = run_call(500, |frame| Some(jittered(frame)), 0);
+    assert!(reports.len() >= 19);
+    assert!(
+        reports.iter().all(|report| report.lost_frames == 0),
+        "jitter was reported as loss: {reports:?}"
+    );
+    assert!(reports.iter().any(|report| report.jitter_ms >= 40));
+    let settings = sender.encoder_settings();
+    assert!(settings.bitrate_bps >= INITIAL_BITRATE_BPS);
+    assert!(!settings.fec, "FEC came on without loss");
+    assert_eq!(settings.packet_loss_percent, 0);
+}
+
+/// Real loss, one frame in five, lowers the bitrate and turns FEC on.
+#[test]
+fn real_loss_lowers_the_bitrate_and_turns_fec_on() {
+    let (sender, reports) = run_call(500, |frame| (frame % 5 != 3).then_some(0), 0);
+    let lost: u32 = reports
+        .iter()
+        .map(|report| u32::from(report.lost_frames))
+        .sum();
+    assert!(lost >= 80, "only {lost} of 100 lost frames reported");
+    let settings = sender.encoder_settings();
+    assert!(settings.bitrate_bps < INITIAL_BITRATE_BPS);
+    assert!(settings.fec);
+    assert!(settings.packet_loss_percent >= 15);
+}
+
+/// The sender's own send pressure lowers the bitrate, and, being no loss, leaves FEC off.
+#[test]
+fn send_pressure_lowers_the_bitrate_and_leaves_fec_off() {
+    let (sender, reports) = run_call(500, |_| Some(0), 1);
+    assert!(reports.iter().all(|report| report.lost_frames == 0));
+    let settings = sender.encoder_settings();
+    assert!(settings.bitrate_bps < INITIAL_BITRATE_BPS);
+    assert!(!settings.fec, "send pressure alone is no loss");
+    assert_eq!(settings.packet_loss_percent, 0);
+}
