@@ -3399,6 +3399,24 @@ fn write_dm_pace_in_write(
     Ok(())
 }
 
+/// The latest signed time the author's pace counts: this device's clock plus the allowed skew,
+/// the bound the receiver's judgement uses for a signed time past its own clock. A raw future
+/// time kept in the window would hold the author back for as long as it lies ahead.
+fn author_pace_ceiling(now_ms: u64) -> u64 {
+    now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
+
+/// When the next update signed at `at_ms` would have effect again, given the window's signed
+/// times `times` (newest first), judged as a receiver would: no time counts past `now_ms` plus
+/// the allowed skew, on read or write.
+fn author_paced_until(times: &[u64], at_ms: u64, now_ms: u64) -> Option<u64> {
+    let ceiling = author_pace_ceiling(now_ms);
+    let clamped: Vec<u64> = times.iter().map(|time| (*time).min(ceiling)).collect();
+    let pace = hub_core::webxdc_records::APP_UPDATE_PACE;
+    pace.free_at(&clamped)
+        .filter(|_| pace.paced(at_ms.min(ceiling), &clamped))
+}
+
 /// The author's side of the DM pace: when this device's next update of `instance`, signed at
 /// `at_ms`, would have effect on its friend's devices again, if it would have none now.
 pub(crate) fn dm_author_paced_until_in_write(
@@ -3409,8 +3427,11 @@ pub(crate) fn dm_author_paced_until_in_write(
     at_ms: u64,
 ) -> Result<Option<u64>, WebxdcStateError> {
     let (_, times) = dm_pace_in_write(write, &cursor_key(account, instance, account, device))?;
-    let pace = hub_core::webxdc_records::APP_UPDATE_PACE;
-    Ok(pace.free_at(&times).filter(|_| pace.paced(at_ms, &times)))
+    Ok(author_paced_until(
+        &times,
+        at_ms,
+        hub_core::time::unix_now_ms_saturating(),
+    ))
 }
 
 /// Notes this device's own authored update, signed at `at_ms`, in its pace window.
@@ -3423,7 +3444,8 @@ pub(crate) fn note_dm_author_update_in_write(
 ) -> Result<(), WebxdcStateError> {
     let key = cursor_key(account, instance, account, device);
     let (next, mut times) = dm_pace_in_write(write, &key)?;
-    times.insert(0, at_ms);
+    let ceiling = author_pace_ceiling(hub_core::time::unix_now_ms_saturating());
+    times.insert(0, at_ms.min(ceiling));
     times.truncate(hub_core::webxdc_records::APP_UPDATE_PACE.burst);
     write_dm_pace_in_write(write, &key, next, &times)
 }
@@ -4923,6 +4945,48 @@ mod tests {
             friend_update(&store, burst + 1, 2, 10_000_000_000),
             WebxdcUpdateOutcome::TooFast
         );
+    }
+
+    /// The author's own window is judged as a receiver judges it: a signed time past this
+    /// device's clock and the allowed skew counts only up to that bound, so a raw future time
+    /// (a clock that stepped back, a caller's bad stamp) cannot hold the author back for long.
+    #[test]
+    fn the_author_pace_counts_no_time_past_the_clock_and_the_skew() {
+        let now = 1_000_000_000_000_u64;
+        let burst = hub_core::webxdc_records::APP_UPDATE_PACE.burst;
+        let window = hub_core::webxdc_records::APP_UPDATE_PACE.window_ms();
+        // A full window of updates all stamped a year ahead.
+        let far = now + 365 * 24 * 3_600_000;
+        let times = vec![far; burst];
+        let retry = author_paced_until(&times, far, now).expect("a full window paces");
+        assert_eq!(retry, now + ALLOWED_CLOCK_SKEW_MS + window);
+        // The next update signed now is paced only until that bounded instant, not a year.
+        assert_eq!(author_paced_until(&times, now, now), Some(retry));
+        // A window of honest, recent times is unchanged by the clamp.
+        let recent: Vec<u64> = (0..burst as u64).map(|age| now - age * 100).collect();
+        assert_eq!(
+            author_paced_until(&recent, now, now),
+            hub_core::webxdc_records::APP_UPDATE_PACE
+                .free_at(&recent)
+                .filter(|free_at| now < *free_at)
+        );
+        // A short window never paces.
+        assert_eq!(author_paced_until(&times[..burst - 1], now, now), None);
+    }
+
+    /// What the write stores is clamped too: a future stamp enters the window as the bound.
+    #[test]
+    fn a_future_stamped_authored_update_enters_the_window_clamped() {
+        let (store, _temp) = open();
+        let now = hub_core::time::unix_now_ms_saturating();
+        let write = crate::durable_write(&store.database()).unwrap();
+        note_dm_author_update_in_write(&write, ACCOUNT, &INSTANCE, DEVICE, now + 10 * 86_400_000)
+            .unwrap();
+        let (_, times) =
+            dm_pace_in_write(&write, &cursor_key(ACCOUNT, &INSTANCE, ACCOUNT, DEVICE)).unwrap();
+        write.commit().unwrap();
+        assert_eq!(times.len(), 1);
+        assert!(times[0] <= hub_core::time::unix_now_ms_saturating() + ALLOWED_CLOCK_SKEW_MS);
     }
 
     #[test]
