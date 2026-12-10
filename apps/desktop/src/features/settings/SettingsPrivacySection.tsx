@@ -7,7 +7,8 @@ import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { ChatLockResetGroup } from "../chatLock/ChatLockResetGroup";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
-import { SettingsPage, SettingsTabs } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsTabs } from "./SettingsPage";
+import { RecoveryWordsRow } from "./RecoveryWordsRow";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
 import { SettingsPokesGroup } from "./SettingsPokesGroup";
@@ -20,7 +21,8 @@ import { SettingsReceiptsGroup } from "./SettingsReceiptsGroup";
  * (`SettingsFriendRequestsGroup`, backlog item 7h), what a message's links can do
  * (`SettingsLinkPreviewsGroup`, test round 1, T6 and T16), its app password (`AppPasswordGroups`,
  * test round 1, T30), the panic and deadhand triggers that need that password (`DeadhandGroups`,
- * test round 1, T44; on phones without the panic shortcut, #30).
+ * test round 1, T44; on phones without the panic shortcut, #30). The recovery words are its last
+ * item, under every tab, behind the same password confirmation as before.
  */
 export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId: string; onOpenBlocked?(): void }) {
   const { messages } = useI18n();
@@ -65,6 +67,9 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
           },
         ]}
       />
+      <SettingsGroup>
+        <RecoveryWordsRow key={accountId} accountId={accountId} />
+      </SettingsGroup>
     </SettingsPage>
   );
 }
