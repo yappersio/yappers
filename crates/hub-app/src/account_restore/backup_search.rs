@@ -1155,6 +1155,17 @@ fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
     )
 }
 
+/// Whether this holder's own retrieve found a copy the journal holds. A copy another holder
+/// put in the journal does not count: a holder whose retrieve kept nothing is released, so its
+/// next hint is dialed again (a newer copy may sit only there).
+fn retrieve_found_copy(outcome: RetrieveOutcome, pending: Option<u64>) -> bool {
+    match outcome {
+        RetrieveOutcome::Kept => true,
+        RetrieveOutcome::AlreadyHeld => pending.is_some(),
+        RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy | RetrieveOutcome::Failed => false,
+    }
+}
+
 fn pending_version(app: &HubApp) -> Option<u64> {
     app.pending_account_backup_adoption()
         .ok()
@@ -1625,7 +1636,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
                     Some((Some(outcome), holder))
-                        if outcome == RetrieveOutcome::Kept || pending_version(&app).is_some() =>
+                        if retrieve_found_copy(outcome, pending_version(&app)) =>
                     {
                         found_from = Some(holder);
                         if !read_window(&app).is_some_and(|window| window.skipped)
@@ -1749,6 +1760,28 @@ impl Relinks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A holder whose retrieve kept nothing is released for a later hint, even when another
+    /// holder's copy already waits in the journal: only this holder's own verified copy counts
+    /// as found from it.
+    #[test]
+    fn a_failed_retrieve_is_released_while_another_holders_copy_waits() {
+        for outcome in [
+            RetrieveOutcome::Failed,
+            RetrieveOutcome::NotHeld,
+            RetrieveOutcome::OwnCopy,
+        ] {
+            assert!(
+                !retrieve_found_copy(outcome, Some(3)),
+                "{outcome:?} counted as a copy found from this holder"
+            );
+            assert!(!retrieve_found_copy(outcome, None), "{outcome:?}");
+        }
+        assert!(retrieve_found_copy(RetrieveOutcome::Kept, None));
+        assert!(retrieve_found_copy(RetrieveOutcome::Kept, Some(3)));
+        assert!(retrieve_found_copy(RetrieveOutcome::AlreadyHeld, Some(3)));
+        assert!(!retrieve_found_copy(RetrieveOutcome::AlreadyHeld, None));
+    }
 
     /// The flaky restore: direct asks to a friend's stale addresses fill every slot while the
     /// friend itself answers the locator. Its offer still starts at once, and a finished ask
