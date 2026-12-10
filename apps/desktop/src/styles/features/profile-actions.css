@@ -22,7 +22,12 @@
 
 .hub-scope-profile-action.hub-part-rows {
   display: grid;
-  gap: var(--hub-space-px, 1px);
+  /* One gap between every row of every group: a row's own wrapper (history, safety words,
+   * trusted friend) adds no spacing of its own. */
+  gap: var(--hub-space-1);
+}
+.hub-scope-profile-action.hub-part-rows > * {
+  margin: 0;
 }
 
 .hub-scope-profile-action.hub-part-row {
