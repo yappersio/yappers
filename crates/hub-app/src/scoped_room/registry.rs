@@ -1239,6 +1239,17 @@ impl ScopedRoomRuntime {
         }
     }
 
+    /// Test-only: drops the authority registered for `account_id` in
+    /// `room_id`, as a device that admitted the account's governance by
+    /// another's handed authority holds none of its own.
+    #[cfg(test)]
+    pub(super) fn forget_authority_for_test(&self, room_id: RoomId, account_id: AccountId) {
+        self.authorities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(room_id, account_id));
+    }
+
     /// The authority registered for this room/account pair, validated once
     /// when it was built. `None` when nothing is registered, never a bare
     /// missing-value error, so the caller decides how to classify that

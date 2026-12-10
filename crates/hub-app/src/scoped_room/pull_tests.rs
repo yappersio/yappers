@@ -9895,6 +9895,14 @@ async fn a_pass_stalled_on_a_page_that_never_lands_falls_back_with_many_sessions
             .any(|operation| operation.unsigned.id_body.author_account_id == writer.account_id()),
         "the writer's chain never landed by a page"
     );
+    let acceptance = membership(&owner, room_id, writer.account_id());
+    assert!(
+        sessions.iter().any(|(reader, _, _)| reader
+            .wanted_references()
+            .iter()
+            .any(|(scope, id)| *id == acceptance && *scope == authoring::space_scope(room_id))),
+        "the parked page asked for the acceptance it waits on"
+    );
     assert_eq!(
         book.lane_source(&joiner.app, room_id, topic).unwrap(),
         super::history_backfill::LaneSource::Ordinary,
@@ -9911,5 +9919,114 @@ async fn a_pass_stalled_on_a_page_that_never_lands_falls_back_with_many_sessions
             )
             .unwrap(),
         "the cold chain's gap is repaired, not left waiting for a seed"
+    );
+}
+
+/// Bot swarm (`life_join_history`, a link joiner missing whole writer
+/// lanes): a history page whose writer's authority this device lacks parks,
+/// and a page is never buffered, so the authority relay that asks for a
+/// pending operation's author never asked for it: the page waited until its
+/// pass fell back to ordinary sync. A parked page now asks its session's
+/// peer for what it waits on, and lands as soon as that arrives.
+#[tokio::test(start_paused = true)]
+async fn a_history_page_waiting_on_an_authority_asks_for_it_and_lands_when_it_arrives() {
+    let owner = TestAccount::create("authority-page-owner").await;
+    let joiner = TestAccount::create("authority-page-joiner").await;
+    let writer = TestAccount::create("authority-page-writer").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&joiner, &writer], 1_000);
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let owner_lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    for scope in [space, channel, owner_lane] {
+        import_scope(&owner, &writer, room_id, scope);
+    }
+    for index in 0..3 {
+        writer
+            .app
+            .scoped_rooms()
+            .send_text(
+                &writer.device,
+                room_id,
+                channel_id,
+                &format!("w{index}"),
+                4_000 + index,
+            )
+            .unwrap();
+    }
+    let lane = lane_scope(&owner, room_id, channel_id, writer.account_id());
+    import_scope(&writer, &owner, room_id, lane);
+    // The joiner holds the whole Space and channel governance, the writer's
+    // membership included, but not the writer's authority.
+    import_scope(&owner, &joiner, room_id, space);
+    import_scope(&owner, &joiner, room_id, channel);
+    joiner
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            5_000,
+        )
+        .unwrap();
+    joiner
+        .app
+        .scoped_room_runtime
+        .forget_authority_for_test(room_id, writer.account_id());
+    let writer_landed = || {
+        authoring::fetch_scope_operations(joiner.app.store(), lane)
+            .unwrap()
+            .iter()
+            .any(|operation| operation.unsigned.id_body.author_account_id == writer.account_id())
+    };
+
+    let mut reader = sync::HistoryReadProbe::new(&joiner.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&joiner.app, room_id, channel_id, &queue)
+        .unwrap();
+    let mut served = 0;
+    let mut asked = false;
+    // Well short of a parked page's give-up and of the stalled pass's
+    // fallback to ordinary sync.
+    for _ in 0..20 {
+        while let Ok(frame) = requests.try_recv() {
+            match queue.written_for_test(frame).kind {
+                RoomScopedFrameKind::HistoryPull(pull) => {
+                    let page = served_page(&owner, &joiner, room_id, pull);
+                    served += 1;
+                    reader.receive(&joiner.app, room_id, &queue, page).unwrap();
+                }
+                RoomScopedFrameKind::AuthorityRequest { account_id, .. } => {
+                    assert_eq!(account_id, writer.account_id());
+                    assert!(!writer_landed(), "the page waited for the authority");
+                    asked = true;
+                    // The peer's answer, as the relay registers it.
+                    joiner.app.scoped_rooms().register_account_authority(
+                        writer
+                            .app
+                            .scoped_rooms()
+                            .local_account_authority(room_id)
+                            .unwrap(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if writer_landed() {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        reader.drive(&joiner.app, room_id, &queue).unwrap();
+    }
+    assert!(served >= 1, "a page was served");
+    assert!(asked, "the parked page asked for its writer's authority");
+    assert!(
+        writer_landed(),
+        "the page landed once the authority arrived, before any fallback"
+    );
+    assert!(
+        all_message_texts(&joiner, room_id, channel_id)
+            .iter()
+            .any(|text| text == "w0")
     );
 }
