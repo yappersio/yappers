@@ -26,6 +26,8 @@ import { webxdcChatRoute } from "./webxdcChatRoute";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import { requestWebxdcOpenFromReminder, useWebxdcStore } from "./webxdcStore";
 import { shownYappName } from "./yappName";
+import { bringBackTargetOfSession } from "./yappBringBack";
+import { BringBackIconButton, useBringBack } from "./yappBringBackUi";
 
 function scope(part: string) {
   return {
@@ -62,6 +64,18 @@ export function MyYappsMenu() {
       ) }}
       renderContent={(content) => accountId === null ? null : <MyYappsList accountId={accountId} {...content} />}
     />
+  );
+}
+
+/** A row's secondary action: bring that Yapp back to the bottom of its chat (disabled, with why, where it cannot post). */
+function SessionBringBack({ accountId, session, tabIndex }: { accountId: string; session: MyYappSession; tabIndex: number }) {
+  const { messages } = useI18n();
+  const view = useBringBack(bringBackTargetOfSession(accountId, session));
+  if (view === null) return null;
+  return (
+    <span {...scope("action")}>
+      <BringBackIconButton view={view} label={messages.webxdc.bringBack} tabIndex={tabIndex} />
+    </span>
   );
 }
 
@@ -183,6 +197,7 @@ export function MyYappsList({ accountId, close }: { accountId: string } & HubPop
                     {session.hasUnseen && <HubBadge kind="label" tone="accent" size="xs" value={text.mySessionsUnseen} />}
                   </span>
                 </button>
+                <SessionBringBack accountId={accountId} session={session} tabIndex={item.index === active ? 0 : -1} />
               </li>
             );
           })}

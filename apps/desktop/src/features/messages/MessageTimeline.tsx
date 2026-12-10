@@ -119,7 +119,8 @@ import {
 } from "./calls/callTimeline";
 import { DeliveryIndicator, useDeliveryActions, type DeliveryActions } from "./DeliveryIndicator";
 import { BotBadge } from "../people/BotBadge";
-import { WebxdcCard } from "../webxdc/WebxdcCard";
+import { WebxdcCard, webxdcDisplayName } from "../webxdc/WebxdcCard";
+import { bringBackMenuEntry, bringBackToolbarItem, useBringBack } from "../webxdc/yappBringBackUi";
 import { useSaveYappMenuEntry } from "../webxdc/SaveYappAction";
 import { instanceForMessage, useWebxdcConversation, useWebxdcStore } from "../webxdc/webxdcStore";
 import {
@@ -702,6 +703,19 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const actions = useRef<DeliveryActions | null>(null);
   const actionable = delivery?.actionable === true;
   const own = message.direction === "outgoing";
+  // "Bring back to chat": a reply to this Yapp's own message, so the same instance shows at the bottom.
+  const bringBack = useBringBack(app === undefined || appBundle === undefined || app.needsNewer || pendingId !== null ? null : {
+    kind: "dm",
+    accountId,
+    peerAccountId: message.peerAccountId,
+    deliveryId,
+    instance: app.instance,
+    name: webxdcDisplayName(app),
+    authorAccountId: own ? accountId : message.peerAccountId,
+    authorName: own ? selfName : peerName,
+  });
+  const bringBackToolbar = bringBackToolbarItem(bringBack, messages.webxdc.bringBack);
+  const yappItems: HubToolbarItem[] = bringBackToolbar === null ? [] : [bringBackToolbar];
   // Reply (test round 1, T20): offered on a DM that has been sent or has arrived, while the conversation's
   // composer takes replies.
   const replyKey = directSendKey(accountId, message.peerAccountId);
@@ -1069,6 +1083,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
           confirm, messages.forward),
       });
     }
+    const bringBackEntry = bringBackMenuEntry(bringBack, messages.webxdc.bringBack);
+    if (bringBackEntry !== null) items.push(bringBackEntry);
     if (saveYapp !== null) items.push(saveYapp);
     items.push({
       id: "info",
@@ -1155,7 +1171,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
     return items;
   }
   const hasMenu =
-    message.text.trim().length > 0 || actionable || replyable || changeable || reactable || forwarded !== null;
+    message.text.trim().length > 0 || actionable || replyable || changeable || reactable || forwarded !== null
+    || bringBack !== null;
 
   const votePoll = useCallback(
     async (choices: number): Promise<boolean> => {
@@ -1513,13 +1530,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
               actionsRef={actions}
               onDeliveryChanged={onDeliveryChanged}
               onReply={replyable ? startReply : null}
-              changeItems={[...reactionItems, ...changeItems]}
+              changeItems={[...reactionItems, ...yappItems, ...changeItems]}
             />
-          ) : replyable || changeItems.length > 0 || reactionItems.length > 0 ? (
+          ) : replyable || changeItems.length > 0 || reactionItems.length > 0 || yappItems.length > 0 ? (
             <HubToolbar
               items={[
                 ...reactionItems,
                 ...(replyable ? [replyToolbarItem(composerText.reply, startReply)] : []),
+                ...yappItems,
                 ...changeItems,
               ]}
               label={text.messageActions}

@@ -226,4 +226,10 @@ export const webxdcMessages = {
   mySessionsNeedsNewer: "Needs a newer Yappers",
   mySessionsGone: "That chat is not available right now.",
   mySessionsLastActivity: (when: string): string => `Last activity ${when}`,
+  bringBack: "Bring back to chat",
+  bringBackMessage: (name: string): string => `Let's continue with ${name}`,
+  bringBackSent: "Brought back to the chat",
+  bringBackNoPost: "You can't post in this chat right now",
+  bringBackWait: (seconds: number): string => `Brought back a moment ago. Try again in ${seconds} s`,
+  replyYappLabel: (name: string): string => `Open ${name}`,
 } as const;

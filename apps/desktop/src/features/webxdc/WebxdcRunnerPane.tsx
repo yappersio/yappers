@@ -47,6 +47,8 @@ import {
 } from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
 import { trackViewBox } from "./viewTracker";
+import { bringBackTargetOfRunner } from "./yappBringBack";
+import { BringBackIconButton, useBringBack } from "./yappBringBackUi";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
@@ -479,6 +481,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     if (opened.current !== null) void closeIfShowing(opened.current);
   }, []);
 
+  const bringBack = useBringBack(bringBackTargetOfRunner(accountId, runner.chat, instance, senderName));
   const chatLabel = text.paneChat(runner.chat.name);
   const actions = layoutActions(yappLayout, beforeFull);
   // Beside the chat, the chat button opens the conversation; focused, full screen or on a phone,
@@ -571,6 +574,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             onClick={() => pickLayout(actions.full)}
           />
         )}
+        {bringBack !== null && <BringBackIconButton view={bringBack} label={text.bringBack} />}
         <HubIconButton label={text.paneInfo} icon={<Info aria-hidden="true" />} size="sm"
           onClick={() => openWebxdcInfo(instance.instance, runner.chat, senderName)}
         />

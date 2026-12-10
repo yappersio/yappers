@@ -28,6 +28,14 @@ import { showDmMessage, type DmShowOutcome } from "../messages/dmJump";
 import { scopedAuthor, type ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import type { ScopedJumpOutcome } from "../scopedSpaces/scopedSearchJump";
 
+import {
+  useChannelYappQuote,
+  useDmYappQuote,
+  useOpenQuotedYapp,
+  YappQuoteBody,
+  type YappQuote,
+} from "../webxdc/YappReplyQuote";
+
 import { createJumpRunner, type JumpNotice } from "./jumpRunner";
 import { useSpaceReplyJump } from "./replyJump";
 import {
@@ -108,10 +116,12 @@ export interface ReplyQuoteViewProps {
   /** Jumps to the original; null where the quote only reads. */
   onJump: (() => void) | null;
   busy: boolean;
+  /** The quoted message is a Yapp instance: the quote is its compact card and Open opens that instance. */
+  yapp?: { quote: YappQuote; onOpen: () => void } | null;
 }
 
 /** The quote as it draws one state. */
-export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewProps) {
+export function ReplyQuoteView({ facts, color, onJump, busy, yapp = null }: ReplyQuoteViewProps) {
   const { messages } = useI18n();
   const text = messages.messageBody.reply;
   if (facts.state !== "available") {
@@ -122,6 +132,24 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
           {facts.state === "deleted" ? text.deleted : text.missing}
         </span>
       </div>
+    );
+  }
+  if (yapp !== null) {
+    return (
+      <button
+        type="button"
+        aria-label={messages.webxdc.replyYappLabel(yapp.quote.name)}
+        data-scope="reply-quote"
+        data-part="root"
+        data-state="available"
+        data-actionable=""
+        data-yapp=""
+        style={color === undefined ? undefined : ({ "--person-color": color } as CSSProperties)}
+        onClick={yapp.onOpen}
+        className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-root"
+      >
+        <YappQuoteBody yapp={yapp.quote} />
+      </button>
     );
   }
   const excerpt =
@@ -208,9 +236,14 @@ function useQuoteJump(
 export function SpaceReplyQuote({
   reply,
   naming,
+  spaceId,
+  channelId,
 }: {
   reply: ScopedMessageReply;
   naming: ScopedAuthorNaming;
+  /** Where the reply is written: a quoted Yapp message is asked of the host under this channel. */
+  spaceId: string;
+  channelId: string;
 }) {
   const { messages } = useI18n();
   const text = messages.messageBody.reply;
@@ -234,7 +267,10 @@ export function SpaceReplyQuote({
   );
   const { onJump, busy } = useQuoteJump(jump, text);
   const color = useNameColor(facts.state === "available" ? facts.authorAccountId : null);
-  return <ReplyQuoteView facts={facts} color={color} onJump={onJump} busy={busy} />;
+  const quote = useChannelYappQuote(spaceId, channelId, target, facts.state === "available" && reply.hasAttachments);
+  const onOpen = useOpenQuotedYapp(quote, onJump);
+  return <ReplyQuoteView facts={facts} color={color} onJump={onJump} busy={busy}
+    yapp={quote !== null && onOpen !== null ? { quote, onOpen } : null} />;
 }
 
 /** The quote above a direct-message reply. */
@@ -264,5 +300,8 @@ export function DmReplyQuote({
   );
   const { onJump, busy } = useQuoteJump(jump, text);
   const color = useNameColor(facts.state === "available" ? facts.authorAccountId : null);
-  return <ReplyQuoteView facts={facts} color={color} onJump={onJump} busy={busy} />;
+  const quote = useDmYappQuote(peerAccountId, deliveryId, facts.state === "available");
+  const onOpen = useOpenQuotedYapp(quote, onJump);
+  return <ReplyQuoteView facts={facts} color={color} onJump={onJump} busy={busy}
+    yapp={quote !== null && onOpen !== null ? { quote, onOpen } : null} />;
 }

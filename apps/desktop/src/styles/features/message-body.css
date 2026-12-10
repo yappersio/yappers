@@ -389,6 +389,27 @@ button.hub-scope-message-markup.hub-part-mention:focus-visible {
   stroke-width: var(--hub-icon-stroke);
 }
 
+/* A reply to a Yapp's own message: the quote is the Yapp's compact card (its mark, name and Open). */
+.hub-scope-reply-quote.hub-part-root[data-yapp] {
+  min-block-size: 24px;
+  border: 0;
+  background: transparent;
+}
+
+.hub-scope-reply-quote.hub-part-yapp-icon {
+  display: inline-grid;
+  flex: none;
+}
+
+.hub-scope-reply-quote.hub-part-yapp-icon .hub-scope-webxdc-icon.hub-part-root {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.hub-scope-reply-quote.hub-part-root[data-yapp] .hub-part-excerpt {
+  color: var(--hub-accent-ink);
+}
+
 .hub-scope-reply-quote.hub-part-note {
   min-inline-size: 0;
   font-style: italic;

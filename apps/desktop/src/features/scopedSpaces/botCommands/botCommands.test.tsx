@@ -262,11 +262,11 @@ describe("a bot's answer to a command", () => {
     };
     const naming = { localAccountId: "0".repeat(64), localName: null, youLabel: "You", contacts: [],
       memberNames: new Map([[READER, "Ada"]]) };
-    const html = en(<SpaceReplyQuote reply={reply} naming={naming} />);
+    const html = en(<SpaceReplyQuote reply={reply} naming={naming} spaceId="s1" channelId="c1" />);
     expect(html).toContain("Ada");
     expect(html).toContain("used /roll");
     expect(html).not.toContain("sides:20");
-    const plain = en(<SpaceReplyQuote reply={{ ...reply, command: undefined }} naming={naming} />);
+    const plain = en(<SpaceReplyQuote reply={{ ...reply, command: undefined }} naming={naming} spaceId="s1" channelId="c1" />);
     expect(plain).toContain("sides:20");
   });
 });

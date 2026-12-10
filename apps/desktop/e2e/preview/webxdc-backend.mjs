@@ -10,7 +10,7 @@
 // (the account already answered the GitHub notice), `approom=empty` (S6: Tokyo's app room has no
 // app yet), `approom=ledger` (its app is a ledger), `approom=member` (the reader cannot set apps).
 // 2026-11-29: `yapp=events` adds a pinned Events message to Kenji's chat (its manifest asks for
-// notifications), `pins=yapps` pins #general's Checklist, and `notify=granted|denied|off` is the
+// notifications), `bring=1` adds replies to two Yapp messages (Bring back to chat), `pins=yapps` pins #general's Checklist, and `notify=granted|denied|off` is the
 // Events Yapp's permission (default: never asked).
 
 import { dmContentId } from "./dm-files-backend.mjs";
@@ -60,6 +60,15 @@ export function seedWebxdcMessages(world) {
     ["out", 12, "Rematch tonight?", [{ file: "tictactoe.xdc", type: "application/zip", bytes: 18_211, state: "available" }]],
   );
   const params = new URLSearchParams(window.location.search);
+  if (params.get("bring") === "1") {
+    // 2026-12-10: "Bring back to chat" sent replies to the Tic-tac-toe and Checklist messages.
+    const checklist = history.messages.length - 2;
+    const ticTacToe = history.messages.length - 1;
+    history.messages.push(
+      ["out", 4, "Let's continue with Tic-tac-toe", undefined, ticTacToe],
+      ["in", 2, "Your move!", undefined, checklist],
+    );
+  }
   if (params.get("yapp") === "events") {
     history.messages.push(
       ["in", 8, "Board games on Saturday?", [{ file: "events.xdc", type: "application/zip", bytes: 18_767, state: "available" }]],
