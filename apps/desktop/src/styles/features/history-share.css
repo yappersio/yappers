@@ -2,26 +2,6 @@
    row. Every colour, radius and spacing comes from the applied look's tokens, so the seven
    experiences draw these parts the same way they draw the rest of the conversation. */
 
-.hub-scope-history-share.hub-part-drawer-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-1);
-  padding: var(--hub-space-2) 0;
-  border-block-end: 1px solid var(--hub-border-subtle);
-}
-
-.hub-scope-history-share.hub-part-drawer-row > .hub-button {
-  flex: 1 1 auto;
-  justify-content: flex-start;
-}
-
-.hub-scope-history-share.hub-part-drawer-state {
-  margin-inline-start: auto;
-  color: var(--hub-text-secondary);
-  white-space: nowrap;
-}
-
 .hub-scope-history-share.hub-part-chooser {
   display: grid;
   gap: var(--hub-space-3);

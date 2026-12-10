@@ -259,6 +259,9 @@ export const messagesMessages = {
   profileUnavailableDetail:
     "Ihr seid nicht mehr befreundet, daher ist das Profil verborgen.",
   profileAbout: "Über mich",
+  profileGroupTrust: "Vertrauen",
+  profileGroupHistory: "Verlauf",
+  profileGroupFriendship: "Freundschaft",
   localControls: "Auf diesem Gerät",
   localControlsDetail:
     "Jedes deiner Geräte führt seinen eigenen Verlauf.",

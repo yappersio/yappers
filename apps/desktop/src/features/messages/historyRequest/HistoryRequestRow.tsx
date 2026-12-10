@@ -2,7 +2,9 @@
 // benefit-first explanation, so the row itself stays one short line.
 
 import { useI18n } from "../../../i18n/I18nProvider";
-import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { History } from "lucide-react";
+
+import { ProfileActionRow } from "../../profile/ProfileActionRow";
 import { HubInfoTip } from "../../../shared/ui/primitive/HubInfoTip";
 import { useChatLockHides } from "../../chatLock/chatLockStore";
 import { useHistoryShare } from "./store";
@@ -34,30 +36,14 @@ export function HistoryRequestRow({
           ? text.stateAdded
           : null;
   return (
-    <div
-      data-scope="history-share"
-      data-part="drawer-row"
-      className="hub-has-scope hub-scope-history-share hub-has-part hub-part-drawer-row"
+    <ProfileActionRow
+      icon={<History aria-hidden="true" />}
+      chevron
+      state={stateText}
+      tip={<HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>}
+      onClick={() => show(accountId, peerAccountId, name)}
     >
-      <HubButton
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={() => show(accountId, peerAccountId, name)}
-      >
-        {text.drawerRow}
-      </HubButton>
-      <HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>
-      {stateText !== null && (
-        <span
-          data-type="caption"
-          data-scope="history-share"
-          data-part="drawer-state"
-          className="hub-has-scope hub-scope-history-share hub-has-part hub-part-drawer-state"
-        >
-          {stateText}
-        </span>
-      )}
-    </div>
+      {text.drawerRow}
+    </ProfileActionRow>
   );
 }

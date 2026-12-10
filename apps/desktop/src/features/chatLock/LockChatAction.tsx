@@ -12,6 +12,7 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { productLocationState, buildSettingsRoute } from "../../app/router/routeDescriptors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { ProfileActionRow } from "../profile/ProfileActionRow";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
@@ -106,11 +107,11 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
 
   return (
     <>
-      <HubButton type="button" variant="ghost" size="sm"
+      <ProfileActionRow
         icon={locked ? <LockKeyhole aria-hidden="true" /> : <Lock aria-hidden="true" />}
-        state={Boolean(busy) ? "busy" : "idle"} onClick={() => void ask()}>
+        busy={Boolean(busy)} disabled={Boolean(busy)} onClick={() => void ask()}>
         {locked ? copy.menuUnlock : copy.menuLock}
-      </HubButton>
+      </ProfileActionRow>
       <HubStatusDialog open={passwordOpen} onClose={() => { setPasswordOpen(false); setPassword(""); setGateError(null); }}
         title={copy.gateTitle} closeLabel={copy.close} busy={busy}
         step={<>

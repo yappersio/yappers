@@ -1,0 +1,93 @@
+/* The profile panel's action list (`ProfileActionRow`): every action one row of one component,
+ * the same height and the same icon column, left-aligned, with the look's own hover, focus and
+ * pressed states from its tokens. Section labels group the rows; no loose dividers. */
+.hub-scope-profile-action.hub-part-group {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  padding-block-start: var(--hub-space-3);
+}
+
+.hub-scope-profile-action.hub-part-group-label {
+  margin: 0;
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-profile-action.hub-part-group-detail {
+  margin: 0;
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-profile-action.hub-part-rows {
+  display: grid;
+  gap: var(--hub-space-px, 1px);
+}
+
+.hub-scope-profile-action.hub-part-row {
+  display: grid;
+  /* The (?) column is always there, so every row's chevron and state line up. */
+  grid-template-columns: minmax(0, 1fr) var(--hub-control-sm, 32px);
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.hub-scope-profile-action.hub-part-press {
+  display: grid;
+  grid-template-columns: var(--hub-icon-lg, 20px) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  inline-size: 100%;
+  min-block-size: var(--hub-control-lg, 40px);
+  padding: var(--hub-space-1-5, 6px) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  background: transparent;
+  color: var(--hub-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-profile-action.hub-part-press:hover:not(:disabled) { background: var(--hub-surface-hover); }
+.hub-scope-profile-action.hub-part-press:active:not(:disabled) { background: var(--hub-surface-pressed); }
+.hub-scope-profile-action.hub-part-press:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-border-focus);
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}
+.hub-scope-profile-action.hub-part-press:disabled { cursor: default; opacity: 0.6; }
+
+.hub-scope-profile-action.hub-part-icon {
+  display: grid;
+  place-items: center;
+  color: var(--hub-text-secondary);
+}
+.hub-scope-profile-action.hub-part-icon > svg {
+  inline-size: var(--hub-icon-md, 18px);
+  block-size: var(--hub-icon-md, 18px);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+/* Sentence case, left-aligned, never centred; a long label wraps to a second line. */
+.hub-scope-profile-action.hub-part-label {
+  min-inline-size: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.hub-scope-profile-action.hub-part-state {
+  color: var(--hub-text-secondary);
+  white-space: nowrap;
+}
+
+.hub-scope-profile-action.hub-part-chevron { display: grid; color: var(--hub-text-tertiary); }
+.hub-scope-profile-action.hub-part-chevron > svg { inline-size: var(--hub-icon-md, 18px); block-size: var(--hub-icon-md, 18px); }
+
+.hub-scope-profile-action.hub-part-tip { display: grid; place-items: center; }
+
+.hub-scope-profile-action.hub-part-row[data-tone="danger"] .hub-part-press,
+.hub-scope-profile-action.hub-part-row[data-tone="danger"] .hub-part-icon { color: var(--hub-danger-ink); }

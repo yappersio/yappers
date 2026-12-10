@@ -343,24 +343,6 @@
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-messages-profile.hub-part-local {
-  display: grid;
-  justify-items: start;
-  gap: var(--hub-space-2);
-  padding-block-start: var(--hub-space-4);
-  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
-}
-
-.hub-scope-messages-profile.hub-part-local-title {
-  margin: 0;
-  color: var(--hub-text-tertiary);
-}
-
-.hub-scope-messages-profile.hub-part-local-detail {
-  margin: 0 0 var(--hub-space-1);
-  color: var(--hub-text-secondary);
-}
-
 .hub-scope-messages-profile [data-tone="danger"] {
   color: var(--hub-danger-ink);
 }

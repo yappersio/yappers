@@ -7,5 +7,6 @@
 @import url("../features/messages-base.css") layer(hub.features);
 @import url("../features/messages-conversation.css") layer(hub.features);
 @import url("../features/history-share.css") layer(hub.features);
+@import url("../features/profile-actions.css") layer(hub.features);
 @import url("../features/messages-appearance.css") layer(hub.features);
 @import url("../skins/messages.css") layer(hub.skins);
