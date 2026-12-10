@@ -89,12 +89,6 @@ export function linkPreviewHandlers(context) {
       return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
     },
 
-    // The preview plays a Windows desktop: YouTube plays in its embedded player, never in a window
-    // of its own (that is macOS, `link_video_window.rs`).
-    link_video_window_supported() {
-      return false;
-    },
-
     "plugin:opener|open_url"(args) {
       opened.push(String(args.url ?? ""));
       return null;

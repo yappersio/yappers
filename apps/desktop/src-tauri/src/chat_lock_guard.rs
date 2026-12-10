@@ -1095,7 +1095,6 @@ pub(crate) const FREE: &[&str] = &[
     "keep_unused_device",
     "link_previews_get",
     "link_previews_set",
-    "link_video_browser_required",
     "list_old_data",
     "lock_indicators",
     "lock_settings_status",

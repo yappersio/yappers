@@ -90,7 +90,6 @@
 		3A3C3CA9DCB8FD2F9B505EA4 /* scoped_moderation.rs */ = {isa = PBXFileReference; path = scoped_moderation.rs; sourceTree = "<group>"; };
 		3C2E51245E9220AF5F8E5DB2 /* dm_fetch_cancellation.rs */ = {isa = PBXFileReference; path = dm_fetch_cancellation.rs; sourceTree = "<group>"; };
 		3C9E632BE4CAB01479AA9BA7 /* encoder.rs */ = {isa = PBXFileReference; path = encoder.rs; sourceTree = "<group>"; };
-		3D84EC005F192CD67EA9A7DC /* link_video_window.rs */ = {isa = PBXFileReference; path = link_video_window.rs; sourceTree = "<group>"; };
 		3E06E1860C3C729161F24E93 /* fixture.rs */ = {isa = PBXFileReference; path = fixture.rs; sourceTree = "<group>"; };
 		3E44C820356EAB5DA2D3CF4B /* attachment_selections.rs */ = {isa = PBXFileReference; path = attachment_selections.rs; sourceTree = "<group>"; };
 		3F11AE49315A4826F49CFDF3 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
@@ -263,7 +262,6 @@
 				CDEF7FA8358F3AF7DFF6DE72 /* link_image.rs */,
 				1AD8FAE6EB1AB4F466924225 /* link_metadata.rs */,
 				1AD698CDA96F8AB265FA84EB /* link_preview_commands.rs */,
-				3D84EC005F192CD67EA9A7DC /* link_video_window.rs */,
 				CACB704FF3F2BA0C9940348C /* log_capture_tests.rs */,
 				F5A44C0700F5F0057D910F27 /* log_capture.rs */,
 				0AAAF8FC031CDD6A0253E3F9 /* log_redaction_tests.rs */,
