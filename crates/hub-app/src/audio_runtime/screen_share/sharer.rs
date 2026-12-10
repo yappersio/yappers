@@ -37,7 +37,7 @@ use super::{
     report::{ChildLink, KeyframeCause, SharerCounters, SharerShape},
     sender::{LaneKey, Pushed},
     tree::{Capacity, Placement, RelayTree},
-    upload_estimate::UploadBudget,
+    upload_estimate::{UploadBudget, admission_for},
 };
 
 /// A queue never holds less than this, whatever the bitrate.
@@ -1871,7 +1871,84 @@ impl ShareHub {
                     excess
                 })
                 .unwrap_or_default();
-            self.place_again(track, excess);
+            if excess.is_empty() {
+                self.promote(track);
+            } else {
+                self.place_again(track, excess);
+            }
+        }
+    }
+
+    /// The admission one more own child of a screen needs while its own
+    /// places are all taken and viewers it could feed hang deeper or wait
+    /// for a place (`UploadWindow::room_bps`); 0 when no screen wants room.
+    /// A camera without a low encoding has no relay tree, and one with a low
+    /// encoding serves the main lanes its upload carries first: neither asks.
+    pub(super) fn root_room_bps(&self) -> u64 {
+        let reserved = self.root_reserved().upload_bps;
+        self.published
+            .values()
+            .filter(|sharer| !sharer.is_camera())
+            .filter_map(|sharer| {
+                let fed = sharer.tree.root_children().len();
+                let places = usize::from(sharer.tree.capacity(None).children);
+                let deeper = !sharer.queue.is_empty()
+                    || sharer
+                        .tree
+                        .placed()
+                        .iter()
+                        .any(|(_, placement)| placement.depth >= 2);
+                (fed >= places && deeper).then(|| {
+                    admission_for(
+                        u64::try_from(fed + 1).unwrap_or(u64::MAX),
+                        u64::from(sharer.tree_bitrate_bps()),
+                        reserved,
+                    )
+                })
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Lifts one viewer of a screen a hop, with its subtree, to a place of
+    /// the sharer's own that is free (`RelayTree::promotion`): a grown upload
+    /// estimate shortens the chains a smaller one built. One a second at
+    /// most, from the upload check, so the tree never churns; its old parent
+    /// stops feeding it.
+    fn promote(&mut self, track: TrackKind) {
+        if !track.is_screen() {
+            return;
+        }
+        let Some((viewer, parent, placement)) = self
+            .with_publication(track, |_, sharer| {
+                let viewer = sharer.tree.promotion()?;
+                let parent = sharer.tree.detach(viewer).flatten();
+                let placement = sharer.tree.place(viewer);
+                Some((viewer, parent, placement, sharer.generation))
+            })
+            .flatten()
+            .map(|(viewer, parent, placement, generation)| {
+                (viewer, parent.map(|parent| (parent, generation)), placement)
+            })
+        else {
+            return;
+        };
+        if let Some((parent, generation)) = parent {
+            self.send_to(
+                parent,
+                StreamControl::Child {
+                    track,
+                    child: StreamChild {
+                        generation,
+                        child: viewer,
+                        action: ChildAction::REMOVE,
+                    },
+                },
+            );
+        }
+        match placement {
+            Some(placement) => self.assign(track, viewer, placement),
+            None => self.place_again(track, vec![viewer]),
         }
     }
 

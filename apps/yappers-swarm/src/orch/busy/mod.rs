@@ -1908,14 +1908,38 @@ impl Busy {
                 .await;
             return false;
         }
-        let _ = self
-            .cmd(
-                exec,
-                callee,
-                "call_accept",
-                json!({"callId": call_id, "video": false}),
-            )
-            .await;
+        // A stale accept (the ring's state moved between reading it and
+        // answering) is refused `dm_call_state_changed`: answer again while
+        // the same call still rings here, as a person taps Answer again.
+        for attempt in 0..3 {
+            let answered = self
+                .cmd_expect(
+                    exec,
+                    callee,
+                    "call_accept",
+                    json!({"callId": call_id, "video": false}),
+                    &["dm_call_state_changed"],
+                )
+                .await;
+            match answered {
+                Outcome::Failed(code) if code == "dm_call_state_changed" => {
+                    if attempt == 2
+                        || !self
+                            .poll_state(exec, callee, &call_id, "ringing", Duration::from_secs(4))
+                            .await
+                    {
+                        self.push(finding(
+                            "busy_command_failed",
+                            true,
+                            Some(callee),
+                            format!("`call_accept` of the ringing call {call_id} was refused stale {} times", attempt + 1),
+                        ));
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
         let connected = self
             .poll_state(exec, device, &call_id, "in_call", Duration::from_secs(30))
             .await;
@@ -1928,8 +1952,21 @@ impl Busy {
             ));
         }
         tokio::time::sleep(Duration::from_millis(talk_ms)).await;
+        // A call that never connected has ended on its own by now: its hang
+        // up finds no call, which the finding above already tells.
+        let ended: &[&str] = if connected {
+            &[]
+        } else {
+            &["dm_call_state_changed"]
+        };
         let _ = self
-            .cmd(exec, device, "call_hang_up", json!({"callId": call_id}))
+            .cmd_expect(
+                exec,
+                device,
+                "call_hang_up",
+                json!({"callId": call_id}),
+                ended,
+            )
             .await;
         connected
     }

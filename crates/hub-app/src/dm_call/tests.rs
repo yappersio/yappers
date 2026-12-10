@@ -346,6 +346,51 @@ async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
     records_until(&alice, 2).await;
 }
 
+/// Swarm s12 (bz17 calls bz26 across machines): the callee's account
+/// network had restarted, so its call network is attached as 2. An accept
+/// naming the first attachment -- what the swarm bot sent, its desktop
+/// session's number -- is a stale lifetime, refused `UnknownCall`
+/// (`dm_call_state_changed` on the bridge) with the ring left ringing; the
+/// owner the ring itself shows connects at once.
+#[tokio::test]
+async fn after_a_network_restart_the_rings_own_owner_accepts_and_the_old_attachment_is_stale() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let restarted = network.restart(&bob.app, account(2), device_id(21));
+    assert_eq!(restarted, bob.attachment + 1);
+    let (_alice_media, io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), io).unwrap();
+    let ring = view_until(&bob, ringing).await.unwrap();
+    assert_eq!(ring.owner.attachment, restarted);
+    assert_eq!(bob.app.dm_calls().owner(), Some(ring.owner));
+    let (_stale, io) = live_audio_media_channel();
+    assert_eq!(
+        bob.app.dm_calls().accept_for_owner(
+            DmCallOwner {
+                attachment: bob.attachment,
+                ..ring.owner
+            },
+            ring.call_id,
+            io
+        ),
+        Err(DmCallError::UnknownCall)
+    );
+    assert!(
+        ringing(bob.app.dm_calls().current()),
+        "a stale accept leaves the ring"
+    );
+    let (_bob_media, io) = live_audio_media_channel();
+    bob.app
+        .dm_calls()
+        .accept_for_owner(bob.app.dm_calls().owner().unwrap(), ring.call_id, io)
+        .unwrap();
+    view_until(&alice, in_call).await;
+    view_until(&bob, in_call).await;
+    alice.app.dm_calls().hang_up();
+    records_until(&alice, 1).await;
+}
+
 #[tokio::test]
 async fn a_decline_ends_the_call_for_the_caller_and_the_callees_other_devices() {
     let network = Arc::new(MemoryNetwork::default());

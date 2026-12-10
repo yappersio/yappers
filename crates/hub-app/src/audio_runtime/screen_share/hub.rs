@@ -1096,7 +1096,8 @@ impl ShareHub {
             .copied()
             .filter_map(|serial| self.upload_link(serial))
             .collect();
-        let window = self.upload_sampler.sample(links, now);
+        let mut window = self.upload_sampler.sample(links, now);
+        window.room_bps = self.root_room_bps();
         // G-11 reads what the busiest link completed, per second.
         self.last_delivered_bps = window.busiest_delivered_bps;
         if self.upload.record(window, now) {
