@@ -487,7 +487,7 @@ export const settingsMessages = {
     `${cleared} gelöscht; ${failed} geblieben.`,
   storageYappAutoTitle: "Automatische Bereinigung",
   storageYappAuto:
-    "Die lokalen Daten eines Yapps werden gelöscht, wenn seine Nachricht gelöscht wird und wenn es hier 30 Tage nicht geöffnet wurde. Yapps, die du hostest, bleiben, und nichts, was andere Mitglieder nicht erneut senden könnten, wird entfernt.",
+    "Die lokalen Daten eines Yapps werden gelöscht, wenn seine Nachricht gelöscht wird. Nach 30 Tagen ohne Öffnen wird nur der gemeinsame Zustand entfernt, den dieses Gerät aus dem Chat zurückholen kann; der eigene Speicher des Yapps bleibt, bis du ihn löschst. Yapps, die du hostest, bleiben.",
   storageYappAutoPending: "Die erste Prüfung läuft kurz nach dem Start der App.",
   storageYappAutoNone: (date: string): string => `Nichts zu bereinigen. Letzte Prüfung ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>

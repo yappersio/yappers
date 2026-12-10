@@ -483,7 +483,7 @@ export const settingsMessages = {
     `Borrados ${cleared}; ${failed} se quedaron.`,
   storageYappAutoTitle: "Limpieza automática",
   storageYappAuto:
-    "Los datos locales de un Yapp se borran cuando se borra su mensaje y tras 30 días sin abrirlo aquí. Los Yapps que alojas se conservan, y no se quita nada que los demás miembros no puedan volver a enviar.",
+    "Los datos locales de un Yapp se borran cuando se borra su mensaje. Tras 30 días sin abrirlo aquí, solo se limpia el estado compartido que este dispositivo puede recuperar del chat; el almacenamiento propio del Yapp se queda hasta que lo borres. Los Yapps que alojas se conservan.",
   storageYappAutoPending: "La primera revisión se hace poco después de abrir la app.",
   storageYappAutoNone: (date: string): string => `Nada que limpiar. Última revisión: ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>

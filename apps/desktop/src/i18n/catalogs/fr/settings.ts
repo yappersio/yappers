@@ -500,7 +500,7 @@ export const settingsMessages = {
     `${cleared} supprimés ; ${failed} restés.`,
   storageYappAutoTitle: "Nettoyage automatique",
   storageYappAuto:
-    "Les données locales d'un Yapp partent quand son message est supprimé, et après 30 jours sans l'ouvrir ici. Les Yapps que vous hébergez sont gardés, et rien que les autres membres ne pourraient renvoyer n'est retiré.",
+    "Les données locales d'un Yapp partent quand son message est supprimé. Après 30 jours sans l'ouvrir ici, seul l'état partagé que cet appareil peut récupérer depuis la conversation est effacé ; le stockage propre du Yapp reste jusqu'à ce que vous le supprimiez. Les Yapps que vous hébergez sont gardés.",
   storageYappAutoPending: "La première vérification a lieu peu après le démarrage de l'app.",
   storageYappAutoNone: (date: string): string => `Rien à nettoyer. Dernière vérification le ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>

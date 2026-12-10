@@ -82,7 +82,7 @@ import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdap
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
-import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
+import { ScopedJoinRequestsChip, ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
 import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
 
@@ -401,7 +401,8 @@ export function ScopedMemberPanel({
       statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
-      notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
+      tools={<ScopedJoinRequestsChip spaceId={spaceId} />}
+      notice={<>{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
           actions={<HubButton variant="ghost" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}

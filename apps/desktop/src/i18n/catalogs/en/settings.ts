@@ -475,7 +475,7 @@ export const settingsMessages = {
     `Deleted ${cleared}; ${failed} stayed.`,
   storageYappAutoTitle: "Automatic cleanup",
   storageYappAuto:
-    "A Yapp's local data goes when its message is deleted, and after 30 days without opening it here. Yapps you host are kept, and nothing other members could not send again is removed.",
+    "A Yapp's local data goes when its message is deleted. After 30 days without opening it here, only the shared state this device can get back from the chat is cleared; the Yapp's own storage stays until you delete it. Yapps you host are kept.",
   storageYappAutoPending: "The first check runs shortly after the app starts.",
   storageYappAutoNone: (date: string): string => `Nothing to clean up. Last check ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>

@@ -19,6 +19,7 @@ import {
   type MobileSpaceSettingsPage,
   type SpaceSettingsSectionId,
 } from "./ScopedSpaceSettingsSections";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
@@ -69,6 +70,7 @@ export function ScopedSpaceSettingsPanel({
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const can = scopedSpaceCapabilities({ isOwner, permissions });
   useSuspendContextColumn(true);
   // A narrow window's nav drawer, where the Space menu opened this sheet, would keep the sheet inert
   // under it: the drawer closes as the sheet opens (found in D6's 760 px pass).
@@ -113,7 +115,7 @@ export function ScopedSpaceSettingsPanel({
       open
       onClose={onClose}
       title={pageTitle ?? messages.scopedSpaces.settingsPanelTitle}
-      description={pageTitle === null ? spaceName : undefined}
+      description={pageTitle === null && !can.manageSpace ? spaceName : undefined}
       leading={mobile && page !== null
         ? <HubIconButton label={messages.common.back} icon={<ArrowLeft aria-hidden="true" size={20} />} onClick={() => setPage(null)} />
         : undefined}
