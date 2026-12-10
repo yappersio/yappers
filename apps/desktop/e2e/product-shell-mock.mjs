@@ -242,13 +242,23 @@ export function installTauriMock(initial) {
         unshared: false, removable: false, canDelete: false, needsConfirmation: false },
     ],
     yapps: [
-      { instance: "11".repeat(16), name: "Checklist", scopeKey: "dm:aiko", chat: "Aiko",
-        bytes: 262_144, updatedAtMs: Date.now() - 86_400_000, declaredQuotaBytes: 1_048_576,
-        effectiveQuotaBytes: 1_048_576 },
-      { instance: "22".repeat(16), name: "Packing list", scopeKey: "space:tokyo",
-        chat: "Tokyo Crew · #general", bytes: 209_715, updatedAtMs: Date.now() - 4 * 86_400_000,
-        declaredQuotaBytes: null, effectiveQuotaBytes: 5_242_880 },
+      { instance: "11".repeat(16), name: "Checklist", iconHash: null, context: "dm", scopeKey: "dm:aiko",
+        chat: "Aiko", bytes: 262_144, stateBytes: 196_608, webStorageBytes: 65_536, bundleBytes: 48_128,
+        createdAtMs: Date.now() - 12 * 86_400_000, lastOpenedAtMs: Date.now() - 86_400_000, hosted: false },
+      { instance: "22".repeat(16), name: "Packing list", iconHash: null, context: "channel",
+        scopeKey: "space:tokyo", chat: "Tokyo Crew · #general", bytes: 209_715, stateBytes: 180_224,
+        webStorageBytes: 29_491, bundleBytes: 61_440, createdAtMs: Date.now() - 20 * 86_400_000,
+        lastOpenedAtMs: Date.now() - 4 * 86_400_000, hosted: false },
+      { instance: "33".repeat(16), name: "Boncuk", iconHash: null, context: "channel",
+        scopeKey: "space:tokyo", chat: "Tokyo Crew · #games", bytes: 1_310_720, stateBytes: 1_245_184,
+        webStorageBytes: 65_536, bundleBytes: 102_400, createdAtMs: Date.now() - 60 * 86_400_000,
+        lastOpenedAtMs: Date.now() - 45 * 86_400_000, hosted: true },
+      { instance: "44".repeat(16), name: "XOX Arena", iconHash: null, context: "room",
+        scopeKey: "space:tokyo", chat: "Tokyo Crew · #arcade", bytes: 0, stateBytes: 0,
+        webStorageBytes: 0, bundleBytes: 30_720, createdAtMs: Date.now() - 9 * 86_400_000,
+        lastOpenedAtMs: null, hosted: false },
     ],
+    yappCleanup: { lastPassAtMs: Date.now() - 2 * 3_600_000, freedBytes: 3_407_872, cleaned: 3 },
     unsharedScopes: [],
   };
   const resourceBinding = () => ({ accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
@@ -958,6 +968,23 @@ export function installTauriMock(initial) {
           storageWorld.files = storageWorld.files.filter((file) => !keys.has(file.key));
           storageWorld.totalBytes -= removed.reduce((sum, file) => sum + file.bytes, 0);
           return { removed: removed.length, failed: 0 };
+        }
+        case "storage_yapp_delete": {
+          const input = args.input ?? {};
+          const ids = new Set(input.all ? storageWorld.yapps.map((yapp) => yapp.instance) : input.instances ?? []);
+          let freedBytes = 0;
+          let cleared = 0;
+          storageWorld.yapps = storageWorld.yapps.flatMap((yapp) => {
+            if (!ids.has(yapp.instance)) return [yapp];
+            cleared += 1;
+            // A hosted Yapp, a DM's and an app room's keep their state; the rest rebuilds it.
+            const state = yapp.hosted || yapp.context !== "channel" ? yapp.stateBytes : 0;
+            freedBytes += yapp.bytes - state;
+            if (state === 0) return [];
+            return [{ ...yapp, bytes: state, webStorageBytes: 0 }];
+          });
+          storageWorld.totalBytes -= freedBytes;
+          return { cleared, failed: 0, freedBytes };
         }
         case "storage_unshare": {
           const input = args.input ?? {};

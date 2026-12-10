@@ -81,7 +81,15 @@ export const SETTINGS_SCENARIOS = [
   ] },
   { id: "settings-storage-yapps", world: "default", route: "/settings/storage", steps: [
     { kind: "wait", ms: 500 },
-    { kind: "scroll", role: "region", nameKey: "settings.storageYappsTitle" },
+    { kind: "click", role: "tab", nameKey: "settings.storageYappsTitle" },
+    { kind: "wait", ms: 300 },
+  ] },
+  { id: "settings-storage-yapps-confirm", world: "default", route: "/settings/storage", steps: [
+    { kind: "wait", ms: 500 },
+    { kind: "click", role: "tab", nameKey: "settings.storageYappsTitle" },
+    { kind: "wait", ms: 300 },
+    { kind: "click", role: "button", nameKey: "settings.storageYappDeleteAll" },
+    { kind: "wait", ms: 400 },
   ] },
   { id: "settings-storage", world: "default", route: "/settings/contribution", steps: [
     { kind: "wait", ms: 400 },

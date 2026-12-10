@@ -477,7 +477,7 @@
 .storage-total { display: grid; gap: var(--hub-space-2); }
 .storage-kind { display: grid; gap: var(--hub-space-1); }
 .storage-chats { display: grid; gap: var(--hub-space-1); margin-block-start: var(--hub-space-3); }
-.storage-chat, .storage-yapp {
+.storage-chat {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -485,8 +485,19 @@
   padding-block: var(--hub-space-2);
   border-top: 1px solid var(--hub-border-quiet);
 }
-.storage-chat > div, .storage-yapp > div { display: grid; min-width: 0; gap: var(--hub-space-1); }
+.storage-chat > div { display: grid; min-width: 0; gap: var(--hub-space-1); }
 .storage-chat bdi, .storage-yapp bdi, .storage-file-text bdi { overflow-wrap: anywhere; }
+.storage-yapps { list-style: none; margin: var(--hub-space-2) 0 0; padding: 0; }
+.storage-yapp {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  border-top: 1px solid var(--hub-border-quiet);
+}
+.storage-yapp-text { display: grid; min-width: 0; gap: var(--hub-space-1); }
+.storage-yapp-text > span[data-type="caption"] { color: var(--hub-text-muted); overflow-wrap: anywhere; }
 .storage-toolbar {
   display: flex;
   flex-wrap: wrap;

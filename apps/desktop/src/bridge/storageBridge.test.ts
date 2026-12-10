@@ -7,6 +7,7 @@ import {
   storagePrune,
   storageSnapshot,
   storageUnshare,
+  storageYappDelete,
   type StorageSnapshot,
 } from "./storageBridge";
 
@@ -24,10 +25,12 @@ const SNAPSHOT: StorageSnapshot = {
     lastKnownHolder: true, unshared: false, removable: true, canDelete: false, needsConfirmation: true,
   }],
   yapps: [{
-    instance: "0".repeat(32), name: "Checklist", scopeKey: "dm:a", chat: "Aiko", bytes: 512,
-    updatedAtMs: 1_700_000_000_000, declaredQuotaBytes: 512, effectiveQuotaBytes: 512,
+    instance: "0".repeat(32), name: "Checklist", iconHash: null, context: "dm", scopeKey: "dm:a",
+    chat: "Aiko", bytes: 512, stateBytes: 256, webStorageBytes: 256, bundleBytes: 4_096,
+    createdAtMs: 1_700_000_000_000, lastOpenedAtMs: null, hosted: false,
   }],
   unsharedScopes: [],
+  yappCleanup: { lastPassAtMs: null, freedBytes: 0, cleaned: 0 },
 };
 
 beforeEach(() => vi.mocked(invoke).mockReset());
@@ -45,6 +48,26 @@ describe("storage bridge", () => {
       byKind: [{ kind: "secrets", files: 1, bytes: 1 }],
     })).toThrow();
     expect(() => parseStorageSnapshot({ ...SNAPSHOT, totalBytes: 1.5 })).toThrow();
+  });
+
+  it("refuses a Yapp row of an unknown place or with a malformed id", () => {
+    const yapp = SNAPSHOT.yapps[0]!;
+    expect(() => parseStorageSnapshot({ ...SNAPSHOT, yapps: [{ ...yapp, context: "space" }] })).toThrow();
+    expect(() => parseStorageSnapshot({ ...SNAPSHOT, yapps: [{ ...yapp, instance: "zz" }] })).toThrow();
+    expect(() => parseStorageSnapshot({ ...SNAPSHOT, yappCleanup: { lastPassAtMs: null, freedBytes: -1, cleaned: 0 } }))
+      .toThrow();
+  });
+
+  it("clears listed Yapps or every Yapp", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ cleared: 1, failed: 0, freedBytes: 512 });
+    await expect(storageYappDelete({ instances: ["0".repeat(32)] }))
+      .resolves.toEqual({ cleared: 1, failed: 0, freedBytes: 512 });
+    expect(invoke).toHaveBeenLastCalledWith("storage_yapp_delete", {
+      input: { instances: ["0".repeat(32)], all: false },
+    });
+    vi.mocked(invoke).mockResolvedValueOnce({ cleared: 3, failed: 0, freedBytes: 9 });
+    await storageYappDelete({ all: true });
+    expect(invoke).toHaveBeenLastCalledWith("storage_yapp_delete", { input: { instances: [], all: true } });
   });
 
   it("deletes and prunes with the host binding", async () => {

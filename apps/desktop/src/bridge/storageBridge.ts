@@ -50,15 +50,31 @@ export interface StorageFile {
   canDelete: boolean;
   needsConfirmation: boolean;
 }
+export const STORAGE_YAPP_CONTEXTS = ["dm", "channel", "room"] as const;
+export type StorageYappContext = (typeof STORAGE_YAPP_CONTEXTS)[number];
+/** One Yapp's data on this device. `bytes` (state plus webview storage) is what "Delete data" frees. */
 export interface StorageYapp {
   instance: string;
   name: string;
+  iconHash: string | null;
+  context: StorageYappContext;
   scopeKey: string;
   chat: string;
   bytes: number;
-  updatedAtMs: number;
-  declaredQuotaBytes: number | null;
-  effectiveQuotaBytes: number;
+  stateBytes: number;
+  webStorageBytes: number;
+  /** Its share of the bundle this device holds; the bundle stays with its message. */
+  bundleBytes: number;
+  createdAtMs: number;
+  lastOpenedAtMs: number | null;
+  /** This device hosts it: the automatic cleanup never touches it. */
+  hosted: boolean;
+}
+/** What the automatic Yapp data cleanup did since the app started. */
+export interface YappCleanupSummary {
+  lastPassAtMs: number | null;
+  freedBytes: number;
+  cleaned: number;
 }
 export interface StorageSnapshot {
   capturedAtMs: number;
@@ -69,7 +85,10 @@ export interface StorageSnapshot {
   files: StorageFile[];
   yapps: StorageYapp[];
   unsharedScopes: string[];
+  yappCleanup: YappCleanupSummary;
 }
+
+const HEX_ID = /^[0-9a-f]{32}$|^[0-9a-f]{64}$/;
 
 function text(value: unknown, field: string): string {
   if (typeof value !== "string") throw new Error(`${field} is invalid`);
@@ -84,7 +103,7 @@ function optionalCount(value: unknown, field: string): number | null {
 
 export function parseStorageSnapshot(value: unknown): StorageSnapshot {
   const dto = record(value, "Storage snapshot");
-  exactKeys(dto, ["capturedAtMs", "totalBytes", "partial", "byScope", "byKind", "files", "yapps", "unsharedScopes"], "Storage snapshot");
+  exactKeys(dto, ["capturedAtMs", "totalBytes", "partial", "byScope", "byKind", "files", "yapps", "unsharedScopes", "yappCleanup"], "Storage snapshot");
   assertSafeCount(dto.capturedAtMs, "Storage captured time");
   assertSafeCount(dto.totalBytes, "Storage total bytes");
   assertBoolean(dto.partial, "Storage partial");
@@ -123,21 +142,38 @@ export function parseStorageSnapshot(value: unknown): StorageSnapshot {
   });
   const yapps = array(dto.yapps, "Storage Yapps").map((entry) => {
     const row = record(entry, "Storage Yapp");
-    exactKeys(row, ["instance", "name", "scopeKey", "chat", "bytes", "updatedAtMs", "declaredQuotaBytes", "effectiveQuotaBytes"], "Storage Yapp");
-    assertSafeCount(row.bytes, "Storage Yapp bytes");
-    assertSafeCount(row.updatedAtMs, "Storage Yapp updated time");
-    assertSafeCount(row.effectiveQuotaBytes, "Storage Yapp quota");
+    exactKeys(row, ["instance", "name", "iconHash", "context", "scopeKey", "chat", "bytes", "stateBytes",
+      "webStorageBytes", "bundleBytes", "createdAtMs", "lastOpenedAtMs", "hosted"], "Storage Yapp");
+    assertClosedValue(row.context, STORAGE_YAPP_CONTEXTS, "Storage Yapp context");
+    for (const field of ["bytes", "stateBytes", "webStorageBytes", "bundleBytes", "createdAtMs"] as const) {
+      assertSafeCount(row[field], `Storage Yapp ${field}`);
+    }
+    assertBoolean(row.hosted, "Storage Yapp hosted");
+    const instance = text(row.instance, "Storage Yapp instance");
+    if (!HEX_ID.test(instance)) throw new Error("Storage Yapp instance is invalid");
+    const iconHash = row.iconHash === null ? null : text(row.iconHash, "Storage Yapp icon");
+    if (iconHash !== null && !HEX_ID.test(iconHash)) throw new Error("Storage Yapp icon is invalid");
     return {
-      instance: text(row.instance, "Storage Yapp instance"), name: text(row.name, "Storage Yapp name"),
+      instance, name: text(row.name, "Storage Yapp name"), iconHash, context: row.context,
       scopeKey: text(row.scopeKey, "Storage Yapp scope"), chat: text(row.chat, "Storage Yapp chat"),
-      bytes: row.bytes, updatedAtMs: row.updatedAtMs,
-      declaredQuotaBytes: optionalCount(row.declaredQuotaBytes, "Storage Yapp declared quota"),
-      effectiveQuotaBytes: row.effectiveQuotaBytes,
+      bytes: row.bytes as number, stateBytes: row.stateBytes as number,
+      webStorageBytes: row.webStorageBytes as number, bundleBytes: row.bundleBytes as number,
+      createdAtMs: row.createdAtMs as number,
+      lastOpenedAtMs: optionalCount(row.lastOpenedAtMs, "Storage Yapp opened time"),
+      hosted: row.hosted === true,
     } satisfies StorageYapp;
   });
+  const cleanup = record(dto.yappCleanup, "Storage Yapp cleanup");
+  exactKeys(cleanup, ["lastPassAtMs", "freedBytes", "cleaned"], "Storage Yapp cleanup");
+  assertSafeCount(cleanup.freedBytes, "Storage Yapp cleanup freed bytes");
+  assertSafeCount(cleanup.cleaned, "Storage Yapp cleanup count");
+  const yappCleanup: YappCleanupSummary = {
+    lastPassAtMs: optionalCount(cleanup.lastPassAtMs, "Storage Yapp cleanup time"),
+    freedBytes: cleanup.freedBytes, cleaned: cleanup.cleaned,
+  };
   return {
     capturedAtMs: dto.capturedAtMs, totalBytes: dto.totalBytes, partial: dto.partial,
-    byScope, byKind, files, yapps,
+    byScope, byKind, files, yapps, yappCleanup,
     unsharedScopes: array(dto.unsharedScopes, "Storage unshared scopes").map((entry, index) =>
       text(entry, `Storage unshared scope ${index}`)),
   };
@@ -181,4 +217,22 @@ export async function storagePrune(binding: NativeSessionBinding, input: Storage
   assertSafeCount(value.failed, "Storage prune failed count");
   assertSafeCount(value.freedBytes, "Storage freed bytes");
   return { removed: value.removed, failed: value.failed, freedBytes: value.freedBytes };
+}
+
+export interface StorageYappDeleteResult { cleared: number; failed: number; freedBytes: number }
+
+/**
+ * Clears the local data of the listed Yapps on this device, or of every Yapp with `all`. The
+ * messages stay; reopening a Yapp starts from its shared state again.
+ */
+export async function storageYappDelete(
+  target: { instances: readonly string[] } | { all: true },
+): Promise<StorageYappDeleteResult> {
+  const input = "all" in target ? { instances: [], all: true } : { instances: [...target.instances], all: false };
+  const value = record(await invoke<unknown>("storage_yapp_delete", { input }), "Storage Yapp delete");
+  exactKeys(value, ["cleared", "failed", "freedBytes"], "Storage Yapp delete");
+  assertSafeCount(value.cleared, "Storage Yapp cleared count");
+  assertSafeCount(value.failed, "Storage Yapp failed count");
+  assertSafeCount(value.freedBytes, "Storage Yapp freed bytes");
+  return { cleared: value.cleared, failed: value.failed, freedBytes: value.freedBytes };
 }
