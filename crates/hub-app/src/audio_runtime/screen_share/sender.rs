@@ -776,6 +776,9 @@ async fn send_one(
             outcome: WriteOutcome::Failed,
         };
     };
+    if !identity.sound && frame.header.flags.is_keyframe() {
+        stream.set_priority(lane.priority() + hub_net::voice_link::KEYFRAME_PRIORITY_RAISE);
+    }
     let outcome = tokio::select! {
         biased;
         () = cancel.cancelled() => WriteOutcome::Cancelled,

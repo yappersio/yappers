@@ -55,7 +55,7 @@ pub(crate) enum FrameLane {
 }
 
 impl FrameLane {
-    const fn priority(self) -> i32 {
+    pub(super) const fn priority(self) -> i32 {
         match self {
             Self::Camera => CAMERA_STREAM_PRIORITY,
             Self::Video => VIDEO_STREAM_PRIORITY,

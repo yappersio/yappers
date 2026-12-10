@@ -54,8 +54,17 @@ const SMALL_FRAME_BYTES: usize = 16 * 1024;
 /// sixteen of the largest frames. A frame that does not fit waits within its
 /// read timeout for one ahead of it to finish.
 const READ_BUDGET_BYTES: usize = 16 * VIDEO_FRAME_MAX_BYTES;
-/// How long a gap in the sequence waits to be filled.
+/// How long a gap in the sequence waits to be filled, at least: on a quick
+/// path, or before the parent's round trip is known.
 pub(super) const GAP_WAIT: Duration = Duration::from_millis(300);
+/// The longest a gap waits, however slow the path: a stall past it is the
+/// parent's, which the viewer's stall check repairs.
+pub(super) const GAP_WAIT_MAX: Duration = Duration::from_secs(1);
+/// A gap waits this many of the parent's round trips. A lost packet is
+/// resent once QUIC calls it lost, about 9/8 of a round trip after it left,
+/// and arrives half a round trip later; with a fixed 300 ms every loss on a
+/// 300 ms path became a skip to the next keyframe.
+const GAP_WAIT_ROUND_TRIPS: u32 = 2;
 /// The most a viewer's reorder buffer holds.
 const REORDER_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Frames one link may have waiting for the hub at once. Each link has its
@@ -248,6 +257,8 @@ pub(super) struct ReorderBuffer {
     buffered: BTreeMap<u64, Arc<ShareFrame>>,
     bytes: usize,
     gap_since: Option<Instant>,
+    /// How long a gap waits, from the parent's round trip.
+    gap_wait: Duration,
     /// The sequences decoded since the last keyframe, pruned to a window.
     decoded: BTreeSet<u64>,
     newest: Option<u64>,
@@ -267,9 +278,21 @@ impl ReorderBuffer {
             buffered: BTreeMap::new(),
             bytes: 0,
             gap_since: None,
+            gap_wait: GAP_WAIT,
             decoded: BTreeSet::new(),
             newest: None,
         }
+    }
+
+    /// Sizes the gap wait to the parent's round trip, `None` while it is
+    /// unknown: [`GAP_WAIT_ROUND_TRIPS`] of it, within [`GAP_WAIT`] and
+    /// [`GAP_WAIT_MAX`].
+    pub(super) fn set_round_trip(&mut self, round_trip: Option<Duration>) {
+        self.gap_wait = round_trip.map_or(GAP_WAIT, |round_trip| {
+            round_trip
+                .saturating_mul(GAP_WAIT_ROUND_TRIPS)
+                .clamp(GAP_WAIT, GAP_WAIT_MAX)
+        });
     }
 
     pub(super) fn set_limit(&mut self, bytes: usize) {
@@ -290,7 +313,7 @@ impl ReorderBuffer {
 
     /// When the current gap is given up, if one is open.
     pub(super) fn gap_deadline(&self) -> Option<Instant> {
-        self.gap_since.map(|since| since + GAP_WAIT)
+        self.gap_since.map(|since| since + self.gap_wait)
     }
 
     pub(super) fn push(&mut self, frame: Arc<ShareFrame>, now: Instant) -> Reordered {
@@ -424,7 +447,7 @@ impl ReorderBuffer {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use hub_core::{
         ids::{DeviceId, RoomChannelId, RoomId},
@@ -436,7 +459,9 @@ mod tests {
     };
     use tokio::{sync::mpsc, time::Instant};
 
-    use super::{GAP_WAIT, LINK_INBOUND_FRAMES, LinkInbound, ReorderBuffer, Reordered, deliver};
+    use super::{
+        GAP_WAIT, GAP_WAIT_MAX, LINK_INBOUND_FRAMES, LinkInbound, ReorderBuffer, Reordered, deliver,
+    };
     use crate::audio_runtime::screen_share::frame::ShareFrame;
 
     /// Frame `sequence` of share 7, `len` payload bytes.
@@ -595,6 +620,37 @@ mod tests {
         assert_eq!(ready(&buffer.push(small(3, false), now)), [3]);
         assert_eq!(ready(&buffer.push(small(4, false), now)), [4]);
         assert_eq!(buffer.gap_deadline(), None);
+    }
+
+    /// A stable 300 ms round trip waits 600 ms for a lost frame's resend;
+    /// a quick path keeps 300 ms and a very slow one stops at a second.
+    #[test]
+    fn the_gap_wait_follows_the_parents_round_trip() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(10, true), now)), [10]);
+        assert!(ready(&buffer.push(small(12, false), now)).is_empty());
+        assert_eq!(buffer.gap_deadline(), Some(now + GAP_WAIT));
+        buffer.set_round_trip(Some(Duration::from_millis(300)));
+        assert_eq!(
+            buffer.gap_deadline(),
+            Some(now + Duration::from_millis(600))
+        );
+        buffer.set_round_trip(Some(Duration::from_millis(20)));
+        assert_eq!(buffer.gap_deadline(), Some(now + GAP_WAIT));
+        buffer.set_round_trip(Some(Duration::from_secs(2)));
+        assert_eq!(buffer.gap_deadline(), Some(now + GAP_WAIT_MAX));
+        buffer.set_round_trip(None);
+        assert_eq!(buffer.gap_deadline(), Some(now + GAP_WAIT));
+        // A new encoding keeps the path's wait.
+        buffer.set_round_trip(Some(Duration::from_millis(300)));
+        buffer.reset();
+        assert_eq!(ready(&buffer.push(small(20, true), now)), [20]);
+        assert!(ready(&buffer.push(small(22, false), now)).is_empty());
+        assert_eq!(
+            buffer.gap_deadline(),
+            Some(now + Duration::from_millis(600))
+        );
     }
 
     #[test]
