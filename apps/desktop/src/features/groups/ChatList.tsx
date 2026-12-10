@@ -52,6 +52,7 @@ import { useAddPerson } from "../people/useAddPerson";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { MobileTabHeader, useMobileTab } from "../../mobile/MobileTabHeader";
+import { useNarrowPhone } from "../../mobile/useNarrowPhone";
 import { MobileFriendCodeDialog } from "../../mobile/MobileFriendCode";
 import "./groups.css";
 import { accountStorage } from "../../shared/storage/scopedStorage";
@@ -280,7 +281,14 @@ export function ChatList({ accountId, contacts, active = null }: {
   }
 
   const startChat = () => void navigate("/people", { state: productLocationState(accountId) });
-  const newItems = [{ id: "direct", label: copy.newChat, onSelect: startChat }, { id: "group", label: copy.create, onSelect: () => setCreate(true) },
+  // On a very narrow phone the least important tool (Archived) moves into the "+" menu instead of the bar wrapping.
+  const narrowPhone = useNarrowPhone();
+  const archivedInMenu = tabBar && narrowPhone && archivedRows.length > 0;
+  const lockInMenu = tabBar && narrowPhone && !lockedView && chatLock.status?.entryVisible === true;
+  const newItems = [
+    ...(lockInMenu ? [{ id: "locked", label: lockCopy.viewTitle, icon: <Lock size={22} aria-hidden="true" />, onSelect: () => void runGate({ kind: "open" }, false) }] : []),
+    ...(archivedInMenu ? [{ id: "archived", label: copy.archived, onSelect: () => setArchived(!archived) }] : []),
+    { id: "direct", label: copy.newChat, onSelect: startChat }, { id: "group", label: copy.create, onSelect: () => setCreate(true) },
     { id: "person", label: messages.people.addFriend, onSelect: () => addPerson() },
     ...(mobile ? [{ id: "code", label: messages.shortCodes.friendCodeTitle, onSelect: () => setCodeOpen(true) }] : [])];
   const time = new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit" }), count = new Intl.NumberFormat(localeTag);
@@ -292,7 +300,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   const lockBadge = chatLock.status?.entryVisible === true && lockBadgeCount > 0
     ? <HubBadge kind="count" tone="accent" emphasis="solid" value={lockBadgeCount > 99 ? "99+" : count.format(lockBadgeCount)} />
     : undefined;
-  const lockToggle = !lockedView && chatLock.status?.entryVisible === true && <HubIconButton size={tabBar ? "lg" : "md"}
+  const lockToggle = !lockedView && !lockInMenu && chatLock.status?.entryVisible === true && <HubIconButton size="md"
     data-chat-lock-toggle="" label={lockCopy.viewTitle} pressed={lockedView} icon={<Lock aria-hidden="true" size={iconSize} />} badge={lockBadge}
     onClick={() => void runGate({ kind: "open" }, false)} />;
   const actions = lockedView ? <>
@@ -302,7 +310,7 @@ export function ChatList({ accountId, contacts, active = null }: {
       onClick={openLockSettings} />
   </> : <>
     {lockToggle}
-    {archivedRows.length > 0 && <HubIconButton size={tabBar ? "lg" : "md"} label={copy.archived} pressed={archived}
+    {archivedRows.length > 0 && !archivedInMenu && <HubIconButton size="md" label={copy.archived} pressed={archived}
       icon={<Archive aria-hidden="true" size={iconSize} />} onClick={() => setArchived(!archived)}
       badge={!archived && archivedBadge !== null ? <HubBadge kind="count" tone="neutral" value={archivedBadge} /> : undefined} />}
     <HubMenu label={copy.newChat} trigger={{ kind: "icon", icon: <Plus aria-hidden="true" size={iconSize} />, size: tabBar ? "md" : "sm" }} items={newItems} />
@@ -406,7 +414,7 @@ export function ChatList({ accountId, contacts, active = null }: {
   };
   return <div ref={root} data-scope={mobile ? undefined : "messages-nav"} data-part={mobile ? undefined : "root"}
     className={mobile ? "group-chat-list" : "hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root"}>
-    {tabBar ? <MobileTabHeader tab="messages" search={search} />
+    {tabBar ? <MobileTabHeader tab="messages" search={search} action={actions} />
       : <>
         <div className="group-list-toolbar">{title}{actions}</div>
         <HubSearchField {...search} placeholder={search.label} />
@@ -414,9 +422,7 @@ export function ChatList({ accountId, contacts, active = null }: {
     {data.errorCode && <p role="alert" className="group-list-empty" data-type="caption">{copy.failed}</p>}
     <section key={lockedView ? "locked" : archived ? "archived" : "chats"} className="chat-list-view" aria-labelledby={tabBar ? undefined : "chat-list-title"}
       aria-label={tabBar ? (lockedView ? lockCopy.viewTitle : archived ? copy.archived : copy.chats) : undefined}>
-      {tabBar && <div className="group-list-toolbar">
-        {lockedView || archived ? title : <span className="chat-list-title" aria-hidden="true" />}{actions}
-      </div>}
+      {tabBar && (lockedView || archived) && <div className="group-list-toolbar">{title}</div>}
       {firstChat ? <HubEmptyState className="group-chat-empty" kind="no-messages-dm" size={tabBar ? "page" : "panel"} title={copy.emptyTitle} description={copy.emptyLine}
         actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16} />} onClick={startChat}>{copy.startChat}</HubButton>
           <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16} />} onClick={() => addPerson()}>{messages.people.addFriend}</HubButton></>} />

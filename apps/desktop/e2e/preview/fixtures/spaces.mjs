@@ -40,6 +40,8 @@ const TOKYO_CREW = {
   admins: ["deniz"],
   // Noah runs as a bot here: its rows, messages and card show the BOT badge.
   bots: ["noah"],
+  // Noah is not a friend, so the Space's own signed name is the only one this device has.
+  memberNames: { noah: "Noah" },
   botCommands: {
     noah: [
       { name: "roll", description: "Roll a die", options: [

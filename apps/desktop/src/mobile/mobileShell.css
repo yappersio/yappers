@@ -31,6 +31,8 @@
   .mobile-shell[data-platform="mobile"] .mobile-title-fallback { display: block; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-shell[data-platform="mobile"] :is(.mobile-title-fallback, .mobile-header-primary)[hidden] { display: none; }
   .mobile-header-primary-slot { display: contents; }
+  /* A tool's unread badge sits at the button's corner, never over its glyph. */
+  .mobile-header-tools .hub-scope-icon-button > .hub-part-badge { inset-block-start: 4px; inset-inline-end: 2px; }
   .mobile-header-tools { display: flex; flex: none; align-items: center; }
   .mobile-header-tools:empty { display: none; }
   .mobile-header-tools > *, .mobile-header-tools > [data-mobile-host] > * { display: contents; }
