@@ -185,6 +185,19 @@ pub enum ScopedAdmissionPendingReason {
     },
 }
 
+/// What admitting one matched history page came to
+/// ([`ScopedRoomUseCases::admit_history_page`]).
+#[derive(Debug)]
+pub(super) enum HistoryPageAdmission {
+    /// The page landed whole.
+    Landed,
+    /// The page cannot land yet. Each of its operations left pending, with
+    /// what it waits on: an author's authority or a missing reference. Empty
+    /// when the page waits on this device's own state (its window, cursor,
+    /// permissions or an anchor's heads).
+    Waits(Vec<ScopedAdmissionPending>),
+}
+
 /// One operation still pending admission; it remains in the room's bounded
 /// pending buffer and is retried on the next [`ScopedRoomUseCases::admit_batch`]
 /// call, including one supplying no new operations at all.
@@ -1337,9 +1350,13 @@ impl ScopedRoomUseCases {
         submissions: Vec<AdmissionSubmission>,
         mode: AdmitMode,
     ) -> Result<GroupAdmission, ScopedRoomError> {
-        self.admit_group_with_history(room_id, submissions, mode, None)
+        self.admit_group_with_history(room_id, submissions, mode, None, &mut Vec::new())
     }
 
+    /// Lands one matched history page whole ([`HistoryPageAdmission::Landed`]),
+    /// or leaves it to wait ([`HistoryPageAdmission::Waits`]) with what its
+    /// operations wait on: a page is never buffered, so nothing else asks for
+    /// the authorities and references it needs.
     pub(super) fn admit_history_page(
         &self,
         room: RoomId,
@@ -1347,8 +1364,9 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         context: hub_store::RoomScopedHistoryAdmissionContext,
-    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
-        self.admit_group_with_history(
+    ) -> Result<HistoryPageAdmission, ScopedRoomError> {
+        let mut waits = Vec::new();
+        match self.admit_group_with_history(
             room,
             vec![AdmissionSubmission {
                 operations,
@@ -1359,16 +1377,23 @@ impl ScopedRoomUseCases {
             }],
             AdmitMode::Full,
             Some(context),
-        )
-        .map(|group| group.report)
+            &mut waits,
+        ) {
+            Ok(_) => Ok(HistoryPageAdmission::Landed),
+            Err(ScopedRoomError::Pending { .. }) => Ok(HistoryPageAdmission::Waits(waits)),
+            Err(error) => Err(error),
+        }
     }
 
+    /// `waits` receives, for a history page that waits, what each of its
+    /// own operations still pending waits on.
     fn admit_group_with_history(
         &self,
         room_id: RoomId,
         submissions: Vec<AdmissionSubmission>,
         mode: AdmitMode,
         history: Option<hub_store::RoomScopedHistoryAdmissionContext>,
+        waits: &mut Vec<ScopedAdmissionPending>,
     ) -> Result<GroupAdmission, ScopedRoomError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
@@ -2431,6 +2456,13 @@ impl ScopedRoomUseCases {
         // RH: a matched page lands whole or not at all -- its seeds' floors
         // hold only with every operation above them -- and waits otherwise.
         if history.is_some() && (history_complete.is_none() || !seeds_anchored) {
+            waits.extend(
+                report
+                    .pending
+                    .iter()
+                    .filter(|pending| supplied_by.contains_key(&pending.operation_id))
+                    .cloned(),
+            );
             return Err(ScopedRoomError::Pending { missing: 1 });
         }
         let mut history_seed_tokens = Vec::new();

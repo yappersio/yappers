@@ -2504,7 +2504,14 @@ async fn run_scoped_sync_loop_body(
                 }
             }
             LoopStep::HistoryDue | LoopStep::HistoryWake => {
-                drive_ranged_history(app, room_id, queue, &mut peer)?;
+                drive_ranged_history(
+                    app,
+                    room_id,
+                    queue,
+                    &mut peer,
+                    &repair,
+                    &mut authority_relay,
+                )?;
             }
             LoopStep::HistoryCapacity => {
                 if let Some(session) = &peer.history_session {
@@ -2512,7 +2519,14 @@ async fn run_scoped_sync_loop_body(
                         .history_backfill()
                         .unblocked(room_id, session.id);
                 }
-                drive_ranged_history(app, room_id, queue, &mut peer)?;
+                drive_ranged_history(
+                    app,
+                    room_id,
+                    queue,
+                    &mut peer,
+                    &repair,
+                    &mut authority_relay,
+                )?;
             }
             LoopStep::ReactionDue => {
                 let now = tokio::time::Instant::now();
@@ -2607,7 +2621,14 @@ async fn run_scoped_sync_loop_body(
                 app.scoped_room_runtime
                     .history_backfill()
                     .index_room_ready(app, room_id);
-                drive_ranged_history(app, room_id, queue, &mut peer)?;
+                drive_ranged_history(
+                    app,
+                    room_id,
+                    queue,
+                    &mut peer,
+                    &repair,
+                    &mut authority_relay,
+                )?;
                 // ADR 0055 plan slice S46g: objects a widened history now
                 // reads -- every topic whose objects-only pulls ran out
                 // tried again from its start, since the peer may have come
@@ -2684,7 +2705,14 @@ async fn run_scoped_sync_loop_body(
                 if may_change_snapshot {
                     peer.opening.request_refresh();
                 }
-                drive_ranged_history(app, room_id, queue, &mut peer)?;
+                drive_ranged_history(
+                    app,
+                    room_id,
+                    queue,
+                    &mut peer,
+                    &repair,
+                    &mut authority_relay,
+                )?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
@@ -12187,13 +12215,82 @@ async fn wait_history_due(due: Option<tokio::time::Instant>) {
     }
 }
 
+/// Drives this session's ranged history ([`drive_ranged_history_store`]),
+/// then asks its peer for what a page that cannot land yet waits on: its
+/// authors' authorities, as an ordinary admission's pending operations are
+/// asked for ([`request_authorities`]), and the governance it references,
+/// through the room's repairs. A page is never buffered, so no other
+/// admission asks for them; once they arrive the parked page is tried again
+/// ([`super::history_backfill::Book::source_event`]).
 fn drive_ranged_history(
     app: &Arc<HubApp>,
     room: RoomId,
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
+    repair: &RepairSession,
+    authority_relay: &mut AuthorityRelayState,
 ) -> Result<(), ScopedSyncError> {
-    crate::run_store_work(|| drive_ranged_history_store(app, room, queue, peer))
+    let waits = crate::run_store_work(|| drive_ranged_history_store(app, room, queue, peer))?;
+    request_authorities(app, room, queue, waits.authors, authority_relay)?;
+    repair.want_operations(
+        waits
+            .references
+            .into_iter()
+            .map(|(scope, operation_id)| (Some(scope), operation_id)),
+    );
+    Ok(())
+}
+
+/// What the page a history drive parked waits on that this session's peer
+/// may bring ([`drive_ranged_history`]): the authors whose authority it
+/// lacks, and the governance operations it references.
+#[derive(Debug, Default)]
+struct HistoryWaits {
+    authors: BTreeSet<AccountId>,
+    references: Vec<(RoomScopeIdBody, RoomOperationId)>,
+}
+
+impl HistoryWaits {
+    /// What `pending`, a waiting page's own operations, wait on. A writer
+    /// lane's position is the pass's own to bring -- a chain this device
+    /// holds nothing of waits for its seed -- never asked for by id, and the
+    /// local account's own authority lags only until account sync brings
+    /// it, as [`inbound_outcome`] says.
+    fn of(
+        app: &Arc<HubApp>,
+        pending: &[admission::ScopedAdmissionPending],
+        peer: &PeerKnowledge,
+    ) -> Result<Self, ScopedSyncError> {
+        let local = app
+            .scoped_rooms()
+            .local_account_id()
+            .map_err(ScopedSyncError::App)?;
+        let mut waits = Self::default();
+        let mut asked = BTreeSet::new();
+        for pending in pending {
+            match &pending.reason {
+                admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority { account_id } => {
+                    waits.authors.insert(*account_id);
+                }
+                admission::ScopedAdmissionPendingReason::StaleAuthorAuthority { account_id } => {
+                    if *account_id != local {
+                        waits.authors.insert(*account_id);
+                    }
+                }
+                admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                    for (scope, operation_id) in missing {
+                        if scope.kind != RoomScopeKind::WRITER_LANE
+                            && peer.may_ask(operation_id)
+                            && asked.insert(*operation_id)
+                        {
+                            waits.references.push((*scope, *operation_id));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(waits)
+    }
 }
 
 fn drive_ranged_history_store(
@@ -12201,15 +12298,15 @@ fn drive_ranged_history_store(
     room: RoomId,
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
-) -> Result<(), ScopedSyncError> {
+) -> Result<HistoryWaits, ScopedSyncError> {
     let Some(id) = peer.history_session.as_ref().map(|session| session.id) else {
-        return Ok(());
+        return Ok(HistoryWaits::default());
     };
     let book = app.scoped_room_runtime.history_backfill();
     book.rearm(app, room)?;
     book.mirror_walk(app, room);
     if book.idle(room) {
-        return Ok(());
+        return Ok(HistoryWaits::default());
     }
     let now = tokio::time::Instant::now();
     book.source_event(app, room)?;
@@ -12253,7 +12350,7 @@ fn drive_ranged_history_store(
                     peer.want_pull(request.topic, RoomScopedTopicPullPart::OBJECTS);
                     book.park(app, room, &request, held, now)?;
                 }
-                return Ok(());
+                return Ok(HistoryWaits::default());
             }
             Err(error) => return Err(error),
         };
@@ -12280,7 +12377,7 @@ fn drive_ranged_history_store(
             objects,
             admissible.context,
         ) {
-            Ok(_) => {
+            Ok(admission::HistoryPageAdmission::Landed) => {
                 if let Some(job) = chain_job {
                     book.chain_admitted(
                         app,
@@ -12310,18 +12407,20 @@ fn drive_ranged_history_store(
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
             }
             // Its sources (governance, authority, an anchor's heads) are
-            // not all here yet: the page waits for them, then for another
-            // session ([`super::history_backfill::Book::park`]).
-            Err(_error @ ScopedRoomError::Pending { .. }) => {
+            // not all here yet: the page waits for them, which this session
+            // asks its peer for, then for another session
+            // ([`super::history_backfill::Book::park`]).
+            Ok(admission::HistoryPageAdmission::Waits(pending)) => {
                 #[cfg(feature = "swarm-hooks")]
                 super::sync_trace::state(
                     Some(room),
                     Some(request.channel),
                     "history_admit_pending",
-                    &(request.session, request.nonce, &_error),
+                    &(request.session, request.nonce, &pending),
                 );
+                let waits = HistoryWaits::of(app, &pending, peer)?;
                 book.park(app, room, &request, held, now)?;
-                return Ok(());
+                return Ok(waits);
             }
             Err(error) => return Err(error.into()),
         }
@@ -12332,18 +12431,47 @@ fn drive_ranged_history_store(
     // A mirror's next channels, once a settled page left none selected.
     book.mirror_walk(app, room);
     let _accepted = book.request(app, room, id, queue, tokio::time::Instant::now())?;
-    Ok(())
+    Ok(HistoryWaits::default())
 }
 
+/// A history session's reading side, driven by hand. Its peer's authority
+/// requests go to the queue it is driven with, as a session's do; the
+/// governance it would ask the room's repairs for is kept
+/// ([`Self::wanted_references`]).
 #[cfg(test)]
-pub(super) struct HistoryReadProbe(PeerKnowledge);
+pub(super) struct HistoryReadProbe(
+    PeerKnowledge,
+    AuthorityRelayState,
+    Vec<(RoomScopeIdBody, RoomOperationId)>,
+);
 #[cfg(test)]
 impl HistoryReadProbe {
     pub(super) fn new(app: &Arc<HubApp>, room: RoomId, peer: AccountId) -> Self {
-        Self(PeerKnowledge {
-            history_session: Some(HistorySession::new(app, room, peer)),
-            ..Default::default()
-        })
+        Self(
+            PeerKnowledge {
+                history_session: Some(HistorySession::new(app, room, peer)),
+                ..Default::default()
+            },
+            AuthorityRelayState::default(),
+            Vec::new(),
+        )
+    }
+    /// [`drive_ranged_history`], bar the room's repairs.
+    fn run(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        let waits =
+            crate::run_store_work(|| drive_ranged_history_store(app, room, queue, &mut self.0))?;
+        request_authorities(app, room, queue, waits.authors, &mut self.1)?;
+        self.2.extend(waits.references);
+        Ok(())
+    }
+    /// The governance a parked page's waits asked the room's repairs for.
+    pub(super) fn wanted_references(&self) -> &[(RoomScopeIdBody, RoomOperationId)] {
+        &self.2
     }
     pub(super) fn select(
         &mut self,
@@ -12357,7 +12485,7 @@ impl HistoryReadProbe {
                 .history_backfill()
                 .select(room, channel, 0)?
         );
-        drive_ranged_history(app, room, queue, &mut self.0)
+        self.run(app, room, queue)
     }
     pub(super) fn receive(
         &mut self,
@@ -12385,7 +12513,7 @@ impl HistoryReadProbe {
             not_understood,
             tokio::time::Instant::now(),
         )?;
-        drive_ranged_history(app, room, queue, &mut self.0)?;
+        self.run(app, room, queue)?;
         Ok(accepted)
     }
     pub(super) fn due(&self, app: &Arc<HubApp>, room: RoomId) -> Option<tokio::time::Instant> {
@@ -12401,7 +12529,7 @@ impl HistoryReadProbe {
         room: RoomId,
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
-        drive_ranged_history(app, room, queue, &mut self.0)
+        self.run(app, room, queue)
     }
     pub(super) fn unsupported(&mut self, app: &Arc<HubApp>, room: RoomId) {
         app.scoped_room_runtime
