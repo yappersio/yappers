@@ -1,2 +1,8 @@
 * text=auto eol=lf
 *.ps1 text eol=crlf
+
+# The signed Yapp catalog is verified byte for byte, so git must never rewrite line endings.
+apps/site/public/yapps/catalog.json -text
+apps/site/public/yapps/catalog.sig -text
+apps/site/public/yapps/*.xdc binary
+apps/site/public/yapps/icons/*.png binary

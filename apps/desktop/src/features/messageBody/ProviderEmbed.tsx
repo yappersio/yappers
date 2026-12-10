@@ -6,7 +6,6 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { frameProvider, providerEmbedUrl, type EmbedPlan } from "./embedModel";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
-import { useLinkVideoBrowser } from "./linkVideoWindow";
 
 /** The sender-embedded preview of the card's own link: its title and its picture. */
 export interface ProviderEmbedPoster {
@@ -19,22 +18,20 @@ export interface ProviderEmbedViewProps {
   playing: boolean;
   poster?: ProviderEmbedPoster;
   origin?: string;
-  /** macOS opens YouTube in the system browser, with no application IPC. */
-  browser?: boolean;
   onPlay(): void;
   onStop(): void;
   onOpenLink(href: string): void;
 }
 
 export function ProviderEmbedView({ plan, playing, poster = { title: null, thumbnailNode: null },
-  origin = typeof window === "undefined" ? "" : window.location.origin, browser = false,
+  origin = typeof window === "undefined" ? "" : window.location.origin,
   onPlay, onStop, onOpenLink,
 }: ProviderEmbedViewProps) {
   const { messages } = useI18n();
   const text = messages.messageBody.embed;
   const provider = frameProvider(plan);
   const url = providerEmbedUrl(plan, origin);
-  const active = playing && !browser && url !== null;
+  const active = playing && url !== null;
   const spotify = plan.kind === "provider" && plan.provider === "spotify";
   return (
     <div data-scope="link-embed" data-part="root" data-kind={plan.kind}
@@ -56,8 +53,8 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
         ) : (
           <LinkPlayerPoster title={poster.title ?? text.providerTitle(provider.label)}
             provider={provider.label} glyph={provider.glyph} thumbnailNode={poster.thumbnailNode}
-            label={browser ? text.openInBrowser : spotify ? text.loadPlayer : text.playVideo}
-            disabled={url === null} onPlay={browser ? () => onOpenLink(plan.href) : onPlay} />
+            label={spotify ? text.loadPlayer : text.playVideo}
+            disabled={url === null} onPlay={onPlay} />
         )}
       </div>
       <span data-scope="link-embed" data-part="side"
@@ -65,10 +62,10 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
       >
         {active && <HubButton type="button" variant="link" size="xs"
           icon={<Square aria-hidden="true" />} onClick={onStop}>{text.stopVideo}</HubButton>}
-        {!browser && <HubButton type="button" variant="link" size="xs"
+        <HubButton type="button" variant="link" size="xs"
           onClick={() => onOpenLink(plan.href)}>
           {text.openInBrowser}
-        </HubButton>}
+        </HubButton>
       </span>
       {(url === null || spotify) && <p data-scope="link-embed" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-note"
@@ -84,11 +81,10 @@ export function ProviderEmbed({ plan, poster, onOpenLink }: {
 }) {
   const [playing, setPlaying] = useState(false);
   useEffect(() => setPlaying(false), [plan.href]);
-  const browser = useLinkVideoBrowser() && plan.kind === "youtube";
   return <div data-scope="link-embed-observer"
     className="hub-has-scope hub-scope-link-embed-observer"
   >
-    <ProviderEmbedView plan={plan} playing={playing} browser={browser} poster={poster}
+    <ProviderEmbedView plan={plan} playing={playing} poster={poster}
       onPlay={() => setPlaying(true)} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
   </div>;
 }

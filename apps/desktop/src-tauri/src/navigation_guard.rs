@@ -1,6 +1,6 @@
 //! The main webview never shows a page that is not the app's own.
 //!
-//! Tauri hands IPC to an external page loaded in a Tauri webview (see `link_video_window.rs`), so a
+//! Tauri hands IPC to an external page loaded in a Tauri webview, so a
 //! remote page in the main window could call every command. Every navigation goes through
 //! [`NavigationPolicy::decide`]:
 //!
@@ -190,7 +190,6 @@ mod tests {
             "webxdc",
             "xdc",
             "webxdc-self-test",
-            "link-video",
             "panic",
             "",
         ] {
@@ -255,7 +254,7 @@ mod tests {
     fn the_embed_origins_load_only_where_a_frame_may_be_asking() {
         let policy = policy();
         for player in [
-            "https://www.youtube-nocookie.com/embed/abc?autoplay=1",
+            "https://yappers.io/embed/video/?p=youtube&id=abc",
             "https://player.vimeo.com/video/1",
             "https://open.spotify.com/embed/track/1",
             "about:blank",

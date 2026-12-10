@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
-import { embedFor, YOUTUBE_EMBED_ORIGIN, type EmbedPlan } from "./embedModel";
+import { embedFor, VIDEO_WRAPPER_ORIGIN, type EmbedPlan } from "./embedModel";
 import { ProviderEmbedView } from "./ProviderEmbed";
 
 const VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42";
@@ -70,12 +70,12 @@ describe("a YouTube card", () => {
     expect(byRole(view(true), "button", "Open in browser")).not.toBeNull();
   });
 
-  it("mounts the privacy-enhanced player, sandboxed, only once it is playing", () => {
+  it("mounts the yappers.io wrapper player, sandboxed, only once it is playing", () => {
     const html = view(true);
     const [frame] = all(html, (node) => node.tag === "iframe");
     expect(part(html, "root")[0]?.attrs["data-state"]).toBe("playing");
     const source = frame?.attrs["src"] ?? "";
-    expect(source.startsWith(`${YOUTUBE_EMBED_ORIGIN}/embed/dQw4w9WgXcQ?`)).toBe(true);
+    expect(source.startsWith(`${VIDEO_WRAPPER_ORIGIN}/embed/video/?p=youtube&id=dQw4w9WgXcQ`)).toBe(true);
     expect(new URL(source).searchParams.get("start")).toBe("42");
     expect(frame?.attrs["referrerPolicy"]).toBe("strict-origin-when-cross-origin");
     expect(frame?.attrs["aria-label"]).toBe("YouTube player");
@@ -83,18 +83,6 @@ describe("a YouTube card", () => {
     expect(sandbox).toEqual(["allow-presentation", "allow-same-origin", "allow-scripts"]);
     expect(byRole(html, "button", "Stop")).not.toBeNull();
     expect(byRole(html, "button", "Play video")).toBeNull();
-  });
-
-  it("on macOS offers browser playback without an iframe or in-app stop control", () => {
-    const html = draw(
-      <ProviderEmbedView plan={plan(VIDEO, "youtube")} playing browser
-        onPlay={() => {}} onStop={() => {}} onOpenLink={() => {}} />,
-    );
-    expect(all(html, (node) => node.tag === "iframe")).toHaveLength(0);
-    expect(part(html, "root")[0]?.attrs["data-state"]).toBe("card");
-    expect(byRole(html, "button", "Stop")).toBeNull();
-    expect(all(html, (node) => node.tag === "button")).toHaveLength(1);
-    expect(byRole(html, "button", "Open in browser")).not.toBeNull();
   });
 
   it("never lets the player open windows, forms or top navigation", () => {

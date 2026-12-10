@@ -117,8 +117,6 @@ mod latency_trace;
 mod light_runtime;
 #[cfg(feature = "gui")]
 mod link_preview_commands;
-#[cfg(feature = "gui")]
-mod link_video_window;
 #[cfg(all(desktop, feature = "gui"))]
 mod local_bot_commands;
 #[cfg(feature = "gui")]
@@ -1407,8 +1405,7 @@ pub fn run() {
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
             link_preview_commands::link_previews_get,
-            link_preview_commands::link_previews_set,
-            link_video_window::link_video_browser_required
+            link_preview_commands::link_previews_set
             ],
         )));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

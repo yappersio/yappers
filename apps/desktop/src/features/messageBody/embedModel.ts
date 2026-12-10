@@ -112,17 +112,20 @@ function providerEmbed(url: URL): EmbedPlan | null {
 }
 
 /**
- * YouTube's origin in `frame-src` in `tauri.conf.json`: its
- * privacy-enhanced player, which sets no cookie until the video plays.
+ * YouTube plays inside our own wrapper page on yappers.io, which frames the privacy-enhanced
+ * player (no cookie until the video plays). The app's origin (`tauri://localhost`) gives YouTube
+ * no usable Referer, and a remote Tauri webview would receive IPC, so the wrapper is an ordinary
+ * https iframe that supplies a real Referer. Its origin is the one `frame-src` entry in
+ * `tauri.conf.json`; the wrapper's own CSP frames only YouTube and Vimeo and only our app origins.
  */
-export const YOUTUBE_EMBED_ORIGIN = "https://www.youtube-nocookie.com";
-export const LINK_FRAME_ORIGINS = [YOUTUBE_EMBED_ORIGIN,
+export const VIDEO_WRAPPER_ORIGIN = "https://yappers.io";
+export const LINK_FRAME_ORIGINS = [VIDEO_WRAPPER_ORIGIN,
   ...Object.values(LINK_PROVIDERS).flatMap((provider) => provider.frameOrigins)];
 
-/** The address of the player for a YouTube embed; it starts playing, since it loads on a press. */
+/** The wrapper page for a YouTube embed; it starts playing, since it loads on a press. */
 export function youtubeEmbedUrl(plan: Extract<EmbedPlan, { kind: "youtube" }>): string {
   const start = plan.start === null ? "" : `&start=${plan.start}`;
-  return `${YOUTUBE_EMBED_ORIGIN}/embed/${plan.videoId}?autoplay=1&rel=0&playsinline=1${start}`;
+  return `${VIDEO_WRAPPER_ORIGIN}/embed/video/?p=youtube&id=${plan.videoId}${start}`;
 }
 
 /** A "t" parameter as seconds: "90", "90s" or "1h2m3s"; null for anything else. */

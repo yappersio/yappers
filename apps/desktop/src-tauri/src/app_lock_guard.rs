@@ -320,7 +320,6 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "join_space_by_code",
     "keep_unused_device",
     "link_previews_set",
-    "link_video_browser_required",
     "list_old_data",
     "mark_conversation_read",
     "merge_friend_backup",
