@@ -57,6 +57,8 @@ mod build_guard;
 mod chat_lock_commands;
 #[cfg(feature = "gui")]
 mod chat_lock_guard;
+#[cfg(feature = "gui")]
+mod clipboard_text;
 mod command_error;
 #[cfg(feature = "gui")]
 mod commands;
@@ -148,8 +150,6 @@ pub mod push_commands;
 #[cfg(feature = "gui")]
 mod reads_elsewhere;
 mod received_file_safety;
-#[cfg(feature = "gui")]
-mod clipboard_text;
 #[cfg(feature = "gui")]
 mod recovery_clipboard;
 #[cfg(feature = "gui")]

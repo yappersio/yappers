@@ -22,7 +22,9 @@ mod platform {
     use windows::Win32::{
         Foundation::HGLOBAL,
         System::{
-            DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard},
+            DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            },
             Memory::{GlobalLock, GlobalSize, GlobalUnlock},
         },
     };
@@ -60,7 +62,8 @@ mod platform {
             return None;
         }
         // Another process wrote this block: its text ends at the first NUL or the block's end.
-        let capacity = (unsafe { GlobalSize(block) } / std::mem::size_of::<u16>()).min(super::MAX_UNITS);
+        let capacity =
+            (unsafe { GlobalSize(block) } / std::mem::size_of::<u16>()).min(super::MAX_UNITS);
         let bytes = unsafe { std::slice::from_raw_parts(locked.cast::<u8>(), capacity * 2) };
         let units: Vec<u16> = bytes
             .chunks_exact(2)
