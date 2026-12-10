@@ -40,9 +40,13 @@ const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 /// of 100 Mbit/s at a 100 ms round trip, pinned so the connection window
 /// below stays sized against it.
 const TRANSPORT_STREAM_RECEIVE_WINDOW_BYTES: u32 = 1_250_000;
-/// One stream's receive window on a blob fetch dial (P7 4.6): 2.5 MB per
-/// round trip for the data a large ranged GET brings.
-const TRANSPORT_BLOB_FETCH_STREAM_RECEIVE_WINDOW_BYTES: u32 = 2_500_000;
+/// One stream's receive window on a blob fetch dial (P7 4.6): 7.5 MB, the
+/// bandwidth-delay product of 100 Mbit/s at a 600 ms round trip (200 Mbit/s
+/// at 300 ms), so one GET over a far but steady path is held by the link,
+/// not by the window. At 2.5 MB a 300 ms round trip held one GET to
+/// 57 Mbit/s on a 100 Mbit/s link (`endpoint/rtt_bench_tests.rs`). What a
+/// connection buffers unread stays bounded by its 16 MiB connection window.
+const TRANSPORT_BLOB_FETCH_STREAM_RECEIVE_WINDOW_BYTES: u32 = 7_500_000;
 /// iroh keeps a relay path for 30 s so a relay reconnect after a network change is
 /// survived (`RELAY_PATH_MAX_IDLE_TIMEOUT` in iroh 1.3); a shorter connection timeout
 /// would cancel that. QUIC uses the lower of both peers' values.
@@ -799,7 +803,7 @@ fn hub_transport_config() -> QuicTransportConfig {
 }
 
 /// The transport config a blob fetch dial uses (P7 4.6): the Hub default
-/// with one stream's receive window raised to 2.5 MB, so one GET is not held
+/// with one stream's receive window raised to 7.5 MB, so one GET is not held
 /// at 1.25 MB per round trip. The connection window stays 16 MiB.
 pub fn blob_fetch_transport_config() -> QuicTransportConfig {
     hub_transport_config_with_stream_window(TRANSPORT_BLOB_FETCH_STREAM_RECEIVE_WINDOW_BYTES)
@@ -830,6 +834,8 @@ mod paced_pkarr;
 mod pkarr_found;
 #[cfg(test)]
 mod private_lan_tests;
+#[cfg(test)]
+mod rtt_bench_tests;
 
 #[cfg(test)]
 mod tests {
