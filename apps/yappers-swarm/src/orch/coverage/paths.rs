@@ -72,6 +72,12 @@ pub async fn collect(exec: &Exec, devices: &[String], mode: &str) -> Paths {
     let mut evidence = Map::new();
     let mut violations_found = Vec::new();
     for device in devices {
+        // A device the probe already stopped has no ledger to read: asking it would wait out
+        // the whole answer bound per device.
+        if !exec.fleet.slot(device).is_some_and(|slot| slot.is_online()) {
+            evidence.insert(device.clone(), json!({"unavailable": "offline"}));
+            continue;
+        }
         match call(exec, device, "path_ledger", json!({})).await {
             Ok(ledger) => {
                 for violation in violations(mode, &ledger) {
