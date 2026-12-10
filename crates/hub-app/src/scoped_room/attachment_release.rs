@@ -85,6 +85,8 @@ impl Releases {
 /// `room_id` wrote release rows: the worker reads them on its next page.
 pub(super) fn note(app: &HubApp, room_id: RoomId) {
     app.scoped_room_runtime.attachment_releases.keep([room_id]);
+    // A Yapp's message is one that may have stopped showing: its local data follows.
+    super::yapp_cleanup::note_gone(app, room_id);
     app.content_reconciliation_wake.notify_one();
 }
 

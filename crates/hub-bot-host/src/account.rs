@@ -291,7 +291,7 @@ pub enum AccountCall {
     },
     /// The account's local storage as the app's Storage screen reads it:
     /// `{"capturedAtMs", "totalBytes", "partial", "byScope", "byKind", "files", "yapps",
-    /// "unsharedScopes"}`.
+    /// "unsharedScopes", "yappCleanup"}`.
     StorageSnapshot,
     /// Removes local copies in one chat (`space:<id>`), oldest first, never a last copy, and
     /// with `only_channels` only in those channels (plus files that name no channel), never a

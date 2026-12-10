@@ -759,6 +759,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// P6-S4: the rooms whose dropped attachment references wait to be
     /// released; see `super::attachment_release`.
     pub(super) attachment_releases: super::attachment_release::Releases,
+    /// The Yapp data cleanup's schedule; see `super::yapp_cleanup`.
+    pub(super) yapp_cleanup: super::yapp_cleanup::YappCleanup,
     /// How this device answered the attachment permit requests it served;
     /// see [`Self::attachment_permit_answers`].
     attachment_permit_answers: super::attachment_permit::PermitAnswers,

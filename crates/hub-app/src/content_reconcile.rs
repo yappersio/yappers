@@ -236,6 +236,12 @@ impl ContentPinReconciliationRuntime {
                     }
                 }
                 let dm_repair_more = dm_repair_account.is_some();
+                // One bounded page of the Yapp data cleanup when a pass is due: at start, once
+                // a day, and after a message stopped showing.
+                let yapp_cleanup_more = crate::scoped_room::yapp_cleanup::run_due(
+                    &app,
+                    hub_core::time::unix_now_ms_saturating(),
+                );
                 let result = async {
                     let _owner = app.content_reconciliation_owner.lock().await;
                     let now = hub_core::time::unix_now_ms()
@@ -283,7 +289,7 @@ impl ContentPinReconciliationRuntime {
                     changed = false;
                     last_publish = tokio::time::Instant::now();
                 }
-                let delay = if (more || dm_repair_more) && !pause {
+                let delay = if (more || dm_repair_more || yapp_cleanup_more) && !pause {
                     std::time::Duration::from_millis(1)
                 } else {
                     std::time::Duration::from_secs(1)

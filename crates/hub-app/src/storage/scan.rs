@@ -285,16 +285,42 @@ pub fn storage_snapshot(
         }
     }
 
+    // A bundle is an attachment of its message, listed with the files when this device holds
+    // it; each Yapp row shows its share of the bundles it runs from.
+    let held_bundles: std::collections::BTreeMap<hub_core::ids::ContentId, u64> = files
+        .iter()
+        .filter_map(|file| match file.target {
+            StorageTarget::Dm { content_id, .. } | StorageTarget::Space { content_id, .. } => {
+                Some((content_id, file.bytes))
+            }
+            StorageTarget::Local { .. } => None,
+        })
+        .collect();
+    let webxdc = app.store().webxdc_state();
+    let instances = webxdc.instances(account)?;
+    let mut bundle_users = std::collections::BTreeMap::new();
+    for instance in &instances {
+        *bundle_users
+            .entry(instance.bundle.content_id)
+            .or_insert(0_u64) += 1;
+    }
+    let mut place_names = std::collections::BTreeMap::new();
     let mut yapps = Vec::new();
-    for instance in app.store().webxdc_state().instances(account)? {
+    for instance in instances {
         if yapps.len() >= MAX_STORAGE_YAPPS {
             partial = true;
             break;
         }
-        let bytes = app
-            .store()
-            .webxdc_state()
-            .instance_bytes(account, &instance)?;
+        let local = webxdc.local_bytes(account, &instance)?;
+        let bundle_bytes = held_bundles
+            .get(&instance.bundle.content_id)
+            .map_or(0, |bytes| {
+                bytes
+                    / bundle_users
+                        .get(&instance.bundle.content_id)
+                        .copied()
+                        .unwrap_or(1)
+            });
         let (scope, chat_name) = match instance.place {
             WebxdcPlace::Dm { peer, .. } => (
                 StorageScope::DirectMessage {
@@ -316,31 +342,35 @@ pub fn storage_snapshot(
                 ..
             } => (
                 StorageScope::Space { room_id },
-                format!(
-                    "{} · {}",
-                    rooms
-                        .list_spaces()
-                        .ok()
-                        .and_then(|spaces| {
-                            spaces
-                                .into_iter()
-                                .find(|space| space.room_id == room_id)
-                                .map(|space| space.name.as_str().to_owned())
-                        })
-                        .unwrap_or_else(|| short_room(room_id)),
-                    short_channel(channel_id)
-                ),
+                place_names
+                    .entry((room_id, channel_id))
+                    .or_insert_with(
+                        || match rooms.yapp_place_names(room_id, channel_id, account) {
+                            Some((space, Some(channel))) => format!("{space} · #{channel}"),
+                            Some((group, None)) => group,
+                            None => {
+                                format!("{} · {}", short_room(room_id), short_channel(channel_id))
+                            }
+                        },
+                    )
+                    .clone(),
             ),
         };
+        let hosted = webxdc.is_hosted(account, &instance.instance)?;
         yapps.push(StorageYapp {
             instance: instance.instance,
             name: instance.manifest_name,
+            icon_hash: instance.icon_hash,
+            context: instance.place.into(),
             scope,
             chat_name,
-            bytes,
-            updated_at_ms: instance.created_at_ms,
-            declared_quota_bytes: None,
-            effective_quota_bytes: super::DEFAULT_YAPP_STORAGE_HOST_MAX_BYTES,
+            bytes: local.total(),
+            state_bytes: local.state,
+            web_storage_bytes: local.web_storage,
+            bundle_bytes,
+            created_at_ms: instance.created_at_ms,
+            last_opened_at_ms: webxdc.opened_at(account, &instance.instance)?,
+            hosted,
         });
     }
 

@@ -25,6 +25,17 @@ async fn send_app(
     channel_id: RoomChannelId,
     now_ms: u64,
 ) -> RoomOperationId {
+    send_app_into(author, room_id, channel_id, None, now_ms).await
+}
+
+/// [`send_app`] into the thread `thread` anchors, when given.
+async fn send_app_into(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    thread: Option<RoomOperationId>,
+    now_ms: u64,
+) -> RoomOperationId {
     let (dir, blobs) = blobs().await;
     let source = dir.path().join("checklist.xdc");
     std::fs::write(&source, b"PK\x05\x06 a bundle stand-in").expect("write bundle");
@@ -49,6 +60,7 @@ async fn send_app(
     staged
         .start_app("Checklist", None, [0x31; 32])
         .expect("the message starts an app");
+    staged.set_thread(thread);
     author
         .app
         .scoped_rooms()
@@ -742,4 +754,200 @@ async fn an_update_with_an_unknown_critical_field_stays_queued_and_flags_the_ins
         .unwrap()
         .unwrap();
     assert!(held.mode.needs_newer_app);
+}
+
+/// Yapp data cleanup: what `account`'s device holds of `record` -- its instance row, its
+/// webview storage row and its hosted mark.
+fn held_data(account: &TestAccount, record: &hub_store::WebxdcInstance) -> (bool, bool, bool) {
+    let store = account.app.store();
+    (
+        store
+            .webxdc_state()
+            .instance(record.account, &record.instance)
+            .unwrap()
+            .is_some(),
+        store
+            .webxdc_storage()
+            .load(record.account, &record.instance_hex())
+            .unwrap()
+            .is_some(),
+        store
+            .webxdc_state()
+            .is_hosted(record.account, &record.instance)
+            .unwrap(),
+    )
+}
+
+/// Gives `record` on `account`'s device a webview storage row (and the hosted mark when
+/// `hosted`), as opening and sending it there would.
+fn with_local_data(account: &TestAccount, record: &hub_store::WebxdcInstance, hosted: bool) {
+    let store = account.app.store();
+    store
+        .webxdc_storage()
+        .save(record.account, &record.instance_hex(), &[0x55; 48])
+        .unwrap();
+    if hosted {
+        store
+            .webxdc_state()
+            .mark_hosted(record.account, &record.instance)
+            .unwrap();
+    }
+}
+
+/// One whole cleanup pass without the stale part: what a deletion triggers.
+fn gone_pass(account: &TestAccount) -> crate::scoped_room::YappCleanupPage {
+    account
+        .app
+        .scoped_rooms()
+        .yapp_cleanup_page(None, crate::scoped_room::YAPP_CLEANUP_PAGE, None, false, 0)
+        .expect("a cleanup page")
+}
+
+/// A Space channel app deleted by its author: every device that held it loses its instance,
+/// webview storage and hosted mark on the next pass, without the app being opened again.
+#[tokio::test]
+async fn an_authors_delete_takes_the_yapp_data_on_every_device() {
+    let owner = TestAccount::create("yc-author-owner").await;
+    let bob = TestAccount::create("yc-author-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&bob, room_id, channel_id, 2_000).await;
+    let bob_lane = lane(&bob, room_id, channel_id);
+    import_scope(&bob, &owner, room_id, bob_lane);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    with_local_data(&owner, &owner_app, false);
+    with_local_data(&bob, &bob_app, true);
+    assert_eq!(gone_pass(&owner).gone, 0, "a live Yapp stays");
+    assert_eq!(held_data(&owner, &owner_app), (true, true, false));
+
+    bob.app
+        .scoped_rooms()
+        .delete_message(&bob.device, room_id, channel_id, create, 3_000)
+        .expect("bob deletes his app message");
+    import_scope(&bob, &owner, room_id, bob_lane);
+    for (account, record) in [(&bob, &bob_app), (&owner, &owner_app)] {
+        let page = gone_pass(account);
+        assert_eq!(page.gone, 1);
+        assert!(page.freed_bytes > 0);
+        assert_eq!(held_data(account, record), (false, false, false));
+    }
+}
+
+/// A moderator's delete of a member's app message: the member's device and the moderator's
+/// both drop the Yapp's data on their next pass.
+#[tokio::test]
+async fn a_moderators_delete_takes_the_yapp_data_on_every_device() {
+    let owner = TestAccount::create("yc-mod-owner").await;
+    let bob = TestAccount::create("yc-mod-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&bob, room_id, channel_id, 2_000).await;
+    let bob_lane = lane(&bob, room_id, channel_id);
+    import_scope(&bob, &owner, room_id, bob_lane);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    with_local_data(&owner, &owner_app, false);
+    with_local_data(&bob, &bob_app, true);
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(&owner.device, room_id, channel_id, create, 3_000)
+        .expect("the owner deletes bob's app message");
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    for (account, record) in [(&owner, &owner_app), (&bob, &bob_app)] {
+        assert_eq!(gone_pass(account).gone, 1);
+        assert_eq!(held_data(account, record), (false, false, false));
+    }
+}
+
+/// A Yapp sent into a thread goes with its deleted thread message.
+#[tokio::test]
+async fn a_deleted_thread_yapp_takes_its_data() {
+    let owner = TestAccount::create("yc-thread-owner").await;
+    let bob = TestAccount::create("yc-thread-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let anchor = rooms
+        .send_text(&owner.device, room_id, channel_id, "anchor", 1_900)
+        .expect("the thread's anchor")
+        .operation_id;
+    rooms
+        .create_thread(&owner.device, room_id, channel_id, anchor, "Games", 1_950)
+        .expect("start a thread");
+    let create = send_app_into(&owner, room_id, channel_id, Some(anchor), 2_000).await;
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    with_local_data(&owner, &owner_app, true);
+    assert_eq!(gone_pass(&owner).gone, 0);
+    rooms
+        .delete_message(&owner.device, room_id, channel_id, create, 3_000)
+        .expect("delete the thread Yapp");
+    assert_eq!(gone_pass(&owner).gone, 1);
+    assert_eq!(held_data(&owner, &owner_app), (false, false, false));
+}
+
+/// A group's app message deleted by its author: the other member's device drops the data.
+#[tokio::test]
+async fn a_deleted_group_yapp_takes_its_data() {
+    let owner = TestAccount::create("yc-group-owner").await;
+    let bob = TestAccount::create("yc-group-bob").await;
+    let (room_id, channel_id) = group_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    share_lanes_of(&owner, &bob, room_id, channel_id, owner.account_id());
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    with_local_data(&bob, &bob_app, false);
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(&owner.device, room_id, channel_id, create, 3_000)
+        .expect("the owner deletes the group Yapp");
+    share_lanes_of(&owner, &bob, room_id, channel_id, owner.account_id());
+    assert_eq!(gone_pass(&bob).gone, 1);
+    assert_eq!(held_data(&bob, &bob_app), (false, false, false));
+}
+
+/// The schedule: the first turn runs a full pass, the next finds nothing due, and a message
+/// that stopped showing makes the next turn look for gone Yapps. A pass reads at most one page
+/// per turn.
+#[tokio::test]
+async fn the_cleanup_runs_at_start_then_on_a_delete_one_page_a_turn() {
+    use crate::scoped_room::yapp_cleanup::{note_gone, run_due};
+    let owner = TestAccount::create("yc-schedule-owner").await;
+    let bob = TestAccount::create("yc-schedule-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let mut creates = Vec::new();
+    for n in 0..(crate::scoped_room::YAPP_CLEANUP_PAGE as u64 + 3) {
+        creates.push(send_app(&owner, room_id, channel_id, 2_000 + n * 10).await);
+    }
+    let first = instance(&owner, room_id, channel_id, creates[0]);
+    with_local_data(&owner, &first, false);
+    for create in &creates[1..] {
+        instance(&owner, room_id, channel_id, *create);
+    }
+    // The start pass: two pages, one a turn.
+    assert!(run_due(&owner.app, 5_000), "a second page waits");
+    assert!(
+        !run_due(&owner.app, 5_000),
+        "the pass ends on its second page"
+    );
+    assert!(!run_due(&owner.app, 5_000), "nothing is due");
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(&owner.device, room_id, channel_id, creates[0], 6_000)
+        .unwrap();
+    note_gone(&owner.app, room_id);
+    while run_due(&owner.app, 6_100) {}
+    let status = crate::scoped_room::yapp_cleanup_status(&owner.app);
+    assert_eq!(status.cleaned, 1);
+    assert!(status.freed_bytes > 0);
+    assert!(status.last_pass_at_ms.is_some());
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .webxdc_state()
+            .instances(owner.account_id())
+            .unwrap()
+            .len(),
+        creates.len() - 1
+    );
 }
