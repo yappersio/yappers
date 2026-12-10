@@ -681,15 +681,14 @@
   display: grid;
   block-size: 100%;
 }
-/* A preview still loading, or a video not playing yet: a framed well the size of the media. */
+/* A preview still loading, or a video not playing yet: a well the size of the media, with no frame
+ * of its own (the tile's rounded corners are its whole edge, as a picture's are). */
 .hub-scope-inline-attachment.hub-part-placeholder {
   display: grid;
   min-block-size: 0;
   place-items: center;
   border-radius: inherit;
   background: var(--hub-surface-sunken);
-  outline: var(--hub-line-width) solid var(--hub-line-subtle);
-  outline-offset: calc(-1 * var(--hub-line-width));
   color: var(--hub-text-tertiary);
 }
 .hub-scope-inline-attachment.hub-part-placeholder > svg { inline-size: 32px; block-size: 32px; }
