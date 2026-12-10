@@ -32,6 +32,10 @@ pub(crate) struct InitialData {
     /// ADR 0069: this exact device sent the instance, so it is the Yapp's one host. A sibling
     /// device of the sender reads false. Only the flag reaches the page, never a device id.
     pub(crate) is_host: bool,
+    /// ADR 0069: the deployer's signed profile, as this host holds it, marks a bot account
+    /// (docs/design/bot-accounts.md). A referee-style Yapp trusts the deployer's state only
+    /// then. Computed from verified account state, never from the page; only the flag reaches it.
+    pub(crate) deployer_is_bot: bool,
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
@@ -59,6 +63,7 @@ impl InitialData {
             deployer_addr: String::new(),
             deployer_name: String::new(),
             is_host: false,
+            deployer_is_bot: false,
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
@@ -74,10 +79,12 @@ impl InitialData {
         deployer_addr: String,
         deployer_name: String,
         is_host: bool,
+        deployer_is_bot: bool,
     ) -> Self {
         self.deployer_addr = deployer_addr;
         self.deployer_name = deployer_name;
         self.is_host = is_host;
+        self.deployer_is_bot = deployer_is_bot;
         self
     }
 }
@@ -202,7 +209,8 @@ mod tests {
 
     #[test]
     fn the_deployer_address_rides_the_read_only_yappers_extension() {
-        let initial = initial().with_deployer("b".repeat(64), "Ada </script>".to_owned(), true);
+        let initial =
+            initial().with_deployer("b".repeat(64), "Ada </script>".to_owned(), true, false);
         let data = json_for_script(&initial);
         assert!(data.contains("\"deployerAddr\":\""));
         assert!(data.contains("\"deployerName\":\"Ada \\u003c/script\\u003e\""));
@@ -211,6 +219,15 @@ mod tests {
         assert!(!json_for_script(&initial_plain()).contains("\"isHost\":true"));
         let prelude = prelude(&initial);
         assert!(prelude.contains("deployerAddr"));
+    }
+
+    #[test]
+    fn the_bot_deployer_flag_reaches_the_page_only_when_the_host_set_it() {
+        let person = initial().with_deployer("b".repeat(64), "Ada".to_owned(), false, false);
+        assert!(json_for_script(&person).contains("\"deployerIsBot\":false"));
+        assert!(!json_for_script(&initial_plain()).contains("\"deployerIsBot\":true"));
+        let bot = initial().with_deployer("b".repeat(64), "Referee".to_owned(), false, true);
+        assert!(json_for_script(&bot).contains("\"deployerIsBot\":true"));
     }
 
     #[test]
@@ -298,6 +315,7 @@ mod tests {
             "deployer: initial.deployerAddr || null",
             "deployerName: typeof initial.deployerName === \"string\" ? initial.deployerName : \"\"",
             "isHost: initial.isHost === true",
+            "deployerIsBot: initial.deployerIsBot === true",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",

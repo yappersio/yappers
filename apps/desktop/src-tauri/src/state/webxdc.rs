@@ -870,6 +870,12 @@ impl DesktopState {
                 .unwrap_or(false)
     }
 
+    /// ADR 0069: whether `record`'s deployer is a bot account, by the signed profile this device
+    /// holds ([`hub_app::webxdc::WebxdcUseCases::deployer_automated`]). Never from the page.
+    pub(crate) fn webxdc_deployer_is_bot(&self, record: &WebxdcInstance) -> bool {
+        self.app.webxdc().deployer_automated(record)
+    }
+
     /// One instance of `account`, by its hex handle.
     pub(crate) fn webxdc_instance(
         &self,

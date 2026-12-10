@@ -1478,6 +1478,20 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
         ),
         Err(ScopedRoomError::YappHostNotABot)
     ));
+    // ADR 0069 `deployerIsBot`: set for the bot's Yapp on the member's device, never for the
+    // person's Yapp, on either device.
+    let deployer_is_bot = |account: &TestAccount, message| {
+        let record = account
+            .app
+            .scoped_rooms()
+            .channel_app_instance(&account.device, space.room_id, space.channel_id, message)
+            .expect("read the instance")
+            .expect("the message starts a Yapp");
+        account.app.webxdc().deployer_automated(&record)
+    };
+    assert!(deployer_is_bot(&member, space.app_message));
+    assert!(!deployer_is_bot(&member, person_app));
+    assert!(!deployer_is_bot(&bot, person_app));
     // Params refused before anything is sent.
     assert!(matches!(
         member_rooms.yapp_host_call(
