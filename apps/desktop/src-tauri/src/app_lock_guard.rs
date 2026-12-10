@@ -617,6 +617,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "unblock_contact",
     "update_content_resource_settings",
     "storage_delete",
+    "storage_yapp_delete",
     "storage_unshare",
     "storage_prune",
     "set_dm_poke_muted",

@@ -25,6 +25,16 @@ pub struct StorageSnapshotResponse {
     files: Vec<StorageFileSnapshot>,
     yapps: Vec<StorageYappSnapshot>,
     unshared_scopes: Vec<String>,
+    yapp_cleanup: YappCleanupSnapshot,
+}
+
+/// What the automatic Yapp data cleanup did since this app started.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct YappCleanupSnapshot {
+    last_pass_at_ms: Option<u64>,
+    freed_bytes: u64,
+    cleaned: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,12 +78,38 @@ struct StorageFileSnapshot {
 struct StorageYappSnapshot {
     instance: String,
     name: String,
+    /// The icon hash its message names (lowercase hex), if any.
+    icon_hash: Option<String>,
+    /// `dm`, `channel` or `room`.
+    context: &'static str,
     scope_key: String,
     chat: String,
+    /// What "Delete data" can free: `state_bytes` plus `web_storage_bytes`.
     bytes: u64,
-    updated_at_ms: u64,
-    declared_quota_bytes: Option<u64>,
-    effective_quota_bytes: u64,
+    state_bytes: u64,
+    web_storage_bytes: u64,
+    bundle_bytes: u64,
+    created_at_ms: u64,
+    last_opened_at_ms: Option<u64>,
+    hosted: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageYappDeleteInput {
+    /// The instances (lowercase hex) whose local data goes; `all` takes every one listed.
+    #[serde(default)]
+    pub instances: Vec<String>,
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageYappDeleteResponse {
+    pub cleared: u64,
+    pub failed: u64,
+    pub freed_bytes: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,7 +223,77 @@ impl DesktopState {
             .filter(|target| !self.storage_unshare_blocked(target))
             .map(encode_unshare_target)
             .collect();
-        Ok(storage_response(snapshot, now_ms, unshared))
+        let cleanup = hub_app::yapp_cleanup_status(&self.app);
+        let mut response = storage_response(snapshot, now_ms, unshared);
+        response.yapp_cleanup = YappCleanupSnapshot {
+            last_pass_at_ms: cleanup.last_pass_at_ms,
+            freed_bytes: cleanup.freed_bytes,
+            cleaned: cleanup.cleaned,
+        };
+        Ok(response)
+    }
+
+    /// Settings > Storage "Delete data": clears the listed Yapps' local data on this device
+    /// (`hub_store::WebxdcStateRepository::clear_local_data`); the messages, their bundles and
+    /// what other members hold stay. A Yapp of a locked chat is refused; one whose view is open
+    /// is closed first by the caller.
+    pub fn storage_yapp_delete(
+        &self,
+        instances: &[hub_core::webxdc::WebxdcInstanceId],
+    ) -> Result<StorageYappDeleteResponse, &'static str> {
+        let account = self.event_account_id().ok_or("storage_unavailable")?;
+        let webxdc = self.app.store().webxdc_state();
+        let mut records = Vec::with_capacity(instances.len());
+        for instance in instances {
+            let Some(record) = webxdc
+                .instance(account, instance)
+                .map_err(|_| "storage_unavailable")?
+            else {
+                continue;
+            };
+            if self.chat_lock_blocks(super::webxdc::webxdc_lock_target(&record)) {
+                return Err("chat_locked");
+            }
+            records.push(record);
+        }
+        let mut response = StorageYappDeleteResponse {
+            cleared: 0,
+            failed: 0,
+            freed_bytes: 0,
+        };
+        for record in records {
+            match webxdc.clear_local_data(account, &record.instance) {
+                Ok(cleared) => {
+                    response.cleared += 1;
+                    response.freed_bytes = response.freed_bytes.saturating_add(cleared.freed_bytes);
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "a Yapp's local data could not be cleared");
+                    response.failed += 1;
+                }
+            }
+        }
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(response)
+    }
+
+    /// Every Yapp of this account that "Delete all Yapp data" may clear: those of chats that are
+    /// not locked now.
+    pub fn storage_yapp_all(
+        &self,
+    ) -> Result<Vec<hub_core::webxdc::WebxdcInstanceId>, &'static str> {
+        let account = self.event_account_id().ok_or("storage_unavailable")?;
+        Ok(self
+            .app
+            .store()
+            .webxdc_state()
+            .instances(account)
+            .map_err(|_| "storage_unavailable")?
+            .into_iter()
+            .filter(|record| !self.chat_lock_blocks(super::webxdc::webxdc_lock_target(record)))
+            .map(|record| record.instance)
+            .collect())
     }
 
     fn storage_scope_blocked(&self, scope: StorageScope) -> bool {
@@ -466,10 +572,19 @@ fn storage_response(
             name: yapp.name.clone(),
             scope_key: scope_key(yapp.scope),
             chat: yapp.chat_name.clone(),
+            icon_hash: yapp.icon_hash.map(|hash| encode_id(&hash)),
+            context: match yapp.context {
+                hub_app::StorageYappContext::Dm => "dm",
+                hub_app::StorageYappContext::Channel => "channel",
+                hub_app::StorageYappContext::AppRoom => "room",
+            },
             bytes: yapp.bytes,
-            updated_at_ms: yapp.updated_at_ms,
-            declared_quota_bytes: yapp.declared_quota_bytes,
-            effective_quota_bytes: yapp.effective_quota_bytes,
+            state_bytes: yapp.state_bytes,
+            web_storage_bytes: yapp.web_storage_bytes,
+            bundle_bytes: yapp.bundle_bytes,
+            created_at_ms: yapp.created_at_ms,
+            last_opened_at_ms: yapp.last_opened_at_ms,
+            hosted: yapp.hosted,
         })
         .collect();
     StorageSnapshotResponse {
@@ -481,6 +596,7 @@ fn storage_response(
         files,
         yapps,
         unshared_scopes,
+        yapp_cleanup: YappCleanupSnapshot::default(),
     }
 }
 

@@ -1442,7 +1442,11 @@ mod tests {
         let declared = zip_with(&[
             ("index.html", b"x", None),
             ("art/logo.svg", b"<svg/>", None),
-            ("manifest.toml", b"[yappers]\nicon = \"art/logo.svg\"\n", None),
+            (
+                "manifest.toml",
+                b"[yappers]\nicon = \"art/logo.svg\"\n",
+                None,
+            ),
         ]);
         let icon = XdcArchive::icon(&declared).unwrap().expect("declared icon");
         assert_eq!(icon.mime, "image/svg+xml");

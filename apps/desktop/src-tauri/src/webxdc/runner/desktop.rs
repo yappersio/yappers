@@ -437,13 +437,48 @@ fn webview_builder<'a>(
 
 fn view_data_directory(app: &AppHandle) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    static SWEPT: AtomicBool = AtomicBool::new(false);
     let root = view_data_root(
         std::env::var_os(hub_store::HUB_DATA_DIR_ENV).map(PathBuf::from),
         app.path().app_data_dir().ok(),
-    );
+    )
+    .join("webxdc-view");
+    // A profile is removed when its view closes; one left by a process that ended without
+    // closing it (a crash, a power cut) goes before this process makes its first.
+    if !SWEPT.swap(true, Ordering::AcqRel) {
+        let removed = remove_stale_profiles(&root, std::process::id());
+        if removed > 0 {
+            tracing::debug!(removed, "stale mini app view profiles removed");
+        }
+    }
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    root.join("webxdc-view")
-        .join(format!("run-{}-{sequence}", std::process::id()))
+    root.join(format!("run-{}-{sequence}", std::process::id()))
+}
+
+/// Removes every view profile under `root` that another process made (`run-<pid>-<n>` with
+/// another pid): the store's lock lets one process use a data folder at a time, so such a
+/// profile belongs to a process that is gone. Returns how many went.
+fn remove_stale_profiles(root: &Path, own_pid: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let own = format!("run-{own_pid}-");
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("run-") || name.starts_with(&own) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Where the views' profiles live: under `HUB_DATA_DIR` when set, else the
@@ -495,6 +530,22 @@ fn linux_x11_session(backend: Option<&str>, display: bool, wayland: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A profile another (gone) process left is removed; this process's own and anything
+    /// that is not a view profile stay.
+    #[test]
+    fn stale_view_profiles_of_other_processes_are_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["run-11-1", "run-11-2", "run-42-1", "keep-me"] {
+            std::fs::create_dir_all(root.join(name).join("EBWebView")).unwrap();
+            std::fs::write(root.join(name).join("EBWebView").join("Local State"), b"x").unwrap();
+        }
+        assert_eq!(remove_stale_profiles(root, 42), 2);
+        assert!(!root.join("run-11-1").exists() && !root.join("run-11-2").exists());
+        assert!(root.join("run-42-1").exists() && root.join("keep-me").exists());
+        assert_eq!(remove_stale_profiles(&root.join("missing"), 42), 0);
+    }
 
     #[test]
     fn the_proxy_trap_holds_its_port_and_closes_every_connection() {
