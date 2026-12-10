@@ -23,12 +23,12 @@ use hub_crypto::{
     CodeSubject, OsEntropy, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
     ShortTicketKind, generate_code_secret, seal_short_ticket,
 };
-use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry};
+use hub_net::short_code_registry::ShortCodeRegistry;
 use zeroize::Zeroizing;
 
 use crate::{
     ShortCodeUseError,
-    short_codes::{OwedShortDays, publish_short_days, short_records_today},
+    short_codes::{OwedShortDays, publish_short_days, resolve_short_ticket},
 };
 
 /// How many pairing short-code lookups one process makes in [`LOOKUP_WINDOW`].
@@ -262,11 +262,7 @@ pub async fn resolve_pairing_short_code(
     budget.spend(Instant::now())?;
     let code = ShortCode::parse(input.trim())
         .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
-    let records = short_records_today(code, now_ms).await?;
-    let opened = registry
-        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
-        .await
-        .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
+    let opened = resolve_short_ticket(registry, code, now_ms).await?;
     if opened.kind != ShortTicketKind::Pairing || opened.subject != CodeSubject::None {
         return Err(PairingShortCodeError::NotFound);
     }

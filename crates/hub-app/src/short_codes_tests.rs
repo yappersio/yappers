@@ -962,6 +962,48 @@ async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
     );
 }
 
+/// A short code resolved on the record day after its last one (its clock crossed midnight past the
+/// end) is still `Expired`, not "not found"; two record days on, its records are gone.
+#[tokio::test]
+async fn a_short_code_past_its_last_record_day_reads_expired_then_not_found() {
+    let alice = local_account(ALICE_WORDS, "rel19-expired-alice", 54).await;
+    let bob = local_account(BOB_WORDS, "rel19-expired-bob", 74).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let code = alice
+        .app
+        .short_codes()
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
+        .await
+        .unwrap();
+    assert!(alice.app.short_code_state().owed.publish(&registry).await);
+    let ends = NOW_MS + crate::FRIEND_CODE_LIFETIME_MS;
+    let last_day = hub_crypto::short_code_record_day(ends);
+    let resolve = |at: u64| {
+        let (bob, registry, text) = (&bob, &registry, code.display());
+        async move { bob.app.short_codes().resolve(registry, &text, at).await }
+    };
+    // The day after the last record day, the day before still holds it.
+    let next_day = (u64::from(last_day) + 1) * DAY_MS;
+    assert_eq!(resolve(next_day).await, Err(ShortCodeUseError::Expired));
+    assert_eq!(
+        resolve(next_day + DAY_MS - 1).await,
+        Err(ShortCodeUseError::Expired)
+    );
+    // Two record days on, no record of either of the two days it looks under.
+    assert_eq!(
+        resolve(next_day + DAY_MS).await,
+        Err(ShortCodeUseError::NotFound)
+    );
+    // A code no one published is still not found.
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, "AAAAA-AAAAA", ends)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+}
+
 /// R-FRIEND-1: the permanent friend code -- the publisher key and a secret,
 /// never typed -- round trips through its text, resolves to the account's
 /// invite, survives a restart, and is not the short code; rotating it

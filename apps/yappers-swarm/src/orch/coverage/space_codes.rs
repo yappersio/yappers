@@ -3,8 +3,9 @@
 //! `https://yapp.contact/space#CODE` link, D tries every code that must no longer work.
 //!
 //! - **Made.** A day code: `XXXXX-XXXXX`, lifetime `day`, ending a day from now.
-//! - **Expired.** D, its clock a moment past the day code's end, is refused `code_expired`;
-//!   two days on, the per-UTC-day records are gone, so `code_not_found`.
+//! - **Expired.** D, its clock a moment past the day code's end, is refused `code_expired`, and
+//!   still two days on (the lookup also reads the record day before today's); three days on,
+//!   the per-UTC-day records are gone, so `code_not_found`.
 //! - **Joined.** B joins by the day code and is a member on A.
 //! - **Rotated.** Rotating to a week, a month and then a never-ending code: each one ends as
 //!   its lifetime says (none for never), and D is refused every code rotated away.
@@ -153,20 +154,32 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "a day code just past its end",
     )
     .await;
-    // Two days on, the records are keyed per UTC day (REL-19): the lookup reads a day the
-    // code was never published under, so it is not found.
+    // Two days on, today's record day holds nothing but the day before's does, which the lookup
+    // reads next (REL-19): the code is still known to have expired.
     call(exec, d_dev, "clock_offset", json!({"offsetMs": 2 * DAY_MS})).await?;
+    let expired_later = refused_join(
+        exec,
+        d_dev,
+        &day,
+        &space,
+        &["code_expired"],
+        "a day code two days past its end",
+    )
+    .await;
+    // Three days on, neither record day the lookup reads was ever published: not found.
+    call(exec, d_dev, "clock_offset", json!({"offsetMs": 3 * DAY_MS})).await?;
     let gone = refused_join(
         exec,
         d_dev,
         &day,
         &space,
         &["code_not_found"],
-        "a day code two days past its end",
+        "a day code three days past its end",
     )
     .await;
     call(exec, d_dev, "clock_offset", json!({"offsetMs": 0})).await?;
     expired?;
+    expired_later?;
     gone?;
 
     // B joins by it today.
