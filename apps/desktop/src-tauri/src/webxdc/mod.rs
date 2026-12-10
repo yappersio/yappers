@@ -668,6 +668,79 @@ pub(crate) async fn webxdc_manifest(
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))
 }
 
+/// Which Yapp's icon a list row, card or chip asks for.
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum WebxdcIconRequest {
+    /// An official Yapp or one in My Yapps, by bundle hash.
+    Held { id: String },
+    /// A Yapp message's instance.
+    Instance { instance: String },
+}
+
+/// A Yapp's icon picture, for an `<img>` data URL.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcIconDto {
+    mime: &'static str,
+    base64: String,
+}
+
+impl WebxdcIconDto {
+    fn of(icon: archive::YappIcon) -> Self {
+        Self {
+            mime: icon.mime,
+            base64: data_encoding::BASE64.encode(&icon.bytes),
+        }
+    }
+}
+
+/// The icon picture of a Yapp's bundle for the lists, cards and chips that show it, or `None`
+/// when the bundle has no usable icon (the UI keeps its generic mark). An instance's icon is read
+/// from the bundle this device would run and must be the one the instance message claimed. A
+/// locked chat's Yapp is the chat's content: refused as an open is.
+#[tauri::command]
+pub(crate) async fn webxdc_icon(
+    state: Active,
+    request: WebxdcIconRequest,
+) -> Result<Option<WebxdcIconDto>, CommandError> {
+    let (bundle, claimed) = match request {
+        WebxdcIconRequest::Held { id } => {
+            parse_bundle_hash(&id)?;
+            let Some(bundle) = crate::my_yapps::held_bundle(&state, &id) else {
+                return Ok(None);
+            };
+            (bundle, None)
+        }
+        WebxdcIconRequest::Instance { instance } => {
+            let account = state
+                .event_account_id()
+                .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+            let record = state
+                .webxdc_instance(account, &instance)
+                .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+                .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+            if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
+                return Err(CommandError::from_code("chat_locked"));
+            }
+            let Some(claimed) = record.icon_hash else {
+                return Ok(None);
+            };
+            // Only the bundle already on this device: a card never fetches, syncs or opens.
+            let bundle = state
+                .webxdc_instance_bundle(&instance)
+                .await
+                .map_err(|_| CommandError::from_code("webxdc_bundle_missing"))?;
+            (bundle, Some(claimed))
+        }
+    };
+    let icon = archive::XdcArchive::icon(&bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    Ok(icon
+        .filter(|icon| claimed.is_none_or(|claimed| claimed == icon.hash))
+        .map(WebxdcIconDto::of))
+}
+
 /// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2268,12 +2341,14 @@ next: milk"
     fn instance_commands_ask_the_chat_lock() {
         let source = include_str!("mod.rs").replace("\r\n", "\n");
         assert!(!source.contains(&format!("fn {}(", "webxdc_forget_instance")));
-        let body = source.split_once("fn webxdc_manifest(").unwrap().1;
-        let body = body.split_once("\n}\n").unwrap().0;
-        assert!(
-            body.contains("chat_lock_blocks"),
-            "webxdc_manifest never asks the chat lock"
-        );
+        for command in ["webxdc_manifest", "webxdc_icon"] {
+            let body = source.split_once(&format!("fn {command}(")).unwrap().1;
+            let body = body.split_once("\n}\n").unwrap().0;
+            assert!(
+                body.contains("chat_lock_blocks"),
+                "{command} never asks the chat lock"
+            );
+        }
     }
 }
 

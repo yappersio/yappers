@@ -7,6 +7,7 @@ import {
   parseWebxdcChannelInstance,
   parseWebxdcDraft,
   parseWebxdcInstance,
+  parseWebxdcIcon,
   parseWebxdcManifest,
   parseYappPermissions,
   parseWebxdcRealtimeChange,
@@ -14,6 +15,7 @@ import {
   webxdcAppRoom,
   webxdcCatalogFetch,
   webxdcChannelInstance,
+  webxdcIcon,
   webxdcOpen,
   webxdcSendChannelInstance,
   webxdcSetChannelApp,
@@ -301,5 +303,37 @@ describe("mini app catalog text", () => {  it("reads an unknown field and anothe
     const catalog = await webxdcCatalogFetch(true);
     expect(catalog.apps[0]?.name).toEqual({ en: "Checklist", de: "Checkliste" });
     expect(catalog.apps[0]?.description.de).toBe("Eine gemeinsame Liste.");
+  });
+});
+
+describe("Yapp icons", () => {
+  it("reads an icon, or none", () => {
+    expect(parseWebxdcIcon(null)).toBeNull();
+    expect(parseWebxdcIcon({ mime: "image/svg+xml", base64: "PHN2Zy8+" })).toEqual({ mime: "image/svg+xml", base64: "PHN2Zy8+" });
+  });
+
+  it("refuses a type that is not an image, a bad payload and extra fields", () => {
+    for (const bad of [
+      { mime: "text/html", base64: "AAAA" },
+      { mime: "image/png", base64: "" },
+      { mime: "image/png", base64: "not base64!" },
+      { mime: "image/png", base64: "A".repeat(400_000) },
+      { mime: "image/png", base64: "AAAA", extra: 1 },
+      "AAAA",
+    ]) {
+      expect(() => parseWebxdcIcon(bad)).toThrow();
+    }
+  });
+
+  it("asks the host by held bundle hash or instance, and refuses malformed ids before the call", async () => {
+    vi.mocked(invoke).mockResolvedValue({ mime: "image/png", base64: "AAAA" });
+    await webxdcIcon({ kind: "held", id: "a".repeat(64) });
+    expect(invoke).toHaveBeenLastCalledWith("webxdc_icon", { request: { kind: "held", id: "a".repeat(64) } });
+    await webxdcIcon({ kind: "instance", instance: "b".repeat(32) });
+    expect(invoke).toHaveBeenLastCalledWith("webxdc_icon", { request: { kind: "instance", instance: "b".repeat(32) } });
+    vi.mocked(invoke).mockClear();
+    await expect(webxdcIcon({ kind: "held", id: "short" })).rejects.toThrow();
+    await expect(webxdcIcon({ kind: "instance", instance: "../x" })).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

@@ -362,6 +362,64 @@ impl DesktopState {
         }
     }
 
+    /// The bundle bytes of `instance` already on this device, checked against the hash its
+    /// message named, for a list or card that shows the Yapp's icon. Unlike an open it fetches
+    /// nothing, applies no carried state and touches no storage row; a bundle not downloaded yet
+    /// is [`WebxdcHostError::BundleUnavailable`].
+    pub(crate) async fn webxdc_instance_bundle(
+        &self,
+        instance_hex: &str,
+    ) -> Result<Vec<u8>, WebxdcHostError> {
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let result = async {
+            let _operation = self.operations.read().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                return Err(WebxdcHostError::Stale);
+            }
+            let account = device.identity().account_id();
+            let record = self
+                .app
+                .webxdc()
+                .instance(account, &instance)
+                .map_err(|_| WebxdcHostError::StateUnavailable)?
+                .ok_or(WebxdcHostError::InstanceUnavailable)?;
+            let blobs = self
+                .content_blobs
+                .lock()
+                .await
+                .as_ref()
+                .cloned()
+                .ok_or(WebxdcHostError::BundleUnavailable)?;
+            let bundle = match record.place {
+                hub_store::WebxdcPlace::Dm { .. } => self
+                    .app
+                    .webxdc()
+                    .bundle_bytes(device.signing_device(), &blobs, account, &instance)
+                    .await
+                    .map_err(|_| WebxdcHostError::BundleUnavailable)?,
+                hub_store::WebxdcPlace::Channel { .. } | hub_store::WebxdcPlace::AppRoom { .. } => {
+                    self.app
+                        .scoped_rooms()
+                        .channel_app_bundle(device.signing_device(), &blobs, &record)
+                        .await
+                        .map_err(|_| WebxdcHostError::BundleUnavailable)?
+                }
+            };
+            if !bundle_matches_hash(&bundle, record.bundle_hash) {
+                return Err(WebxdcHostError::BundleMismatch);
+            }
+            Ok(bundle)
+        }
+        .await;
+        device.lock();
+        result
+    }
+
     /// Open the persisted storage for `instance`, its record and bundle, and
     /// every stored update. The device is unlocked
     /// outside every lock, then revalidated under the read lock that serves the

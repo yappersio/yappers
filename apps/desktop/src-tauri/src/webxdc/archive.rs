@@ -175,6 +175,54 @@ impl XdcArchive {
     }
 }
 
+impl XdcArchive {
+    /// The picture [`XdcArchive::summary`] hashes as the icon: the manifest's declared `icon`
+    /// entry or a root `icon.png` / `icon.jpg`. `None` when there is none, when it is not a
+    /// raster or SVG image by its name, or when it is over [`MAX_ICON_BYTES`]; the caller shows
+    /// its generic mark then. Read as an image only, never served from the sealed origin.
+    pub(crate) fn icon(bytes: &[u8]) -> Result<Option<YappIcon>, XdcError> {
+        let entries = parse_entries(bytes)?;
+        let manifest = parse_manifest(&entries);
+        let name = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.metadata.icon.as_deref())
+            .or_else(|| root_icon(&entries));
+        let Some((name, data)) = name.and_then(|name| Some((name, entries.get(name)?))) else {
+            return Ok(None);
+        };
+        let mime = content_type(name);
+        if !ICON_MIME_TYPES.contains(&mime) || data.len() > MAX_ICON_BYTES {
+            return Ok(None);
+        }
+        Ok(Some(YappIcon {
+            mime,
+            hash: *blake3::hash(data).as_bytes(),
+            bytes: data.clone(),
+        }))
+    }
+}
+
+/// The icons a bundle may show: raster images and SVG (shown only as an `<img>`).
+const ICON_MIME_TYPES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/svg+xml",
+];
+
+/// A bundle's icon picture is shown in lists, so it stays small.
+pub(crate) const MAX_ICON_BYTES: usize = 256 * 1024;
+
+/// One bundle's icon picture, as [`XdcArchive::icon`] found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct YappIcon {
+    pub(crate) mime: &'static str,
+    /// BLAKE3 of `bytes`: the `icon_hash` the sender's instance message carries.
+    pub(crate) hash: [u8; 32],
+    pub(crate) bytes: Vec<u8>,
+}
+
 /// The manifest summary a sender puts in the instance message, plus the
 /// self-description the trust card shows.
 #[derive(Clone, Debug)]
@@ -1378,6 +1426,49 @@ mod tests {
         let mut archive = XdcArchive::load(bytes, initial()).expect("fixture parses");
         let icon = archive.entries.remove("icon.png").expect("fixture icon");
         assert_eq!(summary.icon_hash, Some(*blake3::hash(&icon).as_bytes()));
+    }
+
+    #[test]
+    fn the_icon_is_the_picture_the_summary_hashes() {
+        let bytes = include_bytes!("../../testdata/webxdc/hostile.xdc");
+        let summary = XdcArchive::summary(bytes).expect("fixture summarizes");
+        let icon = XdcArchive::icon(bytes)
+            .expect("fixture parses")
+            .expect("fixture icon");
+        assert_eq!(icon.mime, "image/png");
+        assert_eq!(Some(icon.hash), summary.icon_hash);
+        assert_eq!(*blake3::hash(&icon.bytes).as_bytes(), icon.hash);
+
+        let declared = zip_with(&[
+            ("index.html", b"x", None),
+            ("art/logo.svg", b"<svg/>", None),
+            ("manifest.toml", b"[yappers]\nicon = \"art/logo.svg\"\n", None),
+        ]);
+        let icon = XdcArchive::icon(&declared).unwrap().expect("declared icon");
+        assert_eq!(icon.mime, "image/svg+xml");
+        assert_eq!(icon.bytes, b"<svg/>");
+    }
+
+    #[test]
+    fn a_bundle_without_a_usable_icon_has_none() {
+        let plain = zip_with(&[("index.html", b"x", None)]);
+        assert_eq!(XdcArchive::icon(&plain).unwrap(), None);
+
+        let not_an_image = zip_with(&[
+            ("index.html", b"x", None),
+            ("icon.js", b"alert(1)", None),
+            ("manifest.toml", b"[yappers]\nicon = \"icon.js\"\n", None),
+        ]);
+        assert_eq!(XdcArchive::icon(&not_an_image).unwrap(), None);
+
+        let oversize = vec![0_u8; MAX_ICON_BYTES + 1];
+        let big = zip_with(&[("index.html", b"x", None), ("icon.png", &oversize, None)]);
+        assert_eq!(XdcArchive::icon(&big).unwrap(), None);
+        let limit = vec![0_u8; MAX_ICON_BYTES];
+        let at_limit = zip_with(&[("index.html", b"x", None), ("icon.png", &limit, None)]);
+        assert!(XdcArchive::icon(&at_limit).unwrap().is_some());
+
+        assert!(XdcArchive::icon(b"not a zip").is_err());
     }
 
     #[test]

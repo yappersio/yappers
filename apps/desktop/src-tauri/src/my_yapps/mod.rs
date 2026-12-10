@@ -523,6 +523,19 @@ pub(crate) fn bundle(
     })
 }
 
+/// The bundle of an official Yapp or one this account kept, by bundle hash (lowercase hex);
+/// `None` when this device holds no such Yapp.
+pub(crate) fn held_bundle(state: &crate::state::DesktopState, id: &str) -> Option<Vec<u8>> {
+    if let Some((_, bytes)) = official().iter().find(|(yapp, _)| yapp.id == id) {
+        return Some(bytes.to_vec());
+    }
+    store_of(state)
+        .get(id)
+        .ok()
+        .flatten()
+        .map(|(_, bytes)| bytes)
+}
+
 /// The file name a link's bundle is kept under: its last path segment, as `<name>.xdc`.
 fn link_file_name(src: &str) -> String {
     let last = src.rsplit('/').next().unwrap_or("yapp");

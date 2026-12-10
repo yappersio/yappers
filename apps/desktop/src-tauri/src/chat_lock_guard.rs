@@ -1406,6 +1406,7 @@ pub(crate) const FREE: &[&str] = &[
     "friend_safety_words",
     "set_friend_safety_verified",
     "webxdc_manifest",
+    "webxdc_icon",
     "webxdc_permissions",
     "webxdc_permission_answer",
     "yapp_notifications_setting",

@@ -774,6 +774,7 @@ pub fn run() {
             webxdc::my_yapp_sessions,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
+            webxdc::webxdc_icon,
             webxdc::reminders::webxdc_permissions,
             webxdc::reminders::webxdc_permission_answer,
             webxdc::reminders::yapp_notifications_setting,

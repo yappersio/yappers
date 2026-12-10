@@ -6,6 +6,7 @@
 
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { Blocks } from "lucide-react";
+import { useState } from "react";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
@@ -17,6 +18,7 @@ import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { useLinkOpener } from "../messageBody/linkOpen";
 import { PendingReminderOpen } from "./PendingReminderOpen";
 import { shownYappName } from "./yappName";
+import { useYappIcon, type YappIconSource } from "./yappIcon";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { ANDROID_OUTDATED, ENGINE_CHECK_FAILED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
@@ -32,13 +34,19 @@ export function WebviewUpdateButton() {
   );
 }
 
-/** The app's mark: a fixed glyph on the look's accent tile, never the bundle's own picture. */
-export function WebxdcAppIcon({ size = "md" }: { size?: "sm" | "md" }) {
+/**
+ * The app's mark: the Yapp's own icon when `icon` names one the host can read, else a fixed glyph
+ * on the look's accent tile (also while the icon loads, so the tile never changes size).
+ */
+export function WebxdcAppIcon({ size = "md", icon = null }: { size?: "sm" | "md"; icon?: YappIconSource | null }) {
+  const url = useYappIcon(icon);
+  const [broken, setBroken] = useState<string | null>(null);
+  const own = url !== null && url !== broken;
   return (
-    <span data-scope="webxdc-icon" data-part="root" data-size={size} aria-hidden="true"
+    <span data-scope="webxdc-icon" data-part="root" data-size={size} data-icon={own ? "own" : undefined} aria-hidden="true"
       className="hub-has-scope hub-scope-webxdc-icon hub-has-part hub-part-root"
     >
-      <Blocks focusable={false} />
+      {own ? <img src={url} alt="" draggable={false} onError={() => setBroken(url)} /> : <Blocks focusable={false} />}
     </span>
   );
 }
@@ -79,7 +87,7 @@ export function WebxdcCard({
       data-state={newer ? "newer" : unavailable ? "unavailable" : running ? "running" : "idle"}
       className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-root"
     >
-      <WebxdcAppIcon />
+      <WebxdcAppIcon icon={{ kind: "instance", instance: instance.instance, iconHash: instance.iconHash }} />
       <div data-scope="webxdc-card" data-part="body" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-body">
         <span data-scope="webxdc-card" data-part="name" data-type="row-title"
           className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-name"

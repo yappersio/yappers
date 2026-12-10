@@ -393,6 +393,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     webxdc_instances: ({ peerAccountId }) => instances.filter((item) => item.peerAccountId === peerAccountId),
     webxdc_instance: ({ instance }) => find(instance),
     webxdc_manifest: ({ request }) => manifestOf(find(request.instance).bundleFileName),
+    webxdc_icon: () => null,
     webxdc_permissions: ({ request }) => permissionsOf(request.bundleHash),
     webxdc_permission_answer: ({ request }) => {
       if (request.bundleHash === hexId("bundle:events.xdc")) eventsPermission = request.allow ? "granted" : "denied";
