@@ -989,6 +989,17 @@
     transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
+/* The bar never runs past the stage on a phone (320-440 px): it is clamped to the stage, its
+ * children may shrink, and the volume slider steps aside (the mute button stays). */
+.hub-scope-stream-stage.hub-part-bar {
+  max-inline-size: calc(100% - var(--hub-space-4));
+  min-inline-size: 0;
+}
+.hub-scope-stream-stage.hub-part-bar > * { min-inline-size: 0; }
+@media (max-width: 440px) {
+  .hub-scope-stream-stage.hub-part-bar .hub-scope-stream-volume .hub-scope-slider { display: none; }
+}
+
 /* The controls show under the pointer, on focus, while nothing plays, and where nothing hovers. */
 .hub-scope-stream-stage.hub-part-root:is(:hover, :focus-within) > .hub-part-bar,
 .hub-scope-stream-stage[data-state="connecting"] > .hub-part-bar {

@@ -3,6 +3,8 @@ export function connectionPrivacyHandlers(context) {
   let choice = ["push-privacy", "screen-share-privacy", "space-relays-privacy", "space-relays-changed", "gifs-privacy"].includes(context.world.scenario) ? "private" : "standard";
   let configured = context.world.scenario !== "onboarding";
   let previewChoice = null;
+  // This account's read receipts (Settings > Privacy > Receipts): on, as the app's own default.
+  let readReceipts = true;
   const snapshot = () => ({ connectionPrivacy: choice, configured, readFailed: false, applies: true, linkPreviewsDefault: choice === "standard" });
   const previews = () => {
     const value = previewChoice ?? choice === "standard";
@@ -17,6 +19,12 @@ export function connectionPrivacyHandlers(context) {
         choice = args.choice;
         configured = true;
         return snapshot();
+      },
+      get_receipt_settings: () => ({ readReceipts }),
+      set_receipt_settings(args) {
+        if (typeof args.readReceipts !== "boolean") throw { code: "receipt_settings_unavailable" };
+        readReceipts = args.readReceipts;
+        return { readReceipts };
       },
       link_previews_get: previews,
       link_previews_set(args) {
