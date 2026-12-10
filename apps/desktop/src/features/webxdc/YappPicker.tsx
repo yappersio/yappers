@@ -200,6 +200,9 @@ export function YappPickerView({
   function addSources() {
     return (
       <div {...scope("sources")}>
+        {model.catalogUnavailable && (
+          <p data-type="caption" role="status" {...scope("group-empty")}>{text.catalogUnavailable}</p>
+        )}
         <ul {...scope("choices")}>
           <li>
             <button type="button" {...scope("choice")} aria-busy={blocked || undefined} disabled={blocked}

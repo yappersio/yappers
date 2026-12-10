@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
-import { embedFor, VIDEO_WRAPPER_ORIGIN, type EmbedPlan } from "./embedModel";
+import { embedFor, VIDEO_WRAPPER_ORIGIN, YOUTUBE_EMBED_ORIGIN, type EmbedPlan } from "./embedModel";
 import { ProviderEmbedView } from "./ProviderEmbed";
 
 const VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42";
@@ -70,12 +70,13 @@ describe("a YouTube card", () => {
     expect(byRole(view(true), "button", "Open in browser")).not.toBeNull();
   });
 
-  it("mounts the yappers.io wrapper player, sandboxed, only once it is playing", () => {
+  it("mounts the privacy-enhanced player directly, sandboxed, only once it is playing", () => {
     const html = view(true);
     const [frame] = all(html, (node) => node.tag === "iframe");
     expect(part(html, "root")[0]?.attrs["data-state"]).toBe("playing");
     const source = frame?.attrs["src"] ?? "";
-    expect(source.startsWith(`${VIDEO_WRAPPER_ORIGIN}/embed/video/?p=youtube&id=dQw4w9WgXcQ`)).toBe(true);
+    expect(source.startsWith(`${YOUTUBE_EMBED_ORIGIN}/embed/dQw4w9WgXcQ?`)).toBe(true);
+    expect(new URL(source).searchParams.get("autoplay")).toBe("1");
     expect(new URL(source).searchParams.get("start")).toBe("42");
     expect(frame?.attrs["referrerPolicy"]).toBe("strict-origin-when-cross-origin");
     expect(frame?.attrs["aria-label"]).toBe("YouTube player");
@@ -83,6 +84,17 @@ describe("a YouTube card", () => {
     expect(sandbox).toEqual(["allow-presentation", "allow-same-origin", "allow-scripts"]);
     expect(byRole(html, "button", "Stop")).not.toBeNull();
     expect(byRole(html, "button", "Play video")).toBeNull();
+  });
+
+  it("plays through the yappers.io wrapper page when it is asked to (Apple webviews)", () => {
+    const html = draw(
+      <ProviderEmbedView plan={plan(VIDEO, "youtube")} playing wrapper
+        onPlay={() => {}} onStop={() => {}} onOpenLink={() => {}} />,
+    );
+    const [frame] = all(html, (node) => node.tag === "iframe");
+    const source = frame?.attrs["src"] ?? "";
+    expect(source.startsWith(`${VIDEO_WRAPPER_ORIGIN}/embed/video/?p=youtube&id=dQw4w9WgXcQ`)).toBe(true);
+    expect(new URL(source).searchParams.get("start")).toBe("42");
   });
 
   it("never lets the player open windows, forms or top navigation", () => {

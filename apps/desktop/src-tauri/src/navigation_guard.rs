@@ -186,13 +186,7 @@ mod tests {
     #[test]
     fn the_guard_decides_only_for_the_main_app_webview() {
         assert!(guards(crate::window_lifecycle::MAIN_WINDOW_LABEL));
-        for label in [
-            "webxdc",
-            "xdc",
-            "webxdc-self-test",
-            "panic",
-            "",
-        ] {
+        for label in ["webxdc", "xdc", "webxdc-self-test", "panic", ""] {
             assert!(!guards(label), "{label}");
         }
         // The runner is not a Tauri webview at all: on desktop it is built with wry directly,
@@ -254,6 +248,7 @@ mod tests {
     fn the_embed_origins_load_only_where_a_frame_may_be_asking() {
         let policy = policy();
         for player in [
+            "https://www.youtube-nocookie.com/embed/abc?autoplay=1",
             "https://yappers.io/embed/video/?p=youtube&id=abc",
             "https://player.vimeo.com/video/1",
             "https://open.spotify.com/embed/track/1",

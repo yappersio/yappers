@@ -11,6 +11,7 @@ mod fetch;
 mod format;
 mod link;
 
+pub(crate) use fetch::answers_directly;
 pub(crate) use link::LinkedYapp;
 
 use std::sync::{Mutex, OnceLock};

@@ -14,6 +14,7 @@ import {
   youtubeEmbedUrl,
   youtubeStart,
   VIDEO_WRAPPER_ORIGIN,
+  YOUTUBE_EMBED_ORIGIN,
 } from "./embedModel";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
@@ -90,19 +91,23 @@ describe("which addresses get an embed", () => {
 });
 
 describe("the player address", () => {
-  it("is the yappers.io wrapper page for that video and nothing else", () => {
-    const address = youtubeEmbedUrl({
-      kind: "youtube",
-      href: "https://youtu.be/dQw4w9WgXcQ",
-      videoId: "dQw4w9WgXcQ",
-      start: null,
-    });
+  it("is the privacy-enhanced embed of that video, directly, and nothing else", () => {
+    const plan = { kind: "youtube" as const, href: "https://youtu.be/dQw4w9WgXcQ", videoId: "dQw4w9WgXcQ", start: null };
+    const address = youtubeEmbedUrl(plan);
+    expect(address.startsWith(`${YOUTUBE_EMBED_ORIGIN}/embed/dQw4w9WgXcQ?`)).toBe(true);
+    expect(YOUTUBE_EMBED_ORIGIN).toBe("https://www.youtube-nocookie.com");
+    expect(new URL(address).origin).toBe(YOUTUBE_EMBED_ORIGIN);
+    expect(new URL(address).searchParams.get("autoplay")).toBe("1");
+    expect(new URL(address).searchParams.get("start")).toBeNull();
+  });
+
+  it("is the yappers.io wrapper page for that video when the wrapper is asked for", () => {
+    const address = youtubeEmbedUrl({ kind: "youtube", href: "x", videoId: "dQw4w9WgXcQ", start: null }, true);
     expect(address.startsWith(`${VIDEO_WRAPPER_ORIGIN}/embed/video/?`)).toBe(true);
     expect(VIDEO_WRAPPER_ORIGIN).toBe("https://yappers.io");
     expect(new URL(address).origin).toBe(VIDEO_WRAPPER_ORIGIN);
     expect(new URL(address).searchParams.get("p")).toBe("youtube");
     expect(new URL(address).searchParams.get("id")).toBe("dQw4w9WgXcQ");
-    expect(new URL(address).searchParams.get("start")).toBeNull();
   });
 
   it("starts at the time the address named", () => {

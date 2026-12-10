@@ -102,6 +102,8 @@ pub(crate) enum CatalogError {
     UnknownApp,
     NeedsNewerApp,
     Offline,
+    /// The catalog's address redirects away from our domain or does not answer: not published yet.
+    Unavailable,
     TooLarge,
     SizeMismatch,
     HashMismatch,
@@ -127,6 +129,7 @@ impl CatalogError {
             Self::UnknownApp => "webxdc_catalog_unknown_app",
             Self::NeedsNewerApp => "webxdc_catalog_needs_newer_app",
             Self::Offline => "webxdc_catalog_offline",
+            Self::Unavailable => "webxdc_catalog_unavailable",
             Self::TooLarge => "webxdc_catalog_too_large",
             Self::SizeMismatch => "webxdc_catalog_size_mismatch",
             Self::HashMismatch => "webxdc_catalog_sha_mismatch",
@@ -287,6 +290,22 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
+
+    #[test]
+    fn an_unpublished_catalog_is_not_a_broken_one() {
+        assert_eq!(
+            CatalogError::Unavailable.code(),
+            "webxdc_catalog_unavailable"
+        );
+        assert_ne!(
+            CatalogError::Unavailable.code(),
+            CatalogError::WrongHost.code()
+        );
+        assert_eq!(
+            CatalogError::BadSignature.code(),
+            "webxdc_catalog_signature"
+        );
+    }
     use crate::signed_catalog::{MAX_LANGUAGES, STICKER_CATALOG_DOMAIN, domain_message};
 
     fn signing_key(seed: u8) -> SigningKey {
