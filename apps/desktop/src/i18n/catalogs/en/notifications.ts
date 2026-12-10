@@ -113,6 +113,7 @@ export const notificationsMessages = {
         : `Muted \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"} left`,
   },
   conversationGone: "That conversation is no longer available.",
+  muteLimitReached: "Too many muted Spaces or channels. Unmute one to mute another.",
   toast: {
     newMessage: "New message",
     newMention: "New mention",

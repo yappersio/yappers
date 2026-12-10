@@ -121,6 +121,7 @@ export const notificationsMessages = {
     },
   },
   conversationGone: "Esa conversación ya no está disponible.",
+  muteLimitReached: "Hay demasiados Spaces o canales silenciados. Reactiva el sonido de uno para silenciar otro.",
   toast: {
     newMessage: "Mensaje nuevo",
     newMention: "Mención nueva",

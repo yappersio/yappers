@@ -163,6 +163,35 @@ export function sweepEndedMutes(
   };
 }
 
+/**
+ * The preferences without the mutes of Spaces and groups that are no longer in the directory
+ * (`known`: every Space id and group id the account holds): their list entries, their channels'
+ * entries and their timed ends. The same object when nothing was left over.
+ */
+export function pruneMissingMutes(
+  preferences: NotificationPreferences,
+  known: ReadonlySet<string>,
+): NotificationPreferences {
+  const spaceOf = (key: string): string => key.split("/")[0] ?? "";
+  const mutedSpaces = preferences.mutedSpaces.filter((id) => known.has(id));
+  const mutedChannels = preferences.mutedChannels.filter((key) => known.has(spaceOf(key)));
+  const keepEnd = (key: string): boolean => {
+    if (key.startsWith("space:")) return known.has(key.slice("space:".length));
+    if (key.startsWith("channel:")) return known.has(spaceOf(key.slice("channel:".length)));
+    if (key.startsWith("chat:group:")) return known.has(key.slice("chat:group:".length));
+    return true;
+  };
+  const kept = Object.entries(preferences.mutedUntil).filter(([key]) => keepEnd(key));
+  if (
+    mutedSpaces.length === preferences.mutedSpaces.length &&
+    mutedChannels.length === preferences.mutedChannels.length &&
+    kept.length === Object.keys(preferences.mutedUntil).length
+  ) {
+    return preferences;
+  }
+  return { ...preferences, mutedSpaces, mutedChannels, mutedUntil: Object.fromEntries(kept) };
+}
+
 /** Whether the sounds can be heard at all: switched on and not turned down to nothing. */
 export function soundsAudible(preferences: NotificationPreferences): boolean {
   return preferences.sounds && preferences.volume > 0;
@@ -263,12 +292,19 @@ export interface NotificationPreferencesState {
    * there nothing is expected to persist, so nothing failed.
    */
   saveFailed: boolean;
+  /**
+   * Counts the mutes refused because a list was full: the one place a person is told a mute did
+   * not stick (`NotificationOwner` shows it), whichever screen asked.
+   */
+  muteRefusals: number;
   update(patch: NotificationSettingsPatch): void;
   /** `endsAt` (epoch ms) makes the mute end by itself; without it a mute lasts until turned off. */
   setSpaceMuted(spaceId: string, muted: boolean, endsAt?: number): void;
   setChannelMuted(spaceId: string, channelId: string, muted: boolean, endsAt?: number): void;
   /** Mutes a direct or group chat until `endsAt`, or clears its timed mute with `null`. */
   setChatMutedUntil(chatKey: string, endsAt: number | null): void;
+  /** Drops the mutes of Spaces and groups that are not in `known` any more. */
+  pruneMissing(known: ReadonlySet<string>): void;
 }
 
 export type NotificationPreferencesStore = StoreApi<NotificationPreferencesState>;
@@ -362,11 +398,13 @@ export function createNotificationPreferencesStore(
       arm(preferences);
       saveNoticePolicyNow(preferences);
     };
+    const refuse = () => set({ muteRefusals: get().muteRefusals + 1 });
     const initial = sweepEndedMutes(readNotificationPreferences(getStorage()), Date.now());
     queueMicrotask(() => arm(get().preferences));
     return {
       preferences: initial,
       saveFailed: false,
+      muteRefusals: 0,
       update(patch) {
         const current = get().preferences;
         const volume =
@@ -392,7 +430,7 @@ export function createNotificationPreferencesStore(
           spaceMuteKey(spaceId),
           muted ? (endsAt ?? null) : null,
         );
-        if (mutedSpaces === null || mutedUntil === null) return;
+        if (mutedSpaces === null || mutedUntil === null) return refuse();
         if (mutedSpaces === current.mutedSpaces && sameEnds(mutedUntil, current.mutedUntil)) return;
         commit({ ...current, mutedSpaces, mutedUntil });
       },
@@ -405,7 +443,7 @@ export function createNotificationPreferencesStore(
           channelMuteUntilKey(key),
           muted ? (endsAt ?? null) : null,
         );
-        if (mutedChannels === null || mutedUntil === null) return;
+        if (mutedChannels === null || mutedUntil === null) return refuse();
         if (mutedChannels === current.mutedChannels && sameEnds(mutedUntil, current.mutedUntil)) {
           return;
         }
@@ -414,8 +452,14 @@ export function createNotificationPreferencesStore(
       setChatMutedUntil(chatKey, endsAt) {
         const current = get().preferences;
         const mutedUntil = withEnd(current.mutedUntil, chatMuteKey(chatKey), endsAt);
-        if (mutedUntil === null || sameEnds(mutedUntil, current.mutedUntil)) return;
+        if (mutedUntil === null) return refuse();
+        if (sameEnds(mutedUntil, current.mutedUntil)) return;
         commit({ ...current, mutedUntil });
+      },
+      pruneMissing(known) {
+        const current = get().preferences;
+        const pruned = pruneMissingMutes(current, known);
+        if (pruned !== current) commit(pruned);
       },
     };
   });

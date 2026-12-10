@@ -254,3 +254,68 @@ describe("the notification preferences store", () => {
     expect(store.getState().saveFailed).toBe(false);
   });
 });
+
+describe("mutes at the cap and mutes left over", () => {
+  const id = (index: number): string => index.toString(16).padStart(64, "0");
+
+  it("counts a refused mute at the cap instead of doing nothing silently", () => {
+    const { store } = setup();
+    for (let index = 0; index < MAX_MUTED_SPACES; index += 1) store.getState().setSpaceMuted(id(index), true);
+    expect(store.getState().preferences.mutedSpaces).toHaveLength(MAX_MUTED_SPACES);
+    expect(store.getState().muteRefusals).toBe(0);
+    store.getState().setSpaceMuted(id(MAX_MUTED_SPACES), true);
+    expect(store.getState().preferences.mutedSpaces).toHaveLength(MAX_MUTED_SPACES);
+    expect(store.getState().muteRefusals).toBe(1);
+    // Unmuting at the cap is never refused, and frees a place.
+    store.getState().setSpaceMuted(id(0), false);
+    store.getState().setSpaceMuted(id(MAX_MUTED_SPACES), true);
+    expect(store.getState().muteRefusals).toBe(1);
+    expect(isSpaceMuted(store.getState().preferences, id(MAX_MUTED_SPACES))).toBe(true);
+  });
+
+  it("counts a refused channel mute at the cap", () => {
+    const { store } = setup();
+    for (let index = 0; index < MAX_MUTED_CHANNELS; index += 1) {
+      store.getState().setChannelMuted(id(1), id(index), true);
+    }
+    store.getState().setChannelMuted(id(1), id(MAX_MUTED_CHANNELS), true);
+    expect(store.getState().muteRefusals).toBe(1);
+    expect(store.getState().preferences.mutedChannels).toHaveLength(MAX_MUTED_CHANNELS);
+  });
+
+  it("drops the mutes of Spaces and groups that left the directory, and only those", () => {
+    const { store, memory } = setup();
+    const gone = id(1);
+    const kept = id(2);
+    const goneChannel = id(3);
+    const state = store.getState();
+    state.setSpaceMuted(gone, true, Date.now() + 60_000);
+    state.setSpaceMuted(kept, true);
+    state.setChannelMuted(gone, goneChannel, true, Date.now() + 60_000);
+    state.setChannelMuted(kept, goneChannel, true);
+    state.setChatMutedUntil(`group:${gone}`, Date.now() + 60_000);
+    state.setChatMutedUntil(`dm:${gone}`, Date.now() + 60_000);
+
+    store.getState().pruneMissing(new Set([kept]));
+
+    const after = store.getState().preferences;
+    expect(after.mutedSpaces).toEqual([kept]);
+    expect(after.mutedChannels).toEqual([channelMuteKey(kept, goneChannel)]);
+    // A direct chat is not in the Space directory: its timed mute stays.
+    expect(Object.keys(after.mutedUntil)).toEqual([`chat:dm:${gone}`]);
+    expect(saved(memory)).toMatchObject({ mutedSpaces: [kept] });
+
+    const before = store.getState().preferences;
+    store.getState().pruneMissing(new Set([kept]));
+    expect(store.getState().preferences).toBe(before);
+  });
+
+  it("frees a full list by pruning, so a new mute sticks", () => {
+    const { store } = setup();
+    for (let index = 0; index < MAX_MUTED_SPACES; index += 1) store.getState().setSpaceMuted(id(index), true);
+    store.getState().pruneMissing(new Set([id(0)]));
+    store.getState().setSpaceMuted(id(1000), true);
+    expect(store.getState().muteRefusals).toBe(0);
+    expect(isSpaceMuted(store.getState().preferences, id(1000))).toBe(true);
+  });
+});

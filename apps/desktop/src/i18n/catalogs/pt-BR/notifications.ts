@@ -116,6 +116,7 @@ export const notificationsMessages = {
         : `Silenciado \u{b7} ${remaining.amount === 1 ? "falta" : "faltam"} ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"}`,
   },
   conversationGone: "Essa conversa não está mais disponível.",
+  muteLimitReached: "Há Spaces ou canais silenciados demais. Reative um para silenciar outro.",
   toast: {
     newMessage: "Nova mensagem",
     newMention: "Nova menção",

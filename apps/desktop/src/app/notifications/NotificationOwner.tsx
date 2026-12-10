@@ -45,6 +45,7 @@ import { deviceRevocationState } from "../../features/devices/deviceRevocationSt
 import { createNotificationPriorityOwner } from "./notificationPriorityOwner";
 import { notificationLevelsStore } from "./notificationLevels";
 import { notificationPreferencesStore } from "./notificationPreferences";
+import { toast } from "../../shared/ui/overlay/toast";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
   createAndroidOsNotifier,
@@ -131,6 +132,20 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   chatLockCopy.current = messages.chatLock;
   const openTargetRef = useRef(openTarget);
   openTargetRef.current = openTarget;
+  // A mute refused because its list is full is said out loud, whichever screen asked for it.
+  useEffect(() => {
+    let seen = notificationPreferencesStore.getState().muteRefusals;
+    return notificationPreferencesStore.subscribe((state) => {
+      if (state.muteRefusals === seen) return;
+      seen = state.muteRefusals;
+      toast.show({
+        tone: "danger",
+        title: mobileCopy.current.muteLimitReached,
+        dedupeKey: "notification-mute-limit",
+        owner: "notifications",
+      });
+    });
+  }, []);
 
   const engine = useMemo(
     () =>

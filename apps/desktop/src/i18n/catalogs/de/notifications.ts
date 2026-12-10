@@ -115,6 +115,7 @@ export const notificationsMessages = {
         : `Stumm \u{b7} noch ${remaining.amount} ${remaining.unit === "minutes" ? "Min." : "Std."}`,
   },
   conversationGone: "Diese Unterhaltung ist nicht mehr verfügbar.",
+  muteLimitReached: "Zu viele Spaces oder Kanäle stummgeschaltet. Hebe bei einem die Stummschaltung auf, um einen weiteren stummzuschalten.",
   toast: {
     newMessage: "Neue Nachricht",
     newMention: "Neue Erwähnung",

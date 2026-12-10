@@ -94,6 +94,13 @@ export function useGroupsOwner(accountId: string): void {
         emit({ accountId, groups, calls, previews, spaces: spacesResult.status === "fulfilled" ? spacesResult.value : value.spaces,
           spacesComplete: spacesResult.status === "fulfilled", loading: false,
           errorCode: groupsResult.status === "rejected" ? commandErrorCode(groupsResult.reason) : null });
+        // Both lists came whole: a mute of a Space or group that is not in them is left over, and
+        // would only fill the mute lists up (a mute past the cap is refused).
+        if (groupsResult.status === "fulfilled" && spacesResult.status === "fulfilled") {
+          notificationPreferencesStore.getState().pruneMissing(
+            new Set([...groups.map((group) => group.groupId), ...spacesResult.value.map((space) => space.spaceId)]),
+          );
+        }
       } finally {
         running = false;
         drain();

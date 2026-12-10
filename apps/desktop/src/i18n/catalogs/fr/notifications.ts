@@ -120,6 +120,7 @@ export const notificationsMessages = {
           }`,
   },
   conversationGone: "Cette conversation n'est plus disponible.",
+  muteLimitReached: "Trop de Spaces ou de salons en sourdine. Réactive-en un pour en mettre un autre en sourdine.",
   toast: {
     newMessage: "Nouveau message",
     newMention: "Nouvelle mention",

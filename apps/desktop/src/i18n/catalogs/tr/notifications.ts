@@ -109,6 +109,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
         : `Sessiz \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "dk" : "sa"} kaldı`,
   },
   conversationGone: "Bu sohbet artık yok.",
+  muteLimitReached: "Çok fazla Space ya da kanal sessize alındı. Başkasını sessize almak için birinin sesini aç.",
   toast: {
     newMessage: "Yeni mesaj",
     newMention: "Yeni bahsetme",
