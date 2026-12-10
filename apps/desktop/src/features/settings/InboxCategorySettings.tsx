@@ -9,11 +9,12 @@ import { inboxCopy } from "../../app/notifications/inboxCopy";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { SettingsGroup } from "./SettingsPage";
 import { isIosRuntime } from "../../shared/platform/iosRuntime";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 export function InboxCategorySettings() {
   const text = inboxCopy(useI18n().locale);
   const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
   return (
-    <SettingsGroup title={text.categories}>
+    <SettingsGroup title={isMobileRuntime() ? undefined : text.categories}>
       {INBOX_CATEGORIES.map((category) => (
         <HubSwitch
           key={category}
