@@ -38,7 +38,6 @@ export function HistoryRequestRow({
   return (
     <ProfileActionRow
       icon={<History aria-hidden="true" />}
-      chevron
       state={stateText}
       tip={<HubInfoTip label={text.tipLabel}>{text.tip(name)}</HubInfoTip>}
       onClick={() => show(accountId, peerAccountId, name)}

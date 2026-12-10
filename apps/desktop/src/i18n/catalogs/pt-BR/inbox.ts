@@ -114,6 +114,7 @@ export const inboxTitles = {
 export const backupBuddyMessages = {
   title: "Amigo de confiança",
   action: (name: string) => `Adicionar ${name} como amigo de confiança`,
+  actionShort: "Adicionar como amigo de confiança",
   manage: "Configurações de amigo de confiança",
   stop: "Remover",
   benefit:

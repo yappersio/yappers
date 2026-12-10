@@ -262,7 +262,7 @@ export const messagesMessages = {
   localControls: "Sur cet appareil",
   localControlsDetail:
     "Chacun de tes appareils garde son propre historique.",
-  clearThisDeviceEllipsis: "Effacer la copie de cet appareil…",
+  clearThisDeviceEllipsis: "Effacer sur cet appareil…",
   clearThisDeviceTitle: "Effacer la copie de cet appareil ?",
   clearThisDeviceDetail: (name: string) =>
     `Ta conversation avec ${name} est retirée de cet appareil. C'est irréversible.`,

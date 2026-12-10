@@ -262,7 +262,7 @@ export const messagesMessages = {
   localControls: "En este dispositivo",
   localControlsDetail:
     "Cada uno de tus dispositivos guarda su propio historial.",
-  clearThisDeviceEllipsis: "Borrar la copia de este dispositivo…",
+  clearThisDeviceEllipsis: "Borrar en este dispositivo…",
   clearThisDeviceTitle: "¿Borrar la copia de este dispositivo?",
   clearThisDeviceDetail: (name: string) =>
     `Tu chat con ${name} se quita de este dispositivo. No se puede deshacer.`,
