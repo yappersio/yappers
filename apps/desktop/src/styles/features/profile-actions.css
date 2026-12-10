@@ -27,7 +27,8 @@
 
 .hub-scope-profile-action.hub-part-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* The (?) column is always there, so every row's chevron and state line up. */
+  grid-template-columns: minmax(0, 1fr) var(--hub-control-sm, 32px);
   align-items: center;
   gap: var(--hub-space-1);
   min-inline-size: 0;
@@ -86,7 +87,7 @@
 .hub-scope-profile-action.hub-part-chevron { display: grid; color: var(--hub-text-tertiary); }
 .hub-scope-profile-action.hub-part-chevron > svg { inline-size: var(--hub-icon-md, 18px); block-size: var(--hub-icon-md, 18px); }
 
-.hub-scope-profile-action.hub-part-tip { display: grid; place-items: center; padding-inline-end: var(--hub-space-1); }
+.hub-scope-profile-action.hub-part-tip { display: grid; place-items: center; }
 
 .hub-scope-profile-action.hub-part-row[data-tone="danger"] .hub-part-press,
 .hub-scope-profile-action.hub-part-row[data-tone="danger"] .hub-part-icon { color: var(--hub-danger-ink); }
