@@ -193,7 +193,7 @@ pub async fn connect_alpn(
 }
 
 /// [`connect_alpn`] with a transport config of its own (P7 4.6: the blob
-/// fetch dial gets a 2.5 MB stream window).
+/// fetch dial gets a 7.5 MB stream window).
 pub async fn connect_alpn_with_transport(
     endpoint: &Endpoint,
     destination: impl Into<EndpointAddr>,

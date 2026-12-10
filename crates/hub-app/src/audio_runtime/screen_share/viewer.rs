@@ -1460,6 +1460,18 @@ impl ShareHub {
             return;
         }
         self.expire_link_waits();
+        let parent_rtt = self
+            .focus
+            .as_ref()
+            .and_then(|viewer| {
+                viewer
+                    .parent
+                    .and_then(|parent| self.link_of(parent.unwrap_or(viewer.sharer)))
+            })
+            .and_then(|link| link.carrier.stats().rtt);
+        if let Some(viewer) = self.focus.as_mut() {
+            viewer.reorder.set_round_trip(parent_rtt);
+        }
         let now = Instant::now();
         if let Some(mut viewer) = self.focus.take_if(|viewer| viewer.counters.due(now)) {
             self.report_viewer(&mut viewer, false);

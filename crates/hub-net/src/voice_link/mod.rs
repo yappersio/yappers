@@ -95,9 +95,10 @@ pub use transport::{
     VoiceLinkTransport, voice_queue_is_stale,
 };
 pub use video::{
-    CAMERA_STREAM_PRIORITY, CONTROL_STREAM_PRIORITY, SOUND_STREAM_PRIORITY,
-    VIDEO_FRAME_READ_TIMEOUT, VIDEO_STREAM_PRIORITY, VideoFrameIoError, VideoSend, VideoSendStream,
-    read_video_frame, read_video_frame_body, read_video_frame_header, write_video_frame,
+    CAMERA_STREAM_PRIORITY, CONTROL_STREAM_PRIORITY, KEYFRAME_PRIORITY_RAISE,
+    SOUND_STREAM_PRIORITY, VIDEO_FRAME_READ_TIMEOUT, VIDEO_STREAM_PRIORITY, VideoFrameIoError,
+    VideoSend, VideoSendStream, read_video_frame, read_video_frame_body, read_video_frame_header,
+    write_video_frame,
 };
 
 /// Most voice links one device holds: one to every other participant of a

@@ -21,6 +21,8 @@ struct WriterState {
     next: Instant,
     accepted_bytes: u64,
     resets: u64,
+    /// Every priority a frame's stream was raised to.
+    priorities: Vec<i32>,
 }
 
 struct ControlledCarrier {
@@ -127,6 +129,9 @@ impl VideoSend for ControlledWrite {
     fn reset(&mut self) {
         lock(&self.state).resets += 1;
     }
+    fn set_priority(&mut self, priority: i32) {
+        lock(&self.state).priorities.push(priority);
+    }
 }
 
 struct SenderFixture {
@@ -147,6 +152,7 @@ impl SenderFixture {
                 next: Instant::now(),
                 accepted_bytes: 0,
                 resets: 0,
+                priorities: Vec::new(),
             })),
         });
         let keys = LinkKeys {
@@ -491,5 +497,29 @@ async fn existing_memory_stalled_end_is_broken_pipe_not_a_successful_discard() {
             .expect_err("stalled memory fails")
             .kind(),
         std::io::ErrorKind::BrokenPipe
+    );
+}
+
+/// A keyframe's stream goes out ahead of the screen's delta frames, so the
+/// deltas that need it cannot finish first on a slow round trip; the deltas
+/// keep their lane's priority.
+#[tokio::test(start_paused = true)]
+async fn a_keyframes_stream_is_raised_over_its_lanes_delta_frames() {
+    let fixture = SenderFixture::new(WriterMode::SuccessfulDiscard);
+    for sequence in 0..3 {
+        fixture.sender.push(
+            LaneKey::own(TrackKind::SCREEN, 0),
+            &fixture.frame(sequence, sequence == 0),
+            256 * 1024,
+        );
+        settle().await;
+    }
+    assert_eq!(
+        lock(&fixture.carrier.state).priorities,
+        [
+            hub_net::voice_link::VIDEO_STREAM_PRIORITY
+                + hub_net::voice_link::KEYFRAME_PRIORITY_RAISE
+        ],
+        "only the keyframe's stream is raised"
     );
 }

@@ -36,10 +36,17 @@ pub const SOUND_STREAM_PRIORITY: i32 = 5;
 pub const CAMERA_STREAM_PRIORITY: i32 = 3;
 /// The priority of every screen video frame stream, below the camera's.
 pub const VIDEO_STREAM_PRIORITY: i32 = 0;
+/// What a keyframe's stream is raised by over its lane's other frames
+/// ([`VideoSend::set_priority`]). Equal streams share the connection in
+/// turns, so the small delta frames sent after a large keyframe finished
+/// before it: before the first keyframe they were skipped, after it they
+/// opened a gap, and both grow with the round trip the keyframe needs.
+/// Raised, the keyframe goes first and the frames that need it follow.
+pub const KEYFRAME_PRIORITY_RAISE: i32 = 1;
 
 const _: () = assert!(CONTROL_STREAM_PRIORITY > SOUND_STREAM_PRIORITY);
-const _: () = assert!(SOUND_STREAM_PRIORITY > CAMERA_STREAM_PRIORITY);
-const _: () = assert!(CAMERA_STREAM_PRIORITY > VIDEO_STREAM_PRIORITY);
+const _: () = assert!(SOUND_STREAM_PRIORITY > CAMERA_STREAM_PRIORITY + KEYFRAME_PRIORITY_RAISE);
+const _: () = assert!(CAMERA_STREAM_PRIORITY > VIDEO_STREAM_PRIORITY + KEYFRAME_PRIORITY_RAISE);
 
 /// How long reading one frame's stream may take before it is given up.
 pub const VIDEO_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,6 +61,11 @@ pub trait VideoSend: AsyncWrite + Send + Unpin {
     /// Gives the frame up: the peer's read of the stream fails. Nothing
     /// once the stream is finished or reset already.
     fn reset(&mut self);
+
+    /// Writes this stream's bytes ahead of lower-priority streams, as a
+    /// keyframe's ([`KEYFRAME_PRIORITY_RAISE`]). Nothing on a stream that
+    /// has no priorities.
+    fn set_priority(&mut self, _priority: i32) {}
 }
 
 /// One video frame's stream, as a voice link or live-audio connection opens
@@ -64,6 +76,10 @@ impl VideoSend for SendStream {
     fn reset(&mut self) {
         let _ = SendStream::reset(self, VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
     }
+
+    fn set_priority(&mut self, priority: i32) {
+        let _ = SendStream::set_priority(self, priority);
+    }
 }
 
 impl VideoSend for HubSendStream {
@@ -71,6 +87,10 @@ impl VideoSend for HubSendStream {
         let _ = self
             .send_mut()
             .reset(VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
+    }
+
+    fn set_priority(&mut self, priority: i32) {
+        let _ = self.send_mut().set_priority(priority);
     }
 }
 

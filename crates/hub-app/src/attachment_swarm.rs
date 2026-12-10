@@ -9,8 +9,16 @@
 //! The scheduler is continuous, not round based: whenever a holder has a free
 //! slot and data is missing that is not in flight, the next span in file order
 //! goes to it. A holder starts with one slot under 4 MiB, else two; two spans
-//! delivered at 1 MiB/s or more raise it to four, under 256 KiB/s or a relayed
-//! path lower it to one, and a cut stream lowers it by one (never below one).
+//! delivered at 1 MiB/s or more raise it to four, under 256 KiB/s lower it to
+//! one, a relayed path holds it at two, and a cut stream lowers it by one
+//! (never below one). Two on a relay are not for more of the relay: the
+//! provider paces all its relayed serving together. They are staggered: a
+//! relayed holder's next span starts only once each of its running spans is
+//! half delivered, so one span streams while the other's permit and GET make
+//! their round trips, and the relay is not idle between spans. Two spans
+//! started together would share the relay, end together and wait out those
+//! round trips together; with one slot, or two in step, a 300 ms round trip
+//! cost the fake relay a sixth of a download.
 //! At most [`SWARM_PARALLEL_HOLDERS`] holders are active and [`SWARM_MAX_GETS`]
 //! GETs run at once; when an active holder is dropped, the next holder that has
 //! not been asked takes its place, as the old engine did.
@@ -70,6 +78,9 @@ pub(crate) const SWARM_BUSY_ANSWERS: u8 = 3;
 const SWARM_FAST_RATE_BYTES_PER_SECOND: u64 = 1024 * 1024;
 /// The total rate under which a holder's slots are lowered to one.
 const SWARM_SLOW_RATE_BYTES_PER_SECOND: u64 = 256 * 1024;
+/// A relayed holder's slots: one span streaming while the next one's permit
+/// and request make their round trips (see the module doc).
+const SWARM_RELAYED_SLOTS: usize = 2;
 /// A span is only stolen when its estimated remainder is over this.
 const SWARM_STEAL_MIN_REMAINING: Duration = Duration::from_secs(3);
 /// ... and over this many times what the idle holder would need.
@@ -258,7 +269,9 @@ impl<H> HolderState<H> {
         if delivered.relayed {
             self.relayed = true;
         }
-        if self.relayed || rate < SWARM_SLOW_RATE_BYTES_PER_SECOND {
+        if self.relayed {
+            self.slots = SWARM_RELAYED_SLOTS;
+        } else if rate < SWARM_SLOW_RATE_BYTES_PER_SECOND {
             self.slots = 1;
         } else if self.delivered_spans >= 2 && rate >= SWARM_FAST_RATE_BYTES_PER_SECOND {
             self.slots = 4;
@@ -434,7 +447,9 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
         let mut whole = None;
         while running.len() < SWARM_MAX_GETS {
             let now = Instant::now();
-            let Some(index) = states.iter().position(|state| state.has_a_free_slot(now)) else {
+            let Some(index) = states.iter().enumerate().position(|(index, state)| {
+                state.has_a_free_slot(now) && (!state.relayed || staggered(&attempts, index))
+            }) else {
                 break;
             };
             match source.plan(states[index].span_bytes, &in_flight).await? {
@@ -568,6 +583,16 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
     }
 }
 
+/// Whether every running span of the holder at `index` is half delivered,
+/// so a relayed holder's next span overlaps its last one's second half (see
+/// the module doc).
+fn staggered<H>(attempts: &BTreeMap<u64, Attempt<H>>, index: usize) -> bool {
+    attempts
+        .values()
+        .filter(|attempt| attempt.holder_index == index && !attempt.cancelled)
+        .all(|attempt| attempt.progress.bytes().saturating_mul(2) >= attempt.bytes)
+}
+
 async fn run_attempt<S: SwarmSource>(
     id: u64,
     planned: PlannedSpan<S::Span>,
@@ -697,12 +722,20 @@ mod tests {
         /// Answers pool full until this long after its first attempt, then
         /// delivers at 8 MiB/s.
         PoolFullFor(Duration),
+        /// Delivers over a relayed path of this many bytes per second, which
+        /// every running span of the holder shares.
+        Relayed(u64),
     }
 
     /// How one test fetch delivers its span.
     enum Delivery {
         Rate(u64),
-        Trickle { chunk: u64, every: Duration },
+        /// Steps of 256 KiB, each waiting for the holder's one shared link.
+        Shared(u64),
+        Trickle {
+            chunk: u64,
+            every: Duration,
+        },
     }
 
     #[derive(Default)]
@@ -716,6 +749,8 @@ mod tests {
         active: BTreeMap<u8, usize>,
         peak_per_holder: BTreeMap<u8, usize>,
         peak: usize,
+        /// When the shared relayed link is free again.
+        link_free: Option<Instant>,
     }
 
     struct TestSource {
@@ -890,6 +925,7 @@ mod tests {
                 let span = planned.span.clone();
                 let delivery = match behaviour {
                     Behaviour::Delivers(rate) => Delivery::Rate(rate),
+                    Behaviour::Relayed(rate) => Delivery::Shared(rate),
                     Behaviour::Trickles { chunk, every } => Delivery::Trickle { chunk, every },
                     Behaviour::BusyFor(times) => {
                         let busy = {
@@ -958,6 +994,26 @@ mod tests {
                             progress.delivered(delivered);
                         }
                     }
+                    Delivery::Shared(rate) => {
+                        let step_bytes = (256 * 1024).min(bytes.max(1));
+                        while delivered < bytes {
+                            let step = step_bytes.min(bytes - delivered);
+                            let done = {
+                                let mut state = self.state();
+                                let starts = state
+                                    .link_free
+                                    .map_or(Instant::now(), |free| free.max(Instant::now()));
+                                let done = starts + duration_for(step, rate);
+                                state.link_free = Some(done);
+                                done
+                            };
+                            tokio::time::sleep_until(done).await;
+                            let from = delivered;
+                            delivered += step;
+                            record_chunk(&mut self.state(), holder, &span, from, delivered);
+                            progress.delivered(delivered);
+                        }
+                    }
                     Delivery::Trickle { chunk, every } => {
                         while delivered < bytes {
                             tokio::time::sleep(every).await;
@@ -980,7 +1036,7 @@ mod tests {
                 Ok(SpanDelivered {
                     bytes,
                     took: data,
-                    relayed: false,
+                    relayed: matches!(behaviour, Behaviour::Relayed(_)),
                 })
             })
         }
@@ -1088,6 +1144,31 @@ mod tests {
             "20 MiB at 1 MiB/s took {:?}",
             started.elapsed()
         );
+    }
+
+    /// One holder over a 2 MiB/s relay at a stable 300 ms round trip: the
+    /// permit's and the GET's round trips before each span overlap the span
+    /// still streaming, so the round trip costs nearly nothing over the link
+    /// time (32 s). With one slot it took 38 s, with two in step 36.4 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_relayed_holder_at_a_300_ms_round_trip_keeps_the_relay_busy() {
+        let source = TestSource::new(
+            64 * MIB,
+            &[(1, Behaviour::Relayed(2 * MIB))],
+            Duration::from_millis(300),
+        );
+        let started = Instant::now();
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1])
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(matches!(outcome, SwarmOutcome::Whole { .. }));
+        assert!(
+            elapsed <= Duration::from_millis(33_600),
+            "64 MiB over a 2 MiB/s relay at 300 ms took {elapsed:?} (1.05 x 32 s)"
+        );
+        assert_eq!(source.state().peak_per_holder[&1], SWARM_RELAYED_SLOTS);
+        assert_served_once(&source.state(), 64 * MIB);
     }
 
     /// Four holders at 1 MiB/s each finish in about a quarter of one
