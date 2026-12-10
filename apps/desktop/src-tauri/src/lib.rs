@@ -65,6 +65,8 @@ mod commands;
 #[cfg(feature = "gui")]
 mod community_catalog;
 #[cfg(feature = "gui")]
+mod data_export;
+#[cfg(feature = "gui")]
 mod composer_attachment_commands;
 #[cfg(feature = "gui")]
 mod connection_privacy_commands;
@@ -746,6 +748,7 @@ pub fn run() {
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
             startup_recovery::recover_data_and_restart,
+            startup_recovery::export_data_folder,
             startup_recovery::reset_revoked_device,
             salvage_commands::salvage_status,
             salvage_commands::salvage_scan,

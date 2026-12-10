@@ -309,6 +309,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "edit_direct_message",
     "enable_device_admin",
     "export_account_backup",
+    "export_data_folder",
     "export_logs",
     "expressions_delete",
     "expressions_sticker_bytes",

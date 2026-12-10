@@ -26,6 +26,7 @@ export {
 
 import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
+import { assertNonEmptyString } from "./scopedValidation";
 import { invoke } from "@tauri-apps/api/core";
 import { whenAccountsBound } from "../app/bootstrap/accountBoot";
 import type { Locale } from "../i18n/locale";
@@ -712,6 +713,35 @@ export async function moveDataAsideAndRestart(): Promise<void> {
  */
 export async function recoverDataAndRestart(): Promise<void> {
   await invoke<unknown>("recover_data_and_restart");
+}
+
+/** What "Export my data" copied: the new folder, the files copied and the files left out. */
+export interface DataExportResult {
+  destination: string;
+  copied: number;
+  failed: number;
+}
+
+/**
+ * Copies the failed account's data folder into a new folder inside one the person picks, for a
+ * disk that is full or failing. Nothing is moved or removed. `null`: the person cancelled the
+ * picker. A refusal is `{ code }`: `data_export_unavailable`, `data_export_busy`,
+ * `data_export_destination_inside` or `data_export_failed`.
+ */
+export async function exportDataFolder(): Promise<DataExportResult | null> {
+  const value = await invoke<unknown>("export_data_folder");
+  if (value === null) return null;
+  const response = record(value, "Data export response");
+  exactKeys(response, ["destination", "copied", "failed"], "Data export response");
+  assertNonEmptyString(response.destination, "Data export destination");
+  if (!Number.isSafeInteger(response.copied) || !Number.isSafeInteger(response.failed)) {
+    throw new BridgeValidationError("Data export counts are invalid");
+  }
+  return {
+    destination: response.destination,
+    copied: response.copied as number,
+    failed: response.failed as number,
+  };
 }
 
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */

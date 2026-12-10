@@ -137,6 +137,7 @@ permissions = [
   "allow-enable-device-admin",
   "allow-end-direct-poll",
   "allow-export-account-backup",
+  "allow-export-data-folder",
   "allow-export-logs",
   "allow-expressions-delete",
   "allow-expressions-sticker-bytes",

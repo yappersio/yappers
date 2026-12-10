@@ -187,6 +187,56 @@ impl StoreError {
     }
 }
 
+impl StoreFailureKind {
+    /// What the first store-level failure in `error`'s source chain means, or `None` when the
+    /// chain holds none: the first node [`Self::of_node`] can read decides. A wrapper made with
+    /// `#[error(transparent)]` hides the store error it holds from `source()`, so a caller that
+    /// knows such a wrapper reads its inner error itself and may start the walk there.
+    #[must_use]
+    pub fn of_chain(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        while let Some(node) = next {
+            if let Some(kind) = Self::of_node(node) {
+                return Some(kind);
+            }
+            next = node.source();
+        }
+        None
+    }
+
+    /// What one error means if it is a store error, a database error or an I/O error; `None` for
+    /// any other error.
+    #[must_use]
+    pub fn of_node(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        if let Some(store) = error.downcast_ref::<StoreError>() {
+            return Some(store.failure_kind());
+        }
+        if let Some(storage) = error.downcast_ref::<redb::StorageError>() {
+            return Some(storage_failure_kind(storage));
+        }
+        // The database's own errors carry their storage error as a variant, not as a source.
+        if let Some(redb::DatabaseError::Storage(storage)) =
+            error.downcast_ref::<redb::DatabaseError>()
+        {
+            return Some(storage_failure_kind(storage));
+        }
+        if let Some(redb::TransactionError::Storage(storage)) =
+            error.downcast_ref::<redb::TransactionError>()
+        {
+            return Some(storage_failure_kind(storage));
+        }
+        if let Some(redb::CommitError::Storage(storage)) = error.downcast_ref::<redb::CommitError>()
+        {
+            return Some(storage_failure_kind(storage));
+        }
+        if let Some(redb::TableError::Storage(storage)) = error.downcast_ref::<redb::TableError>()
+        {
+            return Some(storage_failure_kind(storage));
+        }
+        error.downcast_ref::<io::Error>().map(io_failure_kind)
+    }
+}
+
 fn storage_failure_kind(error: &redb::StorageError) -> StoreFailureKind {
     match error {
         redb::StorageError::Io(error) => io_failure_kind(error),
@@ -271,6 +321,42 @@ mod tests {
         assert_eq!(
             StoreError::DataDirLocked(std::path::PathBuf::from("data")).failure_kind(),
             StoreFailureKind::Busy
+        );
+    }
+
+    #[test]
+    fn the_first_store_failure_in_a_source_chain_decides() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("outer step failed")]
+        struct Outer(#[source] Middle);
+        #[derive(Debug, thiserror::Error)]
+        #[error("middle step failed")]
+        struct Middle(#[source] StoreError);
+        #[derive(Debug, thiserror::Error)]
+        #[error("no store error here")]
+        struct Plain;
+
+        let full = Outer(Middle(database_open(std::io::Error::from(
+            std::io::ErrorKind::StorageFull,
+        ))));
+        assert_eq!(StoreFailureKind::of_chain(&full), Some(StoreFailureKind::DiskFull));
+        let io = Outer(Middle(StoreError::DataDir(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        ))));
+        assert_eq!(StoreFailureKind::of_chain(&io), Some(StoreFailureKind::Io));
+        assert_eq!(StoreFailureKind::of_chain(&Plain), None);
+        // A wrapper that hides the store error leaves the database error under it: a full disk
+        // is still a full disk.
+        #[derive(Debug, thiserror::Error)]
+        #[error("hidden store step failed")]
+        struct Hidden(#[source] redb::DatabaseError);
+        let hidden = Hidden(redb::DatabaseError::Storage(redb::StorageError::Io(
+            std::io::Error::from(std::io::ErrorKind::StorageFull),
+        )));
+        assert_eq!(StoreFailureKind::of_chain(&hidden), Some(StoreFailureKind::DiskFull));
+        assert_eq!(
+            StoreFailureKind::of_chain(&std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Some(StoreFailureKind::DiskFull)
         );
     }
 }

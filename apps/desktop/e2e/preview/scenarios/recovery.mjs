@@ -10,6 +10,16 @@ export const RECOVERY_SCENARIOS = [
     params: { startupError: "store_corrupt" },
   },
   {
+    id: "recovery-disk-full",
+    world: "onboarding",
+    params: { startupError: "store_disk_full" },
+  },
+  {
+    id: "recovery-io-failed",
+    world: "onboarding",
+    params: { startupError: "store_io_failed" },
+  },
+  {
     id: "recovery-newer-app",
     world: "onboarding",
     params: { startupError: "store_needs_newer_app" },

@@ -52,6 +52,12 @@ export const recoveryMessages = {
   recoverNewerConfirm: "Beiseitelegen und wiederherstellen",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("de", code, "recovery.recoverDataFailed"),
+  exportData: "Meine Daten exportieren",
+  exportDataHint: "Dein Datenträger könnte defekt sein. Kopiere deine Daten zuerst auf ein anderes Laufwerk oder einen USB-Stick und versuche es dann erneut.",
+  exportDataDone: (destination: string) => `Nach ${destination} kopiert.`,
+  exportDataPartial: (destination: string, failed: number) => `Nach ${destination} kopiert. ${failed} Dateien ließen sich nicht lesen und fehlen.`,
+  exportDataFailed: (code: string): string =>
+    commandErrorMessage("de", code, "recovery.exportDataFailed"),
   freshStart: "Neu anfangen",
   freshStartTitle: "Deine Daten beiseitelegen?",
   freshStartDetail:

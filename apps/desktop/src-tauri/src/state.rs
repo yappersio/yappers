@@ -1725,6 +1725,24 @@ fn classify_keystore_refusal(
     }
 }
 
+/// What the first store-level failure in an activation error's source chain means. The account
+/// core's recovery wraps its store error with `#[error(transparent)]`, which hides it from
+/// `source()`, so that wrapper is read here; every other node is read by
+/// [`StoreFailureKind::of_node`].
+fn activation_failure_kind(error: &LocalAccountActivationError) -> Option<StoreFailureKind> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(node) = next {
+        if let Some(hub_app::AccountCoreRecoveryError::Store(store)) = node.downcast_ref() {
+            return Some(store.failure_kind());
+        }
+        if let Some(kind) = StoreFailureKind::of_node(node) {
+            return Some(kind);
+        }
+        next = node.source();
+    }
+    None
+}
+
 /// Why the desktop state did not open (R-DESK-3): every open error is one of these, so a failed
 /// start always opens the window on the startup error screen with a stable code, and never
 /// constructs a replacement account.
@@ -1786,7 +1804,15 @@ impl DesktopStartupFailure {
             DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(error)) => {
                 Self::from_store_error(error)
             }
-            DesktopOpenError::AccountActivation(_) => Self::StoreCorrupt,
+            // A disk that fails during activation (account-core recovery, the view rebuild, the
+            // runtime rebuild) is the disk's failure: the first store-level error in the chain
+            // decides, so a full disk or an I/O error is Retry and export, never Start fresh.
+            DesktopOpenError::AccountActivation(error) => {
+                match activation_failure_kind(error) {
+                    Some(kind) => Self::from_failure_kind(kind),
+                    None => Self::StoreCorrupt,
+                }
+            }
             DesktopOpenError::DataKeyRefused(_) => Self::KeystoreUnavailablePersistent,
             DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
                 Self::StoreOpen
@@ -1795,7 +1821,11 @@ impl DesktopStartupFailure {
     }
 
     fn from_store_error(error: &StoreError) -> Self {
-        match error.failure_kind() {
+        Self::from_failure_kind(error.failure_kind())
+    }
+
+    fn from_failure_kind(kind: StoreFailureKind) -> Self {
+        match kind {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
             StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
             StoreFailureKind::Io => Self::StoreIo,

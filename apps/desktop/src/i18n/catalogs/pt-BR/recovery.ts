@@ -52,6 +52,12 @@ export const recoveryMessages = {
   recoverNewerConfirm: "Mover à parte e recuperar",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("pt-BR", code, "recovery.recoverDataFailed"),
+  exportData: "Exportar meus dados",
+  exportDataHint: "Seu disco pode estar falhando. Copie seus dados para outra unidade ou um pendrive primeiro e tente de novo.",
+  exportDataDone: (destination: string) => `Copiado para ${destination}.`,
+  exportDataPartial: (destination: string, failed: number) => `Copiado para ${destination}. ${failed} arquivos não puderam ser lidos e ficaram de fora.`,
+  exportDataFailed: (code: string): string =>
+    commandErrorMessage("pt-BR", code, "recovery.exportDataFailed"),
   freshStart: "Começar do zero",
   freshStartTitle: "Mover seus dados à parte?",
   freshStartDetail:

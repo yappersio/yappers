@@ -52,6 +52,12 @@ export const recoveryMessages = {
   recoverNewerConfirm: "Mettre de côté et récupérer",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("fr", code, "recovery.recoverDataFailed"),
+  exportData: "Exporter mes données",
+  exportDataHint: "Ton disque est peut-être en train de lâcher. Copie d'abord tes données sur un autre disque ou une clé USB, puis réessaie.",
+  exportDataDone: (destination: string) => `Copié dans ${destination}.`,
+  exportDataPartial: (destination: string, failed: number) => `Copié dans ${destination}. ${failed} fichiers n\u2019ont pas pu être lus et ont été laissés de côté.`,
+  exportDataFailed: (code: string): string =>
+    commandErrorMessage("fr", code, "recovery.exportDataFailed"),
   freshStart: "Démarrer à neuf",
   freshStartTitle: "Mettre tes données de côté ?",
   freshStartDetail:

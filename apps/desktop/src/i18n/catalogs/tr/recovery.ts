@@ -53,6 +53,12 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   recoverNewerConfirm: "Kenara taşı ve kurtar",
   recoverDataFailed: (code: string): string =>
     commandErrorMessage("tr", code, "recovery.recoverDataFailed"),
+  exportData: "Verilerimi dışa aktar",
+  exportDataHint: "Diskin bozuluyor olabilir. Önce verilerini başka bir sürücüye ya da USB belleğe kopyala, sonra tekrar dene.",
+  exportDataDone: (destination: string) => `${destination} konumuna kopyalandı.`,
+  exportDataPartial: (destination: string, failed: number) => `${destination} konumuna kopyalandı. ${failed} dosya okunamadı ve dışarıda kaldı.`,
+  exportDataFailed: (code: string): string =>
+    commandErrorMessage("tr", code, "recovery.exportDataFailed"),
   freshStart: "Sıfırdan başla",
   freshStartTitle: "Veriler kenara taşınsın mı?",
   freshStartDetail:

@@ -25,12 +25,14 @@ import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
+import { DATA_EXPORT_CODES, dataExportNotice, runDataExport } from "../features/recovery/dataExport";
 import { diagnosticsReport, readDiagnostics } from "../features/settings/diagnosticsModel";
 import { runSaveLogs, saveLogsNotice } from "../features/settings/saveLogs";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageCatalog } from "../i18n/types";
 import { presentCommandError } from "../i18n/commandErrors";
 import { useSingleFlight } from "../shared/hooks/singleFlight";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { AlertIcon } from "../shared/ui/icons/HubIcons";
 import type { ConfirmActionResult } from "../shared/ui/overlay/confirmQueue";
 import { toast } from "../shared/ui/overlay/toast";
@@ -175,6 +177,7 @@ export function ErrorState({ code, onRetry, accounts: given }: {
   const [retrying, setRetrying] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [saveState, setSaveState] = useState<HubButtonState>("idle");
+  const [exportState, setExportState] = useState<HubButtonState>("idle");
   // Any new startup answer (the same failure again included) ends the busy state.
   const load = useCanonicalStore((state) => state.loadState);
   useEffect(() => {
@@ -233,6 +236,17 @@ export function ErrorState({ code, onRetry, accounts: given }: {
     }, [messages.diagnostics]),
   );
   const text = messages.recovery;
+  const exportData = useSingleFlight(
+    useCallback(async () => {
+      setExportState("busy");
+      try {
+        const notice = dataExportNotice(await runDataExport(), messages.recovery);
+        if (notice !== null) toast.show(notice);
+      } finally {
+        setExportState("idle");
+      }
+    }, [messages.recovery]),
+  );
   const recoverData = async () => {
     setRecovering(true);
     // The fresh start reads this flag to offer the recovery; a refused move clears it again.
@@ -298,14 +312,51 @@ export function ErrorState({ code, onRetry, accounts: given }: {
     });
   };
   const canMoveAside = FRESH_START_CODES.has(code);
+  // A full or failing disk: the data is probably fine, so Retry leads, the data can be copied out
+  // first, and moving it aside stays last.
+  const diskTrouble = DATA_EXPORT_CODES.has(code);
+  const canExport = diskTrouble && !isMobileRuntime();
   const canRecover = canMoveAside || code === "store_needs_newer_app";
+  const recoverButton = (
+    <>
+      {/* Another build's schema stays refused however often it is opened again. */}
+      {canRecover ? (
+        <HubButton
+          variant={canMoveAside && !diskTrouble ? "primary" : "secondary"}
+          size="lg"
+          state={Boolean(recovering) ? "busy" : "idle"}
+          onClick={canMoveAside ? () => void recoverData() : recoverNewerData}
+        >
+          {text.recoverData}
+        </HubButton>
+      ) : null}
+    </>
+  );
+  const retryButton = (
+    <>
+      {!schema && !duplicate && (
+        <HubButton
+          variant={(canMoveAside && !diskTrouble) || drainTimeout ? "secondary" : "primary"}
+          size="lg"
+          state={Boolean(retrying) ? "busy" : "idle"}
+          onClick={() => {
+            setRetrying(true);
+            onRetry();
+          }}
+        >
+          {messages.common.retry}
+        </HubButton>
+      )}
+    </>
+  );
   return (
     <OnboardingCard
       title={title}
       lead={
         <>
           {detail !== null ? <p>{detail}</p> : null}
-          {canMoveAside ? <p>{text.recoverDataDetail}</p> : null}
+          {diskTrouble ? <p>{text.exportDataHint}</p> : null}
+          {canMoveAside && !diskTrouble ? <p>{text.recoverDataDetail}</p> : null}
         </>
       }
       feedback={
@@ -321,30 +372,19 @@ export function ErrorState({ code, onRetry, accounts: given }: {
       }
       actions={
         <>
-          {/* Another build's schema stays refused however often it is opened again. */}
-          {canRecover ? (
+          {diskTrouble ? retryButton : recoverButton}
+          {diskTrouble ? null : retryButton}
+          {canExport && (
             <HubButton
-              variant={canMoveAside ? "primary" : "secondary"}
+              variant="secondary"
               size="lg"
-              state={Boolean(recovering) ? "busy" : "idle"}
-              onClick={canMoveAside ? () => void recoverData() : recoverNewerData}
+              state={exportState}
+              onClick={() => void exportData()}
             >
-              {text.recoverData}
-            </HubButton>
-          ) : null}
-          {!schema && !duplicate && (
-            <HubButton
-              variant={canMoveAside || drainTimeout ? "secondary" : "primary"}
-              size="lg"
-              state={Boolean(retrying) ? "busy" : "idle"}
-              onClick={() => {
-                setRetrying(true);
-                onRetry();
-              }}
-            >
-              {messages.common.retry}
+              {text.exportData}
             </HubButton>
           )}
+          {diskTrouble ? recoverButton : null}
           {otherAccounts.length > 0 && (
             <AccountChoiceMenu
               label={accountText.startup.other}

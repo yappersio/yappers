@@ -1063,6 +1063,7 @@ pub(crate) const FREE: &[&str] = &[
     "download_update",
     "enable_device_admin",
     "export_account_backup",
+    "export_data_folder",
     "export_logs",
     "expressions_delete",
     "expressions_sticker_bytes",

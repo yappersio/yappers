@@ -336,6 +336,105 @@ pub async fn recover_data_and_restart(app: AppHandle) -> Result<(), StartupComma
 }
 
 #[cfg(feature = "gui")]
+/// What "Export my data" wrote: the new folder, and how many files went in and were left out.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataExportResult {
+    destination: String,
+    copied: u64,
+    failed: u64,
+}
+
+#[cfg(feature = "gui")]
+static DATA_EXPORT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "gui")]
+/// Copies the failed account's data folder into a new folder inside one the person picks, for a
+/// disk that is full or failing: nothing is moved or removed, so Retry still works afterwards.
+/// Allowed only while a startup failure is showing. `Ok(None)`: the person cancelled the picker.
+/// Refusals: `data_export_unavailable`, `data_export_busy`, `data_export_destination_inside`,
+/// `data_export_failed`.
+#[tauri::command]
+pub async fn export_data_folder(
+    app: AppHandle,
+) -> Result<Option<DataExportResult>, StartupCommandError> {
+    let startup = managed_startup(&app)?;
+    let data_dir = {
+        let _busy = startup.busy.lock().await;
+        let host = app.state::<crate::account_host::AccountHost>();
+        let _swap = host.swap.lock().await;
+        if startup.failure().is_none() {
+            return Err(StartupCommandError::new("data_export_unavailable"));
+        }
+        current_account_dir(&host, &startup)
+    };
+    if DATA_EXPORT_RUNNING.swap(true, Ordering::AcqRel) {
+        return Err(StartupCommandError::new("data_export_busy"));
+    }
+    let result = export_data_folder_inner(&app, data_dir).await;
+    DATA_EXPORT_RUNNING.store(false, Ordering::Release);
+    result
+}
+
+#[cfg(all(feature = "gui", any(target_os = "android", target_os = "ios")))]
+async fn export_data_folder_inner(
+    _app: &AppHandle,
+    _data_dir: Option<PathBuf>,
+) -> Result<Option<DataExportResult>, StartupCommandError> {
+    Err(StartupCommandError::new("data_export_unavailable"))
+}
+
+#[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
+async fn export_data_folder_inner(
+    app: &AppHandle,
+    data_dir: Option<PathBuf>,
+) -> Result<Option<DataExportResult>, StartupCommandError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let picker = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        picker.dialog().file().blocking_pick_folder()
+    })
+    .await
+    .map_err(|_| StartupCommandError::new("data_export_unavailable"))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let picked = picked
+        .into_path()
+        .map_err(|_| StartupCommandError::new("data_export_unavailable"))?;
+    let copied = tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = resolve_data_dir(data_dir)
+            .map_err(|_| StartupCommandError::new("data_export_failed"))?;
+        let target = crate::data_export::export_target(&picked, &moved_aside_stamp(unix_seconds()));
+        crate::data_export::copy_data_folder(&data_dir, &target)
+            .map(|counts| (target, counts))
+            .map_err(|error| {
+                tracing::error!(?error, "the data folder could not be exported");
+                StartupCommandError::new(match error {
+                    crate::data_export::ExportError::DestinationInsideSource => {
+                        "data_export_destination_inside"
+                    }
+                    _ => "data_export_failed",
+                })
+            })
+    })
+    .await
+    .map_err(|_| StartupCommandError::new("data_export_failed"))??;
+    let (target, counts) = copied;
+    tracing::info!(
+        copied = counts.copied,
+        failed = counts.failed,
+        "the data folder was exported"
+    );
+    Ok(Some(DataExportResult {
+        destination: target.to_string_lossy().into_owned(),
+        copied: counts.copied,
+        failed: counts.failed,
+    }))
+}
+
+#[cfg(feature = "gui")]
 async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     // Same order as the startup worker and Retry: the startup's busy guard, then the one

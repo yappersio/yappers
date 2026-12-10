@@ -754,6 +754,26 @@ fn every_open_error_maps_to_a_startup_failure() {
             )),
             DesktopStartupFailure::StoreIo,
         ),
+        // A full disk or an I/O error deeper in the activation is the disk's failure, never a
+        // corrupt store: Retry and export, not Start fresh.
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::Recovery(Box::new(
+                hub_app::AccountCoreRecoveryError::Store(database_open(
+                    redb::DatabaseError::Storage(redb::StorageError::Io(
+                        std::io::Error::from(std::io::ErrorKind::StorageFull),
+                    )),
+                )),
+            ))),
+            DesktopStartupFailure::StoreDiskFull,
+        ),
+        (
+            DesktopOpenError::AccountActivation(LocalAccountActivationError::Recovery(Box::new(
+                hub_app::AccountCoreRecoveryError::Store(StoreError::Storage(
+                    redb::StorageError::Io(io()),
+                )),
+            ))),
+            DesktopStartupFailure::StoreIo,
+        ),
     ];
     for (error, failure) in cases {
         assert_eq!(

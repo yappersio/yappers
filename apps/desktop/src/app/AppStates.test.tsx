@@ -46,8 +46,8 @@ function startupError(code: string, accounts?: readonly AccountSlotEntry[] | nul
 }
 
 describe("startup schema rejection", () => {
-  it("offers Recover data beside Start fresh and Retry for an unreadable database", () => {
-    const markup = startupError("store_io_failed");
+  it("offers Recover data beside Start fresh and Retry for a damaged database", () => {
+    const markup = startupError("store_corrupt");
     expect(markup).toContain("Recover data");
     expect(markup).toContain("Start fresh");
     expect(markup).toContain("Retry");
@@ -55,10 +55,22 @@ describe("startup schema rejection", () => {
     expect(markup).toContain("Nothing is deleted.");
   });
 
+  it("leads an I/O failure with Retry and a copy of the data, with Start fresh last", () => {
+    const markup = startupError("store_io_failed");
+    expect(markup).toContain("Export my data");
+    expect(markup).toContain("Your disk may be failing");
+    expect(markup).not.toContain("set the damaged data aside");
+    // Retry is the one primary action; Recover data and Start fresh come after it.
+    expect(markup).toMatch(/<button[^>]*data-variant="primary"[^>]*>(?:(?!<\/button>).)*Retry/s);
+    expect(markup.match(/data-variant="primary"/g)).toHaveLength(1);
+    expect(markup.indexOf("Retry")).toBeLessThan(markup.indexOf("Export my data"));
+    expect(markup.indexOf("Export my data")).toBeLessThan(markup.indexOf("Start fresh"));
+    expect(markup.indexOf("Recover data")).toBeLessThan(markup.indexOf("Start fresh"));
+  });
+
   it("offers Recover data on every failure that can move the data aside", () => {
     for (const code of [
       "store_schema_reset_required",
-      "store_io_failed",
       "store_corrupt",
       "pairing_journal_failed",
       "store_open_failed",
@@ -141,6 +153,17 @@ describe("startup schema rejection", () => {
     expect(full).toContain("The disk is full");
     expect(full).toContain("Retry");
     expect(full).not.toContain('data-variant="danger"');
+    expect(busy).not.toContain("Export my data");
+  });
+
+  it("offers a full disk Retry and a way to copy the data out, never Start fresh", () => {
+    const full = startupError("store_disk_full");
+    expect(full).toContain("Export my data");
+    expect(full).toContain("Your disk may be failing");
+    expect(full).not.toContain("Start fresh");
+    expect(full).not.toContain("Recover data");
+    expect(full.match(/data-variant="primary"/g)).toHaveLength(1);
+    expect(full.indexOf("Retry")).toBeLessThan(full.indexOf("Export my data"));
   });
 
   it("keeps an unfinished wipe retry-only", () => {
