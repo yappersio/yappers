@@ -332,6 +332,8 @@ export const messagesMessages = {
     restoreAction: "Solicitar histórico",
     dismiss: "Dispensar",
     messageInfo: (name: string) => `Da cópia de ${name}`,
+    restoredMarker: (name: string) => `(restaurada da cópia de ${name})`,
+    restoredTip: (name: string) => `Esta mensagem voltou da cópia de ${name} após uma restauração. As edições que você fez depois podem estar faltando.`,
     bellRow: (name: string, range: string) => `${name} pede seu histórico de conversa · ${range}`,
     deviceLine: (time: string) => `Pedido de um dispositivo adicionado há ${time}`,
     cardSend: "Enviar",

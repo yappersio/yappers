@@ -58,9 +58,9 @@ export function createDirectMessageBackend(world, host, mock) {
           reactions: structuredClone(world.dmReactions?.[peerAccountId]?.[index] ?? []),
           // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
           files: files ?? [],
-          // #182 preview: the first message of a conversation is a friend's shared copy, so
-          // the message info line has a state to show. It adds no timeline marker.
-          friendCopy: index === 0,
+          // #182 preview: the first two messages of a conversation are a friend's shared copy, so
+          // the message info line and the own-message "restored" marker have a state to show.
+          friendCopy: index <= 1 || index === 3,
           // The DM this one answers (test round 1, T20): the index of an earlier one, or "missing".
           replyTo: replyTo ?? null,
           // A GIF or sticker the DM carries (test round 1, GIFs): `{ gif }` or `{ sticker }`.

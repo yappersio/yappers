@@ -327,6 +327,8 @@ export const messagesMessages: MessageCatalog["messages"] = {
     restoreAction: "Geçmişi iste",
     dismiss: "Kapat",
     messageInfo: (name: string) => `Kaynak: ${name} kopyası`,
+    restoredMarker: (name: string) => `(${name} kopyasından geri geldi)`,
+    restoredTip: (name: string) => `Bu mesaj geri yüklemeden sonra ${name} kopyasından geri geldi. Sonradan yaptığın düzenlemeler eksik olabilir.`,
     bellRow: (name: string, range: string) => `${name} sohbet geçmişini istiyor · ${range}`,
     deviceLine: (time: string) => `${time} önce eklenen bir cihazdan istendi`,
     cardSend: "Gönder",
