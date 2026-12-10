@@ -474,7 +474,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
     `${cleared} silindi; ${failed} kaldı.`,
   storageYappAutoTitle: "Otomatik temizlik",
   storageYappAuto:
-    "Bir Yapp'in yerel verileri, mesajı silinince ve bu cihazda 30 gün açılmayınca silinir. Sunucusu olduğun Yapp'ler kalır, diğer üyelerin yeniden gönderemeyeceği hiçbir şey silinmez.",
+    "Bir Yapp'in yerel verileri, mesajı silinince silinir. Bu cihazda 30 gün açılmayan Yapp'ten yalnızca sohbetten geri alınabilen ortak durum temizlenir; Yapp'in kendi depolaması sen silene kadar kalır. Sunucusu olduğun Yapp'ler kalır.",
   storageYappAutoPending: "İlk kontrol, uygulama açıldıktan kısa süre sonra yapılır.",
   storageYappAutoNone: (date: string): string => `Temizlenecek bir şey yok. Son kontrol: ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>

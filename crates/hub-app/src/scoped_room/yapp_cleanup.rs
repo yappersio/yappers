@@ -10,10 +10,11 @@
 //!   of its message, released with it (`super::attachment_release`). A message that stops showing
 //!   notes a pass here ([`note_gone`]), so the cleanup follows the delete within a worker turn
 //!   instead of waiting for the app to be opened again.
-//! - **Not opened for 30 days.** The webview storage and, for a text channel app, the
-//!   materialized state the channel builds again ([`hub_store::WebxdcStateRepository::clear_stale`]).
-//!   Nothing other members could not give back is removed: a DM's state is its history log, an
-//!   app room keeps its log, and a Yapp this device hosts is never touched.
+//! - **Not opened for 30 days.** Only the materialized state of a text channel app, which the
+//!   channel builds again ([`hub_store::WebxdcStateRepository::clear_stale`]). The Yapp's own
+//!   webview storage (its `localStorage`) is never part of this: it goes only when the person
+//!   deletes it in Settings or its message is gone. A DM's state is its history log, an app room
+//!   keeps its log, and a Yapp this device hosts is never touched.
 //!
 //! A pass reads one page of the account's instances by id ([`YAPP_CLEANUP_PAGE`]) per worker turn
 //! and does one read per channel instance: no per-member work. A full pass runs at start and then
@@ -41,7 +42,7 @@ pub struct YappCleanupPage {
     pub scanned: usize,
     /// Instances whose message (or app room epoch) is gone, forgotten with all they held.
     pub gone: usize,
-    /// Stale instances whose local data was cleared.
+    /// Stale channel instances whose rebuildable state was cleared.
     pub cleared: usize,
     /// Stale instances this device hosts, kept.
     pub kept_hosted: usize,

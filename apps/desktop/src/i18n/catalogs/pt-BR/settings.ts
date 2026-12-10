@@ -496,7 +496,7 @@ export const settingsMessages = {
     `${cleared} apagados; ${failed} ficaram.`,
   storageYappAutoTitle: "Limpeza automática",
   storageYappAuto:
-    "Os dados locais de um Yapp saem quando a mensagem dele é apagada e depois de 30 dias sem abri-lo aqui. Os Yapps que você hospeda ficam, e nada que os outros membros não possam enviar de novo é removido.",
+    "Os dados locais de um Yapp saem quando a mensagem dele é apagada. Depois de 30 dias sem abri-lo aqui, só o estado compartilhado que este dispositivo pode recuperar da conversa é limpo; o armazenamento próprio do Yapp fica até você apagá-lo. Os Yapps que você hospeda ficam.",
   storageYappAutoPending: "A primeira verificação acontece logo depois que o app abre.",
   storageYappAutoNone: (date: string): string => `Nada para limpar. Última verificação em ${date}.`,
   storageYappAutoFreed: (size: string, count: number, date: string): string =>
