@@ -167,7 +167,9 @@ export function MyYappsList({ accountId, close }: { accountId: string } & HubPop
                   onFocus={() => setActive(item.index)}
                   onClick={() => open(session)}
                 >
-                  <WebxdcAppIcon size="sm" />
+                  <WebxdcAppIcon size="sm"
+                    icon={{ kind: "instance", instance: session.instance, iconHash: session.iconHash }}
+                  />
                   <span {...scope("text")}>
                     <span data-type="row-title" dir="auto" {...scope("name")}>{name}</span>
                     <span data-type="caption" dir="auto" {...scope("where")}>

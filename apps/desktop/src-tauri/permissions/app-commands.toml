@@ -627,6 +627,7 @@ permissions = [
   "allow-webxdc-e2e-probe-snapshot",
   "allow-webxdc-e2e-updates",
   "allow-webxdc-e2e-write-report",
+  "allow-webxdc-icon",
   "allow-webxdc-import-answer",
   "allow-webxdc-instance",
   "allow-webxdc-instances",

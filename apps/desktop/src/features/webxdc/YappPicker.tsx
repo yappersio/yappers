@@ -137,7 +137,7 @@ export function YappPickerView({
                 data-state={selected?.key === key ? "selected" : undefined}
                 onClick={() => void model.pickOfficial(yapp.id, yapp.name)}
               >
-                <WebxdcAppIcon size="sm" />
+                <WebxdcAppIcon size="sm" icon={{ kind: "held", id: yapp.id }} />
                 <span {...scope("app-text")}>
                   <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
                   {yapp.description !== null && (
@@ -170,7 +170,7 @@ export function YappPickerView({
                 data-state={selected?.key === key ? "selected" : undefined}
                 onClick={() => void model.pickMine(yapp)}
               >
-                <WebxdcAppIcon size="sm" />
+                <WebxdcAppIcon size="sm" icon={{ kind: "held", id: yapp.id }} />
                 <span {...scope("app-text")}>
                   <span data-type="row-title" dir="auto" {...scope("app-name")}>{yapp.name}</span>
                 </span>

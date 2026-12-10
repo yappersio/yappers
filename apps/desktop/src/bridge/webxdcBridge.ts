@@ -421,6 +421,41 @@ export async function webxdcManifest(instance: string, expectedBundleHash: strin
   }));
 }
 
+/** A Yapp's icon picture as the host read it from the bundle (`WebxdcIconDto`). */
+export interface WebxdcIcon {
+  mime: string;
+  base64: string;
+}
+
+/** Which Yapp's icon to read: a held Yapp by bundle hash, or a Yapp message's instance. */
+export type WebxdcIconSource = { kind: "held"; id: string } | { kind: "instance"; instance: string };
+
+const ICON_MIME = /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/u;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
+/** The host refuses icons over 256 KiB; base64 makes that 4/3 as long. */
+const MAX_ICON_BASE64 = 350_000;
+
+export function parseWebxdcIcon(value: unknown): WebxdcIcon | null {
+  if (value === null) return null;
+  const dto = record(value, "Yapp icon");
+  exactKeys(dto, ["mime", "base64"], "Yapp icon");
+  if (typeof dto.mime !== "string" || !ICON_MIME.test(dto.mime)) throw new BridgeValidationError("Yapp icon type is invalid");
+  if (typeof dto.base64 !== "string" || dto.base64.length === 0 || dto.base64.length > MAX_ICON_BASE64 || !BASE64.test(dto.base64)) {
+    throw new BridgeValidationError("Yapp icon data is invalid");
+  }
+  return { mime: dto.mime, base64: dto.base64 };
+}
+
+/** A Yapp's own icon from its bundle, or null when it has none (the generic mark stays). */
+export async function webxdcIcon(source: WebxdcIconSource): Promise<WebxdcIcon | null> {
+  if (source.kind === "held") {
+    if (!SHA256.test(source.id)) throw new BridgeValidationError("Yapp icon id is invalid");
+  } else {
+    assertHexId(source.instance, "instance");
+  }
+  return parseWebxdcIcon(await invoke<unknown>("webxdc_icon", { request: source }));
+}
+
 /** Record the effective storage quota the person accepted for this bundle. */
 export async function answerYappStorageQuota(bundleHash: string, bytes: number): Promise<void> {
   if (!SHA256.test(bundleHash)) throw new BridgeValidationError("Yapp bundle hash is invalid");

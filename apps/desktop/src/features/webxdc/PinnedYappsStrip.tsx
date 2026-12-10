@@ -54,7 +54,9 @@ export function PinnedYappsStripView({ chips, ready }: { chips: readonly PinnedY
           aria-label={text.pinnedOpen(chip.name)} disabled={!ready}
           onClick={() => requestWebxdcOpen(chip.request)}
         >
-          <WebxdcAppIcon size="sm" />
+          <WebxdcAppIcon size="sm"
+            icon={{ kind: "instance", instance: chip.request.instance.instance, iconHash: chip.request.instance.iconHash }}
+          />
           <span {...scope("name")} data-type="row-title" dir="auto">{chip.name}</span>
           {chip.summary !== null && chip.summary !== "" && (
             <span {...scope("summary")} data-type="caption" dir="auto">{chip.summary}</span>

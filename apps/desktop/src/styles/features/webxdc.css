@@ -7,7 +7,7 @@
  */
 
 /* ------------------------------------------------------------------------
- * The app's mark: one glyph on the accent tile (the bundle's own icon is never shown). */
+ * The app's mark: one glyph on the accent tile, or the bundle's own icon when it has one. */
 .hub-scope-webxdc-icon.hub-part-root {
   display: grid;
   place-items: center;
@@ -27,6 +27,18 @@
 .hub-scope-webxdc-icon.hub-part-root > svg {
   inline-size: 55%;
   block-size: 55%;
+}
+
+/* The Yapp's own picture fills the tile; the accent tile shows only for the generic mark. */
+.hub-scope-webxdc-icon.hub-part-root[data-icon="own"] {
+  overflow: hidden;
+  background: none;
+}
+
+.hub-scope-webxdc-icon.hub-part-root > img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
 }
 
 /* ------------------------------------------------------------------------

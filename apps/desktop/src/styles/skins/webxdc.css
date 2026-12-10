@@ -61,4 +61,8 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px currentColor;
   }
+
+  .hub-scope-webxdc-icon.hub-part-root[data-icon="own"] {
+    box-shadow: none;
+  }
 }
