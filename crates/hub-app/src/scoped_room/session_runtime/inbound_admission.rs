@@ -18,7 +18,8 @@ use crate::{HubApp, StateInvalidationScope};
 
 use super::super::session::{PendingScopedLink, SCOPED_SESSION_ACCEPT_DEADLINE};
 use super::{
-    MAX_INBOUND_ACCEPTS, MAX_INBOUND_ACCEPTS_PER_ENDPOINT, MAX_UNKNOWN_INBOUND_ACCEPTS,
+    MAX_INBOUND_ACCEPTS, MAX_INBOUND_ACCEPTS_PER_ENDPOINT, MAX_MEMBER_INBOUND_ACCEPTS,
+    MAX_MEMBER_INBOUND_ACCEPTS_PER_ENDPOINT, MAX_UNKNOWN_INBOUND_ACCEPTS,
     MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE, MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS, SharedDirectory,
     UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE, blocks, governance, space_directory,
 };
@@ -31,6 +32,8 @@ pub(super) struct InboundAcceptPool {
 #[derive(Default)]
 struct AcceptCounts {
     total: usize,
+    /// NW-5: pending accepts of endpoints known only as members of the account's Spaces.
+    members: usize,
     unknown: usize,
     /// Unknown accepts that carry no source address: relayed links, which
     /// all share the relay's address, so no address cap holds them.
@@ -51,31 +54,59 @@ struct AcceptPermit {
 /// endpoint's share.
 #[derive(Clone, Copy)]
 enum AcceptClass {
-    Known,
+    /// One of the account's own devices.
+    Own,
+    /// NW-5: an endpoint of another member of one of the account's Spaces: joining a public
+    /// Space is free, so members keep to their own share.
+    Member,
     /// An unknown direct link, by the address it came from.
     UnknownDirect(IpAddr),
     /// An unknown link with no source address: a relayed one.
     UnknownRelayed,
 }
 
+/// How the accept loop knows an inbound endpoint before its Hello.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InboundStanding {
+    /// One of the account's own devices.
+    Own,
+    /// A device of another member of one of the account's Spaces.
+    Member,
+    Unknown,
+}
+
+impl InboundStanding {
+    pub(super) const fn known(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+}
+
 impl InboundAcceptPool {
     fn acquire(
         &self,
         endpoint: IrohEndpointId,
-        known: bool,
+        standing: InboundStanding,
         source: Option<IpAddr>,
     ) -> Option<AcceptPermit> {
-        let class = match (known, source) {
-            (true, _) => AcceptClass::Known,
-            (false, Some(source)) => AcceptClass::UnknownDirect(source),
-            (false, None) => AcceptClass::UnknownRelayed,
+        let class = match (standing, source) {
+            (InboundStanding::Own, _) => AcceptClass::Own,
+            (InboundStanding::Member, _) => AcceptClass::Member,
+            (InboundStanding::Unknown, Some(source)) => AcceptClass::UnknownDirect(source),
+            (InboundStanding::Unknown, None) => AcceptClass::UnknownRelayed,
         };
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let held = counts.endpoints.get(&endpoint).copied().unwrap_or(0);
         if counts.total >= MAX_INBOUND_ACCEPTS || held >= MAX_INBOUND_ACCEPTS_PER_ENDPOINT {
             return None;
         }
-        if !matches!(class, AcceptClass::Known) {
+        if matches!(class, AcceptClass::Member) {
+            if counts.members >= MAX_MEMBER_INBOUND_ACCEPTS
+                || held >= MAX_MEMBER_INBOUND_ACCEPTS_PER_ENDPOINT
+            {
+                return None;
+            }
+            counts.members += 1;
+        } else if !matches!(class, AcceptClass::Own) {
             let class_full = match class {
                 AcceptClass::UnknownDirect(source) => {
                     counts.sources.get(&source).copied().unwrap_or(0)
@@ -84,7 +115,7 @@ impl InboundAcceptPool {
                 AcceptClass::UnknownRelayed => {
                     counts.unknown_relayed >= MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS
                 }
-                AcceptClass::Known => false,
+                AcceptClass::Own | AcceptClass::Member => false,
             };
             if counts.unknown >= MAX_UNKNOWN_INBOUND_ACCEPTS || class_full {
                 return None;
@@ -95,7 +126,7 @@ impl InboundAcceptPool {
                     *counts.sources.entry(source).or_default() += 1;
                 }
                 AcceptClass::UnknownRelayed => counts.unknown_relayed += 1,
-                AcceptClass::Known => {}
+                AcceptClass::Own | AcceptClass::Member => {}
             }
         }
         counts.total += 1;
@@ -112,9 +143,10 @@ impl InboundAcceptPool {
     pub(super) fn admit(
         &self,
         link: Arc<dyn ScopedLink>,
-        known: bool,
+        standing: InboundStanding,
     ) -> Option<PendingInboundAccept> {
-        let Some(permit) = self.acquire(link.remote().endpoint_id(), known, link.source_ip())
+        let known = standing.known();
+        let Some(permit) = self.acquire(link.remote().endpoint_id(), standing, link.source_ip())
         else {
             link.close(
                 u32::from(RoomScopedCloseCode::BUSY.code()),
@@ -142,7 +174,11 @@ impl Drop for AcceptPermit {
         counts.total -= 1;
         release(&mut counts.endpoints, self.endpoint);
         match self.class {
-            AcceptClass::Known => return,
+            AcceptClass::Own => return,
+            AcceptClass::Member => {
+                counts.members -= 1;
+                return;
+            }
             AcceptClass::UnknownDirect(source) => release(&mut counts.sources, source),
             AcceptClass::UnknownRelayed => counts.unknown_relayed -= 1,
         }
@@ -350,13 +386,15 @@ impl KnownInboundEndpoints {
         self.all_authorities_dirty = true;
     }
 
-    pub(super) fn contains(
+    /// The account of a Space member that lists `endpoint`, the local account's own for its
+    /// own devices; `None` for an endpoint no member lists.
+    pub(super) fn account_of(
         &mut self,
         app: &Arc<HubApp>,
         local_account: AccountId,
         directory: &SharedDirectory,
         endpoint: IrohEndpointId,
-    ) -> bool {
+    ) -> Option<AccountId> {
         loop {
             let Some(account) = self
                 .index
@@ -365,7 +403,7 @@ impl KnownInboundEndpoints {
                 .and_then(|accounts| accounts.iter().next().copied())
             else {
                 // A stranger costs one cached lookup, including while flooding.
-                return false;
+                return None;
             };
             let stamp = match account_stamp(app, local_account, account) {
                 Ok(stamp) => stamp,
@@ -384,7 +422,7 @@ impl KnownInboundEndpoints {
                     .get(&account)
                     .is_some_and(|cached| cached.stamp == stamp)
             {
-                return true;
+                return Some(account);
             }
             // A public HubCard/bootstrap import may update root authority without
             // a room broadcast. Only this endpoint's account gets re-resolved.
@@ -396,7 +434,7 @@ impl KnownInboundEndpoints {
                 .get(&account)
                 .is_some_and(|cached| cached.endpoints.contains(&endpoint))
             {
-                return true;
+                return Some(account);
             }
         }
     }
@@ -940,15 +978,56 @@ mod tests {
         Some(IpAddr::from([203, 0, 113, marker]))
     }
 
+    /// NW-5: endpoints known only as Space members -- joining a public Space is free -- keep to
+    /// their own share, one pending accept each, so the account's own devices and link
+    /// joiners still find a place.
+    #[test]
+    fn space_members_cannot_hold_every_pending_accept() {
+        let pool = InboundAcceptPool::default();
+        let mut held = Vec::new();
+        for marker in 1..=MAX_INBOUND_ACCEPTS as u8 {
+            held.extend(pool.acquire(endpoint(marker), InboundStanding::Member, None));
+            held.extend(pool.acquire(endpoint(marker), InboundStanding::Member, None));
+        }
+        assert_eq!(held.len(), MAX_MEMBER_INBOUND_ACCEPTS);
+        assert!(
+            pool.acquire(endpoint(200), InboundStanding::Own, None)
+                .is_some(),
+            "an own sibling device still finds a pending place"
+        );
+        assert!(
+            pool.acquire(endpoint(201), InboundStanding::Unknown, address(201))
+                .is_some(),
+            "a link joiner still finds a pending place"
+        );
+        drop(held.pop());
+        assert!(
+            pool.acquire(endpoint(202), InboundStanding::Member, None)
+                .is_some()
+        );
+    }
+
     #[test]
     fn pending_accept_per_endpoint_limit_is_independent_of_other_endpoints() {
         let pool = InboundAcceptPool::default();
-        let one = pool.acquire(endpoint(1), true, None).unwrap();
-        let two = pool.acquire(endpoint(1), false, None).unwrap();
-        assert!(pool.acquire(endpoint(1), true, None).is_none());
-        let other = pool.acquire(endpoint(2), false, None).unwrap();
+        let one = pool
+            .acquire(endpoint(1), InboundStanding::Own, None)
+            .unwrap();
+        let two = pool
+            .acquire(endpoint(1), InboundStanding::Unknown, None)
+            .unwrap();
+        assert!(
+            pool.acquire(endpoint(1), InboundStanding::Own, None)
+                .is_none()
+        );
+        let other = pool
+            .acquire(endpoint(2), InboundStanding::Unknown, None)
+            .unwrap();
         drop(one);
-        assert!(pool.acquire(endpoint(1), true, None).is_some());
+        assert!(
+            pool.acquire(endpoint(1), InboundStanding::Own, None)
+                .is_some()
+        );
         drop((two, other));
         assert_eq!(pool.counts.lock().unwrap().total, 0);
     }
@@ -960,17 +1039,29 @@ mod tests {
         for marker in 1..=MAX_UNKNOWN_INBOUND_ACCEPTS {
             let marker = marker as u8;
             held.push(
-                pool.acquire(endpoint(marker), false, address(marker))
+                pool.acquire(endpoint(marker), InboundStanding::Unknown, address(marker))
                     .unwrap(),
             );
         }
-        assert!(pool.acquire(endpoint(9), false, address(9)).is_none());
+        assert!(
+            pool.acquire(endpoint(9), InboundStanding::Unknown, address(9))
+                .is_none()
+        );
         for marker in 10..10 + MAX_INBOUND_ACCEPTS - MAX_UNKNOWN_INBOUND_ACCEPTS {
-            held.push(pool.acquire(endpoint(marker as u8), true, None).unwrap());
+            held.push(
+                pool.acquire(endpoint(marker as u8), InboundStanding::Own, None)
+                    .unwrap(),
+            );
         }
-        assert!(pool.acquire(endpoint(40), true, None).is_none());
+        assert!(
+            pool.acquire(endpoint(40), InboundStanding::Own, None)
+                .is_none()
+        );
         drop(held.pop());
-        assert!(pool.acquire(endpoint(40), true, None).is_some());
+        assert!(
+            pool.acquire(endpoint(40), InboundStanding::Own, None)
+                .is_some()
+        );
         drop(held);
         let counts = pool.counts.lock().unwrap();
         assert_eq!(
@@ -987,14 +1078,29 @@ mod tests {
         let pool = InboundAcceptPool::default();
         let host = Some(std::net::IpAddr::from([203, 0, 113, 7]));
         let other = Some(std::net::IpAddr::from([198, 51, 100, 9]));
-        let first = pool.acquire(endpoint(1), false, host).unwrap();
-        let second = pool.acquire(endpoint(2), false, host).unwrap();
-        assert!(pool.acquire(endpoint(3), false, host).is_none());
-        let elsewhere = pool.acquire(endpoint(4), false, other).unwrap();
-        let unaddressed = pool.acquire(endpoint(5), false, None).unwrap();
-        let member = pool.acquire(endpoint(6), true, host).unwrap();
+        let first = pool
+            .acquire(endpoint(1), InboundStanding::Unknown, host)
+            .unwrap();
+        let second = pool
+            .acquire(endpoint(2), InboundStanding::Unknown, host)
+            .unwrap();
+        assert!(
+            pool.acquire(endpoint(3), InboundStanding::Unknown, host)
+                .is_none()
+        );
+        let elsewhere = pool
+            .acquire(endpoint(4), InboundStanding::Unknown, other)
+            .unwrap();
+        let unaddressed = pool
+            .acquire(endpoint(5), InboundStanding::Unknown, None)
+            .unwrap();
+        let member = pool
+            .acquire(endpoint(6), InboundStanding::Own, host)
+            .unwrap();
         drop(first);
-        let again = pool.acquire(endpoint(3), false, host).unwrap();
+        let again = pool
+            .acquire(endpoint(3), InboundStanding::Unknown, host)
+            .unwrap();
         drop((second, elsewhere, unaddressed, member, again));
         let counts = pool.counts.lock().unwrap();
         assert_eq!(
@@ -1011,20 +1117,35 @@ mod tests {
         let pool = InboundAcceptPool::default();
         let mut held = Vec::new();
         for marker in 1..=MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS {
-            held.push(pool.acquire(endpoint(marker as u8), false, None).unwrap());
-        }
-        assert!(pool.acquire(endpoint(40), false, None).is_none());
-        for marker in 50..50 + (MAX_UNKNOWN_INBOUND_ACCEPTS - MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS) {
-            let marker = marker as u8;
             held.push(
-                pool.acquire(endpoint(marker), false, address(marker))
+                pool.acquire(endpoint(marker as u8), InboundStanding::Unknown, None)
                     .unwrap(),
             );
         }
-        assert!(pool.acquire(endpoint(41), false, address(41)).is_none());
-        held.push(pool.acquire(endpoint(42), true, None).unwrap());
+        assert!(
+            pool.acquire(endpoint(40), InboundStanding::Unknown, None)
+                .is_none()
+        );
+        for marker in 50..50 + (MAX_UNKNOWN_INBOUND_ACCEPTS - MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS) {
+            let marker = marker as u8;
+            held.push(
+                pool.acquire(endpoint(marker), InboundStanding::Unknown, address(marker))
+                    .unwrap(),
+            );
+        }
+        assert!(
+            pool.acquire(endpoint(41), InboundStanding::Unknown, address(41))
+                .is_none()
+        );
+        held.push(
+            pool.acquire(endpoint(42), InboundStanding::Own, None)
+                .unwrap(),
+        );
         drop(held.remove(0));
-        assert!(pool.acquire(endpoint(40), false, None).is_some());
+        assert!(
+            pool.acquire(endpoint(40), InboundStanding::Unknown, None)
+                .is_some()
+        );
         drop(held);
         let counts = pool.counts.lock().unwrap();
         assert_eq!(
@@ -1041,8 +1162,12 @@ mod tests {
     #[test]
     fn pending_accept_class_snapshot_is_released_independently_of_later_policy() {
         let pool = InboundAcceptPool::default();
-        let unknown = pool.acquire(endpoint(1), false, None).unwrap();
-        let known = pool.acquire(endpoint(1), true, None).unwrap();
+        let unknown = pool
+            .acquire(endpoint(1), InboundStanding::Unknown, None)
+            .unwrap();
+        let known = pool
+            .acquire(endpoint(1), InboundStanding::Own, None)
+            .unwrap();
         drop(unknown);
         assert_eq!(pool.counts.lock().unwrap().unknown, 0);
         drop(known);
@@ -1328,7 +1453,10 @@ mod tests {
             .await
             .unwrap();
         let accepted = listener.accept().await.unwrap();
-        (client, pool.admit(accepted, false).unwrap())
+        (
+            client,
+            pool.admit(accepted, InboundStanding::Unknown).unwrap(),
+        )
     }
 
     #[tokio::test]
