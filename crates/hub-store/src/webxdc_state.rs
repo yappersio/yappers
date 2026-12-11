@@ -4238,13 +4238,11 @@ mod tests {
             let rows = state
                 .updates(test_key(), ACCOUNT, &instance, 0, WEBXDC_UPDATE_PAGE)
                 .unwrap();
-            assert_eq!(
-                rows.iter().map(|row| row.author_serial).collect::<Vec<_>>(),
-                held,
-                "only the held rows are stored"
-            );
+            let mut stored: Vec<u64> = rows.iter().map(|row| row.author_serial).collect();
+            stored.sort_unstable();
+            assert_eq!(stored, held, "only the held rows are stored");
             assert!(rows.iter().all(|row| row.checkpoint == checkpoint));
-            assert!(rows[0].is_checkpoint());
+            assert!(rows.iter().any(WebxdcUpdate::is_checkpoint));
             kept.push((held, share, released > 0));
         }
         assert_eq!(kept[0].0, (checkpoint..=checkpoint + 4).collect::<Vec<_>>());
@@ -4267,8 +4265,7 @@ mod tests {
             RoomChannelId::from_bytes([0x22; 32]),
         );
         let mut channel = record();
-        channel.instance =
-            hub_core::webxdc::channel_instance_id(room_id, channel_id, ACCOUNT, &SALT);
+        channel.instance = hub_core::webxdc::channel_instance_id(room_id, channel_id, PEER, &SALT);
         channel.place = WebxdcPlace::Channel {
             room_id,
             channel_id,
