@@ -741,3 +741,72 @@ fn a_whole_pair_retirement_names_every_held_incarnation() {
         "the request of a withdrawn stranger goes with its withdrawal: {retired:?}"
     );
 }
+
+/// The pair's account-relationship view with no private policies.
+fn projected(pair: &RelationshipPairReduction) -> crate::AccountRelationshipView {
+    let policies =
+        crate::reduce_private_relationship_policies(crate::PrivateRelationshipPolicyInput {
+            local_account: pair.local_account(),
+            peer_account: pair.peer_account(),
+            source_operations: &[],
+            public_pair: pair,
+        })
+        .unwrap();
+    crate::project_account_relationship(pair, &policies).unwrap()
+}
+
+/// REL-22: a stranger whose request stops projecting as pending -- withdrawn, or its whole
+/// direction denied by 33 junk lanes -- leaves a pair holding nothing of this account's. It
+/// stays in the strangers' window and never counts among the user's own rows.
+#[test]
+fn a_strangers_pair_that_stops_pending_stays_in_the_strangers_window() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let waiting = projected(&reduce(
+        local,
+        peer,
+        direction(local, peer, Vec::new()),
+        direction(peer, local, vec![request.clone()]),
+    ));
+    assert!(waiting.pending_inbound());
+
+    let withdrawn_pair = reduce(
+        local,
+        peer,
+        direction(local, peer, Vec::new()),
+        direction(
+            peer,
+            local,
+            vec![request.clone(), withdrawn(peer, local, &request, 2)],
+        ),
+    );
+    let withdrawn_view = projected(&withdrawn_pair);
+    assert!(withdrawn_view.contact().is_none());
+    assert!(
+        withdrawn_view.pending_inbound(),
+        "a withdrawn stranger took one of the user's own rows"
+    );
+
+    let denied = projected(&reduce(
+        local,
+        peer,
+        direction(local, peer, Vec::new()),
+        RelationshipDirectionReduction::denied_for_test(peer, local),
+    ));
+    assert!(denied.contact().is_none());
+    assert!(
+        denied.pending_inbound(),
+        "a denied stranger direction took one of the user's own rows"
+    );
+
+    // A friendship is the user's own: it never counts in the strangers' window.
+    let friends = projected(&reduce(
+        local,
+        peer,
+        direction(local, peer, vec![accepted(local, peer, &request, 2)]),
+        direction(peer, local, vec![request]),
+    ));
+    assert_eq!(friends.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(!friends.pending_inbound());
+}

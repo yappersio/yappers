@@ -27,6 +27,18 @@ pub(super) struct Requests {
     pub(super) transient: bool,
 }
 
+impl Requests {
+    /// REL-22: the incarnations of the request nodes this reduction kept, in both directions.
+    pub(super) fn held_incarnations(
+        &self,
+    ) -> impl Iterator<Item = hub_core::ids::RelationshipEventId> + '_ {
+        self.local
+            .iter()
+            .chain(&self.peer)
+            .filter_map(RelationshipRequestReduction::held_incarnation)
+    }
+}
+
 /// M19 3.3: the identities of the authority each request author's verdict is checked under:
 /// the local account's governance heads and manifests ([`super::peer_reduction::local_dep`])
 /// and the peer's validated context ([`super::peer_context_key`]), `None` while it has none.

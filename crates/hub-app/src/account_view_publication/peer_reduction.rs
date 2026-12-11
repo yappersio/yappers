@@ -466,6 +466,9 @@ pub(super) fn reduce_pair_view(
         peer_account,
         policies,
     ))?;
+    // REL-22: the incarnations the pair's request records start, read before the reduction
+    // takes them.
+    let mut held_incarnations = grouped.request_incarnations()?;
     let previous_verdicts = if bypass {
         Arc::default()
     } else {
@@ -496,6 +499,8 @@ pub(super) fn reduce_pair_view(
         descriptor,
         evicted,
     )?;
+    held_incarnations.extend(request_nodes.held_incarnations());
+    grouped.retain_request_incarnations(&held_incarnations);
     let reductions = reduce_relationship_lanes(
         local_account,
         peer_account,

@@ -291,6 +291,8 @@ impl<'a> PairRequestEvidence<'a> {
             std::slice::from_ref(&evidence.peer_governance),
         )?;
         let mut grouped = grouped_pair_records(descriptor, document)?;
+        // REL-22: lanes count only in an incarnation a request node of the pair starts.
+        let mut held_incarnations = grouped.request_incarnations()?;
         let mut times = BTreeMap::new();
         for request in &grouped.requests {
             times.insert(
@@ -336,6 +338,8 @@ impl<'a> PairRequestEvidence<'a> {
                 .relationships()
                 .evicted_inbound_request(descriptor.owner_account, descriptor.peer_account)?,
         )?;
+        held_incarnations.extend(requests.held_incarnations());
+        grouped.retain_request_incarnations(&held_incarnations);
         let lanes = reduce_relationship_lanes(
             local,
             peer,

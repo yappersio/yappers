@@ -1558,6 +1558,36 @@ impl GroupedRelationshipRecords {
         Ok(())
     }
 
+    /// REL-22: the incarnations of the request records the pair holds. A peer's lane events
+    /// count only in an incarnation one of them started, so junk lanes under made-up
+    /// incarnations take no selector place and never deny the peer's direction.
+    fn request_incarnations(
+        &self,
+    ) -> Result<BTreeSet<hub_core::ids::RelationshipEventId>, AccountViewPublicationError> {
+        let mut incarnations = BTreeSet::new();
+        for request in &self.requests {
+            let node = hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                request,
+            )?;
+            incarnations.insert(
+                hub_core::relationship_publication::relationship_request_incarnation(request, node),
+            );
+        }
+        Ok(incarnations)
+    }
+
+    /// REL-22: leaves out every lane of an incarnation no request node of the pair starts:
+    /// `held` names the incarnations of the request records the pair holds and of the request
+    /// nodes its reduction kept (current or historical). Retired incarnations are gone already
+    /// ([`Self::drop_incarnations`]), on a holder that pruned their nodes as on one that kept
+    /// them.
+    fn retain_request_incarnations(&mut self, held: &BTreeSet<hub_core::ids::RelationshipEventId>) {
+        self.events
+            .retain(|selector, _| held.contains(&selector.incarnation));
+        self.openings
+            .retain(|selector, _| held.contains(&selector.incarnation));
+    }
+
     fn push(&mut self, record: DecodedRelationshipRecord) {
         match record {
             DecodedRelationshipRecord::Event(selector, event) => {
@@ -2311,6 +2341,50 @@ mod relationship_peer_scope_tests {
                 .unwrap()
                 .as_deref(),
             Some(&rebuilt)
+        );
+    }
+}
+
+/// REL-22: a peer's lane events count only in an incarnation a request node of the pair starts.
+#[cfg(test)]
+mod request_incarnation_tests {
+    use hub_core::ids::{AccountId, DeviceId, RelationshipEventId};
+
+    use super::*;
+
+    fn selector(incarnation: u8) -> RelationshipLaneSelector {
+        RelationshipLaneSelector {
+            event_account: AccountId::from_bytes([2; 32]),
+            peer_account: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([7; 32]),
+            device_generation: 1,
+            incarnation: RelationshipEventId::from_bytes([incarnation; 32]),
+        }
+    }
+
+    /// One device's 33 lanes under made-up incarnations take no selector place: with no request
+    /// record they all go, and only the lane of a held request's incarnation stays.
+    #[test]
+    fn lanes_of_an_incarnation_no_request_starts_are_left_out() {
+        let mut grouped = GroupedRelationshipRecords::default();
+        for incarnation in 1..=33 {
+            grouped.events.insert(selector(incarnation), Vec::new());
+            grouped.openings.insert(selector(incarnation), Vec::new());
+        }
+        let mut held = grouped.request_incarnations().unwrap();
+        assert!(
+            held.is_empty(),
+            "a pair without request records starts nothing"
+        );
+        held.insert(RelationshipEventId::from_bytes([5; 32]));
+        grouped.retain_request_incarnations(&held);
+        assert_eq!(
+            grouped.events.keys().copied().collect::<Vec<_>>(),
+            vec![selector(5)]
+        );
+        assert_eq!(
+            grouped.openings.keys().copied().collect::<Vec<_>>(),
+            vec![selector(5)]
         );
     }
 }

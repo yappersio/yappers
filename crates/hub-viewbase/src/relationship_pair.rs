@@ -130,6 +130,9 @@ pub struct RelationshipPairReduction {
     /// The requests a public closure ended, as (request id, requester), sorted: the one
     /// definition of "closed" the pair reduction and the contact projection share.
     closed_requests: Vec<(FriendRequestId, AccountId)>,
+    /// REL-22: whether the local account wrote anything here its direction admitted -- a lane
+    /// event or a request node, current or historical -- or its direction was denied.
+    local_wrote: bool,
 }
 
 impl RelationshipPairReduction {
@@ -140,6 +143,12 @@ impl RelationshipPairReduction {
         self.closed_requests
             .binary_search(&(request_id, requester))
             .is_ok()
+    }
+
+    /// REL-22: whether the local account wrote anything in this pair (see the field).
+    #[must_use]
+    pub fn local_wrote(&self) -> bool {
+        self.local_wrote
     }
 
     #[must_use]
@@ -490,7 +499,13 @@ pub fn reduce_relationship_pair(
         .collect();
 
     events.clear();
+    let local = input.local_direction;
+    let local_wrote = local.denied()
+        || !local.accepted().is_empty()
+        || !local.accepted_requests().is_empty()
+        || !local.historical_requests().is_empty();
     Ok(RelationshipPairReduction {
+        local_wrote,
         local_account: input.local_account,
         peer_account: input.peer_account,
         contact,

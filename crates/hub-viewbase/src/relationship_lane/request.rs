@@ -105,6 +105,17 @@ impl RelationshipRequestReduction {
     pub(crate) fn historical(&self) -> Option<&HistoricalRequest> {
         self.historical.as_ref()
     }
+
+    /// REL-22: the incarnation of the request node this reduction holds, current or historical;
+    /// `None` when it holds none (buffered, rejected or unknown). Only an incarnation of a held
+    /// request node admits lane events.
+    #[must_use]
+    pub fn held_incarnation(&self) -> Option<RelationshipEventId> {
+        self.accepted
+            .as_ref()
+            .or_else(|| self.historical.as_ref().map(|history| &history.node))
+            .map(|node| node.incarnation)
+    }
 }
 
 /// Reduces one request using the same manifest/device gate as signed lane events.

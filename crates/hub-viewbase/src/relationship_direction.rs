@@ -66,6 +66,19 @@ pub struct RelationshipDirectionReduction {
 
 #[cfg(test)]
 impl RelationshipDirectionReduction {
+    /// A direction the selector bound denied whole: no event, request or head.
+    pub(crate) fn denied_for_test(event_account: AccountId, peer_account: AccountId) -> Self {
+        Self {
+            event_account,
+            peer_account,
+            accepted: Vec::new(),
+            accepted_requests: Vec::new(),
+            historical_requests: Vec::new(),
+            heads: Vec::new(),
+            denied: true,
+        }
+    }
+
     pub(crate) fn from_test(
         event_account: AccountId,
         peer_account: AccountId,
