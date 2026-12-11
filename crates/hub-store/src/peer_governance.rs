@@ -60,17 +60,23 @@ const FRONTIER_KEY_BYTES: usize = 64;
 /// governance checkpoint lane removes it.
 const MAX_BYTES_PER_PEER: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
 /// The room budget (R-SYNC-4, R-SYNC-6): what every peer without a relationship reservation --
-/// Space members, peers met in a call -- holds together under one local account, about 16
-/// records for each member of eight 500-member Spaces. It is a cache: a write past it evicts the
-/// least recently used such closures ([`evict_room_overflow_in_write`]), which the next handshake
-/// or refresh fetches again. Relationship peers never draw on it.
+/// Space members, peers met in a call -- holds together under one local account. Audit
+/// 2026-12-10 MEDIUM-2: one 5,000-member Space at about 16 records a member (~80,000 records)
+/// must fit whole, or joining it evicts its own members in a loop; this holds one such Space
+/// with room to spare, or about 16 records for each member of sixteen 500-member Spaces. It is
+/// a cache: a write past it evicts the least recently used such closures
+/// ([`evict_room_overflow_in_write`]), which the next handshake or refresh fetches again.
+/// Relationship peers never draw on it.
 ///
 /// bound: stranger -- a cache for peers without a relationship; least recently used closures are
 /// evicted.
-const MAX_ROOM_RECORDS_PER_ACCOUNT: u64 = 65_536;
+const MAX_ROOM_RECORDS_PER_ACCOUNT: u64 = 131_072;
 /// bound: stranger -- a cache for peers without a relationship; least recently used closures are
 /// evicted.
-const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 128 * 1024 * 1024;
+const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
+/// Audit 2026-12-10 MEDIUM-2: an eviction takes the room budget this fraction below its bound,
+/// so a full cache scans its closures once per that many records written, not on every write.
+const ROOM_EVICTION_HEADROOM_DIVISOR: u64 = 8;
 /// What one peer without a relationship may hold, so that a single hostile Space member cannot
 /// take the room budget alone. An ordinary account's closure is a handful of records.
 ///
@@ -161,6 +167,8 @@ impl PeerGovernanceFrontierGuard {
 thread_local! {
     static PAIR_SNAPSHOT_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
     static LOAD_PAIR_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
+    /// Audit 2026-12-10 MEDIUM-2: the room closures an eviction scan read on this thread.
+    static ROOM_EVICTION_SCANNED: Cell<usize> = const { Cell::new(0) };
     static PREPARED_WRITER_DEPTH: Cell<usize> = const { Cell::new(0) };
     static PREPARED_WRITER_ACTIVITY: Cell<PreparedWriterActivity> =
         const { Cell::new(PreparedWriterActivity::NONE) };
@@ -663,6 +671,13 @@ pub(crate) fn touch_pair_in_write(
 /// `keep_peer`'s is dropped with its usage; the peer's next handshake or refresh fetches it
 /// again. A pair without a recorded use counts as the oldest, and one with a refresh in flight
 /// is kept.
+///
+/// Audit 2026-12-10 MEDIUM-2: what the room peers hold is the account's running usage total
+/// less its reserved peers' closures -- one usage read and one frontier read per relationship
+/// reservation, never a scan of the room closures -- so a write under the budget scans nothing.
+/// Only a write past it scans, and then evicts down to [`ROOM_EVICTION_HEADROOM_DIVISOR`] below
+/// the bound, so joining a large Space costs one scan per that many records, not one per
+/// member.
 pub(crate) fn evict_room_overflow_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
@@ -691,6 +706,12 @@ fn evict_room_overflow_within(
             .into_iter()
             .map(|reservation| reservation.descriptor.peer_account)
             .collect::<std::collections::BTreeSet<_>>();
+    let (room_records, room_bytes) = room_usage_in_write(write, local_account, &reserved)?;
+    if room_records <= max_records && room_bytes <= max_bytes {
+        return Ok(());
+    }
+    let low_records = max_records - max_records / ROOM_EVICTION_HEADROOM_DIVISOR;
+    let low_bytes = max_bytes - max_bytes / ROOM_EVICTION_HEADROOM_DIVISOR;
     let (mut records, mut bytes) = (0_u64, 0_u64);
     let mut candidates = Vec::new();
     {
@@ -709,6 +730,8 @@ fn evict_room_overflow_within(
             if reserved.contains(&peer_account) {
                 continue;
             }
+            #[cfg(test)]
+            ROOM_EVICTION_SCANNED.with(|scanned| scanned.set(scanned.get() + 1));
             let frontier = decode_canonical_body::<PeerGovernanceFrontier>(value.value())
                 .map_err(canonical_peer_error)?;
             records = records
@@ -725,7 +748,7 @@ fn evict_room_overflow_within(
     }
     candidates.sort_unstable_by_key(|(tick, peer_account, _)| (*tick, *peer_account));
     for (_, peer_account, frontier) in candidates {
-        if records <= max_records && bytes <= max_bytes {
+        if records <= low_records && bytes <= low_bytes {
             break;
         }
         if crate::peer_governance_refresh::refresh_exists_in_write(
@@ -740,6 +763,42 @@ fn evict_room_overflow_within(
         bytes -= frontier.canonical_bytes;
     }
     Ok(())
+}
+
+/// Audit 2026-12-10 MEDIUM-2: the records and bytes the peers without a relationship
+/// reservation hold under `local_account`, from the account's running usage total less the
+/// closures of `reserved`, its reserved peers: one point read each, never a scan. The usage row
+/// counts every stored closure of the account, so this is exact.
+fn room_usage_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    reserved: &std::collections::BTreeSet<AccountId>,
+) -> Result<(u64, u64), PeerGovernanceStoreError> {
+    let Some(usage) = write
+        .open_table(schema::PEER_GOVERNANCE_USAGE)?
+        .get(local_account.as_bytes().as_slice())?
+        .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
+        .transpose()?
+    else {
+        return Ok((0, 0));
+    };
+    let (mut records, mut bytes) = (usage.record_count, usage.canonical_envelope_bytes);
+    let frontiers = write.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+    for peer_account in reserved {
+        let Some(value) = frontiers.get(frontier_key(local_account, *peer_account).as_slice())?
+        else {
+            continue;
+        };
+        let frontier = decode_canonical_body::<PeerGovernanceFrontier>(value.value())
+            .map_err(canonical_peer_error)?;
+        records = records
+            .checked_sub(frontier.record_count)
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+        bytes = bytes
+            .checked_sub(frontier.canonical_bytes)
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+    }
+    Ok((records, bytes))
 }
 
 /// Drops one stored closure, its frontier and its last use, and takes its records and bytes
@@ -1613,6 +1672,103 @@ mod tests {
         );
         assert_eq!(trusted(peers[2].0), 1);
         audit(&store.database()).unwrap();
+    }
+
+    /// The room closures eviction scans read on this thread since the last call.
+    fn take_room_eviction_scanned() -> usize {
+        ROOM_EVICTION_SCANNED.with(|scanned| scanned.replace(0))
+    }
+
+    /// The records the room peers hold under `local`, by a full scan.
+    fn room_records(store: &Store, local: AccountId) -> u64 {
+        let read = store.database().begin_read().unwrap();
+        let frontiers = read.open_table(schema::PEER_GOVERNANCE_FRONTIER).unwrap();
+        let start = frontier_key(local, AccountId::from_bytes([0; 32]));
+        let end = frontier_key(local, AccountId::from_bytes([0xff; 32]));
+        frontiers
+            .range(start.as_slice()..=end.as_slice())
+            .unwrap()
+            .map(|entry| {
+                decode_canonical_body::<PeerGovernanceFrontier>(entry.unwrap().1.value())
+                    .unwrap()
+                    .record_count
+            })
+            .sum()
+    }
+
+    /// Audit 2026-12-10 MEDIUM-2: joining a large Space writes one closure per member, and each
+    /// write used to scan every room closure the account holds -- quadratic in the Space's size.
+    /// A write that leaves the room budget unfilled now reads the running total and scans
+    /// nothing.
+    #[test]
+    fn a_write_under_the_room_budget_scans_no_closure() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([91; 32]);
+        let mut entropy = CountingEntropy(0);
+        take_room_eviction_scanned();
+        for _ in 0..40 {
+            let (peer, closure) = peer_closure(&mut entropy);
+            store
+                .peer_governance()
+                .merge_verified_closure(local, peer, &closure)
+                .unwrap();
+            let write = store.database().begin_write().unwrap();
+            evict_room_overflow_within(&write, local, peer, 1_000, u64::MAX).unwrap();
+            write.commit().unwrap();
+        }
+        assert_eq!(
+            take_room_eviction_scanned(),
+            0,
+            "no write scanned a closure"
+        );
+        assert_eq!(room_records(&store, local), 40, "nothing was evicted");
+        audit(&store.database()).unwrap();
+    }
+
+    /// Audit 2026-12-10 MEDIUM-2: a full room budget evicts below its bound, so the writes that
+    /// follow fit again without a scan: one scan per several writes, not one per write, and the
+    /// budget still holds after every write.
+    #[test]
+    fn a_full_room_budget_scans_once_per_several_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([92; 32]);
+        let mut entropy = CountingEntropy(0);
+        let budget = 16_u64;
+        let (mut past_budget, mut scanning_writes) = (0, 0);
+        for written in 1..=64_u64 {
+            let (peer, closure) = peer_closure(&mut entropy);
+            store
+                .peer_governance()
+                .merge_verified_closure(local, peer, &closure)
+                .unwrap();
+            take_room_eviction_scanned();
+            let write = store.database().begin_write().unwrap();
+            evict_room_overflow_within(&write, local, peer, budget, u64::MAX).unwrap();
+            write.commit().unwrap();
+            if written > budget {
+                past_budget += 1;
+                if take_room_eviction_scanned() > 0 {
+                    scanning_writes += 1;
+                }
+            }
+            assert!(room_records(&store, local) <= budget, "the budget holds");
+        }
+        assert!(
+            scanning_writes * 2 <= past_budget,
+            "{scanning_writes} of {past_budget} writes past the budget scanned"
+        );
+        audit(&store.database()).unwrap();
+    }
+
+    /// Audit 2026-12-10 MEDIUM-2: one 5,000-member Space, at about 16 records and 1 KiB a record
+    /// per member (the per-peer bound's own ratio), fits the room budget whole.
+    #[test]
+    fn one_five_thousand_member_space_fits_the_room_budget() {
+        let records = 5_000 * 16;
+        assert!(MAX_ROOM_RECORDS_PER_ACCOUNT >= records);
+        assert!(MAX_ROOM_BYTES_PER_ACCOUNT >= records * 1024);
     }
 
     /// L5: every Space member ever met used to keep its trusted manifests after its closure was
