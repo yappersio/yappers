@@ -334,6 +334,8 @@ impl Store {
         }
     }
 
+    /// The exact current grant digest, for tests that check a rebuild finished.
+    #[cfg(test)]
     pub(crate) fn grant_digest_tx(
         &self,
         tx: &impl ReadTables,
