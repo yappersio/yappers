@@ -7,6 +7,9 @@ use hub_core::{
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+/// How much of a reply is handed to the transport at once, so its progress is visible.
+const WRITE_CHUNK_BYTES: usize = 16 * 1024;
+
 pub(super) struct EncodedResponse {
     frames: Vec<Vec<u8>>,
     bytes: usize,
@@ -68,12 +71,18 @@ impl EncodedResponse {
     pub(super) const fn bytes(&self) -> usize {
         self.bytes
     }
+    /// Writes every frame in chunks, counting each chunk on `progress` once the transport
+    /// took it, so a reply that stops draining can be told apart from a slow one.
     pub(super) async fn write<W: AsyncWrite + Unpin + Send + ?Sized>(
         self,
         writer: &mut W,
+        progress: &super::budget::Progress,
     ) -> Result<(), ClientError> {
         for frame in self.frames {
-            framing::write_encoded_frame(writer, &frame).await?;
+            for chunk in frame.chunks(WRITE_CHUNK_BYTES) {
+                framing::write_encoded_frame(writer, chunk).await?;
+                progress.wrote(chunk.len());
+            }
         }
         writer.shutdown().await?;
         Ok(())

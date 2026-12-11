@@ -284,7 +284,7 @@ impl MailboxService for Service {
             request_id: id,
             remote_endpoint: *session.binding.remote_endpoint(),
         };
-        let source = Source::of(session.binding.source_ip());
+        let source = Source::host(session.binding.source_ip());
         let observation = self.shared.stats.observe_request(&operation);
         match self
             .scheduler

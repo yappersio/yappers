@@ -503,3 +503,50 @@ fn claimed_bindings_are_counted_apart_and_released() {
     assert!(counts.allocations.is_empty());
     assert_eq!(counts.unauthenticated_control, 0);
 }
+
+/// Carrier-grade NAT: the IPv4 addresses of one /24 used to share one source's places, so a
+/// few users behind one carrier block refused each other. Each address now holds its own
+/// share, and the /24 together a looser ceiling.
+#[test]
+fn ipv4_addresses_of_one_block_each_hold_their_own_places_under_a_looser_ceiling() {
+    let admission = Admission::default();
+    let host = |last: u8| Source::host(Some(std::net::Ipv4Addr::new(100, 64, 0, last).into()));
+    let mut held = Vec::new();
+    for _ in 0..policy::MAX_SOURCE_OPERATIONS {
+        held.push(admission.acquire(host(1), Class::Ordinary, false).unwrap());
+    }
+    assert!(admission.acquire(host(1), Class::Ordinary, false).is_err());
+    assert!(
+        admission.acquire(host(2), Class::Ordinary, false).is_ok(),
+        "a neighbour behind the same /24 still gets a place"
+    );
+    // One stranger operation per address and class, several per /24.
+    let public = admission.acquire(host(3), Class::Public, false).unwrap();
+    assert!(admission.acquire(host(3), Class::Public, false).is_err());
+    let other = admission.acquire(host(4), Class::Public, false).unwrap();
+    drop((public, other));
+    // The /24 together: BLOCK_SOURCES addresses' worth of places.
+    for last in 2..=u8::try_from(policy::BLOCK_SOURCES).unwrap() {
+        for _ in 0..policy::MAX_SOURCE_OPERATIONS {
+            if let Ok(lease) = admission.acquire(host(last), Class::Ordinary, false) {
+                held.push(lease);
+            }
+        }
+    }
+    assert_eq!(
+        held.len(),
+        policy::MAX_SOURCE_OPERATIONS * policy::BLOCK_SOURCES
+    );
+    assert!(
+        admission
+            .acquire(host(200), Class::Ordinary, false)
+            .is_err(),
+        "the /24 ceiling holds"
+    );
+    let elsewhere = Source::host(Some(std::net::Ipv4Addr::new(100, 64, 1, 1).into()));
+    assert!(admission.acquire(elsewhere, Class::Ordinary, false).is_ok());
+    drop(held);
+    let counts = admission.0.lock().unwrap();
+    assert!(counts.sources.is_empty());
+    assert!(counts.stranger_classes.is_empty());
+}

@@ -1,16 +1,29 @@
 //! Exact unsent response accounting, independent of operation concurrency.
+//!
+//! MBX-17: a relayed connection's source is its endpoint id, which costs nothing, so every
+//! relayed source together holds one share ([`RELAYED_RESPONSE_BYTES`],
+//! [`RELAYED_LARGE_RESPONSE_BYTES`]) with a sub-share per allocation (or per endpoint before
+//! sign-in) inside it, and a reply that stops draining gives its reservation back once another
+//! reply needs the room: holding the lanes takes reading the replies.
 
 use super::{ClientError, SessionBinding};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 // abuse-and-capacity.md bounds resident transport buffers separately from work.
 pub(super) const RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const CONNECTION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const SOURCE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// How many sources' shares the IPv4 addresses of one /24 hold together: each address has its
+/// own share (a carrier-grade NAT's users are not one source), the /24 this ceiling.
+const BLOCK_SOURCES: usize = 2;
 /// One authenticated allocation's fair share across all of its connections, so
 /// a self-created account cannot fill the shared allowance from several sources.
 pub(super) const ACCOUNT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -35,27 +48,289 @@ pub(super) const ESTABLISHED_RESPONSE_POOL_BYTES: usize = 16 * 1024 * 1024;
 /// replies takes eight places rather than four.
 pub(super) const SOURCE_LARGE_RESPONSE_BYTES: usize =
     (RESPONSE_BYTES - SMALL_RESPONSE_RESERVE_BYTES) / 8;
+/// MBX-17: what every relayed source together may hold; direct sources keep the rest.
+pub(super) const RELAYED_RESPONSE_BYTES: usize = RESPONSE_BYTES / 2;
+/// MBX-17: what every relayed source's large replies together may hold of the large lane.
+pub(super) const RELAYED_LARGE_RESPONSE_BYTES: usize =
+    (RESPONSE_BYTES - SMALL_RESPONSE_RESERVE_BYTES) / 2;
+/// MBX-17: one allocation's large replies over the relay, across all its endpoint ids (or one
+/// endpoint's before it signs in): two full Get replies.
+pub(super) const RELAYED_MEMBER_LARGE_RESPONSE_BYTES: usize =
+    2 * crate::protocols::mailbox::framing::RESPONSE_WIRE_BYTES;
+/// MBX-17: what relayed large replies to requests that are not signed in (authority and
+/// recovery pages) hold together, so fresh endpoint ids alone never fill the relayed share.
+pub(super) const RELAYED_ANONYMOUS_LARGE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// MBX-17: how long a reply may take before it counts as stalled when it drains slower than
+/// [`MIN_DRAIN_BYTES_PER_SECOND`]; a stalled reply gives its reservation back when another
+/// reply needs the room, and its reader asks again.
+pub(super) const STALL_GRACE: Duration = Duration::from_secs(2);
+/// MBX-17: the slowest average rate a reply past [`STALL_GRACE`] may drain at and keep its
+/// reservation under pressure: 512 kbit/s, far below any reader that wants its replies.
+pub(super) const MIN_DRAIN_BYTES_PER_SECOND: usize = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
-    /// A direct source by its /24 or /48 ([`crate::SourceAddress::wide`]).
+    /// A direct source by its IPv4 address or IPv6 /48 ([`crate::SourceAddress::host`],
+    /// [`crate::SourceAddress::wide`]), or an IPv4 /24 as the looser block ceiling.
     Direct(crate::SourceAddress),
     Endpoint([u8; 32]),
 }
+impl Source {
+    const fn relayed(self) -> bool {
+        matches!(self, Self::Endpoint(_))
+    }
+    /// The looser block this source also counts against, when it is another key.
+    fn block(self) -> Option<Self> {
+        match self {
+            Self::Direct(address) if address.block() != address => {
+                Some(Self::Direct(address.block()))
+            }
+            _ => None,
+        }
+    }
+}
+/// Whose sub-share of the relayed share a relayed large reply draws on.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Member {
+    Account([u8; 32]),
+    Endpoint([u8; 32]),
+}
+
+/// What one reservation charged, so release and revocation give back exactly that.
+#[derive(Clone, Copy)]
+struct Charge {
+    source: Source,
+    account: Option<[u8; 32]>,
+    bytes: usize,
+    large: bool,
+    /// The relayed sub-share a relayed large reply drew on.
+    member: Option<Member>,
+}
+
+/// A reply's progress on the wire and whether its reservation was taken back.
+#[derive(Default)]
+pub(super) struct Progress {
+    written: AtomicUsize,
+    revoked: AtomicBool,
+    notify: Notify,
+}
+impl Progress {
+    /// Counts `bytes` more handed to the transport.
+    pub(super) fn wrote(&self, bytes: usize) {
+        self.written.fetch_add(bytes, Ordering::AcqRel);
+    }
+    /// Resolves once the reservation was given back to a reply that needed the room.
+    pub(super) async fn revoked(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.revoked.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+    fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
+/// One reservation that may be revoked while it stalls.
+struct Held {
+    charge: Charge,
+    started: Instant,
+    progress: Arc<Progress>,
+}
+impl Held {
+    fn stalled(&self, now: Instant) -> bool {
+        let age = now.saturating_duration_since(self.started);
+        if age < STALL_GRACE {
+            return false;
+        }
+        let written = self.progress.written.load(Ordering::Acquire);
+        let owed =
+            (age.as_secs_f64() * MIN_DRAIN_BYTES_PER_SECOND as f64).min(self.charge.bytes as f64);
+        (written as f64) < owed
+    }
+}
+
 #[derive(Default)]
 struct Counts {
     total: usize,
     /// Large replies' bytes, which never take the small reserve (MB-6).
     large: usize,
+    /// Per source, and per IPv4 /24 under its looser ceiling.
     sources: BTreeMap<Source, usize>,
     large_sources: BTreeMap<Source, usize>,
     accounts: BTreeMap<[u8; 32], usize>,
+    /// Every relayed source together (MBX-17).
+    relayed: usize,
+    relayed_large: usize,
+    relayed_anonymous_large: usize,
+    relayed_members: BTreeMap<Member, usize>,
     /// The established allocations' shared overflow and each one's own slice.
     established: usize,
     established_accounts: BTreeMap<[u8; 32], usize>,
     /// Every established slice's bytes together, at most [`ESTABLISHED_RESPONSE_POOL_BYTES`].
     established_slices: usize,
+    /// Reservations in the shared lanes, by id, so a stalled one can be given back.
+    held: BTreeMap<u64, Held>,
+    next_id: u64,
 }
+fn used<K: Ord>(map: &BTreeMap<K, usize>, key: &K) -> usize {
+    map.get(key).copied().unwrap_or(0)
+}
+fn grow<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, bytes: usize) {
+    *map.entry(key).or_default() += bytes;
+}
+fn shrink<K: Ord>(map: &mut BTreeMap<K, usize>, key: &K, bytes: usize) {
+    if let Some(value) = map.get_mut(key) {
+        *value = value.saturating_sub(bytes);
+        if *value == 0 {
+            map.remove(key);
+        }
+    }
+}
+impl Counts {
+    /// Whether `charge` fits every shared lane it draws on.
+    fn fits(&self, charge: &Charge) -> bool {
+        let bytes = charge.bytes;
+        let over = |held: usize, limit: usize| held.saturating_add(bytes) > limit;
+        let block = charge.source.block();
+        if over(self.total, RESPONSE_BYTES)
+            || over(used(&self.sources, &charge.source), SOURCE_RESPONSE_BYTES)
+            || block.is_some_and(|block| {
+                over(
+                    used(&self.sources, &block),
+                    SOURCE_RESPONSE_BYTES * BLOCK_SOURCES,
+                )
+            })
+            || charge
+                .account
+                .is_some_and(|account| over(used(&self.accounts, &account), ACCOUNT_RESPONSE_BYTES))
+        {
+            return false;
+        }
+        if charge.large
+            && (over(self.large, RESPONSE_BYTES - SMALL_RESPONSE_RESERVE_BYTES)
+                || over(
+                    used(&self.large_sources, &charge.source),
+                    SOURCE_LARGE_RESPONSE_BYTES,
+                )
+                || block.is_some_and(|block| {
+                    over(
+                        used(&self.large_sources, &block),
+                        SOURCE_LARGE_RESPONSE_BYTES * BLOCK_SOURCES,
+                    )
+                }))
+        {
+            return false;
+        }
+        if charge.source.relayed() {
+            if over(self.relayed, RELAYED_RESPONSE_BYTES) {
+                return false;
+            }
+            if charge.large
+                && (over(self.relayed_large, RELAYED_LARGE_RESPONSE_BYTES)
+                    || charge.member.is_some_and(|member| {
+                        over(
+                            used(&self.relayed_members, &member),
+                            RELAYED_MEMBER_LARGE_RESPONSE_BYTES,
+                        )
+                    })
+                    || (matches!(charge.member, Some(Member::Endpoint(_)))
+                        && over(
+                            self.relayed_anonymous_large,
+                            RELAYED_ANONYMOUS_LARGE_RESPONSE_BYTES,
+                        )))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn apply(&mut self, charge: &Charge) {
+        let bytes = charge.bytes;
+        self.total += bytes;
+        let keys = std::iter::once(charge.source).chain(charge.source.block());
+        for key in keys.clone() {
+            grow(&mut self.sources, key, bytes);
+        }
+        if charge.large {
+            self.large += bytes;
+            for key in keys {
+                grow(&mut self.large_sources, key, bytes);
+            }
+        }
+        if let Some(account) = charge.account {
+            grow(&mut self.accounts, account, bytes);
+        }
+        if charge.source.relayed() {
+            self.relayed += bytes;
+            if charge.large {
+                self.relayed_large += bytes;
+                if let Some(member) = charge.member {
+                    grow(&mut self.relayed_members, member, bytes);
+                    if matches!(member, Member::Endpoint(_)) {
+                        self.relayed_anonymous_large += bytes;
+                    }
+                }
+            }
+        }
+    }
+
+    fn release(&mut self, charge: &Charge) {
+        let bytes = charge.bytes;
+        self.total = self.total.saturating_sub(bytes);
+        let keys = std::iter::once(charge.source).chain(charge.source.block());
+        for key in keys.clone() {
+            shrink(&mut self.sources, &key, bytes);
+        }
+        if charge.large {
+            self.large = self.large.saturating_sub(bytes);
+            for key in keys {
+                shrink(&mut self.large_sources, &key, bytes);
+            }
+        }
+        if let Some(account) = charge.account {
+            shrink(&mut self.accounts, &account, bytes);
+        }
+        if charge.source.relayed() {
+            self.relayed = self.relayed.saturating_sub(bytes);
+            if charge.large {
+                self.relayed_large = self.relayed_large.saturating_sub(bytes);
+                if let Some(member) = charge.member {
+                    shrink(&mut self.relayed_members, &member, bytes);
+                    if matches!(member, Member::Endpoint(_)) {
+                        self.relayed_anonymous_large =
+                            self.relayed_anonymous_large.saturating_sub(bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    /// MBX-17: gives back every reservation whose reply stalled; whether any was.
+    fn revoke_stalled(&mut self, now: Instant) -> bool {
+        let stalled = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.stalled(now))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in &stalled {
+            if let Some(held) = self.held.remove(id) {
+                self.release(&held.charge);
+                held.progress.revoke();
+            }
+        }
+        !stalled.is_empty()
+    }
+}
+
 /// Shared global, transport-source and authenticated-allocation byte counters.
 #[derive(Clone, Default)]
 pub(super) struct ResponseBudget(Arc<Mutex<Counts>>);
@@ -66,7 +341,7 @@ impl ResponseBudget {
             source: binding
                 .source_ip()
                 .map_or(Source::Endpoint(*binding.remote_endpoint()), |ip| {
-                    Source::Direct(crate::SourceAddress::of(Some(ip)).wide())
+                    Source::Direct(crate::SourceAddress::host(Some(ip)).wide())
                 }),
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
             established: None,
@@ -91,6 +366,15 @@ impl ResponseBudget {
             .lock()
             .map_or(0, |counts| RESPONSE_BYTES - counts.total)
     }
+    /// Ages every held reservation by `by`, as if that much time had passed.
+    #[cfg(test)]
+    fn backdate(&self, by: Duration) {
+        if let Ok(mut counts) = self.0.lock() {
+            for held in counts.held.values_mut() {
+                held.started = held.started.checked_sub(by).unwrap_or(held.started);
+            }
+        }
+    }
 }
 /// One connection can retain at most two MiB of complete encoded responses.
 #[derive(Clone)]
@@ -112,7 +396,6 @@ impl ConnectionBudget {
             .try_acquire_many_owned(amount)
             .map_err(|_| ClientError::Capacity)?;
         let mut counts = self.budget.0.lock().map_err(|_| ClientError::Capacity)?;
-        // An established allocation's small reply comes from its own reserve first.
         // An established allocation's small reply comes from its own slice, then the shared
         // overflow -- while the store still counts it as established.
         if bytes <= SMALL_RESPONSE_BYTES
@@ -121,12 +404,7 @@ impl ConnectionBudget {
             && standing.holds()
         {
             let owner = *owner;
-            let scoped = counts
-                .established_accounts
-                .get(&owner)
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(bytes);
+            let scoped = used(&counts.established_accounts, &owner).saturating_add(bytes);
             let lane = if scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT
                 && counts.established_slices.saturating_add(bytes)
                     <= ESTABLISHED_RESPONSE_POOL_BYTES
@@ -149,79 +427,49 @@ impl ConnectionBudget {
                 }
                 return Ok(ResponsePermit {
                     budget: self.budget.clone(),
-                    source: self.source,
-                    account: Some(owner),
-                    bytes,
-                    large: false,
-                    established: Some(lane),
+                    kind: PermitKind::Established {
+                        lane,
+                        account: owner,
+                        bytes,
+                    },
+                    progress: Arc::default(),
                     _local: local,
                 });
             }
         }
-        let total = counts
-            .total
-            .checked_add(bytes)
-            .ok_or(ClientError::Capacity)?;
-        let source = counts
-            .sources
-            .get(&self.source)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(bytes)
-            .ok_or(ClientError::Capacity)?;
         let large = bytes > SMALL_RESPONSE_BYTES;
-        let (large_total, large_source) = if large {
-            (
-                counts
-                    .large
-                    .checked_add(bytes)
-                    .ok_or(ClientError::Capacity)?,
-                counts
-                    .large_sources
-                    .get(&self.source)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(bytes)
-                    .ok_or(ClientError::Capacity)?,
-            )
-        } else {
-            (counts.large, 0)
-        };
-        let scoped = match account {
-            Some(account) => counts
-                .accounts
-                .get(&account)
-                .copied()
-                .unwrap_or(0)
-                .checked_add(bytes)
-                .ok_or(ClientError::Capacity)?,
-            None => 0,
-        };
-        if total > RESPONSE_BYTES
-            || source > SOURCE_RESPONSE_BYTES
-            || (large
-                && (large_total > RESPONSE_BYTES - SMALL_RESPONSE_RESERVE_BYTES
-                    || large_source > SOURCE_LARGE_RESPONSE_BYTES))
-            || account.is_some_and(|_| scoped > ACCOUNT_RESPONSE_BYTES)
-        {
-            return Err(ClientError::Capacity);
-        }
-        counts.total = total;
-        counts.sources.insert(self.source, source);
-        if large {
-            counts.large = large_total;
-            counts.large_sources.insert(self.source, large_source);
-        }
-        if let Some(account) = account {
-            counts.accounts.insert(account, scoped);
-        }
-        Ok(ResponsePermit {
-            budget: self.budget.clone(),
+        let charge = Charge {
             source: self.source,
             account,
             bytes,
             large,
-            established: None,
+            member: match self.source {
+                Source::Endpoint(endpoint) if large => {
+                    Some(account.map_or(Member::Endpoint(endpoint), Member::Account))
+                }
+                _ => None,
+            },
+        };
+        if !counts.fits(&charge) && !(counts.revoke_stalled(Instant::now()) && counts.fits(&charge))
+        {
+            return Err(ClientError::Capacity);
+        }
+        counts.apply(&charge);
+        let id = counts.next_id;
+        counts.next_id = counts.next_id.wrapping_add(1);
+        let progress = Arc::new(Progress::default());
+        counts.held.insert(
+            id,
+            Held {
+                charge,
+                started: Instant::now(),
+                progress: Arc::clone(&progress),
+            },
+        );
+        Ok(ResponsePermit {
+            budget: self.budget.clone(),
+            kind: PermitKind::Shared { id },
+            progress,
             _local: local,
         })
     }
@@ -229,12 +477,25 @@ impl ConnectionBudget {
 /// Drops as soon as complete bytes and FIN have been handed to the transport.
 pub(super) struct ResponsePermit {
     budget: ResponseBudget,
-    source: Source,
-    account: Option<[u8; 32]>,
-    bytes: usize,
-    large: bool,
-    established: Option<ReserveLane>,
+    kind: PermitKind,
+    progress: Arc<Progress>,
     _local: OwnedSemaphorePermit,
+}
+enum PermitKind {
+    /// From an established reserve; never revoked.
+    Established {
+        lane: ReserveLane,
+        account: [u8; 32],
+        bytes: usize,
+    },
+    /// From the shared lanes, held under `id` until released or revoked.
+    Shared { id: u64 },
+}
+impl ResponsePermit {
+    /// This reply's progress: count written bytes on it, and stop writing once it is revoked.
+    pub(super) fn progress(&self) -> Arc<Progress> {
+        Arc::clone(&self.progress)
+    }
 }
 
 /// Which established reserve a small reply came from.
@@ -248,48 +509,27 @@ pub(super) enum ReserveLane {
 impl Drop for ResponsePermit {
     fn drop(&mut self) {
         if let Ok(mut counts) = self.budget.0.lock() {
-            match self.established {
-                Some(ReserveLane::Overflow) => {
-                    counts.established = counts.established.saturating_sub(self.bytes);
-                    return;
+            match self.kind {
+                PermitKind::Established {
+                    lane: ReserveLane::Overflow,
+                    bytes,
+                    ..
+                } => {
+                    counts.established = counts.established.saturating_sub(bytes);
                 }
-                Some(ReserveLane::Slice) => {
-                    counts.established_slices =
-                        counts.established_slices.saturating_sub(self.bytes);
-                    if let Some(account) = self.account
-                        && let Some(scoped) = counts.established_accounts.get_mut(&account)
-                    {
-                        *scoped = scoped.saturating_sub(self.bytes);
-                        if *scoped == 0 {
-                            counts.established_accounts.remove(&account);
-                        }
+                PermitKind::Established {
+                    lane: ReserveLane::Slice,
+                    account,
+                    bytes,
+                } => {
+                    counts.established_slices = counts.established_slices.saturating_sub(bytes);
+                    shrink(&mut counts.established_accounts, &account, bytes);
+                }
+                PermitKind::Shared { id } => {
+                    // A revoked reservation was given back already.
+                    if let Some(held) = counts.held.remove(&id) {
+                        counts.release(&held.charge);
                     }
-                    return;
-                }
-                None => {}
-            }
-            counts.total = counts.total.saturating_sub(self.bytes);
-            if self.large {
-                counts.large = counts.large.saturating_sub(self.bytes);
-                if let Some(source) = counts.large_sources.get_mut(&self.source) {
-                    *source = source.saturating_sub(self.bytes);
-                    if *source == 0 {
-                        counts.large_sources.remove(&self.source);
-                    }
-                }
-            }
-            if let Some(source) = counts.sources.get_mut(&self.source) {
-                *source = source.saturating_sub(self.bytes);
-                if *source == 0 {
-                    counts.sources.remove(&self.source);
-                }
-            }
-            if let Some(account) = self.account
-                && let Some(scoped) = counts.accounts.get_mut(&account)
-            {
-                *scoped = scoped.saturating_sub(self.bytes);
-                if *scoped == 0 {
-                    counts.accounts.remove(&account);
                 }
             }
         }
@@ -300,6 +540,11 @@ impl Drop for ResponsePermit {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+    fn direct(network: u8, host: u8) -> Source {
+        Source::Direct(crate::SourceAddress::host(Some(
+            std::net::Ipv4Addr::new(198, 51, network, host).into(),
+        )))
+    }
     #[test]
     fn exact_response_bytes_enforce_connection_source_and_global_caps() {
         let budget = ResponseBudget::default();
@@ -327,9 +572,9 @@ mod tests {
         }
         assert!(make(first.source).reserve(1, None).is_err());
         let mut total = Vec::new();
-        for endpoint in 2..5 {
+        for network in 2..5 {
             for _ in 0..4 {
-                let connection = make(Source::Endpoint([endpoint; 32]));
+                let connection = make(direct(network, 1));
                 total.push(
                     (0..CONNECTION_RESPONSE_BYTES / small)
                         .map(|_| connection.reserve(small, None).unwrap())
@@ -398,10 +643,12 @@ mod tests {
         };
         let mut held = Vec::new();
         for endpoint in 0..=255_u8 {
-            for _ in 0..4 {
-                let connection = make(Source::Endpoint([endpoint; 32]), None);
-                while let Ok(permit) = connection.reserve(SMALL_RESPONSE_BYTES, None) {
-                    held.push(permit);
+            for source in [Source::Endpoint([endpoint; 32]), direct(endpoint, 1)] {
+                for _ in 0..4 {
+                    let connection = make(source, None);
+                    while let Ok(permit) = connection.reserve(SMALL_RESPONSE_BYTES, None) {
+                        held.push(permit);
+                    }
                 }
             }
         }
@@ -459,9 +706,9 @@ mod tests {
             established: None,
         };
         let mut held = Vec::new();
-        for endpoint in 1..=4 {
+        for network in 1..=4 {
             held.push(
-                make(Source::Endpoint([endpoint; 32]))
+                make(direct(network, 1))
                     .reserve(CONNECTION_RESPONSE_BYTES / 2, Some(account))
                     .unwrap(),
             );
@@ -521,5 +768,188 @@ mod tests {
         let counts = budget.0.lock().unwrap();
         assert_eq!(counts.established_slices, 0);
         assert_eq!(counts.total, 0);
+    }
+
+    /// MBX-17: eight relayed endpoint ids leaving their large replies unread used to hold the
+    /// whole large-reply lane. Every relayed source together now holds at most its share, so a
+    /// direct user's large reply is still prepared.
+    #[test]
+    fn relayed_endpoint_ids_never_hold_the_whole_large_reply_lane() {
+        let budget = ResponseBudget::default();
+        let connection = |source| ConnectionBudget {
+            budget: budget.clone(),
+            source,
+            local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
+        };
+        let mut unread = Vec::new();
+        for endpoint in 1..=64_u8 {
+            // One allocation per endpoint id, as many connections as it likes.
+            for _ in 0..4 {
+                let relayed = connection(Source::Endpoint([endpoint; 32]));
+                while let Ok(permit) = relayed.reserve(256 * 1024, Some([endpoint; 32])) {
+                    unread.push(permit);
+                }
+            }
+        }
+        let direct = Source::Direct(crate::SourceAddress::of(Some(
+            std::net::Ipv4Addr::new(198, 51, 100, 7).into(),
+        )));
+        assert!(
+            connection(direct)
+                .reserve(256 * 1024, Some([200; 32]))
+                .is_ok(),
+            "a direct user's 256 KiB reply is refused while relayed ids leave theirs unread"
+        );
+        drop(unread);
+    }
+
+    fn relayed(budget: &ResponseBudget, endpoint: u8) -> ConnectionBudget {
+        ConnectionBudget {
+            budget: budget.clone(),
+            source: Source::Endpoint([endpoint; 32]),
+            local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
+        }
+    }
+
+    /// MBX-17: replies their readers leave unread give their reservations back once they
+    /// stall and another reply needs the room, so an honest relayed user is served too.
+    #[test]
+    fn stalled_replies_give_their_room_to_an_honest_reader() {
+        let budget = ResponseBudget::default();
+        let mut unread = Vec::new();
+        for endpoint in 1..=64_u8 {
+            for _ in 0..4 {
+                let connection = relayed(&budget, endpoint);
+                while let Ok(permit) = connection.reserve(256 * 1024, Some([endpoint; 32])) {
+                    unread.push(permit);
+                }
+            }
+        }
+        let honest = relayed(&budget, 99);
+        assert!(
+            honest.reserve(256 * 1024, Some([99; 32])).is_err(),
+            "the relayed share is full"
+        );
+        // Nothing moved for longer than the grace.
+        budget.backdate(STALL_GRACE + Duration::from_secs(1));
+        let reply = honest
+            .reserve(256 * 1024, Some([99; 32]))
+            .expect("stalled replies gave their room back");
+        assert!(
+            unread
+                .iter()
+                .all(|permit| permit.progress.revoked.load(Ordering::Acquire)),
+            "every stalled reply was told to stop"
+        );
+        drop(unread);
+        drop(reply);
+        let counts = budget.0.lock().unwrap();
+        assert_eq!(
+            counts.total, 0,
+            "revoked reservations are not given back twice"
+        );
+        assert_eq!(counts.relayed, 0);
+        assert!(counts.relayed_members.is_empty());
+        assert!(counts.sources.is_empty());
+        assert!(counts.held.is_empty());
+    }
+
+    /// A reply whose reader reads it keeps its reservation, however full the lanes are.
+    #[test]
+    fn a_draining_reply_keeps_its_reservation() {
+        let budget = ResponseBudget::default();
+        let mut reading = Vec::new();
+        for endpoint in 1..=64_u8 {
+            for _ in 0..4 {
+                let connection = relayed(&budget, endpoint);
+                while let Ok(permit) = connection.reserve(256 * 1024, Some([endpoint; 32])) {
+                    permit.progress().wrote(256 * 1024);
+                    reading.push(permit);
+                }
+            }
+        }
+        budget.backdate(STALL_GRACE + Duration::from_secs(1));
+        assert!(
+            relayed(&budget, 99)
+                .reserve(256 * 1024, Some([99; 32]))
+                .is_err()
+        );
+        assert!(
+            reading
+                .iter()
+                .all(|permit| !permit.progress.revoked.load(Ordering::Acquire))
+        );
+    }
+
+    /// MBX-17: one allocation over many relayed endpoint ids, and fresh endpoint ids before
+    /// sign-in, each hold only a sub-share of the relayed large lane.
+    #[test]
+    fn relayed_allocations_and_anonymous_ids_hold_only_their_sub_share() {
+        let budget = ResponseBudget::default();
+        let mut held = Vec::new();
+        for endpoint in 1..=32_u8 {
+            if let Ok(permit) = relayed(&budget, endpoint).reserve(256 * 1024, Some([7; 32])) {
+                held.push(permit);
+            }
+        }
+        assert_eq!(
+            held.len() * 256 * 1024,
+            RELAYED_MEMBER_LARGE_RESPONSE_BYTES / (256 * 1024) * (256 * 1024)
+        );
+        let mut anonymous = Vec::new();
+        for endpoint in 100..=200_u8 {
+            if let Ok(permit) = relayed(&budget, endpoint).reserve(256 * 1024, None) {
+                anonymous.push(permit);
+            }
+        }
+        assert_eq!(
+            anonymous.len() * 256 * 1024,
+            RELAYED_ANONYMOUS_LARGE_RESPONSE_BYTES
+        );
+        assert!(
+            relayed(&budget, 201)
+                .reserve(256 * 1024, Some([8; 32]))
+                .is_ok(),
+            "another allocation still has room in the relayed share"
+        );
+    }
+
+    /// Carrier-grade NAT: the IPv4 addresses of one /24 used to share one source's share.
+    /// Each address now has its own; the /24 together a looser ceiling.
+    #[test]
+    fn ipv4_addresses_of_one_block_each_have_their_own_share_under_a_ceiling() {
+        let budget = ResponseBudget::default();
+        let make = |source| ConnectionBudget {
+            budget: budget.clone(),
+            source,
+            local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
+        };
+        let mut per_host = Vec::new();
+        let mut held = Vec::new();
+        for host in 1..=u8::try_from(BLOCK_SOURCES + 1).unwrap() {
+            let mut taken = 0;
+            for _ in 0..SOURCE_RESPONSE_BYTES / CONNECTION_RESPONSE_BYTES {
+                let connection = make(direct(7, host));
+                while let Ok(permit) = connection.reserve(SMALL_RESPONSE_BYTES, None) {
+                    taken += SMALL_RESPONSE_BYTES;
+                    held.push(permit);
+                }
+            }
+            per_host.push(taken);
+        }
+        assert_eq!(per_host[0], SOURCE_RESPONSE_BYTES);
+        assert_eq!(
+            per_host[1], SOURCE_RESPONSE_BYTES,
+            "a neighbour behind the same /24 has its own share"
+        );
+        assert_eq!(*per_host.last().unwrap(), 0, "the /24 ceiling holds");
+        assert!(
+            make(direct(8, 1))
+                .reserve(SMALL_RESPONSE_BYTES, None)
+                .is_ok()
+        );
     }
 }

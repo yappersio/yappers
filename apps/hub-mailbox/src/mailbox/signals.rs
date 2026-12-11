@@ -24,10 +24,15 @@ use super::scheduler::Source;
 use hub_mailbox_store::StoreError;
 use std::{collections::HashMap, sync::Mutex};
 
-/// A direct source's address prefix: IPv4 /24 or IPv6 /48 -- the one hosted source key
-/// ([`Source::wide`]) every per-source budget of the mailbox shares.
+/// A direct source: an IPv4 address or an IPv6 /48 -- the one hosted source key
+/// ([`Source::wide`]) every per-source budget of the mailbox shares. An IPv4 address is also
+/// counted under its /24 ([`Source::block`]), which gets [`BLOCK_SOURCES`] times each limit:
+/// a carrier-grade NAT's users are not one source, and a /24 is still bounded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct SourceKey(Source);
+
+/// How many sources' limits one IPv4 /24 gets together.
+const BLOCK_SOURCES: u32 = super::policy::BLOCK_SOURCES as u32;
 
 impl SourceKey {
     /// None for a relayed connection, whose IP the mailbox cannot see.
@@ -37,6 +42,43 @@ impl SourceKey {
             direct => Some(Self(direct.wide())),
         }
     }
+
+    /// The keys this source is counted under, each with the multiple of a source's limit it
+    /// gets: itself, then its IPv4 /24 when that is another key.
+    fn keys(self) -> impl Iterator<Item = (Self, u32)> {
+        let block = self.0.block();
+        std::iter::once((self, 1)).chain((block != self.0).then_some((Self(block), BLOCK_SOURCES)))
+    }
+}
+
+/// Counts one more under every key of `source`.
+fn bump_all(map: &mut HashMap<SourceKey, u32>, source: Option<SourceKey>) {
+    for (key, _) in source.into_iter().flat_map(SourceKey::keys) {
+        if let Some(count) = tally(map, key) {
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
+/// Whether every key of `source` is still below `limit` (times its multiple).
+fn below(map: &HashMap<SourceKey, u32>, source: Option<SourceKey>, limit: u32) -> bool {
+    source
+        .into_iter()
+        .flat_map(SourceKey::keys)
+        .all(|(key, times)| map.get(&key).copied().unwrap_or(0) < limit.saturating_mul(times))
+}
+
+/// The most bits any key of `source` asks for its count against `free` (times its multiple).
+fn load_bits(map: &HashMap<SourceKey, u32>, source: Option<SourceKey>, free: u32) -> u8 {
+    source
+        .into_iter()
+        .flat_map(SourceKey::keys)
+        .filter_map(|(key, times)| {
+            map.get(&key)
+                .map(|count| rising_bits(*count, free.saturating_mul(times), SOURCE_MAX_BITS))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Stranger requests from one source per hour before they cost work.
@@ -148,11 +190,7 @@ impl SenderSignals {
         now: u64,
     ) -> Result<(u8, u8), StoreError> {
         let window = self.window(now)?;
-        let load = source
-            .and_then(|key| window.sources.get(&key).copied())
-            .map_or(0, |admitted| {
-                rising_bits(admitted, SOURCE_FREE_REQUESTS_PER_HOUR, SOURCE_MAX_BITS)
-            });
+        let load = load_bits(&window.sources, source, SOURCE_FREE_REQUESTS_PER_HOUR);
         let penalty = window
             .senders
             .get(sender)
@@ -189,10 +227,7 @@ impl SenderSignals {
         let window = self.window(now)?;
         Ok(
             window.failed.get(endpoint).copied().unwrap_or(0) < FAILED_SOLUTIONS_PER_ENDPOINT
-                && source.is_none_or(|key| {
-                    window.failed_sources.get(&key).copied().unwrap_or(0)
-                        < FAILED_SOLUTIONS_PER_SOURCE
-                }),
+                && below(&window.failed_sources, source, FAILED_SOLUTIONS_PER_SOURCE),
         )
     }
 
@@ -209,11 +244,7 @@ impl SenderSignals {
         if let Some(count) = tally(&mut window.failed, *endpoint) {
             *count = count.saturating_add(1);
         }
-        if let Some(key) = source
-            && let Some(count) = tally(&mut window.failed_sources, key)
-        {
-            *count = count.saturating_add(1);
-        }
+        bump_all(&mut window.failed_sources, source);
     }
 
     /// MB-13: charges one minted work offer; false past the hour's budget,
@@ -226,20 +257,14 @@ impl SenderSignals {
     ) -> Result<bool, StoreError> {
         let mut window = self.window(now)?;
         if window.offers.get(endpoint).copied().unwrap_or(0) >= OFFERS_PER_ENDPOINT
-            || source.is_some_and(|key| {
-                window.offer_sources.get(&key).copied().unwrap_or(0) >= OFFERS_PER_SOURCE
-            })
+            || !below(&window.offer_sources, source, OFFERS_PER_SOURCE)
         {
             return Ok(false);
         }
         if let Some(count) = tally(&mut window.offers, *endpoint) {
             *count = count.saturating_add(1);
         }
-        if let Some(key) = source
-            && let Some(count) = tally(&mut window.offer_sources, key)
-        {
-            *count = count.saturating_add(1);
-        }
+        bump_all(&mut window.offer_sources, source);
         Ok(true)
     }
 
@@ -264,11 +289,8 @@ impl SenderSignals {
         if let Some(tally) = tally(&mut window.senders, *sender) {
             bump(tally);
         }
-        if admitted
-            && let Some(key) = source
-            && let Some(count) = tally(&mut window.sources, key)
-        {
-            *count = count.saturating_add(1);
+        if admitted {
+            bump_all(&mut window.sources, source);
         }
     }
 
@@ -279,19 +301,17 @@ impl SenderSignals {
         now: u64,
     ) -> Result<u8, StoreError> {
         let window = self.window(now)?;
-        Ok(source
-            .and_then(|key| window.signups.get(&key).copied())
-            .map_or(0, |count| {
-                rising_bits(count, SOURCE_FREE_SIGNUPS_PER_HOUR, SOURCE_MAX_BITS)
-            }))
+        Ok(load_bits(
+            &window.signups,
+            source,
+            SOURCE_FREE_SIGNUPS_PER_HOUR,
+        ))
     }
 
     /// Records one committed signup from `source`.
     pub(super) fn record_signup(&self, source: Option<SourceKey>, now: u64) {
-        if let (Some(key), Ok(mut window)) = (source, self.window(now))
-            && let Some(count) = tally(&mut window.signups, key)
-        {
-            *count = count.saturating_add(1);
+        if let Ok(mut window) = self.window(now) {
+            bump_all(&mut window.signups, source);
         }
     }
 }
@@ -372,6 +392,36 @@ mod tests {
         assert_eq!(signals.request_floor(0, &[8; 32], None, NOW).unwrap(), 0);
         assert!(!spam_refusal(&StoreError::WorkRequired));
         assert!(spam_refusal(&StoreError::Denied));
+    }
+
+    /// Carrier-grade NAT: the addresses of one IPv4 /24 used to be one source, so one busy
+    /// address made every neighbour pay. Each address now has its own share; the /24 only a
+    /// looser ceiling of [`BLOCK_SOURCES`] shares.
+    #[test]
+    fn ipv4_addresses_of_one_block_have_their_own_share_under_a_looser_ceiling() {
+        let signals = SenderSignals::default();
+        let host = |ip: &str| SourceKey::of(Source::host(Some(ip.parse().unwrap())));
+        let busy = host("100.64.0.9");
+        for _ in 0..SOURCE_FREE_SIGNUPS_PER_HOUR {
+            signals.record_signup(busy, NOW);
+        }
+        assert_eq!(signals.signup_bits(busy, NOW).unwrap(), 8);
+        assert_eq!(
+            signals.signup_bits(host("100.64.0.10"), NOW).unwrap(),
+            0,
+            "a neighbour behind the same /24 pays nothing for it"
+        );
+        for last in 11..14 {
+            for _ in 0..SOURCE_FREE_SIGNUPS_PER_HOUR {
+                signals.record_signup(host(&format!("100.64.0.{last}")), NOW);
+            }
+        }
+        assert_eq!(
+            signals.signup_bits(host("100.64.0.200"), NOW).unwrap(),
+            8,
+            "the /24 together still has a ceiling"
+        );
+        assert_eq!(signals.signup_bits(host("100.64.1.200"), NOW).unwrap(), 0);
     }
 
     #[test]

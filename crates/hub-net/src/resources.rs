@@ -462,9 +462,11 @@ pub struct ProtocolLimits {
     /// Own-device protocols (sync, catalog, governance, manifest refresh, pairing): a peer
     /// known only as a Space member has no business here and counts as a stranger.
     pub space_members_as_strangers: bool,
-    /// A hosted service's stranger share charges an IPv6 source by its /48
-    /// ([`SourceAddress::wide`]), so fresh /64s from one allocation are one source.
-    pub wide_ipv6_sources: bool,
+    /// A hosted service's source budgets charge an IPv6 source by its /48
+    /// ([`SourceAddress::wide`]), so fresh /64s from one allocation are one source, and an
+    /// IPv4 source by its address under its /24's looser ceiling ([`SourceAddress::host`]),
+    /// so the users behind one carrier-grade NAT block are not one source.
+    pub hosted_sources: bool,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -811,7 +813,7 @@ impl ProtocolLimits {
             stranger_connections: None,
             space_member_connections: None,
             space_members_as_strangers: false,
-            wide_ipv6_sources: false,
+            hosted_sources: false,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -909,10 +911,11 @@ impl ProtocolLimits {
         limits.max_inbound_connections_per_path = Some(3_072);
         limits.max_bi_streams = 4;
         // MB-7: endpoints that have not authenticated on this mailbox before hold at most
-        // half the connections, 64 from one /24 or /48 and 1,024 relayed, so each path share
-        // keeps room too; the established ones (the mailbox handler names them once they
-        // authenticate) keep a lane no flood of fresh ids reaches.
-        limits.wide_ipv6_sources = true;
+        // half the connections, 64 from one IPv4 address or IPv6 /48 (256 from one IPv4
+        // /24) and 1,024 relayed, so each path share keeps room too; the established ones
+        // (the mailbox handler names them once they authenticate) keep a lane no flood of
+        // fresh ids reaches.
+        limits.hosted_sources = true;
         limits.stranger_connections = Some(StrangerConnections {
             total: 2_048,
             per_source: 64,
@@ -934,7 +937,7 @@ impl ProtocolLimits {
         limits.max_inbound_connections_per_ip = Some(16);
         limits.max_inbound_connections_per_source = Some(32);
         limits.max_inbound_connections_per_path = Some(768);
-        limits.wide_ipv6_sources = true;
+        limits.hosted_sources = true;
         limits.stranger_connections = Some(StrangerConnections {
             total: 512,
             per_source: 16,
@@ -1034,15 +1037,21 @@ pub struct StreamPermit {
     _protocol: OwnedSemaphorePermit,
 }
 
-/// One share's total and its per-source and relayed split, charging IPv6 sources by their
-/// /48 when `wide`.
+/// One share's total and its per-source and relayed split, with a hosted service's keys
+/// when `hosted`.
 fn share_budget(
     share: StrangerConnections,
-    wide: bool,
+    hosted: bool,
 ) -> (Arc<Semaphore>, Arc<SourceAddressBudget>) {
     (
         Arc::new(Semaphore::new(share.total)),
-        SourceAddressBudget::new_keyed(share.per_source, share.relayed, share.total, wide),
+        SourceAddressBudget::new_keyed(
+            share.per_source,
+            share.relayed,
+            share.total,
+            hosted,
+            hosted,
+        ),
     )
 }
 
@@ -1055,20 +1064,22 @@ impl ProtocolRuntime {
             inbound_connections: Arc::new(Mutex::new(HashMap::new())),
             inbound_ips: Arc::new(Mutex::new(HashMap::new())),
             inbound_sources: limits.max_inbound_connections_per_source.map(|limit| {
-                SourceAddressBudget::new(
+                SourceAddressBudget::new_keyed(
                     limit,
                     limits.max_inbound_connections_per_path.unwrap_or(limit),
                     limits
                         .max_inbound_connections_per_path
                         .unwrap_or(limits.max_connections),
+                    limits.hosted_sources,
+                    false,
                 )
             }),
             strangers: limits
                 .stranger_connections
-                .map(|share| share_budget(share, limits.wide_ipv6_sources)),
+                .map(|share| share_budget(share, limits.hosted_sources)),
             space_members: limits
                 .space_member_connections
-                .map(|share| share_budget(share, limits.wide_ipv6_sources)),
+                .map(|share| share_budget(share, limits.hosted_sources)),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -1677,15 +1688,20 @@ fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize
 
 /// Where an inbound connection comes from, for budgets a fresh endpoint id
 /// (free to mint) must not reset: the /24 of a direct IPv4 source (also when
-/// IPv4-mapped), what one household or office holds, as the mailbox's wide
-/// prefix; the /64 of a direct IPv6 source, the smallest block one host or
-/// subnet is assigned; or one bucket every relayed source shares, since a
-/// relayed connection names no address. A source holding a wider IPv6 block
-/// still spreads over many /64 buckets.
+/// IPv4-mapped), what one household or office holds; the /64 of a direct IPv6
+/// source, the smallest block one host or subnet is assigned; or one bucket
+/// every relayed source shares, since a relayed connection names no address.
+/// A source holding a wider IPv6 block still spreads over many /64 buckets.
+///
+/// A hosted service keys a direct IPv4 source by its address instead
+/// ([`Self::host`]): a carrier-grade NAT puts many unrelated users in one /24,
+/// so the /24 is only a looser ceiling there ([`Self::block`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SourceAddress {
     /// A canonical direct IPv4 /24, including mapped IPv4 addresses.
     V4([u8; 3]),
+    /// One canonical direct IPv4 address (/32), including mapped IPv4 addresses.
+    V4Host([u8; 4]),
     /// A direct IPv6 /64.
     V6([u8; 8]),
     /// Connections without an authenticated direct address share one bucket.
@@ -1708,10 +1724,19 @@ impl SourceAddress {
         }
     }
 
+    /// [`Self::of`] with a direct IPv4 source kept whole (/32): what a hosted service's
+    /// per-source budgets key by, each under the looser ceiling of its [`Self::block`].
+    pub fn host(direct_ip: Option<IpAddr>) -> Self {
+        match direct_ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V4(ip)) => Self::V4Host(ip.octets()),
+            other => Self::of(other),
+        }
+    }
+
     /// The wider source a hosted service charges: an IPv6 source's /48 (a spray of fresh
-    /// /64s from one allocation is one source), an IPv4 /24 and the relayed bucket unchanged.
-    /// One key for every hosted per-source budget (the mailbox's rate limiter, its receive
-    /// and response lanes and its stranger connections), never re-derived.
+    /// /64s from one allocation is one source); an IPv4 source and the relayed bucket
+    /// unchanged. One key for every hosted per-source budget (the mailbox's rate limiter,
+    /// its receive and response lanes and its stranger connections), never re-derived.
     #[must_use]
     pub const fn wide(self) -> Self {
         match self {
@@ -1719,7 +1744,21 @@ impl SourceAddress {
             other => other,
         }
     }
+
+    /// The block a hosted per-source budget also caps, more loosely: an IPv4 address's /24.
+    /// Every other source is its own block.
+    #[must_use]
+    pub const fn block(self) -> Self {
+        match self {
+            Self::V4Host([a, b, c, _]) => Self::V4([a, b, c]),
+            other => other,
+        }
+    }
 }
+
+/// How many sources' shares the IPv4 addresses of one /24 hold together in a hosted
+/// service's per-source connection budgets.
+pub const HOSTED_BLOCK_SOURCES: usize = 4;
 
 /// Concurrent admissions per [`SourceAddress`], beside a per-endpoint
 /// budget: one direct source prefix holds at most `per_address` at once,
@@ -1732,7 +1771,11 @@ pub(crate) struct SourceAddressBudget {
     per_address: usize,
     relayed: usize,
     direct: usize,
-    /// Charges an IPv6 source's /48 rather than its /64 ([`SourceAddress::wide`]).
+    /// A hosted service's keys: an IPv4 address by itself under its /24's looser ceiling
+    /// ([`SourceAddress::host`], [`HOSTED_BLOCK_SOURCES`]) and an IPv6 source by its /48
+    /// ([`SourceAddress::wide`]).
+    hosted: bool,
+    /// Charges an IPv6 source by its /48 rather than its /64 ([`SourceAddress::wide`]).
     wide: bool,
     counts: Mutex<SourceCounts>,
 }
@@ -1744,20 +1787,22 @@ struct SourceCounts {
 
 impl SourceAddressBudget {
     pub(crate) fn new(per_address: usize, relayed: usize, direct: usize) -> Arc<Self> {
-        Self::new_keyed(per_address, relayed, direct, false)
+        Self::new_keyed(per_address, relayed, direct, false, false)
     }
 
-    /// [`Self::new`] charging IPv6 sources by their /48 when `wide`.
+    /// [`Self::new`] with a hosted service's keys when `hosted`.
     pub(crate) fn new_keyed(
         per_address: usize,
         relayed: usize,
         direct: usize,
+        hosted: bool,
         wide: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             per_address,
             relayed,
             direct,
+            hosted,
             wide,
             counts: Mutex::new(SourceCounts::default()),
         })
@@ -1769,24 +1814,37 @@ impl SourceAddressBudget {
         self: &Arc<Self>,
         direct_ip: Option<IpAddr>,
     ) -> Option<SourceAddressPermit> {
-        let source = SourceAddress::of(direct_ip);
+        let source = if self.hosted {
+            SourceAddress::host(direct_ip)
+        } else {
+            SourceAddress::of(direct_ip)
+        };
         let source = if self.wide { source.wide() } else { source };
         let limit = match source {
             SourceAddress::Relayed => self.relayed,
-            SourceAddress::V4(_) | SourceAddress::V6(_) => self.per_address,
+            SourceAddress::V4(_) | SourceAddress::V4Host(_) | SourceAddress::V6(_) => {
+                self.per_address
+            }
         };
+        let block = source.block();
         let mut counts = self
             .counts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let direct = source != SourceAddress::Relayed;
         if counts.buckets.get(&source).copied().unwrap_or_default() >= limit
+            || (block != source
+                && counts.buckets.get(&block).copied().unwrap_or_default()
+                    >= limit.saturating_mul(HOSTED_BLOCK_SOURCES))
             || direct && counts.direct >= self.direct
         {
             return None;
         }
         counts.direct += usize::from(direct);
         *counts.buckets.entry(source).or_default() += 1;
+        if block != source {
+            *counts.buckets.entry(block).or_default() += 1;
+        }
         Some(SourceAddressPermit {
             budget: Arc::clone(self),
             source,
@@ -1821,6 +1879,10 @@ impl Drop for SourceAddressPermit {
             counts.direct = counts.direct.saturating_sub(1);
         }
         decrement_count(&mut counts.buckets, self.source);
+        let block = self.source.block();
+        if block != self.source {
+            decrement_count(&mut counts.buckets, block);
+        }
     }
 }
 

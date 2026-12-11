@@ -8,7 +8,7 @@ use hub_core::mailbox::{
 use hub_mailbox_store::StoreError;
 pub(crate) use hub_net::SourceAddress as Source;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
@@ -67,9 +67,11 @@ struct Counts {
     /// Unauthenticated mutations holding a Control or Ordinary lane (MBX-02).
     unauthenticated_control: usize,
     unauthenticated_ordinary: usize,
+    /// Operations per direct source, and per IPv4 /24 under its looser ceiling.
     sources: BTreeMap<hub_net::SourceAddress, usize>,
     endpoints: BTreeMap<[u8; 32], usize>,
-    stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
+    /// Stranger operations per direct source (one each) and per IPv4 /24 and class.
+    stranger_classes: BTreeMap<(hub_net::SourceAddress, Class), usize>,
     allocations: BTreeMap<AllocationId, usize>,
     unauthenticated: BTreeMap<AllocationId, usize>,
     /// Unsigned frames that only name an allocation (sign-in, roster, signup), per named
@@ -81,12 +83,27 @@ struct Counts {
     /// memory only and dropped when the minute ends.
     rate_minute: Option<std::time::Instant>,
     rates: std::collections::HashMap<hub_net::SourceAddress, u32>,
-    /// Once `rates` is full, new IPv6 sources are charged to their /48 here.
+    /// Every IPv4 address's /24 under its looser ceiling, and, once `rates` is
+    /// full, new IPv6 sources by their /48.
     wide: std::collections::HashMap<Source, u32>,
+}
+/// The keys one direct `source` is counted under: itself, then its IPv4 /24 when that is a
+/// different key, with that key's limit given the source's.
+fn keyed(source: Source, limit: usize) -> impl Iterator<Item = (Source, usize)> {
+    let block = source.block();
+    std::iter::once((source, limit))
+        .chain((block != source).then_some((block, limit.saturating_mul(policy::BLOCK_SOURCES))))
+}
+fn release(map: &mut BTreeMap<Source, usize>, source: Source) {
+    for (key, _) in keyed(source, 0) {
+        decrement(map, &key);
+    }
 }
 impl Counts {
     /// Charges one unauthenticated operation to a direct `source` in this
-    /// minute's window; false once its per-minute limit is spent.
+    /// minute's window; false once its per-minute limit is spent. An IPv4
+    /// address is also charged to its /24, which gets [`policy::BLOCK_SOURCES`]
+    /// times the limit.
     fn take_rate(&mut self, source: Source) -> bool {
         let limit = self.limits.source_per_minute;
         if limit == 0 {
@@ -101,25 +118,45 @@ impl Counts {
             self.rates.clear();
             self.wide.clear();
         }
-        // A full map never fails open: a spray of fresh IPv6 /64s is charged
-        // to its /48 together, and any other new source is refused for the
-        // rest of the minute. Sources already tracked keep their own budget.
-        let used =
-            if self.rates.len() < policy::MAX_RATE_SOURCES || self.rates.contains_key(&source) {
-                self.rates.entry(source).or_default()
-            } else if let Source::V6(_) = source {
-                let wide = source.wide();
-                if self.wide.len() >= policy::MAX_RATE_SOURCES && !self.wide.contains_key(&wide) {
-                    return false;
-                }
-                self.wide.entry(wide).or_default()
-            } else {
+        let block = source.block();
+        let block_limit =
+            limit.saturating_mul(u32::try_from(policy::BLOCK_SOURCES).unwrap_or(u32::MAX));
+        if block != source {
+            if self.wide.len() >= policy::MAX_RATE_SOURCES && !self.wide.contains_key(&block) {
                 return false;
-            };
-        if *used >= limit {
+            }
+            if self.wide.get(&block).copied().unwrap_or(0) >= block_limit {
+                return false;
+            }
+        }
+        // A full map never fails open: a spray of fresh IPv6 /64s is charged
+        // to its /48 together, a new IPv4 address only to its /24, and any
+        // other new source is refused for the rest of the minute. Sources
+        // already tracked keep their own budget.
+        let tracked =
+            self.rates.len() < policy::MAX_RATE_SOURCES || self.rates.contains_key(&source);
+        if tracked {
+            let used = self.rates.entry(source).or_default();
+            if *used >= limit {
+                return false;
+            }
+            *used += 1;
+        } else if let Source::V6(_) = source {
+            let wide = source.wide();
+            if self.wide.len() >= policy::MAX_RATE_SOURCES && !self.wide.contains_key(&wide) {
+                return false;
+            }
+            let used = self.wide.entry(wide).or_default();
+            if *used >= limit {
+                return false;
+            }
+            *used += 1;
+        } else if block == source {
             return false;
         }
-        *used += 1;
+        if block != source {
+            *self.wide.entry(block).or_default() += 1;
+        }
         true
     }
 
@@ -216,9 +253,17 @@ impl Admission {
         if counts.total >= counts.limits.operations
             || *counts.count(class) >= cap
             || (counted
-                && counts.sources.get(&source).copied().unwrap_or(0)
-                    >= policy::MAX_SOURCE_OPERATIONS)
-            || (stranger && counts.stranger_classes.contains(&(source, class)))
+                && keyed(source, policy::MAX_SOURCE_OPERATIONS)
+                    .any(|(key, limit)| counts.sources.get(&key).copied().unwrap_or(0) >= limit))
+            || (stranger
+                && keyed(source, 1).any(|(key, limit)| {
+                    counts
+                        .stranger_classes
+                        .get(&(key, class))
+                        .copied()
+                        .unwrap_or(0)
+                        >= limit
+                }))
             || (!authenticated
                 && counts.endpoints.get(&endpoint).copied().unwrap_or(0)
                     >= policy::MAX_ENDPOINT_OPERATIONS)
@@ -228,10 +273,14 @@ impl Admission {
         counts.total += 1;
         *counts.count(class) += 1;
         if counted {
-            *counts.sources.entry(source).or_default() += 1;
+            for (key, _) in keyed(source, 0) {
+                *counts.sources.entry(key).or_default() += 1;
+            }
         }
         if stranger {
-            counts.stranger_classes.insert((source, class));
+            for (key, _) in keyed(source, 0) {
+                *counts.stranger_classes.entry((key, class)).or_default() += 1;
+            }
         }
         if !authenticated {
             *counts.endpoints.entry(endpoint).or_default() += 1;
@@ -375,18 +424,15 @@ impl Drop for Lease {
                 *held = held.saturating_sub(1);
             }
             if self.class.stranger() && self.source != Source::Relayed {
-                counts.stranger_classes.remove(&(self.source, self.class));
+                for (key, _) in keyed(self.source, 0) {
+                    decrement(&mut counts.stranger_classes, &(key, self.class));
+                }
             }
             if let Some(endpoint) = self.endpoint {
                 decrement(&mut counts.endpoints, &endpoint);
             }
-            if self.counted
-                && let Some(count) = counts.sources.get_mut(&self.source)
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    counts.sources.remove(&self.source);
-                }
+            if self.counted {
+                release(&mut counts.sources, self.source);
             }
             let allocation = self.allocation.take();
             if self.claimed

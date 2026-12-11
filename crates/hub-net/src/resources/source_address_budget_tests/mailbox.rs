@@ -72,7 +72,13 @@ fn mailbox_prefix_caps_cover_distinct_addresses_in_the_same_ipv4_and_ipv6_subnet
     for ipv6 in [false, true] {
         let runtime = ProtocolRuntime::new(ProtocolLimits::mailbox_service());
         let mut held = Vec::new();
-        for marker in 0..256_u32 {
+        // An IPv4 address is its own source; its /24 holds HOSTED_BLOCK_SOURCES sources' worth.
+        let count = if ipv6 {
+            256
+        } else {
+            256 * super::super::HOSTED_BLOCK_SOURCES as u32
+        };
+        for marker in 0..count {
             let address = if ipv6 {
                 IpAddr::V6(std::net::Ipv6Addr::new(
                     0x2001,
@@ -85,7 +91,7 @@ fn mailbox_prefix_caps_cover_distinct_addresses_in_the_same_ipv4_and_ipv6_subnet
                     marker as u16,
                 ))
             } else {
-                std::net::Ipv4Addr::new(198, 51, 100, marker as u8).into()
+                std::net::Ipv4Addr::new(198, 51, 100, (marker % 256) as u8).into()
             };
             held.push(
                 runtime
@@ -100,13 +106,13 @@ fn mailbox_prefix_caps_cover_distinct_addresses_in_the_same_ipv4_and_ipv6_subnet
         };
         assert_eq!(
             runtime
-                .try_acquire_inbound_connection(peer(1000), same_prefix, true)
+                .try_acquire_inbound_connection(peer(5000), same_prefix, true)
                 .unwrap_err(),
             ProtocolResourceError::SourceConnectionLimit
         );
         assert!(
             runtime
-                .try_acquire_inbound_connection(peer(1001), ip("203.0.113.7"), true)
+                .try_acquire_inbound_connection(peer(5001), ip("203.0.113.7"), true)
                 .is_ok()
         );
         drop(held);
