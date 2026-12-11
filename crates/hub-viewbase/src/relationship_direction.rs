@@ -149,6 +149,35 @@ pub enum RelationshipDirectionReduceError {
     InvalidProvenance,
 }
 
+/// REL-22: what a direction past the selector bound keeps before it is denied whole: only the
+/// lanes of an incarnation `held` names (one a request record or node of the pair starts). A
+/// direction within the bound keeps every lane untouched, so no friendship, block, restore or
+/// pruned history below the bound ever loses one; past it, junk lanes under made-up
+/// incarnations go instead of the whole direction. Counts as [`reduce_relationship_direction`]
+/// does: lanes with selector evidence and no effective freeze.
+pub fn retain_held_incarnations_past_selector_bound(
+    lanes: &mut Vec<RelationshipLaneReduction>,
+    held: &std::collections::BTreeSet<hub_core::ids::RelationshipEventId>,
+) {
+    let live = |lane: &RelationshipLaneReduction| {
+        lane.selector_evidence_present() && lane.effective_freezes().is_empty()
+    };
+    let mut directions = BTreeMap::<(AccountId, AccountId), usize>::new();
+    for lane in lanes.iter().filter(|lane| live(lane)) {
+        let selector = lane.selector();
+        *directions
+            .entry((selector.event_account, selector.peer_account))
+            .or_default() += 1;
+    }
+    lanes.retain(|lane| {
+        let selector = lane.selector();
+        directions
+            .get(&(selector.event_account, selector.peer_account))
+            .is_none_or(|count| *count < RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS)
+            || held.contains(&selector.incarnation)
+    });
+}
+
 pub fn reduce_relationship_direction(
     input: RelationshipDirectionInput<'_>,
 ) -> Result<RelationshipDirectionReduction, RelationshipDirectionReduceError> {
@@ -450,6 +479,64 @@ mod tests {
                 limit: 512
             })
         );
+    }
+
+    /// REL-22: one device's 33 lanes under made-up incarnations would deny the whole
+    /// direction; past the bound only the lanes of held incarnations stay, and the direction
+    /// is not denied. Below the bound nothing is dropped, held or not.
+    #[test]
+    fn past_the_selector_bound_only_held_incarnations_stay() {
+        let account = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        let held_incarnation = hub_core::ids::RelationshipEventId::from_bytes([5; 32]);
+        let junk = |marker: u8| {
+            let mut event = event(account, peer, DeviceId::from_bytes([7; 32]), marker);
+            event.unsigned.id_body.ext.incarnation =
+                Some(hub_core::ids::RelationshipEventId::from_bytes([marker; 32]));
+            event.unsigned.event_id =
+                derive_relationship_event_id(&event.unsigned.id_body).unwrap();
+            RelationshipLaneReduction::from_test(
+                RelationshipLaneSelector::of(&event),
+                vec![event],
+                vec![GovernanceOpId::from_bytes([9; 32])],
+                1,
+                true,
+            )
+        };
+        let held = std::collections::BTreeSet::from([held_incarnation]);
+
+        let mut within: Vec<_> = (1..=32_u8).map(junk).collect();
+        retain_held_incarnations_past_selector_bound(&mut within, &held);
+        assert_eq!(
+            within.len(),
+            32,
+            "a direction within the bound keeps every lane"
+        );
+
+        let mut past: Vec<_> = (1..=33_u8).map(junk).collect();
+        assert!(
+            reduce_relationship_direction(RelationshipDirectionInput {
+                requests: &[],
+                event_account: account,
+                peer_account: peer,
+                lanes: &past,
+            })
+            .unwrap()
+            .denied(),
+            "33 unfiltered junk lanes deny the direction"
+        );
+        retain_held_incarnations_past_selector_bound(&mut past, &held);
+        assert_eq!(past.len(), 1);
+        assert_eq!(past[0].selector().incarnation, held_incarnation);
+        let reduction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
+            event_account: account,
+            peer_account: peer,
+            lanes: &past,
+        })
+        .unwrap();
+        assert!(!reduction.denied());
+        assert_eq!(reduction.heads().len(), 1);
     }
 
     fn lane(

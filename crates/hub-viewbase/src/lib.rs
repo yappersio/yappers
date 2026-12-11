@@ -82,6 +82,7 @@ pub use reducer::{
 pub use relationship_direction::{
     AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionReduceError,
     RelationshipDirectionReduction, reduce_relationship_direction,
+    retain_held_incarnations_past_selector_bound,
 };
 pub use relationship_document::{
     MAX_RELATIONSHIP_DOCUMENT_BYTES, MAX_RELATIONSHIP_EVENT_BYTES, MAX_RELATIONSHIP_EVENTS,
