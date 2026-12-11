@@ -5,6 +5,7 @@ import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
+import { scopedListSpaces } from "../../bridge/scopedSpacesBridge";
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
 import { currentSessions } from "../../state/session/currentSession";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -94,12 +95,19 @@ export function useGroupsOwner(accountId: string): void {
         emit({ accountId, groups, calls, previews, spaces: spacesResult.status === "fulfilled" ? spacesResult.value : value.spaces,
           spacesComplete: spacesResult.status === "fulfilled", loading: false,
           errorCode: groupsResult.status === "rejected" ? commandErrorCode(groupsResult.reason) : null });
-        // Both lists came whole: a mute of a Space or group that is not in them is left over, and
-        // would only fill the mute lists up (a mute past the cap is refused).
-        if (groupsResult.status === "fulfilled" && spacesResult.status === "fulfilled") {
-          notificationPreferencesStore.getState().pruneMissing(
-            new Set([...groups.map((group) => group.groupId), ...spacesResult.value.map((space) => space.spaceId)]),
-          );
+        // A mute of a Space or group the account no longer holds is left over and would only fill
+        // the mute lists up (a mute past the cap is refused). The Space directory counts Spaces this
+        // device is still fetching too, and a directory past its bound is never whole: no pruning then.
+        if (groupsResult.status === "fulfilled") {
+          const directory = await scopedListSpaces().catch(() => null);
+          if (!active() || !session?.current()) return;
+          if (directory !== null && !directory.directoryOverflow) {
+            notificationPreferencesStore.getState().pruneMissing(new Set([
+              ...groups.map((group) => group.groupId),
+              ...directory.spaces.map((space) => space.spaceId),
+              ...directory.syncing.map((space) => space.spaceId),
+            ]));
+          }
         }
       } finally {
         running = false;
