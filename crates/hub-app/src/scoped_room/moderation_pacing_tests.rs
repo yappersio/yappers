@@ -837,9 +837,12 @@ fn a_create_signed_far_ahead_does_not_hold_the_lane_until_its_date() {
         .iter()
         .map(|operation| operation.unsigned.id_body.created_at_ms)
         .collect();
+    // The conversation's own floor (`author_stamp`) may lift it by at most `FLOOR_AHEAD_MS`;
+    // the lane no longer drags it to the year-ahead date.
+    let after = 21_000 + hub_core::message_clock::FLOOR_AHEAD_MS;
     assert_eq!(
         times,
-        [20_000, 20_000 + YEAR_MS, 21_000, 20_500],
+        [20_000, 20_000 + YEAR_MS, after, 20_500],
         "the corrected clock signs its own time, not the year-ahead floor"
     );
     let shown = texts(&["first", "after", "ahead"]);
