@@ -185,6 +185,37 @@ impl<K: Eq + Hash + Copy + Ord> Limiter<K> {
         }
         if wait.is_zero() { Ok(()) } else { Err(wait) }
     }
+
+    /// Gives `cost` back to every bucket of `key`, up to its burst: what [`Self::take`]
+    /// charged for work that was then not done (MBX-08). An unknown key has nothing to get back.
+    pub fn refund(&mut self, key: K, cost: f64, now: Instant) {
+        let Some(set) = self.buckets.get_mut(&key) else {
+            return;
+        };
+        if let Some(old) = set.full_at {
+            self.expiry.remove(&(old, key));
+        }
+        let mut refill = Duration::ZERO;
+        for bucket in &mut set.values {
+            bucket.tokens = (bucket.tokens
+                + now.duration_since(bucket.updated).as_secs_f64() * bucket.rate.per_second
+                + cost)
+                .min(bucket.rate.burst);
+            bucket.updated = now;
+            if bucket.tokens < bucket.rate.burst {
+                refill = refill.max(
+                    Duration::from_secs_f64(
+                        (bucket.rate.burst - bucket.tokens) / bucket.rate.per_second,
+                    )
+                    .saturating_add(Duration::from_nanos(1)),
+                );
+            }
+        }
+        set.full_at = now.checked_add(refill);
+        if let Some(due) = set.full_at {
+            self.expiry.insert((due, key));
+        }
+    }
 }
 
 /// What offering a nonce to the replay window found.

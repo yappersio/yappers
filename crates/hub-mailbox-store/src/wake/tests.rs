@@ -508,3 +508,31 @@ fn revoking_a_grant_removes_its_per_sender_wake_rows() {
     f.set_grant(78, 91, 2, hub_core::mailbox::grants::GrantState::REVOKED);
     assert_eq!(rows(&f), 0, "the revoked friend leaves no wake rows");
 }
+
+/// MBX-08: the gateway answers RETRY for a token inside its spacing
+/// (`hub-push-gateway` server.rs). The mailbox backs such a wake off
+/// exponentially, so one wake is not offered (and billed) every second until
+/// its deadline.
+#[test]
+fn a_coalesced_wake_backs_off_instead_of_retrying_every_second() {
+    let mut f = Fixture::new(1);
+    register(&f, 1);
+    submit(&f, &copy_request(&f, 85, Wake::CALL));
+    let start = f.clock.wall_ms;
+    let mut offers = 0;
+    while f.clock.wall_ms < start + crate::policy::WAKE_DEADLINE_MS {
+        for claim in take(&f) {
+            offers += 1;
+            let _ = f
+                .store
+                .complete_wake(f.clock, &claim, PushWakeResult::RETRY, 0)
+                .unwrap();
+        }
+        f.clock.wall_ms += 1_000;
+        f.clock.monotonic_ms += 1_000;
+    }
+    assert!(
+        (2..=8).contains(&offers),
+        "one wake was offered to the gateway {offers} times in two minutes"
+    );
+}

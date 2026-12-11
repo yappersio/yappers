@@ -7,6 +7,20 @@ use hub_core::{
 
 // R5 transient retry floor; bounded by each original dirty-transition deadline.
 const MIN_RETRY_DELAY_MS: u64 = 1_000;
+/// MBX-08: the longest wait between two tries of one wake. A `RETRY` (a token inside its
+/// gateway spacing, a provider hiccup) waits twice as long each time from
+/// [`MIN_RETRY_DELAY_MS`], so one wake is offered about seven times before its deadline rather
+/// than every second.
+const MAX_RETRY_DELAY_MS: u64 = 32_000;
+
+/// The wait before the next try of a wake that answered `RETRY` on its `attempts`-th try.
+fn retry_delay(attempts: u8, retry_after_ms: u32) -> u64 {
+    let doublings = attempts.saturating_sub(1).min(16);
+    MIN_RETRY_DELAY_MS
+        .saturating_mul(1_u64 << doublings)
+        .min(MAX_RETRY_DELAY_MS)
+        .max(u64::from(retry_after_ms))
+}
 
 /// One claimed R5 wake; provider I/O happens only after its transaction commits.
 pub struct WakeDispatch {
@@ -203,9 +217,7 @@ fn complete_wake_tx(
             0
         };
         let delay = if result == PushWakeResult::RETRY {
-            u64::from(retry_after_ms)
-                .max(MIN_RETRY_DELAY_MS)
-                .max(coalesce)
+            retry_delay(row.attempts, retry_after_ms).max(coalesce)
         } else {
             coalesce
         };
@@ -218,7 +230,7 @@ fn complete_wake_tx(
     }
     if result == PushWakeResult::RETRY && now < row.deadline {
         row.next_attempt = now
-            .checked_add(u64::from(retry_after_ms).max(MIN_RETRY_DELAY_MS))
+            .checked_add(retry_delay(row.attempts, retry_after_ms))
             .ok_or(StoreError::Clock)?
             .min(row.deadline);
         tables::put(tx, schema::PENDING_WAKES, &claim.key, &row)?;
