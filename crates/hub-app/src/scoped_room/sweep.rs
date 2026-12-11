@@ -38,7 +38,9 @@
 //!    of its revoked devices, then the keys its active devices lack
 //!    ([`epoch_rotation::reached_revoked_device`],
 //!    [`ScopedRoomUseCases::seal_account_devices`]; see `super::epoch_rotation`'s
-//!    "Devices").
+//!    "Devices"). Audit 2026-12-10 HIGH-1: any reader seals another
+//!    account's devices, `manage_channels` or not, ranked behind the
+//!    `manage_channels` holders (see "Who acts").
 //!
 //! An ownership transfer (plan slice S38) asks for a sweep of every channel
 //! too, so step 3 seals every channel's history to the new owner wherever
@@ -98,6 +100,17 @@
 //! every eligible device acts by rank 40. Ranks read ids only, delays the
 //! monotonic clock. The records (step 1) and the local account's own devices
 //! are not ranked, and the send path never waits.
+//!
+//! Step 5's seals of another account's devices are open to every reader
+//! (audit 2026-12-10 HIGH-1): the eligible devices are then every device the
+//! current epoch's counted keys reach, and a device without
+//! `manage_channels` takes its rank there plus one, so a `manage_channels`
+//! holder's rank 0 acts first and a member's never in a trigger's first
+//! pass. A member takes any reader's seal of a device for held
+//! ([`epoch_rotation::EpochDeviceHolders::claimed`]), so after one member's
+//! seal arrives the members ranked behind it author nothing; a
+//! `manage_channels` holder still counts only its own kind's seals (review
+//! finding 2) and seals such a device once more.
 //!
 //! # The watcher
 //!
@@ -357,12 +370,25 @@ impl StepGate {
         step: RankedSteps,
         eligible: impl FnOnce() -> Result<Vec<DeviceId>, ScopedRoomError>,
     ) -> Result<bool, ScopedRoomError> {
+        self.acts_behind(step, 0, eligible)
+    }
+
+    /// [`Self::acts`] with this device's rank pushed back by `behind`: a
+    /// device that holds no `manage_channels` ranks behind those that do
+    /// (audit 2026-12-10 HIGH-1), so it never acts in a trigger's first pass.
+    fn acts_behind(
+        &mut self,
+        step: RankedSteps,
+        behind: u32,
+        eligible: impl FnOnce() -> Result<Vec<DeviceId>, ScopedRoomError>,
+    ) -> Result<bool, ScopedRoomError> {
         match self.pass {
             #[cfg(test)]
             SweepPass::Every => Ok(true),
             SweepPass::Deferred { steps } => Ok(steps.contains(step)),
             SweepPass::First { trigger } => {
-                let rank = sweep_rank(&trigger, self.channel_id, self.device_id, eligible()?);
+                let rank = sweep_rank(&trigger, self.channel_id, self.device_id, eligible()?)
+                    .saturating_add(behind);
                 if rank == 0 {
                     return Ok(true);
                 }
@@ -1839,16 +1865,30 @@ impl ScopedRoomUseCases {
         }
         let manager = super::epoch_rotation::may_rotate(&state, author.account_id());
         let devices = if !manager {
-            // A reader may repair its own devices, never seal for other accounts.
-            Some(
-                target
-                    .accounts
-                    .as_ref()
-                    .is_none_or(|accounts| accounts.contains(&author.account_id()))
-                    .then(|| Arc::clone(&author))
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-            )
+            // A reader repairs its own devices and -- audit 2026-12-10
+            // HIGH-1 -- in a sweep that seals other accounts, the devices of
+            // the accounts it names, never every member's at once.
+            let mut devices = target
+                .accounts
+                .as_ref()
+                .is_none_or(|accounts| accounts.contains(&author.account_id()))
+                .then(|| Arc::clone(&author))
+                .into_iter()
+                .collect::<Vec<_>>();
+            if target.seal_others
+                && let Some(accounts) = &target.accounts
+            {
+                devices.extend(
+                    self.device_authorities(
+                        room_id,
+                        accounts
+                            .iter()
+                            .copied()
+                            .filter(|account| *account != author.account_id()),
+                    )?,
+                );
+            }
+            Some(devices)
         } else {
             match &target.accounts {
                 Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
@@ -2161,6 +2201,12 @@ impl ScopedRoomUseCases {
     /// account's devices only when `seal_others`. The rotation and the other
     /// accounts' seals are ranked steps, as `gate` decides; the local
     /// account's own devices are not.
+    ///
+    /// Audit 2026-12-10 HIGH-1: a device without `manage_channels` seals
+    /// other accounts' devices too -- a restored account in a Space no
+    /// `manage_channels` holder reaches regains its keys -- taking every
+    /// reader's seal for held ([`epoch_rotation::EpochDeviceHolders::claimed`])
+    /// and ranked behind the `manage_channels` holders.
     #[allow(clippy::too_many_arguments)]
     fn sweep_account_devices(
         &self,
@@ -2178,7 +2224,11 @@ impl ScopedRoomUseCases {
         }
         let room_id = author.room_id();
         let manages_channels = super::epoch_rotation::may_rotate(&state, author.account_id());
-        if !manages_channels && !gate.unranked() {
+        let others = seal_others
+            && accounts
+                .iter()
+                .any(|account| account.account_id() != author.account_id());
+        if !manages_channels && !gate.unranked() && !others {
             return Ok(());
         }
         let mut holders = if manages_channels {
@@ -2200,30 +2250,48 @@ impl ScopedRoomUseCases {
             state = governance::state(&self.app, room_id)?;
             holders = epoch_rotation::EpochDeviceHolders::of(store, &state, channel_id)?;
         }
+        // HIGH-1: a reader takes every reader's seal of another account for held.
+        let claimed = if !manages_channels && others {
+            Some(epoch_rotation::EpochDeviceHolders::claimed(
+                store, &state, channel_id,
+            )?)
+        } else {
+            None
+        };
+        let others_holders = claimed.as_ref().unwrap_or(&holders);
         let marks = governance::marks(&self.app, room_id)?;
-        let others_lacking = manages_channels
-            && seal_others
+        let others_lacking = others
             && accounts.iter().any(|account| {
                 account.account_id() != author.account_id()
                     && governance::served_reader(&marks, &state, channel_id, account.account_id())
                     && !epoch_rotation::account_devices_lacking(
-                        &state, channel_id, account, false, &holders,
+                        &state,
+                        channel_id,
+                        account,
+                        false,
+                        others_holders,
                     )
                     .is_empty()
             });
         let seals_others = others_lacking
-            && manages_channels
-            && gate.acts(RankedSteps::DEVICES, || {
-                eligible_devices(store, &state, channel_id, true)
-            })?;
+            && if manages_channels {
+                gate.acts(RankedSteps::DEVICES, || {
+                    eligible_devices(store, &state, channel_id, true)
+                })?
+            } else {
+                gate.acts_behind(RankedSteps::DEVICES, 1, || {
+                    eligible_devices(store, &state, channel_id, false)
+                })?
+            };
         let mut grants = Vec::new();
         for account in accounts {
             let own = account.account_id() == author.account_id();
             if (own && !gate.unranked()) || (!own && !seals_others) {
                 continue;
             }
+            let holders = if own { &holders } else { others_holders };
             grants.extend(
-                self.seal_account_devices(device, author, &state, channel_id, account, &holders)?,
+                self.seal_account_devices(device, author, &state, channel_id, account, holders)?,
             );
         }
         self.commit_seals(device, author, &state, channel_id, grants, now_ms)?;

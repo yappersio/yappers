@@ -7574,6 +7574,50 @@ pub(super) fn counted_key_holders_exact(
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
 ) -> Result<Vec<(AccountId, DeviceId, u32)>, ScopedRoomError> {
+    Ok(sealed_key_holders_exact(store, state, epoch_id, None)?
+        .into_iter()
+        .map(|(account, device, generation, _)| (account, device, generation))
+        .collect())
+}
+
+/// Audit 2026-12-10 HIGH-1: every (account, device, device generation) a key of `epoch_id`
+/// is sealed to in `state` by a seal with effect, its recipient incarnation with effect and
+/// its device not having said it does not open (`super::key_wanted`), whose sealer either may
+/// vouch for it -- the key counts ([`counted_key_holders`]), the last field true -- or reads
+/// `channel_id` now: a member's seal, which no other account counts (review finding 2) but
+/// whose recipient opens it against the announcement's commitment. What a sweep that seals
+/// another account's devices without `manage_channels` takes for held, so that the first such
+/// seal is not authored again by every member after it.
+pub(super) fn claimed_key_holders(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+    channel_id: RoomChannelId,
+) -> Result<Vec<(AccountId, DeviceId, u32, bool)>, ScopedRoomError> {
+    let mut holders = sealed_key_holders_exact(store, state, epoch_id, Some(channel_id))?;
+    if let Some(binding) = state
+        .audience_binding(epoch_id)
+        .filter(|b| b.epoch != epoch_id)
+    {
+        holders.extend(sealed_key_holders_exact(
+            store,
+            state,
+            binding.epoch,
+            Some(channel_id),
+        )?);
+    }
+    Ok(holders)
+}
+
+/// [`counted_key_holders_exact`] with whether each key counts, and -- for `reader_channel` --
+/// beside the counted keys, those a member reading that channel sealed
+/// ([`claimed_key_holders`]).
+fn sealed_key_holders_exact(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+    reader_channel: Option<RoomChannelId>,
+) -> Result<Vec<(AccountId, DeviceId, u32, bool)>, ScopedRoomError> {
     let (start, end) = (
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(ZERO_ID)),
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
@@ -7595,12 +7639,17 @@ pub(super) fn counted_key_holders_exact(
         if !row.effective {
             continue;
         }
+        let reads = reader_channel
+            .is_some_and(|channel| state.channel_lane_basis(channel, row.grantor).is_some());
         for (recipient, account, device, generation) in row.grants {
-            if state.incarnation_effective(account, recipient)
-                && vouches(row.grantor, account)
-                && !disowned.contains(&(device, generation, seal))
+            if !state.incarnation_effective(account, recipient)
+                || disowned.contains(&(device, generation, seal))
             {
-                holders.push((account, device, generation));
+                continue;
+            }
+            let counts = vouches(row.grantor, account);
+            if counts || reads {
+                holders.push((account, device, generation, counts));
             }
         }
     }

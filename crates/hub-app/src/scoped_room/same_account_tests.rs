@@ -4485,6 +4485,7 @@ mod pending_leave_tests;
 mod read_receipts_clock_tests;
 mod read_sync_tests;
 mod restored_space_tests;
+mod restore_keys_tests;
 
 /// The revoked bundle recipient has never authored a Room Original. Its
 /// signed account freeze must still cause actual rotation at the sealer.
