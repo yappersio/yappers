@@ -92,9 +92,10 @@ fn prepare_at(path: &std::path::Path, password: &str) -> Result<bool, String> {
             return Err(error);
         }
     }
+    // Unlock first: a locked keychain (after the host slept) refuses its settings.
+    security(&["unlock-keychain", "-p", password, &file])?;
     // No `-l` / `-u`: it never locks on sleep or on a timeout during a run.
     security(&["set-keychain-settings", &file])?;
-    security(&["unlock-keychain", "-p", password, &file])?;
     let listed = quoted_paths(&security(&["list-keychains", "-d", "user"])?);
     if !listed.first().is_some_and(|first| same_file(first, path)) {
         let mut order = vec![file.clone()];
