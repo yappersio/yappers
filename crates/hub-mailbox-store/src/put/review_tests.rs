@@ -183,6 +183,7 @@ fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
                         1,
                         u64::MAX,
                         4096,
+                        0,
                         &mut crate::eviction::Budget::new(),
                     )
                 }),

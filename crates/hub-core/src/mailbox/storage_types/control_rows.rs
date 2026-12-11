@@ -19,6 +19,9 @@ crate::codec::extensions! {
         /// The allocation's grant revision floor (`grants::GrantLedgerExtensions`): the highest
         /// revision of a revoked contact decision this store applied and dropped.
         2 => grant_floor: u32,
+        /// The last finished grant-set digest, kept while `digest` is absent and its rebuild
+        /// waits, so `Auth` still answers (MBX-11).
+        3 => settled_digest: [u8; 32],
     }
 }
 mailbox_body! {

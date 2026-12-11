@@ -150,7 +150,13 @@ impl ServiceResponse {
         let Self {
             encoded, _permit, ..
         } = self;
-        encoded.write(writer).await?;
+        // MBX-17: a reply that stalls while another needs its room gives the room back;
+        // writing it ends there and its reader asks again.
+        let progress = _permit.progress();
+        tokio::select! {
+            written = encoded.write(writer, &progress) => written?,
+            () = progress.revoked() => return Err(ClientError::Capacity),
+        }
         drop(_permit);
         Ok(())
     }

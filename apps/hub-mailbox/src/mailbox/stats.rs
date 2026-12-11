@@ -218,6 +218,7 @@ impl MailboxStats {
         };
         let coarse = match source {
             SourceAddress::V4(octets) => Some(CoarseAddress::V4(octets)),
+            SourceAddress::V4Host([a, b, c, _]) => Some(CoarseAddress::V4([a, b, c])),
             SourceAddress::V6(octets) => Some(CoarseAddress::V6(octets)),
             SourceAddress::Relayed => None,
         };

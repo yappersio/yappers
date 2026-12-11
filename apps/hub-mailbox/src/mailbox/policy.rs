@@ -71,22 +71,27 @@ impl Default for Limits {
     }
 }
 
-/// Unauthenticated operations one direct source (an IPv4 /24 or IPv6 /64)
+/// Unauthenticated operations one direct source (an IPv4 address or an IPv6 /64)
 /// runs at once. Relayed connections share one bucket, so it never applies
 /// to them; the store charges each relayed endpoint its own cost instead.
 pub(super) const MAX_SOURCE_OPERATIONS: usize = 4;
+/// How many sources' shares the IPv4 addresses of one /24 hold together
+/// ([`hub_net::SourceAddress::block`]): keying a carrier-grade NAT's users by their /24 made them
+/// one source, so each address has its own share and the /24 only a looser ceiling.
+pub(super) const BLOCK_SOURCES: usize = 4;
 /// Owner decision 2026-11-29: a PUBLIC mailbox rate-limits unauthenticated
-/// operations per direct source (IPv4 /24, IPv6 /64) in memory only: never
+/// operations per direct source (IPv4 address, IPv6 /64) in memory only: never
 /// stored, never a lasting block, and never for relayed connections, whose
 /// IP the mailbox cannot see. Generous, because a carrier NAT puts many real
-/// people behind one prefix; signed-in sessions are never counted.
+/// people behind one address; signed-in sessions are never counted. An IPv4
+/// /24 together gets [`BLOCK_SOURCES`] times this.
 pub(super) const SOURCE_OPERATIONS_PER_MINUTE: u32 = 1_200;
 /// Direct sources tracked in one minute. Past this a new IPv6 source is
-/// charged to its /48 (a /64 spray shares one budget) and any other new
-/// source is refused until the minute rolls over: the limit fails closed for
-/// that new prefix, never open for everyone. Relayed connections are never
-/// counted (no address); signup work and the store's per-endpoint costs are
-/// their defence.
+/// charged to its /48 (a /64 spray shares one budget) and a new IPv4 address
+/// only to its /24's budget, and any other new source is refused until the
+/// minute rolls over: the limit fails closed for that new prefix, never open
+/// for everyone. Relayed connections are never counted (no address); signup
+/// work and the store's per-endpoint costs are their defence.
 pub(super) const MAX_RATE_SOURCES: usize = 65_536;
 pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 3;
 /// MS-5: requests not yet authorized (strangers, grant writes before their

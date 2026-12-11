@@ -206,14 +206,16 @@ impl Gateway {
 
     /// Pushes one opened registration within its token's rate. A token still
     /// within its spacing or hourly budget answers `RETRY`: the mailbox keeps
-    /// the wake and tries again, so a wake is coalesced, never lost.
+    /// the wake and tries again (backing off), so a wake is coalesced, never lost.
+    /// The flag tells whether the wake was coalesced, so no provider request was made
+    /// and its charge goes back to the store's budget (MBX-08).
     async fn wake(
         &self,
         registration: hub_core::push::PushRegistrationPlain,
         class: PushWakeClass,
-    ) -> PushWakeResult {
+    ) -> (PushWakeResult, bool) {
         let class = match class {
-            PushWakeClass::NONE => return PushWakeResult::SENT,
+            PushWakeClass::NONE => return (PushWakeResult::SENT, false),
             PushWakeClass::CALL => PushWakeClass::CALL,
             _ => PushWakeClass::MESSAGE,
         };
@@ -234,11 +236,11 @@ impl Gateway {
             .is_err()
         {
             self.stats.coalesced();
-            return PushWakeResult::RETRY;
+            return (PushWakeResult::RETRY, true);
         }
         let result = self.pusher.push(&registration, class).await;
         self.stats.provider_result(result);
-        result
+        (result, false)
     }
 
     /// Local aggregate stats, safe to expose only on a loopback listener.
@@ -457,6 +459,8 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     // open, or a provider's answer. A gateway key the store cannot know about
     // yet, a token's spacing and a timeout do not.
     let mut counted = vec![false; prepared.len()];
+    // Wakes that met their token's spacing: charged, but no provider request was made.
+    let mut coalesced = 0_u32;
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (registration, class, permit)) in prepared.into_iter().enumerate() {
         let gateway = Arc::clone(&gateway);
@@ -464,26 +468,42 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             let _permit = permit;
             match registration {
                 Ok(registration) => {
-                    let result =
+                    let (result, coalesced) =
                         tokio::time::timeout_at(deadline, gateway.wake(registration, class))
                             .await
-                            .unwrap_or(PushWakeResult::RETRY);
+                            .unwrap_or((PushWakeResult::RETRY, false));
                     // NONE is answered without a provider send and proves nothing
                     // about this store's tokens or standing.
                     (
                         index,
                         result,
                         result != PushWakeResult::RETRY && class != PushWakeClass::NONE,
+                        coalesced,
                     )
                 }
-                Err(result) => (index, result, result == PushWakeResult::REJECTED),
+                Err(result) => (index, result, result == PushWakeResult::REJECTED, false),
             }
         });
     }
     while let Some(done) = tasks.join_next().await {
-        if let Ok((index, result, counts)) = done {
+        if let Ok((index, result, counts, merged)) = done {
             results[index] = result;
             counted[index] = counts;
+            coalesced += u32::from(merged);
+        }
+    }
+    if coalesced > 0 {
+        let cost = f64::from(coalesced);
+        let now = Instant::now();
+        let mut limits = gateway.limits();
+        match sender {
+            Sender::Pinned(_) => limits.pinned.refund(mailbox, cost, now),
+            Sender::Store(store) => {
+                limits.trust.refund(mailbox, store, cost, now);
+                if !trusted {
+                    limits.newcomer_ingress.refund((), cost, now);
+                }
+            }
         }
     }
     if let Sender::Store(store) = sender {
@@ -816,6 +836,35 @@ mod tests {
             [PushWakeResult::SENT, PushWakeResult::REJECTED]
         );
         assert_eq!(fixture.pushed.0.lock().unwrap().len(), 2);
+    }
+
+    /// MBX-08: a wake that meets its token's spacing makes no provider request, so it is
+    /// given back to the store's budget; slots sharing one token no longer spend it.
+    #[tokio::test]
+    async fn coalesced_wakes_are_given_back_to_the_stores_budget() {
+        let fixture = fixture();
+        let wakes = (0..64)
+            .map(|_| fixture.wake(1, PushWakeClass::MESSAGE, fixture.mailbox()))
+            .collect();
+        let (status, results) = post(&fixture.gateway, fixture.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| **result == PushWakeResult::SENT)
+                .count(),
+            1
+        );
+        let wakes = (2..65)
+            .map(|token| fixture.wake(token, PushWakeClass::MESSAGE, fixture.mailbox()))
+            .collect();
+        let (status, results) = post(&fixture.gateway, fixture.batch(wakes, 2, now_ms())).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the coalesced wakes spent the budget"
+        );
+        assert_eq!(results, vec![PushWakeResult::SENT; 63]);
     }
 
     #[tokio::test]

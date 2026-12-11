@@ -286,15 +286,16 @@ pub(crate) fn signup(
     let repeat_bits = u8::try_from(repeats)
         .unwrap_or(u8::MAX)
         .saturating_mul(REPEAT_SIGNUP_BITS);
-    // Load and repeats stay within what a phone finishes; the fill floor and
-    // a signup wave may go past it, so the last room and a burst of signups
-    // cost a Sybil the most, up to the published ceiling.
+    // Load, repeats and a signup wave stay within what a phone finishes
+    // (MBX-13: a burst of signups must never lock newcomers out); only the
+    // fill floor may go past it, so the last room costs a Sybil the most, up
+    // to the published ceiling.
     Ok(load_bits(store, SIGNUP_LOAD_PER_HOUR, SIGNUP_LOAD_MAX_BITS)
         .max(fill.min_bits)
         .saturating_add(repeat_bits)
+        .saturating_add(wave_bits(tx, now)?)
         .min(SIGNUP_MAX_BITS)
         .max(fill_bits(fill.percent))
-        .saturating_add(wave_bits(tx, now)?)
         .min(MAX_BITS))
 }
 

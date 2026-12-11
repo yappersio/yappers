@@ -264,6 +264,18 @@ impl Trust {
         self.touch(endpoint, store, now).take(cost, now)
     }
 
+    /// Gives `cost` wakes back to `store`'s budget: they were charged but made no provider
+    /// request (MBX-08).
+    pub(super) fn refund(
+        &mut self,
+        endpoint: IrohEndpointId,
+        store: StoreKey,
+        cost: f64,
+        now: Instant,
+    ) {
+        self.touch(endpoint, store, now).refund(cost, now);
+    }
+
     /// Counts what became of a batch's wakes towards `store`'s standing, and
     /// moves the store and `endpoint`'s introduction to the tier it now has.
     pub(super) fn record(
@@ -451,6 +463,11 @@ impl StoreBudget {
         } else {
             Err(wait)
         }
+    }
+
+    fn refund(&mut self, cost: f64, now: Instant) {
+        self.advance(now);
+        self.tokens = (self.tokens + cost).min(self.rate().burst);
     }
 
     /// Counts what became of one wake towards the store's standing.

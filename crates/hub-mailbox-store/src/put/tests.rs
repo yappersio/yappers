@@ -529,9 +529,65 @@ fn a_copy_a_sibling_still_needs_is_never_evicted() {
             let mut row = data::metadata(tx, CopyId::from_bytes([81; 32]))?.unwrap();
             assert!(row.holder_evidence);
             assert_ne!(row.pending_bitmap, 0, "the sibling still has it pending");
-            data::release_copy_tx(tx, &mut row, data::Release::Evict)
+            data::release_copy_tx(tx, &mut row, data::Release::Evict { today: 0 })
         })
         .unwrap()
         .into_outcome();
     assert!(!evicted);
+}
+
+/// MBX-12: a copy one device holds and a lagging sibling still waits for used to block quota
+/// eviction until that sibling came back. After a bounded wait the oldest held copy makes room;
+/// before it, the sibling's pending copy still stays.
+#[test]
+fn quota_evicts_a_held_copy_a_lagging_sibling_waits_for_after_a_bounded_wait() {
+    let mut f = Fixture::new(2);
+    let stored: StoredGrant = f
+        .store
+        .read(|tx| {
+            Ok(tables::get(
+                tx,
+                schema::GRANTS,
+                &schema::grant_key(GrantKind::WRITE, f.grant_id),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    let mut update = stored.update.decode().unwrap();
+    let mut grant: Grant = decode_canonical_body(update.payload.as_slice()).unwrap();
+    grant.revision += 1;
+    grant.max_items = 2;
+    update.payload = BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap();
+    let batch = GrantBatch {
+        grants: BoundedVec::new(vec![
+            CanonicalBytes::<GrantUpdate, 219>::from_value(&update).unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let _ = f
+        .store
+        .grant_batch(&f.actors[0], &f.context(0, 54), &batch, f.clock)
+        .unwrap();
+    submit(&f, &copy_request(&f, 21, Wake::NONE));
+    submit(&f, &copy_request(&f, 22, Wake::NONE));
+    // The phone stores both; the tablet is off.
+    ack(&f, 0, 21, AckDisposition::STORED);
+    ack(&f, 0, 22, AckDisposition::STORED);
+    let next = copy_request(&f, 23, Wake::NONE);
+    assert!(
+        matches!(
+            f.store.put(f.clock, None, &f.context(0, 50), &next),
+            Err(StoreError::Quota)
+        ),
+        "within the wait the sibling's pending copies stay"
+    );
+    let wait = u64::from(crate::policy::HELD_SIBLING_WAIT_DAYS) * 86_400_000;
+    f.clock.wall_ms += wait;
+    f.clock.monotonic_ms += wait;
+    let next = copy_request(&f, 23, Wake::NONE);
+    submit(&f, &next);
+    assert!(meta(&f, 21).is_none(), "the oldest held copy made room");
+    assert!(meta(&f, 22).is_some());
+    assert!(meta(&f, 23).is_some());
 }

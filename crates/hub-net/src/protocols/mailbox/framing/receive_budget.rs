@@ -19,6 +19,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub const CONNECTION_RECEIVE_BYTES: usize = 2 * 1024 * 1024;
 /// One direct IP or relayed endpoint's byte share across all its current connections.
 pub const SOURCE_RECEIVE_BYTES: usize = 8 * 1024 * 1024;
+/// How many sources' shares the IPv4 addresses of one /24 hold together: each address has
+/// its own share (a carrier-grade NAT's users are not one source), the /24 this ceiling.
+pub const BLOCK_SOURCES: usize = 2;
 /// Incomplete frames one source may hold, so cheap headers cannot accumulate tasks.
 pub const SOURCE_INCOMPLETE_FRAMES: usize = 128;
 /// MB-5: a frame declaring at most this many bytes is a small request (Pending, Auth, Ack,
@@ -107,18 +110,28 @@ const MAX_RECEIVE_SOURCES: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum BudgetSource {
     Endpoint([u8; 32]),
-    /// A direct source by its /24 or /48 ([`crate::SourceAddress::wide`]).
+    /// A direct source by its IPv4 address or IPv6 /48 ([`crate::SourceAddress::host`],
+    /// [`crate::SourceAddress::wide`]), or an IPv4 /24 as the looser block ceiling.
     Direct(crate::SourceAddress),
 }
 impl BudgetSource {
-    /// The source `binding` arrived from: its direct address's wide prefix, or the relayed
+    /// The source `binding` arrived from: its direct address's hosted key, or the relayed
     /// endpoint itself.
     pub(super) fn of(binding: &SessionBinding) -> Self {
         binding
             .source_ip()
             .map_or(Self::Endpoint(*binding.remote_endpoint()), |ip| {
-                Self::Direct(crate::SourceAddress::of(Some(ip)).wide())
+                Self::Direct(crate::SourceAddress::host(Some(ip)).wide())
             })
+    }
+    /// The looser block this source also counts against, when it is another key.
+    fn block(self) -> Option<Self> {
+        match self {
+            Self::Direct(address) if address.block() != address => {
+                Some(Self::Direct(address.block()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -156,6 +169,8 @@ pub struct ReceiveBudget {
     large: Arc<Semaphore>,
     sources: Arc<Mutex<BTreeMap<BudgetSource, Weak<SourceBudget>>>>,
     source: Option<Arc<SourceBudget>>,
+    /// The source's IPv4 /24, a looser ceiling over every address in it.
+    block: Option<Arc<SourceBudget>>,
     connection: Option<Arc<Semaphore>>,
     /// The established allocations' shared overflow and each one's guaranteed slice.
     established: Arc<Semaphore>,
@@ -172,6 +187,7 @@ impl Default for ReceiveBudget {
             large: Arc::new(Semaphore::new(RECEIVE_BYTES - SMALL_FRAME_RESERVE_BYTES)),
             sources: Arc::new(Mutex::new(BTreeMap::new())),
             source: None,
+            block: None,
             connection: None,
             established: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_OVERFLOW_BYTES)),
             established_pool: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_POOL_BYTES)),
@@ -215,26 +231,33 @@ impl ReceiveBudget {
     pub(super) fn for_source(&self, source: BudgetSource) -> Result<Self, ClientError> {
         let mut registry = self.sources.lock().map_err(|_| ClientError::Capacity)?;
         registry.retain(|_, entry| entry.strong_count() > 0);
-        let source = if let Some(existing) = registry.get(&source).and_then(Weak::upgrade) {
-            existing
-        } else {
+        let mut share = |key: BudgetSource, times: usize| {
+            if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
+                return Ok(existing);
+            }
             if registry.len() >= MAX_RECEIVE_SOURCES {
                 return Err(ClientError::Capacity);
             }
             let budget = Arc::new(SourceBudget {
-                bytes: Arc::new(Semaphore::new(SOURCE_RECEIVE_BYTES)),
-                frames: Arc::new(Semaphore::new(SOURCE_INCOMPLETE_FRAMES)),
-                large: Arc::new(Semaphore::new(SOURCE_LARGE_RECEIVE_BYTES)),
-                small: Arc::new(Semaphore::new(SOURCE_SMALL_RECEIVE_BYTES)),
+                bytes: Arc::new(Semaphore::new(SOURCE_RECEIVE_BYTES * times)),
+                frames: Arc::new(Semaphore::new(SOURCE_INCOMPLETE_FRAMES * times)),
+                large: Arc::new(Semaphore::new(SOURCE_LARGE_RECEIVE_BYTES * times)),
+                small: Arc::new(Semaphore::new(SOURCE_SMALL_RECEIVE_BYTES * times)),
             });
-            registry.insert(source, Arc::downgrade(&budget));
-            budget
+            registry.insert(key, Arc::downgrade(&budget));
+            Ok(budget)
         };
+        let block = source
+            .block()
+            .map(|block| share(block, BLOCK_SOURCES))
+            .transpose()?;
+        let source = share(source, 1)?;
         Ok(Self {
             global: Arc::clone(&self.global),
             large: Arc::clone(&self.large),
             sources: Arc::clone(&self.sources),
             source: Some(source),
+            block,
             connection: Some(Arc::new(Semaphore::new(CONNECTION_RECEIVE_BYTES))),
             established: Arc::clone(&self.established),
             established_pool: Arc::clone(&self.established_pool),
@@ -285,19 +308,22 @@ impl ReceiveBudget {
         self.reserve_in(bytes, Lane::Small)
     }
     fn reserve_in(&self, bytes: usize, lane: Lane) -> Result<ReceivePermit, ClientError> {
-        let frame = self
-            .source
-            .as_ref()
-            .filter(|_| !matches!(lane, Lane::Established | Lane::Overflow))
-            .map(|budget| {
-                Arc::clone(&budget.frames)
-                    .try_acquire_owned()
-                    .map_err(|_| ClientError::Capacity)
-            })
-            .transpose()?;
+        let frame = |budget: &Option<Arc<SourceBudget>>| {
+            budget
+                .as_ref()
+                .filter(|_| !matches!(lane, Lane::Established | Lane::Overflow))
+                .map(|budget| {
+                    Arc::clone(&budget.frames)
+                        .try_acquire_owned()
+                        .map_err(|_| ClientError::Capacity)
+                })
+                .transpose()
+        };
+        let block_frame = frame(&self.block)?;
         let mut reservation = ReceivePermit {
             chunks: Vec::new(),
-            _frame: frame,
+            _frame: frame(&self.source)?,
+            _block_frame: block_frame,
             lane,
         };
         reservation.grow(self, bytes)?;
@@ -309,6 +335,7 @@ impl ReceiveBudget {
 pub struct ReceivePermit {
     chunks: Vec<Charge>,
     _frame: Option<OwnedSemaphorePermit>,
+    _block_frame: Option<OwnedSemaphorePermit>,
     lane: Lane,
 }
 struct Charge {
@@ -316,6 +343,8 @@ struct Charge {
     _lane: Option<OwnedSemaphorePermit>,
     _source_lane: Option<OwnedSemaphorePermit>,
     _source: Option<OwnedSemaphorePermit>,
+    _block_lane: Option<OwnedSemaphorePermit>,
+    _block: Option<OwnedSemaphorePermit>,
     _connection: Option<OwnedSemaphorePermit>,
 }
 impl ReceivePermit {
@@ -345,6 +374,8 @@ impl ReceivePermit {
                 _lane: Some(reserve),
                 _source_lane: None,
                 _source: None,
+                _block_lane: None,
+                _block: None,
                 _connection: connection,
             });
             return Ok(());
@@ -353,16 +384,23 @@ impl ReceivePermit {
             Lane::Large => Some(take(&budget.large)?),
             _ => None,
         };
-        let source_lane = match (self.lane, budget.source.as_ref()) {
-            (Lane::Large, Some(source)) => Some(take(&source.large)?),
-            (Lane::Small, Some(source)) => Some(take(&source.small)?),
-            _ => None,
+        let lane_of = |budget: Option<&Arc<SourceBudget>>| match (self.lane, budget) {
+            (Lane::Large, Some(source)) => take(&source.large).map(Some),
+            (Lane::Small, Some(source)) => take(&source.small).map(Some),
+            _ => Ok(None),
         };
+        let source_lane = lane_of(budget.source.as_ref())?;
+        let block_lane = lane_of(budget.block.as_ref())?;
         let global = take(&budget.global)?;
         let source = budget
             .source
             .as_ref()
             .map(|source| take(&source.bytes))
+            .transpose()?;
+        let block = budget
+            .block
+            .as_ref()
+            .map(|block| take(&block.bytes))
             .transpose()?;
         let connection = budget.connection.as_ref().map(take).transpose()?;
         self.chunks.push(Charge {
@@ -370,6 +408,8 @@ impl ReceivePermit {
             _lane: lane,
             _source_lane: source_lane,
             _source: source,
+            _block_lane: block_lane,
+            _block: block,
             _connection: connection,
         });
         Ok(())
@@ -446,5 +486,59 @@ mod established_pool_tests {
             .unwrap();
         drop(other.reserve_frame(16, 16).unwrap());
         assert_eq!(asked.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn host(last: u8) -> BudgetSource {
+        BudgetSource::Direct(crate::SourceAddress::host(Some(
+            std::net::Ipv4Addr::new(100, 64, 0, last).into(),
+        )))
+    }
+
+    /// Carrier-grade NAT: the IPv4 addresses of one /24 used to share one source's receive
+    /// bytes. Each address now has its own share; the /24 together a looser ceiling.
+    #[test]
+    fn ipv4_addresses_of_one_block_each_have_their_own_share_under_a_ceiling() {
+        let root = ReceiveBudget::default();
+        let mut held = Vec::new();
+        let mut per_host = Vec::new();
+        for last in 1..=u8::try_from(BLOCK_SOURCES + 1).unwrap() {
+            let mut taken = 0;
+            for _ in 0..SOURCE_RECEIVE_BYTES / CONNECTION_RECEIVE_BYTES {
+                let connection = root.for_source(host(last)).unwrap();
+                while let Ok(permit) =
+                    connection.reserve_frame(SMALL_FRAME_BYTES, SMALL_FRAME_BYTES)
+                {
+                    taken += SMALL_FRAME_BYTES;
+                    held.push((permit, connection.clone()));
+                }
+            }
+            per_host.push(taken);
+        }
+        assert!(
+            per_host[1] > 0,
+            "a neighbour behind the same /24 is still read"
+        );
+        let block: usize = per_host.iter().sum();
+        assert!(
+            block <= SOURCE_SMALL_RECEIVE_BYTES * BLOCK_SOURCES,
+            "{per_host:?}"
+        );
+        assert_eq!(*per_host.last().unwrap(), 0, "the /24 ceiling holds");
+        let elsewhere = root
+            .for_source(BudgetSource::Direct(crate::SourceAddress::host(Some(
+                std::net::Ipv4Addr::new(100, 64, 1, 1).into(),
+            ))))
+            .unwrap();
+        assert!(
+            elsewhere
+                .reserve_frame(SMALL_FRAME_BYTES, SMALL_FRAME_BYTES)
+                .is_ok()
+        );
     }
 }
