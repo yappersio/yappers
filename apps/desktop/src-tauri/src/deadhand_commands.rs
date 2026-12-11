@@ -175,7 +175,8 @@ pub(crate) async fn wipe_and_restart(
         && let Some(host) = app.try_state::<AccountHost>()
     {
         // Local bots live beside the slots and are members of the owner's Spaces; they go before
-        // the root marker clears.
+        // the root marker clears. Mobile has no local bots.
+        #[cfg(desktop)]
         if let Some(bots) = app.try_state::<crate::local_bot_commands::LocalBots>() {
             bots.wipe_all(&host.root().join("bots")).await;
         }
