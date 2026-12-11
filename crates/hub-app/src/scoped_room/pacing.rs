@@ -8,9 +8,10 @@
 //! sends such a message: [`ScopedRoomUseCases::refuse_paced_send`] refuses it
 //! before anything is signed ([`ScopedRoomError::SendPaced`]), and
 //! [`ScopedRoomUseCases::send_pacing`] tells a composer how long to wait. It
-//! also signs each lane operation no earlier than the one before it
+//! also signs each lane operation no earlier than the one before it while
+//! that one is within the allowed skew of its clock
 //! ([`ScopedRoomUseCases::lane_time`]), so a clock that steps back never costs
-//! a message.
+//! a message, and one signed by a clock far ahead never holds later ones.
 //!
 //! Slow mode is a channel setting (`CHANNEL_SLOW_MODE_SET`, in the channel's
 //! own scope, `manage_channels`); the wait a Space setting
@@ -371,10 +372,13 @@ impl ScopedRoomUseCases {
     }
 
     /// The time an honest device signs its next operation in the writer
-    /// lane `writer` at, read at `now_ms`: never earlier than the lane's
-    /// latest operation it signed, so a clock that steps back never leaves
-    /// a message without effect (see the module doc). An exempt account's
-    /// times are not judged, so they stand as read.
+    /// lane `writer` at, read at `now_ms` ([`hub_room::lane_stamp`]): never
+    /// earlier than the lane's latest operation it signed while that lies
+    /// within the allowed skew of now, so a clock that steps back never
+    /// leaves a message without effect (see the module doc), and now once
+    /// it lies further ahead, so one operation signed by a clock far ahead
+    /// never drags every later one to its date. An exempt account's times
+    /// are not judged, so they stand as read.
     pub(super) fn lane_time(
         &self,
         state: &GovernanceState,
@@ -405,6 +409,6 @@ impl ScopedRoomUseCases {
             return Ok(now_ms);
         };
         let previous_at = index::content_created_at(&self.app, writer.room_id, previous)?;
-        Ok(previous_at.map_or(now_ms, |previous_at| now_ms.max(previous_at)))
+        Ok(hub_room::lane_stamp(now_ms, previous_at))
     }
 }

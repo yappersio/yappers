@@ -115,6 +115,10 @@ enum BridgeMessage {
         payload: Value,
         #[serde(default)]
         summary: String,
+        /// `webxdc.yappers.sendCheckpoint`: the update is a checkpoint of this device
+        /// (`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`).
+        #[serde(default)]
+        checkpoint: bool,
     },
     Storage {
         op: StorageOperation,
@@ -301,6 +305,7 @@ fn seen_update(update: &WebxdcSeenUpdate) -> SeenUpdate {
 struct PendingSend {
     payload: Value,
     summary: String,
+    checkpoint: bool,
 }
 
 /// One `sendToChat` file still arriving as base64 pieces. Its text is kept
@@ -644,7 +649,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         return false;
     };
     let allowed: &[&str] = match kind {
-        "send-update" => &["type", "payload", "summary"],
+        "send-update" => &["type", "payload", "summary", "checkpoint"],
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
@@ -665,7 +670,11 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
     let mut bridge = lock_bridge(&scope.bridge);
     bridge.messages += 1;
     match message {
-        BridgeMessage::SendUpdate { payload, summary } => {
+        BridgeMessage::SendUpdate {
+            payload,
+            summary,
+            checkpoint,
+        } => {
             if !scope.can_write {
                 bridge.drop_message("read-only");
                 return Applied::Nothing;
@@ -694,7 +703,11 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("rate-limited");
                 return Applied::Nothing;
             }
-            match scope.sends.push(PendingSend { payload, summary }) {
+            match scope.sends.push(PendingSend {
+                payload,
+                summary,
+                checkpoint,
+            }) {
                 Ok(()) => kick_send_worker(scope),
                 Err(()) => bridge.drop_message("update-queue-full"),
             }
@@ -1236,7 +1249,13 @@ fn kick_send_worker(scope: &BridgeScope) {
                 Err(_) => continue,
             };
             if let Err(error) = state
-                .webxdc_send_update(instance.clone(), &key, payload, send.summary)
+                .webxdc_send_update(
+                    instance.clone(),
+                    &key,
+                    payload,
+                    send.summary,
+                    send.checkpoint,
+                )
                 .await
             {
                 tracing::warn!(?error, "mini app update could not be sent");
@@ -2282,6 +2301,7 @@ mod tests {
         BridgeMessage::SendUpdate {
             payload: serde_json::from_str(payload).unwrap(),
             summary: "note".to_owned(),
+            checkpoint: false,
         }
     }
 

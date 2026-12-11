@@ -644,10 +644,46 @@ export function listenWebxdcSendRefused(onRefused: (refused: WebxdcSendRefused) 
 
 /** The host closed the open Yapp: it stopped responding (a loop, a crash, its renderer gone). */
 export const WEBXDC_UNRESPONSIVE_EVENT = "webxdc-unresponsive";
-/** The open Yapp's stored updates reached their quota: new updates are no longer saved here. */
-export const WEBXDC_STORAGE_FULL_EVENT = "webxdc-storage-full";
 
-/** The instance an unresponsive or storage-full event names. */
+/**
+ * This device's share of the open Yapp changed: `nearly_full` before any update is refused,
+ * `full` once only a checkpoint saves, `open` again after a checkpoint freed it.
+ */
+export const WEBXDC_STORAGE_STATE_EVENT = "webxdc-storage-state";
+
+export type WebxdcStorageState = "open" | "nearly_full" | "full";
+
+export interface WebxdcStorageStateChange {
+  instance: string;
+  state: WebxdcStorageState;
+}
+
+export function parseWebxdcStorageState(value: unknown): WebxdcStorageStateChange {
+  const dto = record(value, "Yapp storage state");
+  exactKeys(dto, ["instance", "state"], "Yapp storage state");
+  assertHexId(dto.instance, "Yapp storage state instance");
+  if (dto.state !== "open" && dto.state !== "nearly_full" && dto.state !== "full") {
+    throw new Error("Yapp storage state is invalid");
+  }
+  return { instance: dto.instance as string, state: dto.state };
+}
+
+/** Hands on every well-formed storage state change; a malformed one is ignored. */
+export function listenWebxdcStorageState(
+  onChange: (change: WebxdcStorageStateChange) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_STORAGE_STATE_EVENT, (event) => {
+    let change: WebxdcStorageStateChange;
+    try {
+      change = parseWebxdcStorageState(event.payload);
+    } catch {
+      return;
+    }
+    onChange(change);
+  });
+}
+
+/** The instance an unresponsive event names. */
 export function parseWebxdcInstanceEvent(value: unknown): string {
   const dto = record(value, "Yapp event");
   exactKeys(dto, ["instance"], "Yapp event");
@@ -657,7 +693,7 @@ export function parseWebxdcInstanceEvent(value: unknown): string {
 
 /** Hands on the instance of every well-formed `event`; a malformed one is ignored. */
 export function listenWebxdcInstanceEvent(
-  event: typeof WEBXDC_UNRESPONSIVE_EVENT | typeof WEBXDC_STORAGE_FULL_EVENT,
+  event: typeof WEBXDC_UNRESPONSIVE_EVENT,
   onEvent: (instance: string) => void,
 ): Promise<UnlistenFn> {
   return listen<unknown>(event, (message) => {

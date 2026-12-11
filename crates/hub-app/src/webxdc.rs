@@ -270,7 +270,11 @@ impl<'app> WebxdcUseCases<'app> {
 
     /// Author one state update: allocate the author sequence, store the update
     /// and its DM history row, and return the friend-packet draft. The payload
-    /// must be JSON text; `summary` is the standard clipped description.
+    /// must be JSON text; `summary` is the standard clipped description. A
+    /// `checkpoint` releases every earlier update of this device in the instance
+    /// and is never refused for its share
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn author_update(
         &self,
         account: AccountId,
@@ -279,6 +283,7 @@ impl<'app> WebxdcUseCases<'app> {
         key: &WebxdcStorageKey,
         payload: &str,
         summary: &str,
+        checkpoint: bool,
     ) -> Result<WebxdcUpdateDraft, WebxdcError> {
         let payload_bytes = payload.as_bytes();
         if payload_bytes.len() > WEBXDC_MAX_UPDATE_BYTES
@@ -305,6 +310,7 @@ impl<'app> WebxdcUseCases<'app> {
             payload_bytes.to_vec(),
             summary.to_owned(),
             seen,
+            checkpoint,
             hub_core::time::unix_now_ms().map_err(|_| WebxdcError::InvalidUpdate)?,
         )? {
             WebxdcAuthorOutcome::Authored { update, body } => {

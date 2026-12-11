@@ -97,6 +97,7 @@ export const webxdcMessages = {
   paneMark: "Yapp",
   roomChatOff: "Bu kanalda sohbet kapalı: burada yalnızca Yapp var.",
   paneStorageFull: "Bu Yapp doldu: yeni değişiklikler bu cihaza kaydedilmiyor.",
+  paneStorageNearlyFull: "Bu Yapp bu cihazda neredeyse doldu. Yakında yeni değişiklikler kaydedilmeyecek.",
   importTitle: (name: string) => `${name} bu cihazdan dosya istiyor`,
   importChoose: "Dosya seç",
   importTooLarge: "Bu dosyalar bir Yapp için çok büyük.",

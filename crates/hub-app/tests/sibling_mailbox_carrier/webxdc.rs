@@ -145,6 +145,7 @@ fn update(
             &key_of(device),
             payload,
             "",
+            false,
         )
         .unwrap();
     DirectMessageDraft {

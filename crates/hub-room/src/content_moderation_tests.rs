@@ -379,3 +379,46 @@ fn the_join_guard_in_force_is_the_latest_signed_before_the_record() {
     assert!(!moderation.join_guard_at(20_000_000).unwrap().lockdown);
     assert!(!moderation.join_guard().unwrap().lockdown);
 }
+
+/// Final audit 2026-12-10: a lane step back counts only within the allowed skew, and an honest
+/// device's stamp drops a predecessor further ahead, so the two rules always agree.
+#[test]
+fn a_lane_step_back_from_a_predecessor_past_the_skew_is_the_clock_corrected() {
+    const NOW: u64 = 1_760_000_000_000;
+    // A small step back is the backdating the rule exists to stop.
+    assert!(lane_time_backwards(NOW - 1_000, NOW));
+    assert!(lane_time_backwards(NOW, NOW + ALLOWED_CLOCK_SKEW_MS));
+    assert!(!lane_time_backwards(NOW, NOW));
+    assert!(!lane_time_backwards(NOW + 1, NOW));
+    // A predecessor more than the skew ahead was dated by a wrong clock.
+    assert!(!lane_time_backwards(NOW, NOW + ALLOWED_CLOCK_SKEW_MS + 1));
+    assert!(!lane_time_backwards(NOW, NOW + 365 * 24 * 3_600_000));
+
+    assert_eq!(lane_stamp(NOW, None), NOW);
+    assert_eq!(lane_stamp(NOW, Some(NOW - 5_000)), NOW);
+    // A clock that stepped back a little still signs after its predecessor.
+    assert_eq!(lane_stamp(NOW, Some(NOW + 3_400)), NOW + 3_400);
+    assert_eq!(
+        lane_stamp(NOW, Some(NOW + ALLOWED_CLOCK_SKEW_MS)),
+        NOW + ALLOWED_CLOCK_SKEW_MS
+    );
+    // A predecessor dated a year ahead no longer drags the stamp with it.
+    assert_eq!(lane_stamp(NOW, Some(NOW + 365 * 24 * 3_600_000)), NOW);
+    assert_eq!(lane_stamp(u64::MAX, Some(u64::MAX)), u64::MAX);
+    // Whatever the predecessor, the stamp is never a step back.
+    for previous in [
+        0,
+        NOW - 1,
+        NOW,
+        NOW + 1,
+        NOW + ALLOWED_CLOCK_SKEW_MS / 2,
+        NOW + ALLOWED_CLOCK_SKEW_MS,
+        NOW + ALLOWED_CLOCK_SKEW_MS + 1,
+        u64::MAX,
+    ] {
+        assert!(!lane_time_backwards(
+            lane_stamp(NOW, Some(previous)),
+            previous
+        ));
+    }
+}

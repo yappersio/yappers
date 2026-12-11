@@ -199,7 +199,7 @@ impl Fixture {
     }
 
     fn update(&self, instance: [u8; 16], serial: u64, payload: &str) -> Vec<u8> {
-        DirectMessageAppUpdate::encode(instance, serial, payload.as_bytes(), "", Vec::new())
+        DirectMessageAppUpdate::encode(instance, serial, payload.as_bytes(), "", Vec::new(), 0)
             .unwrap()
     }
 

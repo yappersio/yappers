@@ -98,6 +98,7 @@ export const webxdcMessages = {
   paneMark: "Yapp",
   roomChatOff: "O chat está desligado neste canal: aqui só há o Yapp.",
   paneStorageFull: "Este Yapp está cheio: as novas mudanças não são salvas neste dispositivo.",
+  paneStorageNearlyFull: "Este Yapp está quase cheio neste dispositivo. Em breve as novas mudanças não serão salvas.",
   importTitle: (name: string) => `${name} quer arquivos deste dispositivo`,
   importChoose: "Escolher arquivos",
   importTooLarge: "Esses arquivos são grandes demais para um Yapp.",

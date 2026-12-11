@@ -265,7 +265,11 @@ impl ScopedRoomUseCases {
                         applied += 1;
                         done.push(queued);
                     }
-                    WebxdcUpdateOutcome::Duplicate => done.push(queued),
+                    // A newer checkpoint of its author device released it, as every device
+                    // does: final, and not a refusal.
+                    WebxdcUpdateOutcome::Duplicate | WebxdcUpdateOutcome::Released => {
+                        done.push(queued);
+                    }
                     // Past its author device's share: final for this instance until a purge
                     // of its author frees the share and queues the log again, so the update
                     // leaves the queue, counted as full rather than refused. A compaction
@@ -387,7 +391,9 @@ impl ScopedRoomUseCases {
     /// payload must be JSON text. Refused before anything is signed like a
     /// message: no channel access, read-only access, no `send_message`; past the
     /// author's pace ([`ScopedRoomError::AppUpdatePaced`]); while the instance waits for its
-    /// carried state; into an instance this build does not run.
+    /// carried state; into an instance this build does not run; past this device's share of
+    /// the instance ([`ScopedRoomError::AppStorageFull`]). The update names this device's
+    /// newest checkpoint ([`Self::send_channel_app_checkpoint`]).
     pub fn send_channel_app_update(
         &self,
         device: &DeviceKeyBundle,
@@ -395,6 +401,34 @@ impl ScopedRoomUseCases {
         payload: &str,
         summary: &str,
         now_ms: u64,
+    ) -> Result<u64, ScopedRoomError> {
+        self.author_channel_app_update(device, record, payload, summary, now_ms, false)
+    }
+
+    /// As [`Self::send_channel_app_update`], for a checkpoint
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]): the payload, with this device's
+    /// later updates, is the whole state the app needs from this device, so every earlier
+    /// update of the device is released and its share is free again. Never refused for the
+    /// share.
+    pub fn send_channel_app_checkpoint(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+        payload: &str,
+        summary: &str,
+        now_ms: u64,
+    ) -> Result<u64, ScopedRoomError> {
+        self.author_channel_app_update(device, record, payload, summary, now_ms, true)
+    }
+
+    fn author_channel_app_update(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+        payload: &str,
+        summary: &str,
+        now_ms: u64,
+        checkpoint: bool,
     ) -> Result<u64, ScopedRoomError> {
         let (room_id, channel_id, create_operation_id) =
             lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
@@ -417,13 +451,13 @@ impl ScopedRoomUseCases {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
         // Past this device's share of the instance no device admits its row: refuse before
-        // signing.
-        if self.app.store().webxdc_state().update_quota_reached(
+        // signing. A checkpoint releases the device's earlier rows, so it always fits.
+        let share = self.app.store().webxdc_state().own_share(
             record.account,
             &record.instance,
             device.device_id(),
-            payload.len(),
-        )? {
+        )?;
+        if !share.admits(payload.len(), checkpoint) {
             return Err(ScopedRoomError::AppStorageFull);
         }
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
@@ -442,6 +476,7 @@ impl ScopedRoomUseCases {
             payload.as_bytes(),
             summary,
             seen,
+            if checkpoint { serial } else { share.checkpoint },
         )
         .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
         let (operation_id, signed_at_ms) = self.author_app_update(
@@ -632,10 +667,13 @@ impl ScopedRoomUseCases {
             device.generation(),
         )?;
         let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
-        // Never signed before its own predecessor, so every reader orders the lane as signed.
+        // Never signed before its own predecessor within the skew, so every reader orders the
+        // lane as signed (`hub_room::lane_stamp`).
         let now_ms = match previous {
-            Some(previous) => index::content_created_at(&self.app, room_id, previous)?
-                .map_or(now_ms, |at| now_ms.max(at)),
+            Some(previous) => hub_room::lane_stamp(
+                now_ms,
+                index::content_created_at(&self.app, room_id, previous)?,
+            ),
             None => now_ms,
         };
 

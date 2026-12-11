@@ -521,7 +521,10 @@ impl ArchivedAppUpdate {
                 .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
             seen: hub_core::bounded::BoundedVec::new(update.seen)
                 .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
-            ext: Default::default(),
+            ext: hub_core::webxdc::WebxdcUpdateExtensions {
+                checkpoint: (update.checkpoint != 0).then_some(update.checkpoint),
+                ..Default::default()
+            },
         };
         hub_core::dm_history::DmHistoryAppUpdate::new(
             update.author_account,

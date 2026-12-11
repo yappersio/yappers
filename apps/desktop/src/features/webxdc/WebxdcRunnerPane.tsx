@@ -19,13 +19,14 @@ import {
   listenWebxdcInstanceEvent,
   listenWebxdcRealtime,
   listenWebxdcSendRefused,
-  WEBXDC_STORAGE_FULL_EVENT,
+  listenWebxdcStorageState,
   WEBXDC_UNRESPONSIVE_EVENT,
   webxdcImportAnswer,
   webxdcPlatformStatus,
   webxdcSetBounds,
   webxdcSetVisible,
   type WebxdcImportRequest,
+  type WebxdcStorageState,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -425,14 +426,15 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     };
   }, [instance.instance]);
 
-  // The Yapp's stored updates reached their quota: new changes are no longer saved here.
-  const [storageFull, setStorageFull] = useState(false);
+  // This device's share of the Yapp: nearly full is told before any change is refused, full
+  // once only the Yapp's checkpoint saves.
+  const [storageState, setStorageState] = useState<WebxdcStorageState>("open");
   useEffect(() => {
-    setStorageFull(false);
+    setStorageState("open");
     let stopped = false;
     let unlisten: (() => void) | null = null;
-    void listenWebxdcInstanceEvent(WEBXDC_STORAGE_FULL_EVENT, (full) => {
-      if (full === instance.instance) setStorageFull(true);
+    void listenWebxdcStorageState((change) => {
+      if (change.instance === instance.instance) setStorageState(change.state);
     }).then((stop) => {
       if (stopped) stop();
       else unlisten = stop;
@@ -588,11 +590,11 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       >
         {text.paneWarning}
       </p>
-      {storageFull && (
+      {storageState !== "open" && (
         <p data-scope="webxdc-pane" data-part="notice" data-type="caption" role="status"
           className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-notice"
         >
-          {text.paneStorageFull}
+          {storageState === "full" ? text.paneStorageFull : text.paneStorageNearlyFull}
         </p>
       )}
       {importRequest !== null && phase === "open" && (

@@ -677,7 +677,10 @@ fn app_page(
                 summary: hub_core::bounded::BoundedString::new(update.summary)
                     .map_err(|_| DmHistoryShareServeError::Gone)?,
                 seen: BoundedVec::new(update.seen).map_err(|_| DmHistoryShareServeError::Gone)?,
-                ext: Default::default(),
+                ext: hub_core::webxdc::WebxdcUpdateExtensions {
+                    checkpoint: (update.checkpoint != 0).then_some(update.checkpoint),
+                    ..Default::default()
+                },
             };
             let entry = DmHistoryEntry::encode(
                 u64::try_from(entries.len() + 1).map_err(|_| DmHistoryShareServeError::Gone)?,

@@ -812,6 +812,45 @@ fn a_create_signed_before_its_lane_predecessor_has_no_effect() {
     );
 }
 
+/// Final audit 2026-12-10 (OR-4): one create signed by a clock far ahead no longer holds its
+/// author's later creates in the channel until its date. The corrected device signs its own
+/// time, not the far-ahead floor, and that step back past the allowed skew has effect on its
+/// author's device and on every reader. A step back within the skew still has none.
+#[test]
+fn a_create_signed_far_ahead_does_not_hold_the_lane_until_its_date() {
+    const YEAR_MS: u64 = 365 * 24 * 3_600_000;
+    let owner = TestAccount::create("lane-ahead-owner");
+    let member = TestAccount::create("lane-ahead-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "first", 20_000);
+    // The member's clock is a year ahead for one message, then corrected.
+    member.send(room_id, channel_id, "ahead", 20_000 + YEAR_MS);
+    member.send(room_id, channel_id, "after", 21_000);
+    // A modified client stepping back by less than the skew still has no effect.
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    member.send(room_id, channel_id, "backdated", 20_500);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+
+    let member_lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let sent = messages_of(&member, member_lane);
+    let times: Vec<u64> = sent
+        .iter()
+        .map(|operation| operation.unsigned.id_body.created_at_ms)
+        .collect();
+    // The conversation's own floor (`author_stamp`) may lift it by at most `FLOOR_AHEAD_MS`;
+    // the lane no longer drags it to the year-ahead date.
+    let after = 21_000 + hub_core::message_clock::FLOOR_AHEAD_MS;
+    assert_eq!(
+        times,
+        [20_000, 20_000 + YEAR_MS, after, 20_500],
+        "the corrected clock signs its own time, not the year-ahead floor"
+    );
+    let shown = texts(&["first", "after", "ahead"]);
+    assert_eq!(member.texts(room_id, channel_id), shown);
+    import_scope(&member, &owner, room_id, member_lane);
+    assert_eq!(owner.texts(room_id, channel_id), shown);
+}
+
 /// `account`'s chain of `scope`, oldest first, re-signed by its device as a
 /// client skipping anchoring writes it: its `OPENED` naming no anchor, its
 /// `ANCHORED` operations left out, and every other operation linked after

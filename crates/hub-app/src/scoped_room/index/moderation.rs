@@ -610,7 +610,7 @@ impl IndexBatch<'_> {
         if !exempt {
             if self
                 .predecessor_time(operation_id, row)?
-                .is_some_and(|previous| row.created_at_ms < previous)
+                .is_some_and(|previous| hub_room::lane_time_backwards(row.created_at_ms, previous))
             {
                 return Ok(Some(ModerationCover::LaneTimeBackwards));
             }

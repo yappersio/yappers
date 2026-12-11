@@ -19,10 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        private,
-    },
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, private},
     ids::{AccountId, ContentId, DeviceId, RoomChannelId, RoomId},
     limits::FRAME_EXTENSION_BYTES,
     wire::WireVersion,
@@ -62,21 +59,43 @@ pub const WEBXDC_MAX_MANIFEST_NAME_BYTES: usize = 80;
 /// The most stored updates one read of an instance returns.
 pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
 
-/// The share of one author device in one instance (YI-2): the logical bytes of its updates a
-/// host keeps, counted from the signed bodies alone, so every device judges the same. One
-/// author can no longer fill an instance for anyone else: past its share only its own later
-/// updates are refused. The instance's total is bounded by the devices that write to it (live
-/// state). The log is replicated, so it is never cut at its head: a host keeps each author
-/// device's longest prefix in author sequence order that fits its share. A later build may let
-/// an app mark a checkpoint update, so a host keeps the newest checkpoint and everything not
-/// causally before it ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]).
+/// The share of one author device in one instance (YI-2): the logical bytes of its live updates
+/// a host keeps, counted from the signed bodies alone, so every device judges the same. One
+/// author can never fill an instance for anyone else: past its share only its own later updates
+/// are refused. The share is of live state, not of a lifetime: a checkpoint
+/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]) releases every earlier update of its author device, so a
+/// device that checkpoints its state never runs out. Of the updates of one author device that
+/// name its newest checkpoint, a host keeps the longest prefix in author sequence order that fits
+/// the share.
 pub const WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE: u64 = 32 * 1024 * 1024;
 
-/// Reserved ext-region field of a signed app update (P-FORWARD-COMPAT, `codec.rs`): the author
-/// marks the update a checkpoint, a payload that is the whole state as of the updates its `seen`
-/// vector names. Even, so ignorable: a host that does not know it keeps every row, which is
-/// always safe. No host writes or reads it yet; a later build adds the rule additively.
+/// From this many bytes of its share in use, a host tells its person the Yapp is nearly full on
+/// this device, before any update of it is refused: three quarters of the share.
+pub const WEBXDC_UPDATE_SHARE_WARN_BYTES: u64 = WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE / 4 * 3;
+
+/// Ext-region field 4 of a signed app update (P-FORWARD-COMPAT, `codec.rs`), a `u64`: the author
+/// sequence of its author device's newest checkpoint in the instance, as of this update. Absent
+/// while the device wrote none. An update whose own sequence it names is a checkpoint: its
+/// payload, with the author device's updates after it, is the whole state the app needs from
+/// that device. Every host keeps only the updates of an author device that name the newest
+/// checkpoint any of them names; an update naming an older one, and every row of the device
+/// before the newest checkpoint, is released and frees the device's share. The rule is a
+/// function of the signed bodies alone, so every device keeps the same set in any arrival order.
+/// Even, so a build that does not know it keeps every row, which is always safe.
 pub const WEBXDC_UPDATE_EXT_CHECKPOINT: u16 = 4;
+
+crate::codec::extensions! {
+    /// The extension region of a [`DirectMessageAppUpdate`].
+    pub struct WebxdcUpdateExtensions {
+        /// [`WEBXDC_UPDATE_EXT_CHECKPOINT`].
+        4 => checkpoint: u64,
+    }
+}
+
+const _: () = assert!(
+    WEBXDC_UPDATE_EXT_CHECKPOINT == 4,
+    "the checkpoint is ext field 4"
+);
 
 /// HUNT-apps-6: a DM app's instance id is bound to its conversation: the
 /// sender derives it from the two accounts and the instance salt, and every
@@ -221,8 +240,8 @@ impl WebxdcSeen {
 /// One state update: the instance, the author's per-device sequence, the JSON
 /// payload, the summary and the causal set the author had seen. The author
 /// itself is never in the body; every receiver takes it from the signed
-/// packet or lane. `ext` field 4 is reserved for the checkpoint mark
-/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]); the 0.0.2 host does not write it.
+/// packet or lane. `ext` field 4 names the author device's newest checkpoint
+/// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMessageAppUpdate {
     pub version: WireVersion,
@@ -231,7 +250,7 @@ pub struct DirectMessageAppUpdate {
     pub payload: BoundedBytes<WEBXDC_MAX_UPDATE_BYTES>,
     pub summary: BoundedString<WEBXDC_MAX_SUMMARY_BYTES>,
     pub seen: BoundedVec<WebxdcSeen, WEBXDC_MAX_SEEN>,
-    pub ext: OpaqueExtensions,
+    pub ext: WebxdcUpdateExtensions,
 }
 
 /// One encoded [`DirectMessageAppUpdate`]'s exact worst case: `version` (1) +
@@ -250,12 +269,15 @@ const _: () = assert!(
 impl DirectMessageAppUpdate {
     /// The canonical plaintext of an update. The payload must be UTF-8 JSON
     /// text; the caller validates it as JSON, this only refuses non-UTF-8.
+    /// `checkpoint` is the author device's newest checkpoint as of this update
+    /// (`serial` itself makes it one), 0 while it wrote none.
     pub fn encode(
         instance: WebxdcInstanceId,
         serial: u64,
         payload: &[u8],
         summary: &str,
         seen: Vec<WebxdcSeen>,
+        checkpoint: u64,
     ) -> Result<Vec<u8>, CanonicalWireError> {
         let limit = |actual: usize, max: usize| CanonicalWireError::BodyTooLarge {
             body_name: <Self as CanonicalBody>::BODY_NAME,
@@ -271,15 +293,29 @@ impl DirectMessageAppUpdate {
             summary: BoundedString::new(summary.to_owned())
                 .map_err(|_| limit(summary.len(), WEBXDC_MAX_SUMMARY_BYTES))?,
             seen: BoundedVec::new(seen).map_err(|_| limit(0, WEBXDC_MAX_SEEN))?,
-            ext: OpaqueExtensions::default(),
+            ext: WebxdcUpdateExtensions {
+                checkpoint: (checkpoint != 0).then_some(checkpoint),
+                ..WebxdcUpdateExtensions::default()
+            },
         };
         crate::codec::encode_canonical_body(&update)
+    }
+
+    /// The author device's newest checkpoint as of this update
+    /// ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]), 0 while it wrote none.
+    #[must_use]
+    pub fn checkpoint(&self) -> u64 {
+        self.ext.checkpoint.unwrap_or(0)
     }
 
     pub fn validate_shape(&self) -> Result<(), WebxdcShapeError> {
         if all_zero(&self.instance)
             || self.serial == 0
             || std::str::from_utf8(self.payload.as_slice()).is_err()
+            || self
+                .ext
+                .checkpoint
+                .is_some_and(|checkpoint| checkpoint == 0 || checkpoint > self.serial)
         {
             return Err(WebxdcShapeError::InvalidUpdate);
         }

@@ -829,6 +829,7 @@ fn fill_with(
                     filler.as_bytes(),
                     "",
                     Vec::new(),
+                    0,
                 )
                 .unwrap();
                 hub_store::WebxdcLaneUpdate {
@@ -921,6 +922,7 @@ fn fill_share_as(
             filler.as_bytes(),
             "",
             Vec::new(),
+            0,
         )
         .unwrap();
         let outcomes = account
