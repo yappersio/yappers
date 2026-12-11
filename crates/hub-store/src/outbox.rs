@@ -291,7 +291,8 @@ pub use give_up::{
 use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
-    audit_pending_index, rebuild_pending_index, retirement_blocked_in_write,
+    app_update_has_room_in_write, audit_pending_index, rebuild_pending_index,
+    retirement_blocked_in_write,
 };
 use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;
@@ -2485,5 +2486,132 @@ mod tests {
             )
             .unwrap();
         assert_eq!(page.given_up, vec![(peer, queued)]);
+    }
+
+    /// `count` pending messages from `local` to `peer` in `store`'s outbox, each its own packet.
+    fn queue_messages(store: &Store, local: AccountId, peer: AccountId, count: usize) {
+        struct SeqEntropy(u64);
+        impl EntropySource for SeqEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+                self.0 += 1;
+                blake3::Hasher::new()
+                    .update(&self.0.to_le_bytes())
+                    .finalize_xof()
+                    .fill(destination);
+                Ok(())
+            }
+        }
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        // Each call draws its own stretch of the sequence, so two calls never repeat an id.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut entropy = SeqEntropy((call + 1) << 32);
+        for _ in 0..count {
+            store
+                .outbox()
+                .enqueue_new(sender, peer, &mut entropy, |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"pending DM",
+                        entropy,
+                    )
+                })
+                .unwrap();
+        }
+    }
+
+    /// REL-11: messages to an ended friendship are what its retirement cancels; however many
+    /// wait, they never hold the retirement. Only a pending friend decision does.
+    #[test]
+    fn pending_messages_alone_never_block_a_pairs_retirement() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        queue_messages(&store, local, peer, 200);
+        let write = crate::durable_write(&store.database()).unwrap();
+        let blocked = retirement_blocked_in_write(&write, local, peer).unwrap();
+        write.abort().unwrap();
+        assert!(!blocked, "200 pending messages held the pair's retirement");
+    }
+
+    /// A friend offline for hours collects at most a route's share of a busy Yapp's updates,
+    /// and app traffic stops short of the outbox caps, so the user's own messages always fit.
+    #[test]
+    fn mini_app_updates_keep_to_their_routes_share_and_the_outboxs_headroom() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let offline = AccountId::from_bytes([9; 32]);
+        let other = AccountId::from_bytes([10; 32]);
+        let room = |peer| {
+            let write = crate::durable_write(&store.database()).unwrap();
+            let room = app_update_has_room_in_write(&write, local, peer).unwrap();
+            write.abort().unwrap();
+            room
+        };
+        queue_messages(
+            &store,
+            local,
+            offline,
+            pending_index::APP_UPDATE_ROUTE_PENDING - 1,
+        );
+        assert!(room(offline), "a route below its share takes an update");
+        queue_messages(&store, local, offline, 1);
+        assert!(!room(offline), "a full route refuses the next update");
+        assert!(room(other), "another friend's route still takes updates");
+
+        // An outbox past the cap less the messages' headroom takes no update anywhere.
+        let usage = {
+            let read = store.database().begin_read().unwrap();
+            decode_usage(
+                read.open_table(schema::OUTBOX_USAGE)
+                    .unwrap()
+                    .get(USAGE_KEY)
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+        };
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::OUTBOX_USAGE)
+            .unwrap()
+            .insert(
+                USAGE_KEY,
+                encode_usage(Usage {
+                    count: MAX_PENDING_DELIVERIES * 4 / 5,
+                    bytes: usage.bytes,
+                })
+                .as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+        assert!(!room(other), "app traffic leaves the headroom to messages");
     }
 }
