@@ -628,9 +628,10 @@ impl ProtocolHandler for DeclineUnserved {
     }
 }
 
-/// The voice link ALPN's handler (BE-01): each connection is admitted as
-/// known when the router's known peers (R-NET-1), read at that moment, name
-/// its endpoint.
+/// The voice link ALPN's handler (BE-01): each connection is admitted by its
+/// standing among the router's known peers (R-NET-1), read at that moment:
+/// the account's own peers, Space members (NW-6: their own share) or
+/// strangers.
 #[derive(Debug)]
 struct AdmittedVoiceLinks {
     inner: IrohVoiceLinkAcceptHandler,
@@ -645,8 +646,8 @@ impl ProtocolHandler for AdmittedVoiceLinks {
             .unwrap_or_else(|error| error.into_inner())
             .known
             .clone();
-        let known = known.contains(&connection.remote_id());
-        self.inner.accept_admitted(connection, known).await;
+        let standing = known.standing(&connection.remote_id());
+        self.inner.accept_admitted(connection, standing).await;
         Ok(())
     }
 }

@@ -14,9 +14,12 @@
 //! them per endpoint. Peers its router does not know (R-NET-1: not its
 //! account's devices, contacts or Space members) share
 //! [`MAX_STRANGER_PENDING_VOICE_LINKS`] of them: two per source address, and
-//! half for relayed links, which carry no address of their own. The rest is
-//! the members' reserve, so a flood of throwaway identities never keeps a
-//! participant of the call out. 32 pending handshakes, each a round trip or
+//! half for relayed links, which carry no address of their own. Endpoints
+//! known only as members of the account's Spaces (NW-6: joining a public
+//! Space is free) share [`MAX_MEMBER_PENDING_VOICE_LINKS`], one per endpoint,
+//! so they never hold every place either. The rest is the reserve of the
+//! account's own devices and contacts, so neither a flood of throwaway
+//! identities nor of Space members keeps them out. 32 pending handshakes, each a round trip or
 //! two, absorb a joining wave of a 75-person call on a forwarder, which
 //! anyone the router refuses dials again after its backoff.
 //!
@@ -45,7 +48,7 @@ use tokio::time::Instant;
 use super::{
     MAX_VOICE_LINKS, VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLinkCapacity, transport::VoiceLinkTransport,
 };
-use crate::AuthenticatedTransportPeer;
+use crate::{AuthenticatedTransportPeer, PeerStanding};
 
 /// Most inbound voice links one device holds between their admission and an
 /// authorized handshake.
@@ -60,6 +63,10 @@ pub const MAX_RELAYED_STRANGER_PENDING_VOICE_LINKS: usize = 4;
 pub const MAX_STRANGER_PENDING_VOICE_LINKS_PER_ADDRESS: usize = 2;
 /// Most pending links of one endpoint: its link and a retry of it.
 pub const MAX_PENDING_VOICE_LINKS_PER_ENDPOINT: usize = 2;
+/// NW-6: most pending links of endpoints known only as Space members, together.
+pub const MAX_MEMBER_PENDING_VOICE_LINKS: usize = MAX_PENDING_VOICE_LINKS / 2;
+/// NW-6: most pending links of one endpoint known only as a Space member.
+pub const MAX_MEMBER_PENDING_VOICE_LINKS_PER_ENDPOINT: usize = 1;
 /// How long a known peer's link may take from its admission to an
 /// authorized handshake.
 pub const MEMBER_VOICE_LINK_DEADLINE: Duration = VOICE_LINK_HANDSHAKE_TIMEOUT;
@@ -79,6 +86,7 @@ const UNANSWERED_LABEL: &[u8] = b"voice link not answered";
 #[derive(Debug, Default)]
 pub(super) struct PendingCounts {
     total: usize,
+    members: usize,
     strangers: usize,
     relayed_strangers: usize,
     endpoints: BTreeMap<CoreEndpointId, usize>,
@@ -89,7 +97,10 @@ pub(super) struct PendingCounts {
 /// share.
 #[derive(Clone, Copy, Debug)]
 enum PendingClass {
+    /// One of the account's devices or a contact's.
     Known,
+    /// Known only as a member of one of the account's Spaces (NW-6).
+    Member,
     /// A stranger's direct link, by the address it came from.
     Stranger(IpAddr),
     /// A stranger's link with no source address: a relayed one.
@@ -97,11 +108,12 @@ enum PendingClass {
 }
 
 impl PendingClass {
-    const fn of(known: bool, source: Option<IpAddr>) -> Self {
-        match (known, source) {
-            (true, _) => Self::Known,
-            (false, Some(address)) => Self::Stranger(address),
-            (false, None) => Self::RelayedStranger,
+    const fn of(standing: PeerStanding, source: Option<IpAddr>) -> Self {
+        match (standing, source) {
+            (PeerStanding::Account, _) => Self::Known,
+            (PeerStanding::SpaceMember, _) => Self::Member,
+            (PeerStanding::Stranger, Some(address)) => Self::Stranger(address),
+            (PeerStanding::Stranger, None) => Self::RelayedStranger,
         }
     }
 }
@@ -114,8 +126,14 @@ impl PendingCounts {
         if self.total >= MAX_PENDING_VOICE_LINKS || held >= MAX_PENDING_VOICE_LINKS_PER_ENDPOINT {
             return false;
         }
+        if matches!(class, PendingClass::Member)
+            && (self.members >= MAX_MEMBER_PENDING_VOICE_LINKS
+                || held >= MAX_MEMBER_PENDING_VOICE_LINKS_PER_ENDPOINT)
+        {
+            return false;
+        }
         let stranger_full = match class {
-            PendingClass::Known => false,
+            PendingClass::Known | PendingClass::Member => false,
             PendingClass::Stranger(address) => {
                 self.addresses.get(&address).copied().unwrap_or(0)
                     >= MAX_STRANGER_PENDING_VOICE_LINKS_PER_ADDRESS
@@ -125,13 +143,16 @@ impl PendingCounts {
             }
         };
         if stranger_full
-            || (!matches!(class, PendingClass::Known)
-                && self.strangers >= MAX_STRANGER_PENDING_VOICE_LINKS)
+            || (matches!(
+                class,
+                PendingClass::Stranger(_) | PendingClass::RelayedStranger
+            ) && self.strangers >= MAX_STRANGER_PENDING_VOICE_LINKS)
         {
             return false;
         }
         match class {
             PendingClass::Known => {}
+            PendingClass::Member => self.members += 1,
             PendingClass::Stranger(address) => {
                 self.strangers += 1;
                 *self.addresses.entry(address).or_default() += 1;
@@ -151,6 +172,7 @@ impl PendingCounts {
         release(&mut self.endpoints, endpoint);
         match class {
             PendingClass::Known => {}
+            PendingClass::Member => self.members -= 1,
             PendingClass::Stranger(address) => {
                 self.strangers -= 1;
                 release(&mut self.addresses, address);
@@ -217,14 +239,14 @@ impl VoiceLinkCapacity {
     }
 
     /// Admits an inbound connection before anything else is done for it (see
-    /// the module doc): `known` when the device's router knows its endpoint.
+    /// the module doc), by how the device's router knows its endpoint.
     /// A refused connection is closed here, `BUSY` while the device holds its
     /// most links, and `None` comes back.
     #[must_use]
     pub fn admit_inbound(
         &self,
         transport: Arc<dyn VoiceLinkTransport>,
-        known: bool,
+        standing: PeerStanding,
     ) -> Option<InboundVoiceLink> {
         if self.held() >= MAX_VOICE_LINKS {
             transport.close(
@@ -233,14 +255,14 @@ impl VoiceLinkCapacity {
             );
             return None;
         }
-        let class = PendingClass::of(known, transport.source_ip());
+        let class = PendingClass::of(standing, transport.source_ip());
         let Some(permit) =
             PendingPermit::take(&self.pending, transport.remote().endpoint_id(), class)
         else {
             transport.close(PENDING_FULL_CLOSE_CODE, PENDING_FULL_LABEL);
             return None;
         };
-        let deadline = if known {
+        let deadline = if matches!(class, PendingClass::Known | PendingClass::Member) {
             MEMBER_VOICE_LINK_DEADLINE
         } else {
             STRANGER_VOICE_LINK_DEADLINE
@@ -334,12 +356,50 @@ mod tests {
         known: bool,
         source: Option<IpAddr>,
     ) -> Option<PendingPermit> {
-        PendingPermit::take(counts, endpoint(marker), PendingClass::of(known, source))
+        let standing = if known {
+            PeerStanding::Account
+        } else {
+            PeerStanding::Stranger
+        };
+        PendingPermit::take(counts, endpoint(marker), PendingClass::of(standing, source))
+    }
+
+    fn take_member(counts: &Arc<Mutex<PendingCounts>>, marker: u8) -> Option<PendingPermit> {
+        PendingPermit::take(
+            counts,
+            endpoint(marker),
+            PendingClass::of(PeerStanding::SpaceMember, None),
+        )
+    }
+
+    /// NW-6: endpoints known only as Space members -- joining a public Space is free -- keep
+    /// to their own share, one place each, so the account's devices, contacts and strangers
+    /// still find places.
+    #[test]
+    fn space_member_endpoints_never_hold_every_pending_place() {
+        let counts = Arc::default();
+        let mut held = Vec::new();
+        for marker in 1..=MAX_PENDING_VOICE_LINKS as u8 {
+            held.extend(take_member(&counts, marker));
+            held.extend(take_member(&counts, marker));
+        }
+        assert_eq!(held.len(), MAX_MEMBER_PENDING_VOICE_LINKS);
+        assert!(
+            take(&counts, 100, true, None).is_some(),
+            "a contact gets in"
+        );
+        assert!(
+            take(&counts, 101, false, Some(address(9))).is_some(),
+            "a stranger keeps its share"
+        );
+        drop(held.pop());
+        assert!(take_member(&counts, 200).is_some());
     }
 
     fn is_empty(counts: &Arc<Mutex<PendingCounts>>) -> bool {
         let counts = lock(counts);
         counts.total == 0
+            && counts.members == 0
             && counts.strangers == 0
             && counts.relayed_strangers == 0
             && counts.endpoints.is_empty()

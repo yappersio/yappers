@@ -194,12 +194,16 @@ impl IrohVoiceLinkAcceptHandler {
         (Self { sender, capacity }, receiver)
     }
 
-    /// Admits `connection`, `known` when the router's owner knows its peer
+    /// Admits `connection` by how the router's owner knows its peer
     /// (R-NET-1), queues it, and holds the router's handle to it for the
     /// link's lifetime: until it closes or nobody drains the queue.
-    pub(crate) async fn accept_admitted(&self, connection: Connection, known: bool) {
+    pub(crate) async fn accept_admitted(
+        &self,
+        connection: Connection,
+        standing: crate::PeerStanding,
+    ) {
         let link: Arc<dyn VoiceLinkTransport> = Arc::new(IrohVoiceLink::new(connection.clone()));
-        let Some(inbound) = self.capacity.admit_inbound(link, known) else {
+        let Some(inbound) = self.capacity.admit_inbound(link, standing) else {
             return;
         };
         if self.sender.try_send(inbound).is_err() {

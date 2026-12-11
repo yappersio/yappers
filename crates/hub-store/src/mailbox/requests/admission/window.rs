@@ -43,6 +43,10 @@ fn has_room_within(
             // pending slot; the same identity is the row already counted here.
             return contact.request_id != Some(incoming);
         }
+    } else if checkpoint.has_pending_inbound(peer) {
+        // REL-22: a stranger's pair with nothing of the user's (its request withdrawn or its
+        // direction denied) holds its window place already; its new request takes that place.
+        return true;
     }
     checkpoint.pending_inbound_slots() < window
 }

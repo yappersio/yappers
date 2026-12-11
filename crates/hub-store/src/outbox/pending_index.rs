@@ -28,9 +28,53 @@ fn pending_due_key(
     key
 }
 
-/// Retirement may not strand owned controls, including future retry rows.
-/// If128 examined rows do not prove this route empty of controls, fail closed;
-/// neither an ordinary due prefix nor a sender-wide prefix is sufficient.
+/// What one route may hold pending before a mini app's updates to it wait: a friend offline
+/// for hours would otherwise collect every update a busy Yapp writes. Past it the author is
+/// told to slow down (`TooFast`), as its pace does, and the Yapp writes again later.
+///
+/// bound: live -- pending deliveries of one route; a mini app update past it is refused.
+pub(crate) const APP_UPDATE_ROUTE_PENDING: usize = 256;
+/// What the outbox keeps for everything but mini app updates: they stop this far below the
+/// count and byte caps, so a user's own messages are never refused for app traffic.
+const APP_UPDATE_HEADROOM_DELIVERIES: u64 = MAX_PENDING_DELIVERIES / 5;
+const APP_UPDATE_HEADROOM_BYTES: u64 = MAX_PENDING_BYTES / 5;
+
+/// Whether a mini app update from `local` to `peer` fits now: its route holds fewer than
+/// [`APP_UPDATE_ROUTE_PENDING`] pending deliveries and the outbox is below its caps less the
+/// headroom kept for messages. It reads one usage row and at most that many index keys.
+pub(crate) fn app_update_has_room_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<bool, OutboxStoreError> {
+    let usage = write
+        .open_table(schema::OUTBOX_USAGE)?
+        .get(USAGE_KEY)?
+        .map(|value| decode_usage(value.value()))
+        .transpose()?
+        .unwrap_or_default();
+    if usage.count >= MAX_PENDING_DELIVERIES - APP_UPDATE_HEADROOM_DELIVERIES
+        || usage.bytes >= MAX_PENDING_BYTES - APP_UPDATE_HEADROOM_BYTES
+    {
+        return Ok(false);
+    }
+    let (start, end) = pending_route_bounds(local, peer);
+    let index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    let mut held = 0;
+    for row in index.range(start.as_slice()..=end.as_slice())? {
+        row?;
+        held += 1;
+        if held >= APP_UPDATE_ROUTE_PENDING {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Retirement may not strand owned controls, including future retry rows: whether the route
+/// from `local` to `peer` holds a pending friend decision. REL-11: the whole route is read, so
+/// any number of pending messages (which retirement cancels) never holds it; only a decision
+/// does. An unfriend is rare and the route is bounded by the outbox's own caps.
 pub(crate) fn retirement_blocked_in_write(
     write: &redb::WriteTransaction,
     local: AccountId,
@@ -40,9 +84,7 @@ pub(crate) fn retirement_blocked_in_write(
     let index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
     let outbox = write.open_table(schema::OUTBOX)?;
     let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
-    let mut examined = 0;
-    for row in index.range(start.as_slice()..=end.as_slice())?.take(128) {
-        examined += 1;
+    for row in index.range(start.as_slice()..=end.as_slice())? {
         let (key, deadline) = row?;
         let (sender, recipient, id) = decode_pending_index_key(key.value())?;
         let meta = outbox
@@ -80,7 +122,7 @@ pub(crate) fn retirement_blocked_in_write(
             return Ok(true);
         }
     }
-    Ok(examined == 128)
+    Ok(false)
 }
 
 /// Continuation within one sender's pending rows. It carries no delivery metadata.

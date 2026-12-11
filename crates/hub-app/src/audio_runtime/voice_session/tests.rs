@@ -114,7 +114,10 @@ async fn a_skipped_frame_is_reported_as_send_pressure_once() {
         ),
         async {
             let inbound = capacity
-                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .admit_inbound(
+                    incoming.accept().await.unwrap(),
+                    hub_net::PeerStanding::Account,
+                )
                 .unwrap();
             accept_voice_link(inbound, &local_authority).await
         }
@@ -217,7 +220,10 @@ async fn a_spawned_session_that_ends_closes_its_space_links_done() {
         ),
         async {
             let inbound = capacity
-                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .admit_inbound(
+                    incoming.accept().await.unwrap(),
+                    hub_net::PeerStanding::Account,
+                )
                 .unwrap();
             accept_voice_link(inbound, &local_authority).await
         }
@@ -354,7 +360,10 @@ async fn a_soundboard_control_flood_closes_only_the_space_link() {
         ),
         async {
             let inbound = capacity
-                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .admit_inbound(
+                    incoming.accept().await.unwrap(),
+                    hub_net::PeerStanding::Account,
+                )
                 .unwrap();
             accept_voice_link(inbound, &local_authority).await
         }
@@ -472,7 +481,10 @@ async fn a_media_key_grant_flood_closes_only_the_space_link() {
         ),
         async {
             let inbound = capacity
-                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .admit_inbound(
+                    incoming.accept().await.unwrap(),
+                    hub_net::PeerStanding::Account,
+                )
                 .unwrap();
             accept_voice_link(inbound, &local_authority).await
         }
@@ -610,7 +622,10 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
             ),
             async {
                 let inbound = capacity
-                    .admit_inbound(incoming.accept().await.unwrap(), true)
+                    .admit_inbound(
+                        incoming.accept().await.unwrap(),
+                        hub_net::PeerStanding::Account,
+                    )
                     .unwrap();
                 accept_voice_link(inbound, &local_authority).await
             }

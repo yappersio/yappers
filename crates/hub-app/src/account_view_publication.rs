@@ -1558,6 +1558,24 @@ impl GroupedRelationshipRecords {
         Ok(())
     }
 
+    /// REL-22: the incarnations of the request records the pair holds. Past the selector bound
+    /// a direction keeps only the lanes of these and of its kept request nodes
+    /// ([`hub_viewbase::retain_held_incarnations_past_selector_bound`]).
+    fn request_incarnations(
+        &self,
+    ) -> Result<BTreeSet<hub_core::ids::RelationshipEventId>, AccountViewPublicationError> {
+        let mut incarnations = BTreeSet::new();
+        for request in &self.requests {
+            let node = hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                request,
+            )?;
+            incarnations.insert(
+                hub_core::relationship_publication::relationship_request_incarnation(request, node),
+            );
+        }
+        Ok(incarnations)
+    }
+
     fn push(&mut self, record: DecodedRelationshipRecord) {
         match record {
             DecodedRelationshipRecord::Event(selector, event) => {

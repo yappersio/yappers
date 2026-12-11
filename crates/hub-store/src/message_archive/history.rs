@@ -1195,6 +1195,10 @@ pub(crate) fn append_dm_history_share_decision_in_write(
     )
 }
 
+/// When a mini app update refused for a full route may be written again: the route drains as
+/// its friend comes back, so a Yapp waits a little and tries again.
+const APP_UPDATE_ROUTE_FULL_RETRY_MS: u64 = 30_000;
+
 impl MessageArchiveRepository<'_> {
     /// This device's DM history log: its id and the newest sequence it allocated, 0 for a log
     /// that never held a row.
@@ -1248,6 +1252,17 @@ impl MessageArchiveRepository<'_> {
             created_at_ms,
         )? {
             return Ok(crate::WebxdcAuthorOutcome::TooFast { retry_at_ms });
+        }
+        // A friend offline for hours must not collect every update a busy Yapp writes, and app
+        // traffic never takes the outbox room the user's own messages need: past the route's
+        // share, or the outbox's headroom, the Yapp is told to slow down before anything is
+        // stored.
+        if !crate::outbox::app_update_has_room_in_write(&write, account, peer)
+            .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?
+        {
+            return Ok(crate::WebxdcAuthorOutcome::TooFast {
+                retry_at_ms: created_at_ms.saturating_add(APP_UPDATE_ROUTE_FULL_RETRY_MS),
+            });
         }
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,

@@ -291,6 +291,8 @@ impl<'a> PairRequestEvidence<'a> {
             std::slice::from_ref(&evidence.peer_governance),
         )?;
         let mut grouped = grouped_pair_records(descriptor, document)?;
+        // REL-22: past the selector bound, only lanes of an incarnation a request starts stay.
+        let mut held_incarnations = grouped.request_incarnations()?;
         let mut times = BTreeMap::new();
         for request in &grouped.requests {
             times.insert(
@@ -336,7 +338,8 @@ impl<'a> PairRequestEvidence<'a> {
                 .relationships()
                 .evicted_inbound_request(descriptor.owner_account, descriptor.peer_account)?,
         )?;
-        let lanes = reduce_relationship_lanes(
+        held_incarnations.extend(requests.held_incarnations());
+        let mut lanes = reduce_relationship_lanes(
             local,
             peer,
             &self.governance,
@@ -345,6 +348,7 @@ impl<'a> PairRequestEvidence<'a> {
             grouped,
             MissingPeerAuthority::Buffer,
         )?;
+        hub_viewbase::retain_held_incarnations_past_selector_bound(&mut lanes, &held_incarnations);
         let (local_lanes, peer_lanes): (Vec<_>, Vec<_>) = lanes
             .into_iter()
             .partition(|lane| lane.selector().event_account == local);

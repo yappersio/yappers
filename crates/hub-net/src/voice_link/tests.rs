@@ -176,7 +176,12 @@ impl Fixture {
     /// BE-01: what Bob's router does with an inbound transport before any
     /// handshake, for a member's endpoint (`known`) or a stranger's.
     fn admit(&self, transport: Arc<dyn VoiceLinkTransport>, known: bool) -> Option<Inbound> {
-        self.bob_capacity.admit_inbound(transport, known)
+        let standing = if known {
+            crate::PeerStanding::Account
+        } else {
+            crate::PeerStanding::Stranger
+        };
+        self.bob_capacity.admit_inbound(transport, standing)
     }
 
     /// Bob's side of the handshake on a link his router admitted.

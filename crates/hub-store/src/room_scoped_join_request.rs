@@ -43,7 +43,9 @@
 //! this book wrote first. The book keeps that order -- the room's denials
 //! numbered as this book writes them -- since the signed time is the
 //! requester's to choose (LOW-6): a requester denied last could otherwise sign
-//! an early time to have its denial go first.
+//! an early time to have its denial go first. A denial expires a request lifetime
+//! (`JOIN_REQUEST_TTL_MS`) after the signed time it covers: every request it covers is stale by
+//! then, so it refuses nothing more, reads as none, and a full book gives its place first.
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -107,6 +109,14 @@ pub struct RoomScopedJoinDenial {
 }
 
 impl RoomScopedJoinDenial {
+    /// Whether this denial still guards anything at `now_ms`: it covers requests signed up to
+    /// its time, and a request older than `JOIN_REQUEST_TTL_MS` is stale anyway, so past that
+    /// the denial expires and the requester may ask again.
+    #[must_use]
+    pub fn expired(&self, now_ms: u64) -> bool {
+        self.denied_through_ms.saturating_add(JOIN_REQUEST_TTL_MS) < now_ms
+    }
+
     /// Whether a request through `link_operation_id`, signed at
     /// `requested_at_ms`, is one this denial covers.
     #[must_use]
@@ -295,10 +305,12 @@ impl Store {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
         let (start, end) = requester_denial_range(room_id, requester_account_id);
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         let mut latest: Option<(u64, RoomScopedJoinDenial)> = None;
         for entry in table.range(start.as_slice()..=end.as_slice())? {
             let (key, value) = entry?;
             if let Ok((denial, order)) = decode_denial(key.value(), value.value())
+                && !denial.expired(now_ms)
                 && latest.is_none_or(|(latest, _)| order > latest)
             {
                 latest = Some((order, denial));
@@ -318,10 +330,12 @@ impl Store {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
         let key = denial_key(room_id, requester_account_id, link_operation_id);
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         Ok(table
             .get(key.as_slice())?
             .and_then(|value| decode_denial(&key, value.value()).ok())
-            .map(|(denial, _)| denial))
+            .map(|(denial, _)| denial)
+            .filter(|denial| !denial.expired(now_ms)))
     }
 
     /// Every pending request in `room_id`, oldest first, then by requester
@@ -414,11 +428,13 @@ fn denial_in(
     link: Option<RoomOperationId>,
 ) -> Result<Option<RoomScopedJoinDenial>, RoomScopedJoinRequestError> {
     let key = denial_key(room_id, requester, link);
+    let now_ms = hub_core::time::unix_now_ms_saturating();
     Ok(write
         .open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?
         .get(key.as_slice())?
         .and_then(|value| decode_denial(&key, value.value()).ok())
-        .map(|(denial, _)| denial))
+        .map(|(denial, _)| denial)
+        .filter(|denial| !denial.expired(now_ms)))
 }
 
 /// Writes `requester`'s pending request row, in place of the one held or as a new row within
@@ -464,6 +480,9 @@ struct RoomUsage {
     stale: Option<Vec<u8>>,
     /// Whether the room holds a current (not stale) pending request.
     holds_pending: bool,
+    /// A denial that expired ([`RoomScopedJoinDenial::expired`]) or does not decode: it guards
+    /// nothing, so a full book gives its place first.
+    stale_denial: Option<Vec<u8>>,
     /// The room's denial this book wrote first: never one the requester's signed time picks
     /// (LOW-6).
     first_denial: Option<(u64, Vec<u8>)>,
@@ -479,6 +498,7 @@ fn room_usage(
         rows: 0,
         stale: None,
         holds_pending: false,
+        stale_denial: None,
         first_denial: None,
         last_denial_order: 0,
     };
@@ -510,7 +530,13 @@ fn room_usage(
     for entry in denials.range(start.as_slice()..=end.as_slice())? {
         let (key, value) = entry?;
         usage.rows += 1;
-        let order = decode_denial(key.value(), value.value()).map_or(0, |(_, order)| order);
+        let decoded = decode_denial(key.value(), value.value()).ok();
+        if decoded.is_none_or(|(denial, _)| denial.expired(now_ms)) {
+            usage
+                .stale_denial
+                .get_or_insert_with(|| key.value().to_vec());
+        }
+        let order = decoded.map_or(0, |(_, order)| order);
         usage.last_denial_order = usage.last_denial_order.max(order);
         if usage
             .first_denial
@@ -576,7 +602,7 @@ fn evict_from_hot_source(
 }
 
 /// Frees one row for a new one when the room's book or the store is full: a stale pending
-/// request, else for a new request the newest request of the hottest link (so a stranger fleet
+/// request, else an expired denial, else for a new request the newest request of the hottest link (so a stranger fleet
 /// cannot refuse every later peer and a real request is not silently replaced), else the
 /// room's first denial -- for a new request only in a book with no current pending request
 /// (LOW-6). `false` when the book is full and holds nothing to give up: the caller refuses the
@@ -597,6 +623,12 @@ fn make_room(
     if let Some(key) = room.stale.as_ref() {
         write
             .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+            .remove(key.as_slice())?;
+        return Ok(true);
+    }
+    if let Some(key) = room.stale_denial.as_ref() {
+        write
+            .open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?
             .remove(key.as_slice())?;
         return Ok(true);
     }
@@ -816,6 +848,13 @@ mod tests {
 
     fn scope() -> (RoomId, AccountId) {
         (RoomId::from_bytes([1; 32]), AccountId::from_bytes([2; 32]))
+    }
+
+    /// `offset_ms` after a fixed time an hour before the test started: a recent signed time, so a
+    /// denial of it is still held (denials expire a request lifetime after what they cover).
+    fn t(offset_ms: u64) -> u64 {
+        static BASE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *BASE.get_or_init(|| hub_core::time::unix_now_ms_saturating() - 60 * 60 * 1_000) + offset_ms
     }
 
     /// The `index`th of many distinct, nonzero requester accounts.
@@ -1084,15 +1123,15 @@ mod tests {
         store
             .put_signed_room_scoped_join_request(
                 room_id,
-                &signed(room_id, account_id, 1_000, "Ada"),
+                &signed(room_id, account_id, t(1_000), "Ada"),
             )
             .unwrap();
         assert!(
             store
-                .deny_room_scoped_join_request(room_id, account_id, link_a, 1_000)
+                .deny_room_scoped_join_request(room_id, account_id, link_a, t(1_000))
                 .unwrap()
         );
-        let via_b = signed_via(room_id, account_id, 2_000, "Ada", [8; 32]);
+        let via_b = signed_via(room_id, account_id, t(2_000), "Ada", [8; 32]);
         assert_eq!(
             store
                 .put_signed_room_scoped_join_request(room_id, &via_b)
@@ -1116,7 +1155,7 @@ mod tests {
         assert!(matches!(
             store.put_signed_room_scoped_join_request(
                 room_id,
-                &signed(room_id, account_id, 1_000, "Ada")
+                &signed(room_id, account_id, t(1_000), "Ada")
             ),
             Err(RoomScopedJoinRequestError::Denied)
         ));
@@ -1130,7 +1169,7 @@ mod tests {
         // A denial of link A never removes the pending request through link B.
         assert!(
             !store
-                .deny_room_scoped_join_request(room_id, account_id, link_a, 5_000)
+                .deny_room_scoped_join_request(room_id, account_id, link_a, t(5_000))
                 .unwrap()
         );
         assert!(
@@ -1391,17 +1430,17 @@ mod tests {
             |requested_at_ms, name: &str| signed(room_id, account_id, requested_at_ms, name);
         assert!(
             store
-                .merge_room_scoped_join_request(room_id, &relayed(2_000, "Ada"))
+                .merge_room_scoped_join_request(room_id, &relayed(t(2_000), "Ada"))
                 .unwrap()
         );
         assert!(
             !store
-                .merge_room_scoped_join_request(room_id, &relayed(1_000, "Old"))
+                .merge_room_scoped_join_request(room_id, &relayed(t(1_000), "Old"))
                 .unwrap()
         );
         assert!(
             !store
-                .merge_room_scoped_join_request(room_id, &relayed(2_000, "Same"))
+                .merge_room_scoped_join_request(room_id, &relayed(t(2_000), "Same"))
                 .unwrap()
         );
         assert_eq!(
@@ -1409,12 +1448,12 @@ mod tests {
                 .room_scoped_join_request(room_id, account_id)
                 .unwrap()
                 .map(|stored| stored.signed),
-            Some(Box::new(relayed(2_000, "Ada")))
+            Some(Box::new(relayed(t(2_000), "Ada")))
         );
         let link = Some(RoomOperationId::from_bytes([7; 32]));
         assert!(
             !store
-                .deny_room_scoped_join_request(room_id, account_id, link, 1_999)
+                .deny_room_scoped_join_request(room_id, account_id, link, t(1_999))
                 .unwrap()
         );
         assert!(
@@ -1426,7 +1465,7 @@ mod tests {
         );
         assert!(
             store
-                .deny_room_scoped_join_request(room_id, account_id, link, 2_000)
+                .deny_room_scoped_join_request(room_id, account_id, link, t(2_000))
                 .unwrap()
         );
         assert_eq!(
@@ -1444,16 +1483,16 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         let (room_id, account_id) = scope();
         let link = Some(RoomOperationId::from_bytes([7; 32]));
-        let first = signed(room_id, account_id, 2_000, "Ada");
+        let first = signed(room_id, account_id, t(2_000), "Ada");
         store
             .put_signed_room_scoped_join_request(room_id, &first)
             .unwrap();
         store
-            .deny_room_scoped_join_request(room_id, account_id, link, 2_000)
+            .deny_room_scoped_join_request(room_id, account_id, link, t(2_000))
             .unwrap();
-        let again = signed(room_id, account_id, 9_000, "Ada");
+        let again = signed(room_id, account_id, t(9_000), "Ada");
         assert!(matches!(
-            store.put_signed_room_scoped_join_request_since(room_id, &again, Some(2_000)),
+            store.put_signed_room_scoped_join_request_since(room_id, &again, Some(t(2_000))),
             Err(RoomScopedJoinRequestError::Denied)
         ));
         assert!(store.room_scoped_join_requests(room_id).unwrap().is_empty());
@@ -1474,20 +1513,20 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         let (room_id, account_id) = scope();
         let link = Some(RoomOperationId::from_bytes([7; 32]));
-        let denied = signed(room_id, account_id, 2_000, "Ada");
+        let denied = signed(room_id, account_id, t(2_000), "Ada");
         store
             .merge_room_scoped_join_request(room_id, &denied)
             .unwrap();
         assert!(
             store
-                .deny_room_scoped_join_request(room_id, account_id, link, 2_000)
+                .deny_room_scoped_join_request(room_id, account_id, link, t(2_000))
                 .unwrap()
         );
         assert_eq!(
             store.room_scoped_join_denial(room_id, account_id).unwrap(),
             Some(RoomScopedJoinDenial {
                 link_operation_id: link,
-                denied_through_ms: 2_000
+                denied_through_ms: t(2_000)
             })
         );
         assert!(store.room_scoped_join_requests(room_id).unwrap().is_empty());
@@ -1500,7 +1539,7 @@ mod tests {
             store.put_signed_room_scoped_join_request(room_id, &denied),
             Err(RoomScopedJoinRequestError::Denied)
         ));
-        let mut elsewhere = signed(room_id, account_id, 1_500, "Ada");
+        let mut elsewhere = signed(room_id, account_id, t(1_500), "Ada");
         elsewhere.statement.link_operation_id = RoomOperationId::from_bytes([8; 32]);
         assert!(
             store
@@ -1512,10 +1551,10 @@ mod tests {
                 room_id,
                 account_id,
                 Some(RoomOperationId::from_bytes([8; 32])),
-                1_500,
+                t(1_500),
             )
             .unwrap();
-        let later = signed(room_id, account_id, 2_001, "Ada");
+        let later = signed(room_id, account_id, t(2_001), "Ada");
         assert!(
             store
                 .merge_room_scoped_join_request(room_id, &later)
@@ -1526,7 +1565,7 @@ mod tests {
                 .room_scoped_join_request(room_id, account_id)
                 .unwrap()
                 .map(|request| request.requested_at_ms),
-            Some(2_001)
+            Some(t(2_001))
         );
 
         // A book full of denials takes a new request in its oldest denial's
@@ -1540,11 +1579,16 @@ mod tests {
                     other_room,
                     AccountId::from_bytes(bytes),
                     link,
-                    1_000 + index as u64,
+                    t(1_000 + index as u64),
                 )
                 .unwrap();
         }
-        let newcomer = signed(other_room, AccountId::from_bytes([0xee; 32]), 5_000, "New");
+        let newcomer = signed(
+            other_room,
+            AccountId::from_bytes([0xee; 32]),
+            t(5_000),
+            "New",
+        );
         assert_eq!(
             store
                 .put_signed_room_scoped_join_request(other_room, &newcomer)
@@ -1574,21 +1618,21 @@ mod tests {
         let link = Some(RoomOperationId::from_bytes([7; 32]));
         for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM - 1 {
             store
-                .deny_room_scoped_join_request(room_id, nth_account(index), link, 10_000)
+                .deny_room_scoped_join_request(room_id, nth_account(index), link, t(10_000))
                 .unwrap();
         }
         let early = AccountId::from_bytes([0xaa; 32]);
-        let denied = signed(room_id, early, 1, "Early");
+        let denied = signed(room_id, early, t(1), "Early");
         store
             .merge_room_scoped_join_request(room_id, &denied)
             .unwrap();
         assert!(
             store
-                .deny_room_scoped_join_request(room_id, early, link, 1)
+                .deny_room_scoped_join_request(room_id, early, link, t(1))
                 .unwrap()
         );
 
-        let newcomer = signed(room_id, AccountId::from_bytes([0xee; 32]), 20_000, "New");
+        let newcomer = signed(room_id, AccountId::from_bytes([0xee; 32]), t(20_000), "New");
         assert_eq!(
             store
                 .put_signed_room_scoped_join_request(room_id, &newcomer)
@@ -1614,6 +1658,72 @@ mod tests {
                 .merge_room_scoped_join_request(room_id, &denied)
                 .unwrap(),
             "the denied request relayed again stays denied"
+        );
+    }
+    /// A denial covers requests signed up to its time, and a request older than a request
+    /// lifetime is stale anyway: past that the denial guards nothing. It no longer refuses the
+    /// requester, no read shows it, and a full book gives its place first, even while the book
+    /// holds current pending requests.
+    #[test]
+    fn a_denial_expires_a_request_lifetime_after_what_it_covers() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (room_id, account_id) = scope();
+        let link = Some(RoomOperationId::from_bytes([7; 32]));
+        let now = hub_core::time::unix_now_ms_saturating();
+        let old = now - JOIN_REQUEST_TTL_MS - 60_000;
+        store
+            .deny_room_scoped_join_request(room_id, account_id, link, old)
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_join_denial(room_id, account_id).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .room_scoped_join_denial_of_link(room_id, account_id, link)
+                .unwrap(),
+            None
+        );
+        let again = signed(room_id, account_id, now - 1_000, "Ada");
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request_since(room_id, &again, Some(old))
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted,
+            "an expired denial no longer refuses the requester"
+        );
+
+        // A full book of current requests and one expired denial gives the denial's place
+        // before any request.
+        let other = RoomId::from_bytes([0x31; 32]);
+        store
+            .deny_room_scoped_join_request(other, nth_account(0), link, old)
+            .unwrap();
+        for index in 1..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
+            store
+                .put_signed_room_scoped_join_request(
+                    other,
+                    &signed(
+                        other,
+                        nth_account(index),
+                        now - 10_000 + index as u64,
+                        "Ada",
+                    ),
+                )
+                .unwrap();
+        }
+        let newcomer = AccountId::from_bytes([0xAD; 32]);
+        store
+            .put_signed_room_scoped_join_request(other, &signed(other, newcomer, now - 100, "New"))
+            .unwrap();
+        let held = store.room_scoped_join_requests(other).unwrap();
+        assert_eq!(held.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
+        assert!(
+            (1..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM).all(|index| held
+                .iter()
+                .any(|request| request.requester_account_id == nth_account(index))),
+            "no current request gave way to the newcomer"
         );
     }
 }

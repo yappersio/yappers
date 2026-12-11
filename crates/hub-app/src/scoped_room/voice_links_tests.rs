@@ -442,7 +442,7 @@ fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
     tokio::spawn(async move {
         while let Ok(link) = listener.accept().await {
             // As the router admits them: every test peer is a Space member.
-            let Some(link) = capacity.admit_inbound(link, true) else {
+            let Some(link) = capacity.admit_inbound(link, hub_net::PeerStanding::Account) else {
                 continue;
             };
             if inbound.send(link).await.is_err() {
@@ -2136,7 +2136,7 @@ async fn closing_the_voice_link_channel_closes_waiting_handshakes() {
         .expect("the stranger connects");
     let link = listener.accept().await.expect("the link arrives");
     let link = capacity
-        .admit_inbound(link, true)
+        .admit_inbound(link, hub_net::PeerStanding::Account)
         .expect("the router admits it");
     inbound.send(link).await.expect("the drain takes it");
     tokio::time::sleep(Duration::from_secs(1)).await;

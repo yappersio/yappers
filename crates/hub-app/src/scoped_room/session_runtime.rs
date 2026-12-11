@@ -408,7 +408,9 @@ use super::{
 mod inbound_admission;
 mod join_retry;
 
-use inbound_admission::{InboundAcceptPool, KnownInboundEndpoints, PendingInboundAccept};
+use inbound_admission::{
+    InboundAcceptPool, InboundStanding, KnownInboundEndpoints, PendingInboundAccept,
+};
 
 impl HubApp {
     /// DM calls share the same verified peer-authority wakeups as room sessions.
@@ -463,6 +465,12 @@ const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
 /// Node-wide bound before the peer's room or account has been authenticated.
 pub(super) const MAX_INBOUND_ACCEPTS: usize = 32;
 pub(super) const MAX_INBOUND_ACCEPTS_PER_ENDPOINT: usize = 2;
+/// NW-5: what endpoints known only as members of the account's Spaces may hold together.
+/// Joining a public Space is free, so members never hold every place: the account's own
+/// devices and link joiners always find one.
+pub(super) const MAX_MEMBER_INBOUND_ACCEPTS: usize = MAX_INBOUND_ACCEPTS / 2;
+/// NW-5: what one member endpoint may hold of them.
+pub(super) const MAX_MEMBER_INBOUND_ACCEPTS_PER_ENDPOINT: usize = 1;
 pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS: usize = 8;
 /// Of those, what one source address may hold (R03): eight fresh endpoint
 /// keys from one host would otherwise keep every newcomer out.
@@ -4548,13 +4556,17 @@ async fn run(
                             link.close(u32::from(RoomScopedCloseCode::BUSY.code()), b"session close capacity");
                             continue;
                         }
-                        let known = inbound_endpoints.contains(
+                        let standing = match inbound_endpoints.account_of(
                             &app,
                             local_account_id,
                             &directory,
                             link.remote().endpoint_id(),
-                        );
-                        let Some(pending) = inbound_pool.admit(link, known) else {
+                        ) {
+                            Some(account) if account == local_account_id => InboundStanding::Own,
+                            Some(_) => InboundStanding::Member,
+                            None => InboundStanding::Unknown,
+                        };
+                        let Some(pending) = inbound_pool.admit(link, standing) else {
                             continue;
                         };
                         inbound_accepts.spawn(run_inbound_accept(

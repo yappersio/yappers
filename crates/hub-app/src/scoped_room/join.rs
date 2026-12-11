@@ -1415,6 +1415,7 @@ pub(super) async fn establish_and_answer_join_link(
             room_id,
             peer_account_id,
             peer_endpoint: link.remote().endpoint_id(),
+            peer_source: link.source_ip(),
             peer_device,
             transcript_digest,
         },
@@ -1470,6 +1471,8 @@ struct LinkPeer {
     peer_account_id: AccountId,
     /// The endpoint the session's peer dialed from.
     peer_endpoint: IrohEndpointId,
+    /// The address the link came from; `None` for a relayed link.
+    peer_source: Option<std::net::IpAddr>,
     /// The session's authenticated device: its id and generation.
     peer_device: (DeviceId, u32),
     transcript_digest: RoomScopedSessionTranscriptDigest,
@@ -1515,6 +1518,7 @@ async fn run_link_issuer_join(
         room_id,
         peer_account_id,
         peer_endpoint,
+        peer_source,
         peer_device,
         transcript_digest,
     } = peer;
@@ -1619,6 +1623,7 @@ async fn run_link_issuer_join(
             join_link.operation_id,
             peer_account_id,
             peer_endpoint,
+            peer_source,
             ext.work,
             now_ms,
         )
@@ -1693,6 +1698,7 @@ async fn run_link_issuer_join(
                         join_link.operation_id,
                         peer_account_id,
                         peer_endpoint,
+                        peer_source,
                         None,
                         now_ms,
                     )

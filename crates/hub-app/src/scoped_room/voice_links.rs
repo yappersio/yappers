@@ -1199,7 +1199,10 @@ impl DialFailure {
                 reason,
                 retry_after_ms: Some(retry_after_ms),
             } if *reason == VoiceLinkCloseReason::BUSY => Self::Busy {
-                retry_after: Duration::from_millis(u64::from(*retry_after_ms)),
+                // NW-60: the hint is the peer's own number; zero would redial at round-trip
+                // rate, so it is held to the ordinary backoff's range.
+                retry_after: Duration::from_millis(u64::from(*retry_after_ms))
+                    .clamp(RETRY_BACKOFF_FIRST, RETRY_BACKOFF_MAX),
             },
             _ => {
                 tracing::debug!(?error, "scoped voice links: a dial failed");
@@ -1752,8 +1755,12 @@ impl LinkManager {
             Ok(link) => self.install(link).await,
             Err(DialFailure::Busy { retry_after }) => {
                 if let Some(peer) = self.peers.get_mut(&key) {
+                    // NW-60: a peer that keeps answering BUSY falls onto the ordinary doubling
+                    // backoff; its hint only ever lengthens the wait.
+                    let base = peer.backoff;
+                    peer.backoff = (base * 2).min(RETRY_BACKOFF_MAX);
                     peer.state = PeerState::Waiting {
-                        at: Instant::now() + retry_after,
+                        at: Instant::now() + retry_after.max(jittered(base)),
                         reason: Some(ScopedVoiceLinkRetry::Busy),
                     };
                 }
@@ -2988,5 +2995,29 @@ mod large_call_tests {
             call.notice(tokio::time::Instant::now()),
             Some(ScopedVoiceCallNotice::Reconnecting)
         );
+    }
+}
+
+#[cfg(test)]
+mod busy_hint_tests {
+    use super::{DialFailure, RETRY_BACKOFF_FIRST, RETRY_BACKOFF_MAX};
+    use hub_core::voice_link::VoiceLinkCloseReason;
+    use hub_net::voice_link::VoiceLinkError;
+
+    /// NW-60: a peer's `BUSY` hint is the peer's own number; zero would make the dialing side
+    /// redial at round-trip rate and a huge one would park the pair for weeks. It is held to
+    /// the ordinary backoff's range.
+    #[test]
+    fn a_peers_busy_hint_never_asks_for_an_immediate_redial() {
+        let hint = |retry_after_ms| match DialFailure::of(&VoiceLinkError::ClosedByPeer {
+            reason: VoiceLinkCloseReason::BUSY,
+            retry_after_ms: Some(retry_after_ms),
+        }) {
+            DialFailure::Busy { retry_after } => retry_after,
+            _ => panic!("a BUSY close is a busy failure"),
+        };
+        assert_eq!(hint(0), RETRY_BACKOFF_FIRST);
+        assert_eq!(hint(u32::MAX), RETRY_BACKOFF_MAX);
+        assert_eq!(hint(5_000), std::time::Duration::from_secs(5));
     }
 }

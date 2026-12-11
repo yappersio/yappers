@@ -220,7 +220,8 @@ impl AccountRelationshipView {
         &self.retirement_incarnations
     }
 
-    /// Whether an inbound request from the peer waits.
+    /// Whether the pair counts in the strangers' window: an inbound request from the peer
+    /// waits, or the pair is the peer's alone (no contact, nothing of this account's; REL-22).
     #[must_use]
     pub fn pending_inbound(&self) -> bool {
         self.pending_inbound
@@ -283,7 +284,13 @@ pub fn project_account_relationship(
         retirement_frontier,
         retirement_incarnations,
         contact: projection.contact().cloned(),
-        pending_inbound: projection.pending_inbound(),
+        // REL-22: a pair with no contact in which this account wrote nothing -- a stranger
+        // whose request stopped projecting as pending, withdrawn or denied by its own junk
+        // lanes -- is the stranger's, not the user's: it stays in the strangers' window
+        // (counted, and raising the request work, like a pending request) and never takes one
+        // of the user's own rows until the expiry sweep forgets it.
+        pending_inbound: projection.pending_inbound()
+            || (projection.contact().is_none() && !public_pair.local_wrote()),
         block_intervals: private_policies.block_intervals(),
         ignored_at_ms,
     })
