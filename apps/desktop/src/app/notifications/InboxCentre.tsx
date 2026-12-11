@@ -183,19 +183,26 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const [pageSize, setPageSize] = useState(INBOX_PAGE_SIZE);
   const [loadOlder, setLoadOlder] = useState(false);
   const page = useMemo(() => inboxPageWindow(sorted, pageSize), [sorted, pageSize]);
-  const actors = useMemo(() => new Map(page.rows.map((item) => {
+  const stableOrder = useRef<string[]>([]);
+  // Rows draw in the held order, so names and contexts follow those rows, not the newest page.
+  const loaded = useMemo(() => {
+    const ids = sorted.map((item) => item.id);
+    stableOrder.current = nextInboxOrder(stableOrder.current, ids);
+    const index = new Map(sorted.map((item) => [item.id, item]));
+    return stableOrder.current.slice(0, page.rows.length).map((id) => index.get(id)!);
+  }, [sorted, page]);
+  const actors = useMemo(() => new Map(loaded.map((item) => {
     const actor = resolveInboxActor(item, contactsById, members);
     return [item.id, actor.name ? actor
       : { ...actor, name: unknownActor, unknown: actor.peer !== undefined }];
-  })), [page.rows, contactsById, members, unknownActor]);
+  })), [loaded, contactsById, members, unknownActor]);
   const contexts = useMemo(
-    () => inboxContexts(page.rows, entries, conversations, accountId, showContent),
-    [page.rows, entries, conversations, accountId, showContent],
+    () => inboxContexts(loaded, entries, conversations, accountId, showContent),
+    [loaded, entries, conversations, accountId, showContent],
   );
   const [now, setNow] = useState(Date.now);
   const { busy, jump, act, passwordPrompt } = useInboxActions(accountId, onNavigate);
   const scroll = useRef<HTMLDivElement>(null);
-  const stableOrder = useRef<string[]>([]);
   const [scrolled, setScrolled] = useState(false);
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -211,12 +218,6 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
       | { type: "heading"; id: string; text: string }
       | { type: "item"; id: string; item: InboxItem }
       | { type: "more"; id: "more" };
-    const ids = sorted.map((item) => item.id);
-    stableOrder.current = nextInboxOrder(stableOrder.current, ids);
-    const index = new Map(sorted.map((item) => [item.id, item]));
-    const loaded = stableOrder.current
-      .slice(0, page.rows.length)
-      .map((id) => index.get(id)!);
     const groups = ["today", "earlier", "older"] as const;
     const rows: Row[] = groups.flatMap((group) => {
       const groupRows = loaded.filter((item) => inboxTimeGroup(item.at, now) === group);
@@ -229,7 +230,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     });
     if (page.more) rows.push({ type: "more", id: "more" });
     return rows;
-  }, [sorted, page, now, locale]);
+  }, [loaded, page, now, locale]);
   const positions = useMemo(() => {
     const byId = new Map<string, number>();
     for (const entry of ordered) {
