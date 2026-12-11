@@ -258,6 +258,7 @@ impl Store {
             .checked_add(quota::RESIDENT_OVERHEAD)
             .ok_or(StoreError::Malformed)?;
         let mut budget = eviction::Budget::new();
+        let today = u32::try_from(now / 86_400_000).map_err(|_| StoreError::Clock)?;
         if placement.pool == PoolKind::ORDINARY {
             if let Some(grant) = placement.grant {
                 eviction::ensure(
@@ -266,6 +267,7 @@ impl Store {
                     u32::from(grant.max_items),
                     u64::from(grant.max_bytes),
                     charge,
+                    today,
                     &mut budget,
                 )?;
             }
@@ -275,6 +277,7 @@ impl Store {
                 placement.plan.max_items,
                 placement.plan.max_bytes,
                 charge,
+                today,
                 &mut budget,
             )?;
         } else {
@@ -315,6 +318,7 @@ impl Store {
                 requests,
                 crate::policy::pool_bytes(requests),
                 charge,
+                today,
                 &mut budget,
             )?;
         }

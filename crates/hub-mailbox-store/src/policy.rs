@@ -32,6 +32,13 @@ pub(crate) const WAKE_DEADLINE_MS: u64 = 120_000;
 /// Maximum dispatch lease before another bounded attempt can proceed.
 pub(crate) const WAKE_LEASE_MS: u64 = 5_000;
 
+/// MBX-12: how many UTC days after its admission a copy one device holds may be evicted for
+/// quota although a sibling device has not fetched it yet: the sibling reconciles from the
+/// holder device. Well inside the 15 days after which a silent device turns dormant.
+///
+/// bound: object -- one time window or age; nothing accumulates.
+pub(crate) const HELD_SIBLING_WAIT_DAYS: u32 = 2;
+
 /// Conservative maximum retention in this release, used for authority retirement.
 ///
 /// bound: object -- one time window or age; nothing accumulates.

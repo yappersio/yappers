@@ -28,6 +28,7 @@ pub(crate) fn ensure(
     max_items: u32,
     max_bytes: u64,
     charge: u64,
+    today: u32,
     budget: &mut Budget,
 ) -> Result<()> {
     if charge > max_bytes || max_items == 0 {
@@ -81,8 +82,13 @@ pub(crate) fn ensure(
             Err(error) => return Err(error),
         };
         let mut row = row;
+        // MBX-12: a held copy whose lagging sibling's wait is not over stays indexed: it
+        // becomes evictable later. The index is oldest first, so every later one waits too.
+        if row.holder_evidence && row.pending_bitmap != 0 && !data::sibling_wait_over(&row, today) {
+            break;
+        }
         if !quota::resident_scopes(&row)?.contains(&scope)
-            || !data::release_copy_tx(tx, &mut row, data::Release::Evict)?
+            || !data::release_copy_tx(tx, &mut row, data::Release::Evict { today })?
         {
             tables::remove(tx, schema::EVICTABLE, &key)?;
             continue;

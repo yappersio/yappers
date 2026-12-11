@@ -146,7 +146,11 @@ fn no_early_release_drops_an_unstored_body() {
                 &mut row,
                 data::Release::Displace
             )?);
-            assert!(!data::release_copy_tx(tx, &mut row, data::Release::Evict)?);
+            assert!(!data::release_copy_tx(
+                tx,
+                &mut row,
+                data::Release::Evict { today: 0 }
+            )?);
             // Clear the first bit as an ACK would, then let the last one go un-stored.
             let first = row.pending_bitmap & row.pending_bitmap.wrapping_neg();
             data::update_slot_counts(tx, row.allocation, first, row.sequence, false)?;

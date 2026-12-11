@@ -216,8 +216,8 @@ pub(crate) enum Release {
     LastBit { bit: u32, stored: bool },
     /// A full request pool makes room for a newcomer.
     Displace,
-    /// A full quota scope makes room for a new copy.
-    Evict,
+    /// A full quota scope makes room for a new copy at UTC day `today`.
+    Evict { today: u32 },
 }
 
 /// The mailbox's one retention rule (A3): before its `not_after`, a body leaves only with a
@@ -240,9 +240,14 @@ pub(crate) fn release_copy_tx(
     let held = row.holder_evidence || matches!(release, Release::LastBit { stored: true, .. });
     let Release::LastBit { bit, .. } = release else {
         // MB-15: a copy one device holds is still owed to every sibling
-        // device with a pending bit; quota eviction waits for them. (A full
-        // stranger pool may still displace a delivered request.)
-        if !held || (matches!(release, Release::Evict) && row.pending_bitmap != 0) {
+        // device with a pending bit; quota eviction waits for them, but only
+        // for a bounded time (MBX-12): past it the lagging sibling reconciles
+        // from the holder device, so a full scope is never stuck behind it.
+        // (A full stranger pool may still displace a delivered request.)
+        if !held
+            || matches!(release, Release::Evict { today }
+                if row.pending_bitmap != 0 && !sibling_wait_over(row, today))
+        {
             return Ok(false);
         }
         terminalize_copy_tx(tx, row, false)?;
@@ -265,6 +270,14 @@ pub(crate) fn release_copy_tx(
         row,
     )?;
     Ok(false)
+}
+
+/// MBX-12: whether a held copy has waited long enough for its lagging siblings to be evicted.
+pub(crate) fn sibling_wait_over(row: &CopyMetaRow, today: u32) -> bool {
+    today
+        >= row
+            .received_day
+            .saturating_add(crate::policy::HELD_SIBLING_WAIT_DAYS)
 }
 
 /// Whether `allocation` has a dormant or reactivating slot whose backfill replays retained

@@ -232,6 +232,7 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
                         1,
                         1536,
                         1536,
+                        0,
                         &mut eviction::Budget::new(),
                     );
                     let refused = model.residence == Residence::Resident && !model.holder;
