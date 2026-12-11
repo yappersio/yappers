@@ -911,13 +911,15 @@ impl DesktopState {
     }
 
     /// Author one mini app update and send it to the instance's peer. `key` is
-    /// the open view's sealing key.
+    /// the open view's sealing key. A `checkpoint` (`webxdc.yappers.sendCheckpoint`) releases
+    /// this device's earlier updates of the instance and frees its share.
     pub(crate) async fn webxdc_send_update(
         &self,
         instance_hex: String,
         key: &WebxdcStorageKey,
         payload: String,
         summary: String,
+        checkpoint: bool,
     ) -> Result<(), DesktopStateError> {
         let Some(instance) = decode_instance_hex(&instance_hex) else {
             return Err(DesktopStateError::Webxdc("webxdc_invalid_request"));
@@ -933,7 +935,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
         if record.is_lane() {
             return self
-                .webxdc_send_channel_update(&record, &payload, &summary)
+                .webxdc_send_channel_update(&record, &payload, &summary, checkpoint)
                 .await;
         }
         let (peer, draft) = {
@@ -951,6 +953,7 @@ impl DesktopState {
                     key,
                     &payload,
                     &summary,
+                    checkpoint,
                 )
                 .map_err(super::map_webxdc_error)?;
             let peer = draft.peer;
@@ -972,6 +975,7 @@ impl DesktopState {
         record: &WebxdcInstance,
         payload: &str,
         summary: &str,
+        checkpoint: bool,
     ) -> Result<(), DesktopStateError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -983,11 +987,15 @@ impl DesktopState {
         }
         let result = hub_app::run_store_work(|| {
             let now = hub_core::time::unix_now_ms_saturating();
-            self.app
-                .scoped_rooms()
-                .send_channel_app_update(device.signing_device(), record, payload, summary, now)
-                .map(|_| ())
-                .map_err(super::scoped_spaces::map_scoped_room_error)
+            let rooms = self.app.scoped_rooms();
+            let device = device.signing_device();
+            if checkpoint {
+                rooms.send_channel_app_checkpoint(device, record, payload, summary, now)
+            } else {
+                rooms.send_channel_app_update(device, record, payload, summary, now)
+            }
+            .map(|_| ())
+            .map_err(super::scoped_spaces::map_scoped_room_error)
         });
         device.lock();
         result
@@ -1377,7 +1385,8 @@ impl DesktopState {
             .await?
             .instance
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        self.webxdc_send_channel_update(&record, payload, "").await
+        self.webxdc_send_channel_update(&record, payload, "", false)
+            .await
     }
 
     /// Webxdc S5: author one update of the channel app `create` starts, for the swarm probe.
@@ -1393,7 +1402,8 @@ impl DesktopState {
             .webxdc_channel_instance(room_id, channel_id, create)
             .await?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        self.webxdc_send_channel_update(&record, payload, "").await
+        self.webxdc_send_channel_update(&record, payload, "", false)
+            .await
     }
 
     /// Webxdc S5: materialize what reached the channel of the open channel instance
@@ -1594,26 +1604,25 @@ impl DesktopState {
 }
 
 impl DesktopState {
-    /// Whether this device holds its whole share of the instance (YI-2): no new update of its
-    /// own (the largest an app may send) is admitted, until a later build adds checkpoints.
-    /// Other members still write on their own shares.
-    pub(crate) fn webxdc_storage_full(&self, account: AccountId, instance: &str) -> bool {
-        let Some(instance) = decode_instance_hex(instance) else {
-            return false;
-        };
+    /// How full this device's share of the instance is (YI-2): nearly full from three quarters,
+    /// so the person learns it before any update is refused, and full once the largest update an
+    /// app may send no longer fits; then only a checkpoint saves. Other members write on their
+    /// own shares. `None` when it cannot be read.
+    pub(crate) fn webxdc_storage_state(
+        &self,
+        account: AccountId,
+        instance: &str,
+    ) -> Option<hub_store::WebxdcShareState> {
+        let instance = decode_instance_hex(instance)?;
         let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
-            return false;
+            return None;
         };
         self.app
             .store()
             .webxdc_state()
-            .update_quota_reached(
-                account,
-                &instance,
-                identity.device_id(),
-                hub_core::webxdc::WEBXDC_MAX_UPDATE_BYTES,
-            )
-            .unwrap_or(false)
+            .own_share(account, &instance, identity.device_id())
+            .ok()
+            .map(|share| share.state())
     }
 }
 

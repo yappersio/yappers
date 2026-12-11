@@ -151,11 +151,13 @@
       tokens -= 1;
       var entry = queued.shift();
       queuedBytes -= entry.bytes;
-      post({
+      var message = {
         type: "send-update",
         payload: entry.payload,
         summary: entry.summary
-      });
+      };
+      if (entry.checkpoint) message.checkpoint = true;
+      post(message);
     }
     if (queued.length > 0) {
       timer = setTimeout(
@@ -166,6 +168,17 @@
   }
 
   function sendUpdate(update, description) {
+    enqueueUpdate(update, description, false);
+  }
+
+  // A checkpoint (`webxdc.yappers.sendCheckpoint`): the update, with this device's later ones,
+  // is the whole state the app needs from this device, so the host releases every earlier
+  // update of this device and its share of the Yapp is free again. Never refused for space.
+  function sendCheckpoint(update, description) {
+    enqueueUpdate(update, description, true);
+  }
+
+  function enqueueUpdate(update, description, checkpoint) {
     if (!initial.canWrite) return;
     var text;
     try {
@@ -183,6 +196,7 @@
     var entry = {
       payload: JSON.parse(text),
       summary: summary,
+      checkpoint: checkpoint === true,
       bytes: byteLength(text) + byteLength(summary)
     };
     if (
@@ -913,10 +927,35 @@
       list: listNotifications
     });
   }
-  // The host's share: once this device's own updates fill its share of the instance, no new
-  // update of this device is saved until checkpoints exist. Other members still write on their
-  // own shares; nothing stored is deleted.
-  var storageFull = false;
+  // The host's share of this device in the instance: "open", "nearly_full" (three quarters in
+  // use; every update still saves) or "full" (only a checkpoint saves). A checkpoint releases
+  // this device's earlier updates, so an app that checkpoints when it hears "nearly_full" never
+  // fills. Other members write on their own shares.
+  var STORAGE_STATES = ["open", "nearly_full", "full"];
+  var storageState = "open";
+  var storageListeners = [];
+
+  function receiveStorageState(next) {
+    if (STORAGE_STATES.indexOf(next) < 0 || next === storageState) return;
+    storageState = next;
+    for (var index = 0; index < storageListeners.length; index += 1) {
+      try {
+        storageListeners[index](storageState);
+      } catch (_) {}
+    }
+  }
+
+  function onStorageChange(listener) {
+    if (typeof listener !== "function") {
+      throw new TypeError("webxdc.yappers.onStorageChange needs a function");
+    }
+    storageListeners.push(listener);
+    return function () {
+      var at = storageListeners.indexOf(listener);
+      if (at >= 0) storageListeners.splice(at, 1);
+    };
+  }
+
   var exportState = null;
   api.yappers = Object.freeze({
     api: initial.api,
@@ -932,8 +971,13 @@
     // referee-style Yapp treats the deployer's state as authoritative only when this is true.
     deployerIsBot: initial.deployerIsBot === true,
     get storageFull() {
-      return storageFull;
+      return storageState === "full";
     },
+    get storage() {
+      return storageState;
+    },
+    onStorageChange: onStorageChange,
+    sendCheckpoint: sendCheckpoint,
     // Yapps compaction (`bridge_durability.rs`): the app assigns a function that returns its
     // whole shared state as JSON data. The extension stays frozen; this accessor is the one
     // thing an app may set on it. Only the host asks for the export (`__webxdcExportState`).
@@ -975,17 +1019,13 @@
   }
 
   try {
-    Object.defineProperty(window, "__webxdcStorageFull", {
+    Object.defineProperty(window, "__webxdcStorageState", {
       configurable: false,
       enumerable: false,
-      value: function () {
-        storageFull = true;
-      }
+      value: receiveStorageState
     });
   } catch (_) {
-    window.__webxdcStorageFull = function () {
-      storageFull = true;
-    };
+    window.__webxdcStorageState = receiveStorageState;
   }
 
   try {

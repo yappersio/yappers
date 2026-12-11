@@ -190,6 +190,55 @@ async fn three_members_share_an_apps_updates_through_their_lanes() {
     assert_eq!(again, crate::scoped_room::ChannelAppSync::default());
 }
 
+/// Final audit 2026-12-10 (ADR 0070): a channel app checkpoint releases its author device's
+/// earlier updates on the author and on every member, and later updates follow it.
+#[tokio::test]
+async fn a_channel_app_checkpoint_releases_the_author_s_earlier_updates_everywhere() {
+    let owner = TestAccount::create("s5-cp-owner").await;
+    let bob = TestAccount::create("s5-cp-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    let owner_lane = lane(&owner, room_id, channel_id);
+    import_scope(&owner, &bob, room_id, owner_lane);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .send_channel_app_update(&owner.device, &owner_app, r#"{"add":"milk"}"#, "", 2_100)
+        .unwrap();
+    rooms
+        .send_channel_app_update(&owner.device, &owner_app, r#"{"add":"eggs"}"#, "", 2_200)
+        .unwrap();
+    let checkpoint = rooms
+        .send_channel_app_checkpoint(
+            &owner.device,
+            &owner_app,
+            r#"{"all":["milk","eggs"]}"#,
+            "",
+            2_300,
+        )
+        .unwrap();
+    assert_eq!(checkpoint, 3);
+    rooms
+        .send_channel_app_update(&owner.device, &owner_app, r#"{"add":"tea"}"#, "", 2_400)
+        .unwrap();
+    import_scope(&owner, &bob, room_id, owner_lane);
+    bob.app
+        .scoped_rooms()
+        .sync_channel_app(&bob.device, &bob_app)
+        .unwrap();
+    let expected = vec![
+        (
+            owner.account_id(),
+            3,
+            r#"{"all":["milk","eggs"]}"#.to_owned(),
+        ),
+        (owner.account_id(), 4, r#"{"add":"tea"}"#.to_owned()),
+    ];
+    assert_eq!(updates(&owner, &owner_app), expected);
+    assert_eq!(updates(&bob, &bob_app), expected);
+}
+
 /// A member who catches the channel up only after the app was used gets
 /// every update through the channel's own sync, and its first resolve of
 /// the message is all the work it does for the app.
@@ -718,6 +767,7 @@ async fn an_update_with_an_unknown_critical_field_stays_queued_and_flags_the_ins
         b"{\"n\":1}",
         "",
         Vec::new(),
+        0,
     )
     .unwrap();
     body.extend_from_slice(&[3, 3, 1, 0]);

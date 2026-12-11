@@ -926,7 +926,7 @@ async fn send_setup(state: &Active, instance: String, payload: String) -> Result
         .await
         .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
     state
-        .webxdc_send_update(instance, &key, payload, String::new())
+        .webxdc_send_update(instance, &key, payload, String::new(), false)
         .await
         .map_err(CommandError::from)
 }
@@ -1566,7 +1566,7 @@ pub(crate) fn yapp_summary(file_name: &str, bytes: &[u8]) -> Result<YappSummary,
 /// gone): the host already closed it and let go of what it waited on; the pane offers Reload.
 pub(crate) const UNRESPONSIVE_EVENT: &str = "webxdc-unresponsive";
 
-/// The payload of the unresponsive and storage-full events: the instance they name.
+/// The payload of the unresponsive event: the instance it names.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UnresponsiveEvent {
@@ -1584,15 +1584,13 @@ fn watch_open_view(app: &AppHandle, instance: String) {
     };
     let app = app.clone();
     runtime.spawn("webxdc-watchdog", async move {
-        let mut full_told = false;
+        let mut storage_told = hub_store::WebxdcShareState::Open;
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
             let Some(watch) = status_slot().runner.watch(&instance) else {
                 return;
             };
-            if !full_told {
-                full_told = tell_if_full(&app, &instance).await;
-            }
+            storage_told = tell_storage_state(&app, &instance, storage_told).await;
             if !runner::unresponsive(&watch, std::time::Instant::now()) {
                 continue;
             }
@@ -1618,37 +1616,59 @@ fn watch_open_view(app: &AppHandle, instance: String) {
     });
 }
 
-/// The main window event when this device's updates in the open Yapp filled its share: its new
-/// updates are no longer saved (other members still write on their own shares; nothing stored is
-/// deleted).
-pub(crate) const STORAGE_FULL_EVENT: &str = "webxdc-storage-full";
+/// The main window event when this device's share of the open Yapp changes state (YI-2):
+/// `nearly_full` before any update is refused, `full` once new updates other than a checkpoint
+/// are no longer saved, `open` again after a checkpoint freed it. Other members write on their
+/// own shares.
+pub(crate) const STORAGE_STATE_EVENT: &str = "webxdc-storage-state";
 
-/// Tell the pane and the app once that the instance is full. Answers whether it was told.
-async fn tell_if_full(app: &AppHandle, instance: &str) -> bool {
+/// The payload of the storage state event.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageStateEvent {
+    instance: String,
+    state: &'static str,
+}
+
+/// Tell the pane and the app when the share's state moved from `told`. Answers the state now
+/// told.
+async fn tell_storage_state(
+    app: &AppHandle,
+    instance: &str,
+    told: hub_store::WebxdcShareState,
+) -> hub_store::WebxdcShareState {
     let Some(state) = crate::account_host::current(app) else {
-        return false;
+        return told;
     };
     let Some(account) = state.event_account_id() else {
-        return false;
+        return told;
     };
-    if !state.webxdc_storage_full(account, instance) {
-        return false;
+    let Some(now) = state.webxdc_storage_state(account, instance) else {
+        return told;
+    };
+    if now == told {
+        return told;
     }
     crate::account_events::emit_account(
         app,
         state.event_session_id(),
-        STORAGE_FULL_EVENT,
-        UnresponsiveEvent {
+        STORAGE_STATE_EVENT,
+        StorageStateEvent {
             instance: instance.to_owned(),
+            state: now.as_str(),
         },
     );
+    // The state is one of three fixed words, never page or peer text.
     let _ = runner::evaluate_in_view(
         app,
         instance.to_owned(),
-        "window.__webxdcStorageFull && window.__webxdcStorageFull();".to_owned(),
+        format!(
+            "window.__webxdcStorageState && window.__webxdcStorageState({:?});",
+            now.as_str()
+        ),
     )
     .await;
-    true
+    now
 }
 
 /// One file a person picked on a phone for the open Yapp's `importFiles`.

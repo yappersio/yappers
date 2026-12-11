@@ -470,6 +470,7 @@ mod tests {
                     br#"{"move":1}"#,
                     "",
                     Vec::new(),
+                    0,
                 )
                 .unwrap(),
             )

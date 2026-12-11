@@ -493,9 +493,10 @@ fn a_device_past_its_share_never_fills_the_app_for_anyone_else() {
     let filler = WEBXDC_MAX_UPDATE_BYTES;
     let state = store.webxdc_state();
     assert!(
-        !state
-            .update_quota_reached(ACCOUNT, &instance, FLOODER_DEVICE, filler)
+        state
+            .own_share(ACCOUNT, &instance, FLOODER_DEVICE)
             .unwrap()
+            .admits(filler, false)
     );
     let mut sequence = 0_u64;
     let first_full = loop {
@@ -516,15 +517,17 @@ fn a_device_past_its_share_never_fills_the_app_for_anyone_else() {
     assert_eq!(before.len() as u64, first_full - 1);
     assert_eq!(before[0].0, 1, "the first update is still there");
     assert!(
-        state
-            .update_quota_reached(ACCOUNT, &instance, FLOODER_DEVICE, filler)
-            .unwrap(),
+        !state
+            .own_share(ACCOUNT, &instance, FLOODER_DEVICE)
+            .unwrap()
+            .admits(filler, false),
         "this device is full"
     );
     assert!(
-        !state
-            .update_quota_reached(ACCOUNT, &instance, OWN_DEVICE, filler)
-            .unwrap(),
+        state
+            .own_share(ACCOUNT, &instance, OWN_DEVICE)
+            .unwrap()
+            .admits(filler, false),
         "another device of this account is not"
     );
     for later in first_full + 1..first_full + 20 {
@@ -603,7 +606,7 @@ fn lane_update(
 ) -> WebxdcLaneUpdate {
     let payload = padded(sequence, filler);
     let body =
-        DirectMessageAppUpdate::encode(instance, sequence, &payload, "", Vec::new()).unwrap();
+        DirectMessageAppUpdate::encode(instance, sequence, &payload, "", Vec::new(), 0).unwrap();
     WebxdcLaneUpdate {
         author_account,
         author_device,

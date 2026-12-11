@@ -20,11 +20,13 @@
 //! (HUNT-apps-3 to 5).
 //!
 //! YI-2: there is no instance-wide byte gate. Each author device has its own share of
-//! [`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`] logical bytes in an instance, counted from the
-//! signed body alone (`update_charge`); of its updates a device keeps the longest prefix in
-//! author sequence order that fits, so one member never fills an app for the others, and the
-//! kept set is a function of that author device's delivered updates, never of arrival order
-//! (`admit_to_share_in_write`).
+//! [`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`] logical bytes of live state in an instance,
+//! counted from the signed body alone (`update_charge`). A checkpoint
+//! ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]) releases its author device's earlier
+//! rows; of the device's updates that name its newest checkpoint a device keeps the longest
+//! prefix in author sequence order that fits, so one member never fills an app for the others,
+//! a member that checkpoints never runs out, and the kept set is a function of that author
+//! device's delivered updates, never of arrival order (`admit_to_share_in_write`).
 
 use hub_core::{
     direct_message::DirectMessageAttachment,
@@ -388,11 +390,22 @@ pub struct WebxdcUpdate {
     /// device's clock for its own update. The DM history log carries it, so a copy is paced
     /// and block-checked on what the author signed.
     pub signed_at_ms: u64,
+    /// The author device's newest checkpoint as of this update, as signed
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]); 0 while it wrote none. Equal to
+    /// `author_serial` for a checkpoint itself.
+    pub checkpoint: u64,
 }
 
 impl WebxdcUpdate {
+    /// Whether this update is a checkpoint of its author device.
+    #[must_use]
+    pub const fn is_checkpoint(&self) -> bool {
+        self.checkpoint != 0 && self.checkpoint == self.author_serial
+    }
+
     fn validate(&self) -> Result<(), WebxdcStateError> {
         if self.local_serial == 0
+            || self.checkpoint > self.author_serial
             || (self.author_serial == 0) != self.carry
             || all_zero(self.author_account.as_bytes())
             || all_zero(self.author_device.as_bytes())
@@ -469,6 +482,11 @@ pub enum WebxdcUpdateOutcome {
     /// YI-2 moderation: signed within the window of one of its author's purges in this instance
     /// ([`WebxdcStateRepository::follow_author_purges`]): refused, however often it is delivered again.
     Purged,
+    /// The update names an older checkpoint of its author device than one this instance already
+    /// holds ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]): the newer checkpoint released
+    /// it, as it released that device's earlier rows. Final, and not a refusal: every device
+    /// keeps the same set.
+    Released,
 }
 
 /// One update that reached this device before the DM that carries its instance. The key is
@@ -484,6 +502,8 @@ pub struct WebxdcPendingUpdate {
     pub received_at_ms: u64,
     /// The packet's signed time, which the author's pace is judged on when the instance lands.
     pub signed_at_ms: u64,
+    /// The checkpoint the update names, as signed (see [`WebxdcUpdate::checkpoint`]).
+    pub checkpoint: u64,
 }
 
 fn all_zero(bytes: &[u8]) -> bool {
@@ -597,20 +617,23 @@ fn update_charge(payload: &[u8], summary: &str, seen: &[WebxdcSeen]) -> u64 {
 }
 
 /// YI-2: one author device's share of one instance, the ledger row under its
-/// [`cursor_key`] in `WEBXDC_UPDATE_USAGE`. `charged` is the charge of its held rows (each
-/// one's charge is kept in its author index entry), `highest` the highest author sequence
-/// held, and `edge`, when not 0, the lowest author sequence known to fall past the share:
-/// that one and every higher one stay out.
+/// [`cursor_key`] in `WEBXDC_UPDATE_USAGE`. `checkpoint` is the newest checkpoint any of its
+/// delivered updates named: every held row names it, and rows naming an older one were
+/// released. `charged` is the charge of its held rows (each one's charge is kept in its author
+/// index entry), `highest` the highest author sequence held, and `edge`, when not 0, the lowest
+/// author sequence naming `checkpoint` known to fall past the share: that one and every higher
+/// one naming it stay out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct AuthorShare {
     charged: u64,
     highest: u64,
     edge: u64,
+    checkpoint: u64,
 }
 
 impl AuthorShare {
     fn decode(bytes: &[u8]) -> Result<Self, WebxdcStateError> {
-        let bytes: [u8; 24] = bytes
+        let bytes: [u8; 32] = bytes
             .try_into()
             .map_err(|_| WebxdcStateError::Corrupt("author share row is invalid"))?;
         let word = |index: usize| {
@@ -622,16 +645,28 @@ impl AuthorShare {
             charged: word(0),
             highest: word(1),
             edge: word(2),
+            checkpoint: word(3),
         })
     }
 
-    fn encode(self) -> [u8; 24] {
-        let mut value = [0_u8; 24];
+    fn encode(self) -> [u8; 32] {
+        let mut value = [0_u8; 32];
         value[..8].copy_from_slice(&self.charged.to_be_bytes());
         value[8..16].copy_from_slice(&self.highest.to_be_bytes());
-        value[16..].copy_from_slice(&self.edge.to_be_bytes());
+        value[16..24].copy_from_slice(&self.edge.to_be_bytes());
+        value[24..].copy_from_slice(&self.checkpoint.to_be_bytes());
         value
     }
+}
+
+/// What [`admit_to_share_in_write`] made of one update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShareVerdict {
+    Admitted,
+    /// Past its author device's share ([`WebxdcUpdateOutcome::Full`]).
+    Full,
+    /// It names an older checkpoint than the device's newest ([`WebxdcUpdateOutcome::Released`]).
+    Released,
 }
 
 /// An author index entry: the row's local serial and its charge ([`update_charge`]).
@@ -663,6 +698,26 @@ fn author_share_in_write(
         .map_or(Ok(AuthorShare::default()), |value| {
             AuthorShare::decode(value.value())
         })
+}
+
+/// The checkpoint this account's device `author_device` names in its next update in
+/// `instance`: `author_serial` when that update is a checkpoint, else its newest one held.
+pub(crate) fn own_checkpoint_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_device: DeviceId,
+    author_serial: u64,
+    checkpoint: bool,
+) -> Result<u64, WebxdcStateError> {
+    if checkpoint {
+        return Ok(author_serial);
+    }
+    Ok(author_share_in_write(
+        write,
+        &cursor_key(account, instance, account, author_device),
+    )?
+    .checkpoint)
 }
 
 fn write_author_share_in_write(
@@ -732,13 +787,24 @@ fn decode_purge_window(value: &[u8]) -> Result<(u64, u64), WebxdcStateError> {
     ))
 }
 
-/// YI-2: judges one new update of `author_serial` and `charge` against its author device's
-/// share ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]) and returns whether it is admitted. The
-/// caller has ruled out a duplicate or conflict through the author index.
+/// YI-2: judges one new update of `author_serial`, `charge` and `checkpoint` against its author
+/// device's share ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`]) and returns what it made of it.
+/// The caller has ruled out a duplicate or conflict through the author index.
 ///
 /// The rule, the same on every device and for every author (this account's own devices too):
-/// of one author device's delivered updates in one instance, the kept set is the longest
-/// prefix in author sequence order whose cumulative charge stays within the share. A sequence
+/// of one author device's delivered updates in one instance, only those naming the newest
+/// checkpoint any of them names count ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]); of
+/// those, the kept set is the longest prefix in author sequence order whose cumulative charge
+/// stays within the share. So the share is of live state: a checkpoint releases every row of
+/// its device that names an older one.
+///
+/// - It names an older checkpoint than the ledger's: released, never stored.
+/// - It names a newer one: every held row of the device is released (rows, author index
+///   entries and DM history rows; each row once in its life), and the ledger starts again
+///   from that checkpoint, with no edge: a row refused at an edge named the older checkpoint,
+///   so it stays out under the newer one too. Then it is judged as below.
+///
+/// Among the rows naming the ledger's checkpoint, the prefix rule: a sequence
 /// never delivered is no part of it (an honest device can lose a signed sequence and never
 /// reissues it, so nothing waits for a gap). A refused row is not held, so the ledger keeps
 /// its `edge`: the first sequence past the share, above which nothing is admitted.
@@ -766,12 +832,23 @@ fn admit_to_share_in_write(
     author_device: DeviceId,
     author_serial: u64,
     charge: u64,
-) -> Result<bool, WebxdcStateError> {
+    checkpoint: u64,
+) -> Result<ShareVerdict, WebxdcStateError> {
     let (account, instance) = (record.account, record.instance);
     let share_key = cursor_key(account, &instance, author_account, author_device);
     let mut share = author_share_in_write(write, &share_key)?;
+    if checkpoint < share.checkpoint {
+        return Ok(ShareVerdict::Released);
+    }
+    if checkpoint > share.checkpoint {
+        release_author_rows_in_write(write, record, author_account, author_device)?;
+        share = AuthorShare {
+            checkpoint,
+            ..AuthorShare::default()
+        };
+    }
     if share.edge != 0 && author_serial >= share.edge {
-        return Ok(false);
+        return Ok(ShareVerdict::Full);
     }
     if let Some(charged) = share
         .charged
@@ -781,12 +858,12 @@ fn admit_to_share_in_write(
         share.charged = charged;
         share.highest = share.highest.max(author_serial);
         write_author_share_in_write(write, &share_key, share)?;
-        return Ok(true);
+        return Ok(ShareVerdict::Admitted);
     }
     if author_serial > share.highest {
         share.edge = author_serial;
         write_author_share_in_write(write, &share_key, share)?;
-        return Ok(false);
+        return Ok(ShareVerdict::Full);
     }
     // Out of order at the share's edge. The held rows are a fitting prefix, so the kept set is
     // that prefix cut from its top until this row fits, or, when it does not fit even after
@@ -886,9 +963,62 @@ fn admit_to_share_in_write(
             },
             highest,
             edge,
+            checkpoint: share.checkpoint,
         },
     )?;
-    Ok(admitted)
+    Ok(if admitted {
+        ShareVerdict::Admitted
+    } else {
+        ShareVerdict::Full
+    })
+}
+
+/// A newer checkpoint of `author_device` arrived: every row of that device held in the instance
+/// names an older one, so each goes with its author index entry and, in a DM, its history row.
+/// Linear in the rows released, each of which is released once in its life. The carried state
+/// row has no author index entry and stays.
+fn release_author_rows_in_write(
+    write: &redb::WriteTransaction,
+    record: &WebxdcInstance,
+    author_account: AccountId,
+    author_device: DeviceId,
+) -> Result<(), WebxdcStateError> {
+    let (account, instance) = (record.account, record.instance);
+    let start = author_key(account, &instance, author_account, author_device, 0);
+    let end = author_key(account, &instance, author_account, author_device, u64::MAX);
+    let mut released = Vec::new();
+    {
+        let mut authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        for entry in authors.range::<&[u8]>(start.as_slice()..=end.as_slice())? {
+            let (row_key, value) = entry?;
+            let (local_serial, _) = decode_author_entry(value.value())?;
+            released.push((row_key.value().to_vec(), local_serial));
+        }
+        for (row_key, _) in &released {
+            authors.remove(row_key.as_slice())?;
+        }
+    }
+    {
+        let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
+        for (_, local_serial) in &released {
+            updates.remove(update_key(account, &instance, *local_serial).as_slice())?;
+        }
+    }
+    if let Some(peer) = record.dm_peer() {
+        for (_, local_serial) in &released {
+            crate::message_archive::remove_app_update_in_write(
+                write,
+                account,
+                peer,
+                instance,
+                *local_serial,
+            )
+            .map_err(|_| {
+                WebxdcStateError::Corrupt("mini app update history row could not be removed")
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a row of `charge` fits beside `charged` in one author device's share.
@@ -1005,6 +1135,7 @@ struct SealedPendingRow {
     author_serial: u64,
     received_at_ms: u64,
     signed_at_ms: u64,
+    checkpoint: u64,
     sealed: Vec<u8>,
 }
 
@@ -1035,6 +1166,7 @@ fn encode_pending(
         author_serial: update.author_serial,
         received_at_ms: update.received_at_ms,
         signed_at_ms: update.signed_at_ms,
+        checkpoint: update.checkpoint,
         sealed,
     })
     .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be encoded"))?;
@@ -1080,8 +1212,10 @@ fn decode_pending(
         seen: content.seen,
         received_at_ms: stored.received_at_ms,
         signed_at_ms: stored.signed_at_ms,
+        checkpoint: stored.checkpoint,
     };
     if update.author_serial == 0
+        || update.checkpoint > update.author_serial
         || all_zero(update.author_account.as_bytes())
         || all_zero(update.author_device.as_bytes())
         || update.payload.len() > WEBXDC_MAX_UPDATE_BYTES
@@ -1337,6 +1471,7 @@ fn replay_pending_updates(
             update.payload,
             update.summary,
             update.seen,
+            update.checkpoint,
             update.received_at_ms,
             Some(update.signed_at_ms),
         ) {
@@ -1440,6 +1575,7 @@ struct SealedUpdateRow {
     received_at_ms: u64,
     carry: bool,
     signed_at_ms: u64,
+    checkpoint: u64,
     sealed: Vec<u8>,
 }
 
@@ -1473,6 +1609,7 @@ fn encode_update(
         received_at_ms: update.received_at_ms,
         carry: update.carry,
         signed_at_ms: update.signed_at_ms,
+        checkpoint: update.checkpoint,
         sealed,
     })
     .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
@@ -1515,6 +1652,7 @@ pub(crate) fn decode_update(
         received_at_ms: stored.received_at_ms,
         carry: stored.carry,
         signed_at_ms: stored.signed_at_ms,
+        checkpoint: stored.checkpoint,
     };
     update.validate()?;
     Ok(update)
@@ -1761,19 +1899,17 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(decode_recent_authors(value.value()).unwrap_or_default())
     }
 
-    /// Whether an update of `payload_bytes` from this account's device `author_device` would
-    /// fall past that device's share of the instance ([`WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`],
-    /// YI-2). A local author is refused before anything is signed; with the largest payload it
-    /// is the status a host shows ("this Yapp is full" for this device). The check charges the
-    /// largest summary and causal set the payload can come with, so a write it lets through is
-    /// never refused at admission.
-    pub fn update_quota_reached(
+    /// This account's device `author_device`'s share of the instance (YI-2): the checkpoint its
+    /// next update names, and how much of the share its live rows hold. A local author is
+    /// refused before anything is signed when [`WebxdcOwnShare::admits`] says no, and a host
+    /// shows [`WebxdcOwnShare::state`] so its person learns the Yapp is filling before any
+    /// update is refused.
+    pub fn own_share(
         &self,
         account: AccountId,
         instance: &WebxdcInstanceId,
         author_device: DeviceId,
-        payload_bytes: usize,
-    ) -> Result<bool, WebxdcStateError> {
+    ) -> Result<WebxdcOwnShare, WebxdcStateError> {
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_UPDATE_USAGE)?;
         let share_key = cursor_key(account, instance, account, author_device);
@@ -1781,14 +1917,11 @@ impl<'store> WebxdcStateRepository<'store> {
             Some(value) => AuthorShare::decode(value.value())?,
             None => AuthorShare::default(),
         };
-        let largest = (payload_bytes as u64)
-            .saturating_add(WEBXDC_MAX_SUMMARY_BYTES as u64)
-            .saturating_add((WEBXDC_MAX_SEEN as u64).saturating_mul(SEEN_ENTRY_CHARGE))
-            .saturating_add(UPDATE_BASE_CHARGE);
-        // A new update of this device takes a sequence above every one it signed, so once an
-        // edge is known it falls past the share.
-        Ok(share.edge != 0
-            || share.charged.saturating_add(largest) > WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE)
+        Ok(WebxdcOwnShare {
+            checkpoint: share.checkpoint,
+            charged: share.charged,
+            past_edge: share.edge != 0,
+        })
     }
 
     /// Insert an instance record unless this device already holds the instance.
@@ -1950,7 +2083,9 @@ impl<'store> WebxdcStateRepository<'store> {
     /// must be those of the instance's two participants; the caller has already
     /// verified the packet or lane signature that named them. `signed_at_ms` is a friend
     /// packet's signed time, which a remote author's DM pace is judged on; `None` for an
-    /// update that is not paced here (this account's own, a lane's).
+    /// update that is not paced here (this account's own, a lane's). The update names no
+    /// checkpoint; the product's receipts go through the friend packet, lane and history copy
+    /// paths, which carry the one the body signed.
     #[allow(clippy::too_many_arguments)]
     pub fn append_update(
         &self,
@@ -1978,6 +2113,7 @@ impl<'store> WebxdcStateRepository<'store> {
             payload,
             summary,
             seen,
+            0,
             received_at_ms,
             signed_at_ms,
         )?;
@@ -2029,6 +2165,7 @@ impl<'store> WebxdcStateRepository<'store> {
                     update.payload.as_slice().to_vec(),
                     update.summary.as_str().to_owned(),
                     update.seen.as_slice().to_vec(),
+                    update.checkpoint(),
                     lane.signed_at_ms,
                     None,
                 )?
@@ -2262,6 +2399,7 @@ fn purge_author_updates_in_write(
     }
     for share_key in touched {
         let (charged, highest) = kept.get(&share_key).copied().unwrap_or_default();
+        let checkpoint = author_share_in_write(write, &share_key)?.checkpoint;
         write_author_share_in_write(
             write,
             &share_key,
@@ -2269,6 +2407,7 @@ fn purge_author_updates_in_write(
                 charged,
                 highest,
                 edge: 0,
+                checkpoint,
             },
         )?;
     }
@@ -2412,6 +2551,7 @@ impl WebxdcStateRepository<'_> {
             received_at_ms,
             carry: true,
             signed_at_ms: received_at_ms,
+            checkpoint: 0,
         };
         // The carry is the state blob, not an update payload: it is bounded by its own cap
         // (`APP_CARRY_MAX_BYTES`), not by the update's, and takes no author device's share.
@@ -2958,6 +3098,7 @@ pub(crate) fn receive_friend_update_in_write(
         update.payload.as_slice().to_vec(),
         update.summary.as_str().to_owned(),
         update.seen.as_slice().to_vec(),
+        update.checkpoint(),
         received_at_ms,
         Some(signed_at_ms),
     )?;
@@ -2997,6 +3138,7 @@ pub(crate) fn apply_copied_update_in_write(
         update.payload.as_slice().to_vec(),
         update.summary.as_str().to_owned(),
         update.seen.as_slice().to_vec(),
+        update.checkpoint(),
         admitted_at_ms,
         Some(entry.signed_at_ms),
     )
@@ -3015,10 +3157,12 @@ pub(crate) fn append_update_in_write(
     payload: Vec<u8>,
     summary: String,
     seen: Vec<WebxdcSeen>,
+    checkpoint: u64,
     received_at_ms: u64,
     signed_at_ms: Option<u64>,
 ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
     if author_serial == 0
+        || checkpoint > author_serial
         || all_zero(author_account.as_bytes())
         || all_zero(author_device.as_bytes())
         || payload.len() > WEBXDC_MAX_UPDATE_BYTES
@@ -3050,6 +3194,7 @@ pub(crate) fn append_update_in_write(
                 seen,
                 received_at_ms,
                 signed_at_ms: signed_at_ms.unwrap_or(received_at_ms),
+                checkpoint,
             },
         );
     };
@@ -3073,6 +3218,7 @@ pub(crate) fn append_update_in_write(
                 seen,
                 received_at_ms,
                 signed_at_ms: signed_at_ms.unwrap_or(received_at_ms),
+                checkpoint,
             },
         );
     }
@@ -3108,6 +3254,7 @@ pub(crate) fn append_update_in_write(
                     seen,
                     received_at_ms,
                     signed_at_ms,
+                    checkpoint,
                 },
             );
         }
@@ -3217,6 +3364,7 @@ pub(crate) fn append_update_in_write(
         received_at_ms,
         carry: false,
         signed_at_ms: signed_at_ms.unwrap_or(received_at_ms),
+        checkpoint,
     };
     let row = encode_update(&update, seal_key, account, instance)?;
     let dedupe_key = author_key(
@@ -3238,7 +3386,8 @@ pub(crate) fn append_update_in_write(
                 Some(Ok(existing))
                     if existing.payload == update.payload
                         && existing.summary == update.summary
-                        && existing.seen == update.seen =>
+                        && existing.seen == update.seen
+                        && existing.checkpoint == update.checkpoint =>
                 {
                     WebxdcUpdateOutcome::Duplicate
                 }
@@ -3251,24 +3400,34 @@ pub(crate) fn append_update_in_write(
         }
     }
     let local_serial = record.next_serial;
-    // YI-2: each author device is judged on its own share, never on what others wrote, and the
-    // log is never cut at its head (see `admit_to_share_in_write`).
-    if !admit_to_share_in_write(
+    // YI-2: each author device is judged on its own share of live state, never on what others
+    // wrote, and the log is never cut at its head (see `admit_to_share_in_write`).
+    match admit_to_share_in_write(
         write,
         &mut record,
         author_account,
         author_device,
         author_serial,
         charge,
+        checkpoint,
     )? {
-        if let Some(step) = &dm_pace {
-            step.judged(write, false)?;
+        ShareVerdict::Admitted => {}
+        ShareVerdict::Released => {
+            if let Some(step) = &dm_pace {
+                step.judged(write, false)?;
+            }
+            return Ok(WebxdcUpdateOutcome::Released);
         }
-        record.dropped_updates = record.dropped_updates.saturating_add(1);
-        write
-            .open_table(schema::WEBXDC_INSTANCES)?
-            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
-        return Ok(WebxdcUpdateOutcome::Full);
+        ShareVerdict::Full => {
+            if let Some(step) = &dm_pace {
+                step.judged(write, false)?;
+            }
+            record.dropped_updates = record.dropped_updates.saturating_add(1);
+            write
+                .open_table(schema::WEBXDC_INSTANCES)?
+                .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+            return Ok(WebxdcUpdateOutcome::Full);
+        }
     }
     write.open_table(schema::WEBXDC_UPDATES)?.insert(
         update_key(account, instance, local_serial).as_slice(),
@@ -3479,6 +3638,76 @@ pub struct WebxdcLaneUpdate {
     pub author_device: DeviceId,
     pub update: hub_core::webxdc::DirectMessageAppUpdate,
     pub signed_at_ms: u64,
+}
+
+/// How full one of this account's own devices' share of an instance is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebxdcShareState {
+    Open,
+    /// At least [`hub_core::webxdc::WEBXDC_UPDATE_SHARE_WARN_BYTES`] in use: the host warns
+    /// that the Yapp is nearly full on this device, while every update still saves.
+    NearlyFull,
+    /// The largest update no longer fits: only a checkpoint saves.
+    Full,
+}
+
+impl WebxdcShareState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::NearlyFull => "nearly_full",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// One of this account's own devices' share of an instance ([`WebxdcStateRepository::own_share`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WebxdcOwnShare {
+    /// The newest checkpoint the device wrote, 0 for none: what its next update names, unless
+    /// that update is a checkpoint itself.
+    pub checkpoint: u64,
+    charged: u64,
+    past_edge: bool,
+}
+
+impl WebxdcOwnShare {
+    /// Whether an update of `payload_bytes` is admitted on every device. A checkpoint always
+    /// is: it releases every earlier row of the device. Otherwise the largest summary and
+    /// causal set the payload can come with are charged, so a write let through is never
+    /// refused at admission.
+    #[must_use]
+    pub fn admits(&self, payload_bytes: usize, checkpoint: bool) -> bool {
+        if checkpoint {
+            return true;
+        }
+        // A new update of this device takes a sequence above every one it signed, so once an
+        // edge is known it falls past the share.
+        !self.past_edge
+            && self.charged.saturating_add(largest_charge(payload_bytes))
+                <= WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE
+    }
+
+    /// What a host tells its person: full once the largest update no longer fits.
+    #[must_use]
+    pub fn state(&self) -> WebxdcShareState {
+        if !self.admits(WEBXDC_MAX_UPDATE_BYTES, false) {
+            WebxdcShareState::Full
+        } else if self.charged >= hub_core::webxdc::WEBXDC_UPDATE_SHARE_WARN_BYTES {
+            WebxdcShareState::NearlyFull
+        } else {
+            WebxdcShareState::Open
+        }
+    }
+}
+
+/// The most an update with a payload of `payload_bytes` can charge.
+fn largest_charge(payload_bytes: usize) -> u64 {
+    (payload_bytes as u64)
+        .saturating_add(WEBXDC_MAX_SUMMARY_BYTES as u64)
+        .saturating_add((WEBXDC_MAX_SEEN as u64).saturating_mul(SEEN_ENTRY_CHARGE))
+        .saturating_add(UPDATE_BASE_CHARGE)
 }
 
 store_error_from_redb!(WebxdcStateError);
@@ -3837,6 +4066,7 @@ mod tests {
             payload,
             "",
             Vec::new(),
+            0,
         )
         .unwrap();
         hub_core::codec::decode_canonical_body(&body).unwrap()
@@ -3928,6 +4158,189 @@ mod tests {
             "{} index reads for {} arrivals below a full share",
             descending.2,
             total - held
+        );
+    }
+
+    /// Final audit 2026-12-10: the share is of live state, not a lifetime. An author device that
+    /// filled its share sends a checkpoint: every earlier row of the device is released, its
+    /// later updates are admitted again, and a late update naming the older checkpoint stays
+    /// out. Every arrival order keeps the same rows and ledger.
+    #[test]
+    fn a_checkpoint_releases_its_author_device_s_earlier_rows_in_any_arrival_order() {
+        let (room_id, channel_id) = (
+            RoomId::from_bytes([0x21; 32]),
+            RoomChannelId::from_bytes([0x22; 32]),
+        );
+        let mut channel = record();
+        channel.instance = hub_core::webxdc::channel_instance_id(room_id, channel_id, PEER, &SALT);
+        channel.place = WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id: RoomOperationId::from_bytes([0x23; 32]),
+            bundle_origin: RoomOperationId::from_bytes([0x24; 32]),
+        };
+        let instance = channel.instance;
+        let filler = format!("\"{}\"", "x".repeat(WEBXDC_MAX_UPDATE_BYTES - 2));
+        // 2,200 full-size updates are past the 32 MiB share; then a checkpoint and its tail.
+        let filled = 2_200_u64;
+        let checkpoint = filled + 1;
+        let update = |sequence: u64| {
+            let names = if sequence >= checkpoint {
+                checkpoint
+            } else {
+                0
+            };
+            let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+                instance,
+                sequence,
+                filler.as_bytes(),
+                "",
+                Vec::new(),
+                names,
+            )
+            .unwrap();
+            WebxdcLaneUpdate {
+                author_account: PEER,
+                author_device: DEVICE,
+                update: hub_core::codec::decode_canonical_body(&body).unwrap(),
+                signed_at_ms: 1_000,
+            }
+        };
+        let ascending: Vec<u64> = (1..=checkpoint + 4).collect();
+        let mut descending = ascending.clone();
+        descending.reverse();
+        let mut tail_first: Vec<u64> = (checkpoint + 1..=checkpoint + 4).collect();
+        tail_first.extend(1..=checkpoint);
+        let mut kept = Vec::new();
+        for order in [ascending, descending, tail_first] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            let state = store.webxdc_state();
+            assert!(state.insert_instance(test_key(), &channel).unwrap());
+            let mut released = 0;
+            for batch in order.chunks(500) {
+                let lanes: Vec<WebxdcLaneUpdate> = batch.iter().map(|at| update(*at)).collect();
+                released += state
+                    .apply_lane_updates(test_key(), ACCOUNT, &instance, &lanes)
+                    .unwrap()
+                    .iter()
+                    .filter(|outcome| **outcome == WebxdcUpdateOutcome::Released)
+                    .count();
+            }
+            // A late update naming no checkpoint stays out.
+            assert_eq!(
+                state
+                    .apply_lane_updates(test_key(), ACCOUNT, &instance, &[update(7)])
+                    .unwrap(),
+                [WebxdcUpdateOutcome::Released]
+            );
+            let (held, share) = peer_share(&store, &instance);
+            let rows = state
+                .updates(test_key(), ACCOUNT, &instance, 0, WEBXDC_UPDATE_PAGE)
+                .unwrap();
+            assert_eq!(
+                rows.iter().map(|row| row.author_serial).collect::<Vec<_>>(),
+                held,
+                "only the held rows are stored"
+            );
+            assert!(rows.iter().all(|row| row.checkpoint == checkpoint));
+            assert!(rows[0].is_checkpoint());
+            kept.push((held, share, released > 0));
+        }
+        assert_eq!(kept[0].0, (checkpoint..=checkpoint + 4).collect::<Vec<_>>());
+        assert_eq!(kept[0].1.checkpoint, checkpoint);
+        assert_eq!(kept[0].1.edge, 0, "the checkpoint cleared the edge");
+        assert_eq!(kept[1].0, kept[0].0);
+        assert_eq!(kept[1].1, kept[0].1, "the same ledger in descending order");
+        assert!(kept[1].2, "the older rows arriving later are released");
+        assert_eq!(kept[2].0, kept[0].0);
+        assert_eq!(kept[2].1, kept[0].1, "the same ledger with the tail first");
+    }
+
+    /// Final audit 2026-12-10: this device's own share is told before it refuses: nearly full
+    /// from three quarters, full once the largest update no longer fits, and a checkpoint is
+    /// always admitted and opens the share again.
+    #[test]
+    fn the_own_share_warns_before_it_is_full_and_a_checkpoint_frees_it() {
+        let (room_id, channel_id) = (
+            RoomId::from_bytes([0x21; 32]),
+            RoomChannelId::from_bytes([0x22; 32]),
+        );
+        let mut channel = record();
+        channel.instance =
+            hub_core::webxdc::channel_instance_id(room_id, channel_id, ACCOUNT, &SALT);
+        channel.place = WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id: RoomOperationId::from_bytes([0x23; 32]),
+            bundle_origin: RoomOperationId::from_bytes([0x24; 32]),
+        };
+        let instance = channel.instance;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        assert!(state.insert_instance(test_key(), &channel).unwrap());
+        let filler = format!("\"{}\"", "x".repeat(WEBXDC_MAX_UPDATE_BYTES - 2));
+        let own = |sequence: u64, names: u64| {
+            let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+                instance,
+                sequence,
+                filler.as_bytes(),
+                "",
+                Vec::new(),
+                names,
+            )
+            .unwrap();
+            WebxdcLaneUpdate {
+                author_account: ACCOUNT,
+                author_device: DEVICE,
+                update: hub_core::codec::decode_canonical_body(&body).unwrap(),
+                signed_at_ms: 1_000,
+            }
+        };
+        let share = || state.own_share(ACCOUNT, &instance, DEVICE).unwrap();
+        assert_eq!(share().state(), WebxdcShareState::Open);
+        let mut sequence = 0;
+        let mut states = vec![WebxdcShareState::Open];
+        // A hundred at a time: well under the quarter between the warning and the stop.
+        while share().admits(WEBXDC_MAX_UPDATE_BYTES, false) {
+            let batch: Vec<WebxdcLaneUpdate> = (sequence + 1..=sequence + 100)
+                .map(|at| own(at, 0))
+                .collect();
+            sequence += 100;
+            state
+                .apply_lane_updates(test_key(), ACCOUNT, &instance, &batch)
+                .unwrap();
+            if states.last() != Some(&share().state()) {
+                states.push(share().state());
+            }
+        }
+        assert_eq!(
+            states,
+            [
+                WebxdcShareState::Open,
+                WebxdcShareState::NearlyFull,
+                WebxdcShareState::Full
+            ],
+            "nearly full is told before full"
+        );
+        assert!(share().admits(WEBXDC_MAX_UPDATE_BYTES, true));
+        sequence += 1;
+        assert!(matches!(
+            state
+                .apply_lane_updates(test_key(), ACCOUNT, &instance, &[own(sequence, sequence)])
+                .unwrap()
+                .as_slice(),
+            [WebxdcUpdateOutcome::Inserted { .. }]
+        ));
+        assert_eq!(share().checkpoint, sequence);
+        assert_eq!(share().state(), WebxdcShareState::Open);
+        assert_eq!(
+            state
+                .updates(test_key(), ACCOUNT, &instance, 0, WEBXDC_UPDATE_PAGE)
+                .unwrap()
+                .len(),
+            1
         );
     }
 
@@ -5230,6 +5643,7 @@ mod tests {
                 br#"{"n":1}"#.to_vec(),
                 "vote".to_owned(),
                 Vec::new(),
+                false,
                 1_000,
             )
             .unwrap();
@@ -5272,6 +5686,7 @@ mod tests {
                 br#"{"n":2}"#.to_vec(),
                 String::new(),
                 Vec::new(),
+                false,
                 1_001,
             )
             .unwrap()
@@ -5280,6 +5695,68 @@ mod tests {
         };
         assert_eq!(update.author_serial, 2);
     }
+    /// Final audit 2026-12-10: an authored DM checkpoint releases this device's earlier rows and
+    /// their DM history rows; the next update names it, and a copy of it carries the name.
+    #[test]
+    fn an_authored_checkpoint_releases_earlier_rows_and_their_history_rows() {
+        let (store, _temp) = open();
+        let author = |n: u64, checkpoint: bool| {
+            let outcome = store
+                .message_archive()
+                .author_app_update(
+                    ACCOUNT,
+                    PEER,
+                    &INSTANCE,
+                    DEVICE,
+                    test_key(),
+                    format!(r#"{{"n":{n}}}"#).into_bytes(),
+                    String::new(),
+                    Vec::new(),
+                    checkpoint,
+                    1_000 + n * 60_000,
+                )
+                .unwrap();
+            let crate::WebxdcAuthorOutcome::Authored { update, body } = outcome else {
+                panic!("update {n} must be authored: {outcome:?}");
+            };
+            let body = hub_core::codec::decode_canonical_body::<
+                hub_core::webxdc::DirectMessageAppUpdate,
+            >(&body)
+            .unwrap();
+            assert_eq!(body.checkpoint(), update.checkpoint);
+            update
+        };
+        assert_eq!(author(1, false).checkpoint, 0);
+        assert_eq!(author(2, false).checkpoint, 0);
+        assert_eq!(history_updates(&store).len(), 2);
+        let saved = author(3, true);
+        assert!(saved.is_checkpoint());
+        assert_eq!(author(4, false).checkpoint, 3);
+        let rows = store
+            .webxdc_state()
+            .updates(test_key(), ACCOUNT, &INSTANCE, 0, WEBXDC_UPDATE_PAGE)
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.author_serial).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        let copies = history_updates(&store);
+        assert_eq!(copies.len(), 2, "the released rows' history rows went too");
+        assert!(
+            copies
+                .iter()
+                .all(|copy| copy.update().unwrap().checkpoint() == 3)
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .own_share(ACCOUNT, &INSTANCE, DEVICE)
+                .unwrap()
+                .checkpoint,
+            3
+        );
+    }
+
     /// Review H4: an app-locked start never unlocks the UI, so a DM history page that
     /// reaches an APP_UPDATE row must not need a process-wide key: the serving side opens
     /// the row with the device it holds.
@@ -5297,6 +5774,7 @@ mod tests {
                 br#"{"n":1}"#.to_vec(),
                 "vote".to_owned(),
                 Vec::new(),
+                false,
                 1_000,
             )
             .unwrap();
@@ -5459,6 +5937,7 @@ mod tests {
                     format!(r#"{{"mine":{n}}}"#).into_bytes(),
                     String::new(),
                     Vec::new(),
+                    false,
                     at,
                 )
                 .unwrap()

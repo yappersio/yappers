@@ -1207,7 +1207,10 @@ impl MessageArchiveRepository<'_> {
     /// Note 33, S3: append one mini app update this device authored, with its
     /// DM history row and its sibling carrier intent, in one write. The
     /// instance's next author sequence is allocated here; a gap never reuses a
-    /// sequence, so a receiver's dedupe index stays exact.
+    /// sequence, so a receiver's dedupe index stays exact. A `checkpoint` update releases
+    /// every earlier update of this device in the instance
+    /// ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]); any other names the device's
+    /// newest checkpoint.
     #[allow(clippy::too_many_arguments)]
     pub fn author_app_update(
         &self,
@@ -1219,6 +1222,7 @@ impl MessageArchiveRepository<'_> {
         payload: Vec<u8>,
         summary: String,
         seen: Vec<hub_core::webxdc::WebxdcSeen>,
+        checkpoint: bool,
         created_at_ms: u64,
     ) -> Result<crate::WebxdcAuthorOutcome, MessageArchiveStoreError> {
         let write = crate::durable_write(&self.store.database())?;
@@ -1249,6 +1253,14 @@ impl MessageArchiveRepository<'_> {
         )? {
             return Ok(crate::WebxdcAuthorOutcome::TooFast { retry_at_ms });
         }
+        let checkpoint = crate::webxdc_state::own_checkpoint_in_write(
+            &write,
+            account,
+            instance,
+            author_device,
+            author_serial,
+            checkpoint,
+        )?;
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,
             webxdc_key,
@@ -1260,6 +1272,7 @@ impl MessageArchiveRepository<'_> {
             payload,
             summary,
             seen,
+            checkpoint,
             created_at_ms,
             None,
         )?;
@@ -1283,10 +1296,12 @@ impl MessageArchiveRepository<'_> {
             // The instance was read above, so a local author can never be pending, and its
             // own updates are paced above, not by the friend rule.
             // A purge marker is set only in a Space instance, never in a DM.
+            // It names this device's own newest checkpoint, so none releases it.
             crate::WebxdcUpdateOutcome::Pending
             | crate::WebxdcUpdateOutcome::TooFast
             | crate::WebxdcUpdateOutcome::WrittenWhileBlocked
-            | crate::WebxdcUpdateOutcome::Purged => {
+            | crate::WebxdcUpdateOutcome::Purged
+            | crate::WebxdcUpdateOutcome::Released => {
                 return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
             }
         };
@@ -1342,6 +1357,7 @@ impl MessageArchiveRepository<'_> {
             update.payload.as_slice(),
             update.summary.as_str(),
             update.seen.clone(),
+            update.checkpoint,
         )
         .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
         Ok(crate::WebxdcAuthorOutcome::Authored { update, body })

@@ -3697,7 +3697,8 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             &bob,
             &alice,
             ContentType::new(WEBXDC_UPDATE_CONTENT_TYPE.to_owned()).unwrap(),
-            &DirectMessageAppUpdate::encode(instance, serial, b"{}", summary, Vec::new()).unwrap(),
+            &DirectMessageAppUpdate::encode(instance, serial, b"{}", summary, Vec::new(), 0)
+                .unwrap(),
             at_ms,
         )
     };

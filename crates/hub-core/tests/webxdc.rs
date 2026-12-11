@@ -60,6 +60,7 @@ fn an_update_is_bounded_by_the_standard_size_and_shape() {
             &vec![b'x'; WEBXDC_MAX_UPDATE_BYTES + 1],
             "",
             Vec::new(),
+            0,
         )
         .is_err()
     );
@@ -70,6 +71,7 @@ fn an_update_is_bounded_by_the_standard_size_and_shape() {
             b"{}",
             &"x".repeat(WEBXDC_MAX_SUMMARY_BYTES + 1),
             Vec::new(),
+            0,
         )
         .is_err()
     );
@@ -82,6 +84,7 @@ fn an_update_is_bounded_by_the_standard_size_and_shape() {
             (0..WEBXDC_MAX_SEEN as u8 + 1)
                 .map(|index| seen(2, index, u64::from(index) + 1))
                 .collect(),
+            0,
         )
         .is_err()
     );
@@ -281,4 +284,39 @@ fn a_history_app_update_entry_matches_its_golden_bytes() {
         hub_core::codec::decode_canonical_body::<DmHistoryAppUpdate>(&golden).unwrap(),
         body
     );
+}
+
+/// Final audit 2026-12-10: ext field 4 names the author device's newest checkpoint. It rides the
+/// signed body, an update naming its own sequence is the checkpoint, and a value of 0 or past
+/// the update's own sequence is refused.
+#[test]
+fn an_update_names_its_author_device_s_newest_checkpoint_in_ext_field_4() {
+    let plain = DirectMessageAppUpdate::encode([7; 16], 5, b"{}", "", Vec::new(), 0).unwrap();
+    let plain = decode_canonical_body::<DirectMessageAppUpdate>(&plain).unwrap();
+    assert_eq!(plain.checkpoint(), 0);
+    assert_eq!(plain.ext.checkpoint, None);
+
+    let checkpoint = DirectMessageAppUpdate::encode([7; 16], 5, b"{}", "", Vec::new(), 5).unwrap();
+    let decoded = decode_canonical_body::<DirectMessageAppUpdate>(&checkpoint).unwrap();
+    assert_eq!(decoded.checkpoint(), 5);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), checkpoint);
+
+    let after = DirectMessageAppUpdate::encode([7; 16], 9, b"{}", "", Vec::new(), 5).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DirectMessageAppUpdate>(&after)
+            .unwrap()
+            .checkpoint(),
+        5
+    );
+
+    assert!(DirectMessageAppUpdate::encode([7; 16], 5, b"{}", "", Vec::new(), 6).is_err());
+    for invalid in [Some(0), Some(4)] {
+        let mut body = update();
+        body.ext.checkpoint = invalid;
+        assert!(encode_canonical_body(&body).is_err(), "{invalid:?}");
+    }
+    let mut body = update();
+    body.ext.checkpoint = Some(3);
+    let encoded = encode_canonical_body(&body).unwrap();
+    assert!(encoded.len() <= WEBXDC_UPDATE_BODY_BYTES);
 }

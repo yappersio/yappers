@@ -199,12 +199,41 @@ describe("the host watchdog's heartbeat", () => {
     expect(posted).toEqual([{ type: "heartbeat" }, { type: "heartbeat" }]);
   });
 
-  it("tells the app when its stored updates are full", () => {
-    const { page } = load();
-    const yappers = (page.webxdc as unknown as { yappers: { storageFull: boolean } }).yappers;
+  // Final audit 2026-12-10: the app hears its share is nearly full before any update is refused,
+  // and full after, and a checkpoint posts as one so the host releases the device's older rows.
+  it("tells the app how full its share is and sends checkpoints", () => {
+    const { page, posted } = load();
+    type Yappers = {
+      storageFull: boolean;
+      storage: string;
+      onStorageChange: (listener: (state: string) => void) => () => void;
+      sendCheckpoint: (update: unknown, description?: string) => void;
+    };
+    const yappers = (page.webxdc as unknown as { yappers: Yappers }).yappers;
+    const tell = (page as unknown as { __webxdcStorageState: (state: string) => void })
+      .__webxdcStorageState;
+    const heard: string[] = [];
+    const stop = yappers.onStorageChange((state) => heard.push(state));
+    expect(yappers.storage).toBe("open");
     expect(yappers.storageFull).toBe(false);
-    (page as unknown as { __webxdcStorageFull: () => void }).__webxdcStorageFull();
+    tell("nearly_full");
+    expect(yappers.storage).toBe("nearly_full");
+    expect(yappers.storageFull).toBe(false);
+    tell("full");
     expect(yappers.storageFull).toBe(true);
+    tell("not a state");
+    expect(yappers.storage).toBe("full");
+    stop();
+    tell("open");
+    expect(yappers.storage).toBe("open");
+    expect(heard).toEqual(["nearly_full", "full"]);
+
+    yappers.sendCheckpoint({ whole: [1, 2] }, "saved");
+    (page.webxdc as unknown as { sendUpdate: (update: unknown) => void }).sendUpdate({ add: 3 });
+    expect(posted).toEqual([
+      { type: "send-update", payload: { whole: [1, 2] }, summary: "saved", checkpoint: true },
+      { type: "send-update", payload: { add: 3 }, summary: "" },
+    ]);
   });
 
   // Hostile audit YI-1: the frozen extension still lets the app hand the host its export, and

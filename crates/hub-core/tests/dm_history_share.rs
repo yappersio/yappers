@@ -198,7 +198,7 @@ fn app_update_entry() -> DmHistoryEntry {
         payload: BoundedBytes::new(br#"{"n":7}"#.to_vec()).unwrap(),
         summary: hub_core::bounded::BoundedString::new(String::new()).unwrap(),
         seen: BoundedVec::new(Vec::new()).unwrap(),
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     };
     DmHistoryEntry::encode(
         3,

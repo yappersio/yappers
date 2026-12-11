@@ -244,7 +244,7 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
     crate::webxdc_state::insert_instance_in_write(&write, &key, &record).unwrap();
     write.commit().unwrap();
     let body =
-        DirectMessageAppUpdate::encode(instance, 1, br#"{"item":"milk"}"#, "milk", Vec::new())
+        DirectMessageAppUpdate::encode(instance, 1, br#"{"item":"milk"}"#, "milk", Vec::new(), 0)
             .unwrap();
     let case = PacketCase::new(&f, 63, WEBXDC_UPDATE_CONTENT_TYPE, &body);
     let prepared = f

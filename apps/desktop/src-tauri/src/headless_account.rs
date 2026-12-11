@@ -807,7 +807,7 @@ impl HeadlessAccount {
             .await
             .map_err(|_| AccountError::new("webxdc_unavailable"))?;
         self.state
-            .webxdc_send_update(instance, &key, payload, summary)
+            .webxdc_send_update(instance, &key, payload, summary, false)
             .await?;
         Ok(json!({}))
     }
