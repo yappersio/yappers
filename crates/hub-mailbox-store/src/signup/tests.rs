@@ -678,3 +678,44 @@ fn a_signup_wave_raises_work_and_decays_slowly() {
         crate::work_floor::SIGNUP_MIN_BITS + 6
     );
 }
+
+/// MBX-13: 64 signups in one five-minute window on a quiet store used to lift
+/// the next newcomer's floor past the phone-friendly ceiling (the wave term
+/// was added after the clamp), past what a 120 s offer allows on one core.
+#[test]
+fn a_signup_burst_never_lifts_the_floor_past_the_phone_ceiling() {
+    use hub_core::mailbox::storage_types::control_rows::ControlCounter;
+    let mut f = Fixture::new(1);
+    f.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
+    let now = f.store.time(f.clock, false).unwrap();
+    let window = now / crate::work_floor::WINDOW_MS;
+    for count in [64, 256] {
+        {
+            let _writer = f.store.lock_writer().unwrap();
+            f.store
+                .ledger_write_locked(f.clock, false, |tx, _| {
+                    tables::put(
+                        tx,
+                        schema::SIGNUP_COUNTS,
+                        &crate::work_floor::wave_key(window),
+                        &ControlCounter {
+                            bucket: window,
+                            count,
+                            ext: Default::default(),
+                        },
+                    )
+                })
+                .unwrap()
+                .into_outcome();
+        }
+        let bits = f.store.signup_work_floor(&[7; 32], f.clock).unwrap();
+        assert!(
+            bits <= crate::work_floor::SIGNUP_MAX_BITS,
+            "after {count} signups a newcomer is asked for {bits} bits"
+        );
+        assert!(
+            bits > crate::work_floor::SIGNUP_MIN_BITS,
+            "the wave still raises the cost"
+        );
+    }
+}
