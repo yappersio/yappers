@@ -171,7 +171,7 @@ impl Store {
             actor,
             AuthReply {
                 incarnation: self.incarnation.0,
-                grant_digest: self.grant_digest_tx(tx, request.allocation)?,
+                grant_digest: self.auth_grant_digest_tx(tx, request.allocation)?,
                 roster_hash: floor.roster_hash,
                 control_revision: floor.roster_revision,
                 plan,

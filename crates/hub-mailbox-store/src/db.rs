@@ -52,12 +52,7 @@ pub struct Store {
     pub(crate) ledger: Database,
     pub(crate) config: StoreConfig,
     pub(crate) writer: Mutex<()>,
-    pub(crate) grant_digest_jobs: Mutex<
-        std::collections::BTreeMap<
-            hub_core::mailbox::ids::AllocationId,
-            crate::grants::digest::DigestJob,
-        >,
-    >,
+    pub(crate) grant_digest_jobs: Mutex<crate::grants::digest::DigestJobs>,
     pub(crate) authority_reads: crate::records::read_budget::AuthorityReadBudget,
     pub(crate) clock: Mutex<ClockState>,
     /// Uptime persisted when this process opened the store, and the

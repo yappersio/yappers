@@ -137,10 +137,86 @@ pub(crate) fn bounded_digest(
 
 /// Digest jobs held at once (SRV-10). Each is a hasher and a cursor, about
 /// 2 KiB; past this an established allocation's job evicts the largest
-/// unestablished one (MB-12).
+/// unestablished one (MB-12), and other allocations wait for a seat in turn
+/// (MBX-11).
 ///
 /// bound: live -- digest jobs in flight; an established job evicts the largest unestablished one.
 pub(crate) const MAX_DIGEST_JOBS: usize = 256;
+/// Allocations waiting for a digest seat, first come first seated (MBX-11). One id each; past
+/// this a newcomer is not queued and asks again when the scheduler visits it.
+///
+/// bound: live -- waiting allocations; each leaves when seated or when its digest is done.
+pub(crate) const MAX_DIGEST_WAITING: usize = 65_536;
+
+/// The digest jobs in their seats and the allocations waiting for one (MBX-11): a seat that
+/// frees goes to the allocation that waited longest, and a job that restarts while others
+/// wait goes to the back of the line, so restarting jobs cannot hold every seat.
+#[derive(Default)]
+pub(crate) struct DigestJobs {
+    jobs: std::collections::BTreeMap<AllocationId, DigestJob>,
+    waiting: std::collections::VecDeque<AllocationId>,
+    queued: std::collections::BTreeSet<AllocationId>,
+}
+impl std::ops::Deref for DigestJobs {
+    type Target = std::collections::BTreeMap<AllocationId, DigestJob>;
+    fn deref(&self) -> &Self::Target {
+        &self.jobs
+    }
+}
+impl std::ops::DerefMut for DigestJobs {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.jobs
+    }
+}
+impl DigestJobs {
+    /// Puts `allocation` at the back of the line unless it is in it already.
+    fn enqueue(&mut self, allocation: AllocationId) {
+        if !self.queued.contains(&allocation) && self.waiting.len() < MAX_DIGEST_WAITING {
+            self.queued.insert(allocation);
+            self.waiting.push_back(allocation);
+        }
+    }
+
+    fn leave_line(&mut self, allocation: AllocationId) {
+        if self.queued.remove(&allocation) {
+            self.waiting.retain(|waiting| *waiting != allocation);
+        }
+    }
+
+    /// Whether `allocation`, which has no seat, takes one now. A free seat goes to the
+    /// first waiting allocations in turn; an established allocation takes a free seat at
+    /// once, or evicts the largest unestablished job, which then waits at the back (MB-12).
+    /// Anyone else not seated joins the line.
+    fn take_seat(&mut self, allocation: AllocationId, established: bool) -> bool {
+        let free = MAX_DIGEST_JOBS.saturating_sub(self.jobs.len());
+        if free > 0 {
+            let turn = self
+                .waiting
+                .iter()
+                .take(free)
+                .any(|waiting| *waiting == allocation);
+            if established || turn || self.waiting.is_empty() {
+                self.leave_line(allocation);
+                return true;
+            }
+        } else if established {
+            let victim = self
+                .jobs
+                .iter()
+                .filter(|(_, job)| !job.established)
+                .max_by_key(|(_, job)| job.remaining())
+                .map(|(id, _)| *id);
+            if let Some(victim) = victim {
+                self.jobs.remove(&victim);
+                self.enqueue(victim);
+                self.leave_line(allocation);
+                return true;
+            }
+        }
+        self.enqueue(allocation);
+        false
+    }
+}
 
 impl DigestJob {
     fn remaining(&self) -> u32 {
@@ -149,16 +225,17 @@ impl DigestJob {
 }
 
 impl Store {
-    /// Unfinished digest jobs, so the scheduler keeps advancing them.
+    /// Unfinished or waiting digest jobs, so the scheduler keeps advancing them.
     pub(crate) fn grant_digests_pending(&self) -> Result<bool> {
-        Ok(!self
+        let jobs = self
             .grant_digest_jobs
             .lock()
-            .map_err(|_| StoreError::Poisoned)?
-            .is_empty())
+            .map_err(|_| StoreError::Poisoned)?;
+        Ok(!jobs.jobs.is_empty() || !jobs.waiting.is_empty())
     }
 
-    /// The allocation of the next unfinished job after `after`, wrapping.
+    /// The allocation to step next: the first waiting one while a seat is free (MBX-11),
+    /// else the next unfinished job after `after`, wrapping.
     pub(crate) fn next_grant_digest(
         &self,
         after: Option<AllocationId>,
@@ -167,6 +244,11 @@ impl Store {
             .grant_digest_jobs
             .lock()
             .map_err(|_| StoreError::Poisoned)?;
+        if jobs.jobs.len() < MAX_DIGEST_JOBS
+            && let Some(first) = jobs.waiting.front()
+        {
+            return Ok(Some(*first));
+        }
         let next = after.and_then(|after| {
             jobs.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
                 .next()
@@ -182,10 +264,12 @@ impl Store {
     /// SRV-10: every allocation has its own bounded job, and the scheduler
     /// advances them round-robin, one step each, so a huge or constantly
     /// changing grant set delays only its own digest. When all
-    /// [`MAX_DIGEST_JOBS`] are taken, a smaller job evicts the largest
-    /// unfinished one; otherwise this returns `RetryLater`. Restart loses only
-    /// hash progress, while persisted dirty state refuses stale Auth/GrantBatch
-    /// digests until a fresh rebuild finishes.
+    /// [`MAX_DIGEST_JOBS`] are taken, an established allocation's job evicts
+    /// the largest unestablished one; anyone else waits for a seat in turn
+    /// ([`DigestJobs`], MBX-11) and this returns `RetryLater`. Restart loses
+    /// only hash progress, while persisted dirty state refuses stale GrantBatch
+    /// digests until a fresh rebuild finishes (Auth answers the last finished
+    /// one meanwhile).
     pub fn maintain_grant_digest(
         &self,
         sample: ClockSample,
@@ -213,22 +297,18 @@ impl Store {
                 job.established = !self.config.is_public()
                     || crate::standing::load(tx, allocation)?
                         .is_some_and(|standing| standing.established(today));
-                // MB-12: when every job is taken, only an established
-                // allocation's job may evict, and only an unestablished
-                // allocation's job is evicted (the largest), so a fleet of
-                // small dirty Sybil jobs never pushes out the owner's digest.
-                if !jobs.contains_key(&allocation) && jobs.len() >= MAX_DIGEST_JOBS {
-                    let victim = jobs
-                        .iter()
-                        .filter(|(_, job)| !job.established)
-                        .max_by_key(|(_, job)| job.remaining())
-                        .map(|(id, _)| *id);
-                    match victim {
-                        Some(id) if job.established => {
-                            jobs.remove(&id);
-                        }
-                        _ => return Err(StoreError::RetryLater),
+                if jobs.contains_key(&allocation) {
+                    // MBX-11: a job that restarts while others wait gives its seat to
+                    // the first of them and waits at the back of the line.
+                    if !job.established && !jobs.waiting.is_empty() {
+                        jobs.remove(&allocation);
+                        jobs.enqueue(allocation);
+                        return Err(StoreError::RetryLater);
                     }
+                } else if !jobs.take_seat(allocation, job.established) {
+                    // MB-12 and MBX-11: only an established job evicts (the largest
+                    // unestablished one); anyone else waits for a seat in turn.
+                    return Err(StoreError::RetryLater);
                 }
                 jobs.insert(allocation, job);
             }
@@ -239,6 +319,7 @@ impl Store {
             Ok(Some(result)) => result,
             Ok(None) => {
                 jobs.remove(&allocation);
+                jobs.leave_line(allocation);
                 return Ok(true);
             }
             Err(StoreError::RetryLater) => return Err(StoreError::RetryLater),
@@ -332,6 +413,76 @@ mod eviction_tests {
                 Err(StoreError::RetryLater)
             ),
             "an established job is never evicted"
+        );
+    }
+
+    fn sybil(n: u64) -> AllocationId {
+        let mut id = [0xee; 32];
+        id[..8].copy_from_slice(&n.to_be_bytes());
+        AllocationId::from_bytes(id)
+    }
+
+    /// A usage row for `allocation` whose digest is dirty at `generation`,
+    /// with a grant set larger than one turn.
+    fn dirty_usage(f: &Fixture, allocation: AllocationId, generation: u64) {
+        f.store
+            .write(f.clock, false, |tx, _| {
+                tables::put(
+                    tx,
+                    schema::USAGE,
+                    &usage_key(allocation),
+                    &ControlUsage {
+                        active: 200,
+                        retired: 0,
+                        bytes: 0,
+                        digest_bytes: 200 * 100,
+                        digest_generation: generation,
+                        digest: None,
+                        ext: Default::default(),
+                    },
+                )
+            })
+            .unwrap()
+            .into_outcome();
+    }
+
+    /// MBX-11: a job that restarts gives its seat to the allocation that has
+    /// waited longest, and a newcomer queues behind it instead of taking the
+    /// freed seat, so restarting Sybil jobs cannot hold every seat.
+    #[test]
+    fn seats_go_first_in_first_out_and_a_restarting_job_goes_to_the_back() {
+        let f = Fixture::new(1);
+        dirty(&f);
+        fill(&f, false);
+        let generation = f
+            .store
+            .read(|tx| tables::get::<ControlUsage>(tx, schema::USAGE, &usage_key(f.allocation)))
+            .unwrap()
+            .unwrap()
+            .digest_generation;
+        assert!(matches!(
+            f.store.maintain_grant_digest(f.clock, f.allocation),
+            Err(StoreError::RetryLater)
+        ));
+        // A Sybil changes a grant: its job restarts and leaves its seat.
+        dirty_usage(&f, sybil(0), generation + 1);
+        assert!(matches!(
+            f.store.maintain_grant_digest(f.clock, sybil(0)),
+            Err(StoreError::RetryLater)
+        ));
+        // The scheduler offers the waiting owner the freed seat ...
+        assert_eq!(f.store.next_grant_digest(None).unwrap(), Some(f.allocation));
+        // ... and a newcomer queues behind it rather than taking the seat.
+        dirty_usage(&f, sybil(10_000), 1);
+        assert!(matches!(
+            f.store.maintain_grant_digest(f.clock, sybil(10_000)),
+            Err(StoreError::RetryLater)
+        ));
+        assert!(
+            f.store
+                .maintain_grant_digest(f.clock, f.allocation)
+                .unwrap(),
+            "the owner that waited first gets the seat and finishes"
         );
     }
 }

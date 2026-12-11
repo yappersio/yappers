@@ -266,7 +266,9 @@ impl Store {
                 .digest_generation
                 .checked_add(1)
                 .ok_or(StoreError::Integrity)?;
-            usage.digest = None;
+            if let Some(settled) = usage.digest.take() {
+                usage.ext.settled_digest = Some(settled);
+            }
             let new_charge = charge_usage(Some(&usage), &usage_key)?;
             self.change_control_charge(tx, access.allocation, old_charge, new_charge)?;
             restrictive &= new_charge <= old_charge;
@@ -312,6 +314,24 @@ impl Store {
             results: BoundedVec::new(results).map_err(|_| StoreError::Malformed)?,
             ext: Default::default(),
         }))
+    }
+
+    /// The grant digest `Auth` answers with (MBX-11): the current one, or while its rebuild
+    /// waits for a seat, the last finished one, so a dirty digest never refuses sign-in. A
+    /// client whose own set differs from it asks again later, as for any change in flight;
+    /// grant batches and their replies still need the exact current digest.
+    pub(crate) fn auth_grant_digest_tx(
+        &self,
+        tx: &impl ReadTables,
+        allocation: AllocationId,
+    ) -> Result<[u8; 32]> {
+        match tables::get::<ControlUsage>(tx, schema::USAGE, &usage_key(allocation))? {
+            Some(usage) => usage
+                .digest
+                .or(usage.ext.settled_digest)
+                .ok_or(StoreError::RetryLater),
+            None => digest::empty(self.config.store_id, allocation),
+        }
     }
 
     pub(crate) fn grant_digest_tx(

@@ -145,3 +145,59 @@ fn cached_digest_lookup_does_not_scan_grant_rows() {
         expected
     );
 }
+
+/// MBX-11: 256 Sybil jobs holding every digest seat used to leave an
+/// unestablished owner with more than 128 grants without any digest, so its
+/// `Auth` answered `RETRY_LATER`. Auth now answers with the last finished
+/// digest while the rebuild waits for a seat.
+#[test]
+fn auth_keeps_the_last_finished_digest_while_sybil_jobs_hold_every_seat() {
+    let f = Fixture::new(1);
+    for (from, through) in [(1, 64), (65, 128)] {
+        f.store
+            .grant_batch(
+                &f.actors[0],
+                &f.context(0, 30),
+                &batch(&f, from, through, 2),
+                f.clock,
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    let settled = full_digest(&f);
+    {
+        let usage: ControlUsage = f
+            .store
+            .read(|tx| tables::get(tx, schema::USAGE, &usage_key(f.allocation)))
+            .unwrap()
+            .unwrap();
+        let mut jobs = f.store.grant_digest_jobs.lock().unwrap();
+        for n in 0..digest::MAX_DIGEST_JOBS {
+            let mut id = [0xee; 32];
+            id[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            let allocation = AllocationId::from_bytes(id);
+            jobs.insert(
+                allocation,
+                digest::start(f.store.config.store_id, allocation, &usage).unwrap(),
+            );
+        }
+    }
+    assert!(matches!(
+        f.store.grant_batch(
+            &f.actors[0],
+            &f.context(0, 31),
+            &batch(&f, 129, 129, 2),
+            f.clock
+        ),
+        Err(StoreError::RetryLater)
+    ));
+    assert!(matches!(
+        f.store.maintain_grant_digest(f.clock, f.allocation),
+        Err(StoreError::RetryLater)
+    ));
+    let digest = f
+        .store
+        .read(|tx| f.store.auth_grant_digest_tx(tx, f.allocation))
+        .expect("Auth answers while the rebuild waits for a seat");
+    assert_eq!(digest, settled, "the last finished digest");
+}
