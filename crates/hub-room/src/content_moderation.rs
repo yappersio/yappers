@@ -33,8 +33,12 @@
 //!   [`SPACE_MESSAGE_RATE_LIMIT_CREATES`] creates in the channel, merged
 //!   across its devices in signed-time order, all lie within
 //!   [`SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`] before it.
-//! - **Lane times**: a create signed earlier than its predecessor in its
-//!   lane chain.
+//! - **Lane times** ([`lane_time_backwards`]): a create signed earlier than
+//!   its predecessor in its lane chain, by no more than the allowed skew. A
+//!   predecessor more than the skew ahead of the create was signed by a
+//!   wrong clock, so the step back from it is accepted: one message dated
+//!   far ahead never hides its author's later ones until its date
+//!   ([`lane_stamp`] is what an honest device signs).
 //!
 //! # Timeouts
 //!
@@ -743,6 +747,37 @@ pub fn slow_mode_free_at(previous: Option<u64>, seconds: u32) -> Option<u64> {
 #[must_use]
 pub fn within_slow_mode(created_at_ms: u64, previous: Option<u64>, seconds: u32) -> bool {
     slow_mode_free_at(previous, seconds).is_some_and(|free_at| created_at_ms < free_at)
+}
+
+/// Lane times (P-MODERATION-SCALE section 4): whether a create signed at
+/// `created_at_ms` steps back from its lane predecessor, signed at
+/// `previous_ms`, which gives it no effect. Only a step of at most
+/// [`ALLOWED_CLOCK_SKEW_MS`] counts: a predecessor further ahead than that
+/// was dated by a wrong clock (every reader holds such content from view
+/// until its time), and a step back from it is the clock being corrected.
+/// Judged on the two signed times alone, so every device judges the same.
+#[must_use]
+pub fn lane_time_backwards(created_at_ms: u64, previous_ms: u64) -> bool {
+    created_at_ms < previous_ms
+        && previous_ms <= created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
+
+/// The time an honest device signs its next lane operation at, at `now_ms`,
+/// when its lane predecessor was signed at `previous_ms`: never earlier than
+/// the predecessor while it lies within [`ALLOWED_CLOCK_SKEW_MS`] of now, so
+/// a clock that steps back a little never costs a message, and `now_ms`
+/// once the predecessor is further ahead (a clock that was far ahead and was
+/// corrected), which [`lane_time_backwards`] accepts. The floor cannot be
+/// capped below the skew (as `hub_core::message_clock::author_stamp` caps a
+/// DM's): a stamp under its predecessor by less than the skew has no effect.
+#[must_use]
+pub fn lane_stamp(now_ms: u64, previous_ms: Option<u64>) -> u64 {
+    match previous_ms {
+        Some(previous) if previous <= now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) => {
+            now_ms.max(previous)
+        }
+        _ => now_ms,
+    }
 }
 
 /// When a member who joined at `joined_at_ms` may first create under a

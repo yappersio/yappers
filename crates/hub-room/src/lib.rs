@@ -13,10 +13,10 @@ pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityEr
 pub use content_moderation::{
     JoinGuardVersion, MODERATION_EXEMPT, ModerationCover, ModerationPrune, ModerationPurge,
     ModerationRecord, ModerationSetting, ModerationTimeout, NEWCOMER_MENTIONS,
-    NEWCOMER_PROBATION_MS, OnboardingAcceptance, OnboardingVersion, SpaceModeration,
-    new_member_wait_free_at, over_rate_limit, prune_cutoff_allowed, rate_limit_free_at,
-    slow_mode_free_at, timeout_until_allowed, within_new_member_wait, within_newcomer_probation,
-    within_slow_mode,
+    NEWCOMER_PROBATION_MS, OnboardingAcceptance, OnboardingVersion, SpaceModeration, lane_stamp,
+    lane_time_backwards, new_member_wait_free_at, over_rate_limit, prune_cutoff_allowed,
+    rate_limit_free_at, slow_mode_free_at, timeout_until_allowed, within_new_member_wait,
+    within_newcomer_probation, within_slow_mode,
 };
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceAutoModPart,
