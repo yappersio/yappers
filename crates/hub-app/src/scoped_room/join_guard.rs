@@ -27,7 +27,9 @@
 //! and the requester's account. Work for the seed of this hour or the last
 //! is checked; a stale seed is answered with a fresh one. Before it runs
 //! Argon2 the device spends a cheap rate check: each requester account gets
-//! [`VERIFICATIONS_PER_REQUESTER`] verifications a minute in each Space, and
+//! [`VERIFICATIONS_PER_REQUESTER`] verifications a minute in each Space, each
+//! source network (a /24, a /48, or every relayed link together) a part of the
+//! Space's share, so one network's fresh junk accounts never spend all of it, and
 //! the whole device may start [`VERIFICATIONS_PER_WINDOW`] a minute across
 //! every Space; past either the session closes `BUSY`. F2/G3: every Space
 //! with live join links reserves a share of the device's minute -- `ceil(window /
@@ -72,6 +74,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::IpAddr,
     sync::{
         Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -234,6 +237,50 @@ impl Window {
 struct Verifications {
     window: Window,
     by_requester: BTreeMap<AccountId, u8>,
+    /// What each source group spent of the Space's share (see [`SourceGroup`]).
+    by_group: BTreeMap<SourceGroup, usize>,
+}
+
+/// Where a join came from, for the Space's verification share: fresh accounts and endpoint
+/// keys cost nothing, so one network's junk proofs spend its own part of the Space's share,
+/// never the whole of it, and honest joiners from elsewhere still verify. A direct link groups
+/// by its address's /24 (IPv4) or /48 (IPv6); relayed links carry no address of their own and
+/// share one group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SourceGroup {
+    V4([u8; 3]),
+    V6([u8; 6]),
+    Relayed,
+}
+
+impl SourceGroup {
+    fn of(source_ip: Option<IpAddr>) -> Self {
+        match source_ip {
+            Some(IpAddr::V4(address)) => {
+                let [a, b, c, _] = address.octets();
+                Self::V4([a, b, c])
+            }
+            Some(IpAddr::V6(address)) => {
+                let octets = address.octets();
+                match address.to_ipv4_mapped() {
+                    Some(mapped) => Self::of(Some(IpAddr::V4(mapped))),
+                    None => Self::V6(octets[..6].try_into().expect("fixed prefix")),
+                }
+            }
+            None => Self::Relayed,
+        }
+    }
+
+    /// The most of a Space's `cap` verifications this group may spend in one window: a
+    /// quarter for one network, half for every relayed link together, and never less than
+    /// one requester's own rate.
+    fn share(self, cap: usize) -> usize {
+        let part = match self {
+            Self::Relayed => cap / 2,
+            Self::V4(_) | Self::V6(_) => cap / 4,
+        };
+        part.max(usize::from(VERIFICATIONS_PER_REQUESTER))
+    }
 }
 
 struct VerifiedWork {
@@ -295,12 +342,14 @@ impl JoinGuard {
     /// What a request through `link_operation_id` by `requester` carrying
     /// `work` must do next (see the module doc). A request without work, or
     /// with work for a seed no longer accepted, counts as an ask.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check(
         &self,
         room_id: RoomId,
         link_operation_id: RoomOperationId,
         requester: AccountId,
         source: IrohEndpointId,
+        source_ip: Option<IpAddr>,
         work: Option<RoomJoinLinkWork>,
         now_ms: u64,
     ) -> Result<WorkCheck, JoinGuardEntropyError> {
@@ -364,7 +413,13 @@ impl JoinGuard {
         if !within_reserve && shared_used >= shared {
             return Ok(WorkCheck::Busy);
         }
-        if !room.verifications.take(requester, now_ms) {
+        // The Space's share is charged by source group before any Argon2 runs, so one
+        // network's junk proofs never spend the whole of it.
+        let group = SourceGroup::of(source_ip);
+        if !room
+            .verifications
+            .take(requester, group, group.share(cap), now_ms)
+        {
             return Ok(WorkCheck::Busy);
         }
         if !within_reserve {
@@ -649,19 +704,34 @@ impl Verifications {
     fn roll(&mut self, now_ms: u64) {
         if self.window.roll(now_ms) {
             self.by_requester.clear();
+            self.by_group.clear();
         }
     }
 
-    /// Spends one verification of `requester`, false past its rate in this
-    /// Space. A requester enters the book only with a verification, so it
-    /// holds at most [`VERIFICATIONS_PER_WINDOW`] requesters.
-    fn take(&mut self, requester: AccountId, now_ms: u64) -> bool {
+    /// Spends one verification of `requester` from `group`, false past the requester's rate
+    /// in this Space or past the group's `share`. A requester or group enters the book only
+    /// with a verification, so each holds at most [`VERIFICATIONS_PER_WINDOW`] entries.
+    fn take(
+        &mut self,
+        requester: AccountId,
+        group: SourceGroup,
+        share: usize,
+        now_ms: u64,
+    ) -> bool {
         self.roll(now_ms);
-        let spent = self.by_requester.entry(requester).or_default();
-        if *spent >= VERIFICATIONS_PER_REQUESTER {
+        if self
+            .by_group
+            .get(&group)
+            .is_some_and(|spent| *spent >= share)
+            || self
+                .by_requester
+                .get(&requester)
+                .is_some_and(|spent| *spent >= VERIFICATIONS_PER_REQUESTER)
+        {
             return false;
         }
-        *spent += 1;
+        *self.by_requester.entry(requester).or_default() += 1;
+        *self.by_group.entry(group).or_default() += 1;
         self.window.count += 1;
         true
     }
@@ -759,9 +829,34 @@ mod tests {
         IrohEndpointId::from_bytes([byte; 32])
     }
 
+    impl JoinGuard {
+        /// [`JoinGuard::check`] for a join from `source`'s own network: each test endpoint
+        /// dials from a /24 of its own.
+        fn check_test(
+            &self,
+            room_id: RoomId,
+            link_operation_id: RoomOperationId,
+            requester: AccountId,
+            source: IrohEndpointId,
+            work: Option<RoomJoinLinkWork>,
+            now_ms: u64,
+        ) -> Result<WorkCheck, JoinGuardEntropyError> {
+            let network = source.as_bytes()[0];
+            self.check(
+                room_id,
+                link_operation_id,
+                requester,
+                source,
+                Some(IpAddr::from([10, network, 0, 1])),
+                work,
+                now_ms,
+            )
+        }
+    }
+
     fn ask(guard: &JoinGuard, byte: u8, now_ms: u64) -> RoomJoinLinkWorkAsk {
         match guard
-            .check(room(), link(), requester(byte), source(byte), None, now_ms)
+            .check_test(room(), link(), requester(byte), source(byte), None, now_ms)
             .unwrap()
         {
             WorkCheck::Ask(ask) => ask,
@@ -803,7 +898,7 @@ mod tests {
         };
         let verify = |now_ms| {
             guard
-                .check(room(), link(), requester(3), source(3), Some(work), now_ms)
+                .check_test(room(), link(), requester(3), source(3), Some(work), now_ms)
                 .unwrap()
         };
         assert!(matches!(
@@ -817,7 +912,7 @@ mod tests {
         }
         // Another Space's seed differs.
         let other = guard
-            .check(
+            .check_test(
                 RoomId::from_bytes([9; 32]),
                 link(),
                 requester(3),
@@ -844,7 +939,7 @@ mod tests {
             bits,
             ..
         } = guard
-            .check(room(), link(), requester(3), source(3), Some(solved), now)
+            .check_test(room(), link(), requester(3), source(3), Some(solved), now)
             .unwrap()
         else {
             panic!("first proof must be checked");
@@ -856,7 +951,7 @@ mod tests {
         for _ in 0..12 {
             assert_eq!(
                 guard
-                    .check(
+                    .check_test(
                         room(),
                         link(),
                         requester(3),
@@ -873,7 +968,7 @@ mod tests {
         changed.work.nonce[0] ^= 1;
         assert!(matches!(
             guard
-                .check(
+                .check_test(
                     room(),
                     link(),
                     requester(3),
@@ -886,7 +981,7 @@ mod tests {
         ));
         assert!(matches!(
             guard
-                .check(
+                .check_test(
                     room(),
                     RoomOperationId::from_bytes([9; 32]),
                     requester(3),
@@ -899,7 +994,7 @@ mod tests {
         ));
         assert!(matches!(
             guard
-                .check(
+                .check_test(
                     room(),
                     link(),
                     requester(4),
@@ -914,11 +1009,11 @@ mod tests {
             ask(&guard, 3, now + 3);
         }
         assert!(
-            matches!(guard.check(room(), link(), requester(3), source(3), Some(solved), now + 4).unwrap(), WorkCheck::Verify { bits: needed, .. } if needed > bits)
+            matches!(guard.check_test(room(), link(), requester(3), source(3), Some(solved), now + 4).unwrap(), WorkCheck::Verify { bits: needed, .. } if needed > bits)
         );
         assert!(matches!(
             guard
-                .check(
+                .check_test(
                     room(),
                     link(),
                     requester(3),
@@ -955,7 +1050,7 @@ mod tests {
         }
         assert_eq!(guard.lock().verified.len(), VERIFICATIONS_PER_WINDOW);
         guard
-            .check(
+            .check_test(
                 room(),
                 link(),
                 requester(3),
@@ -976,8 +1071,9 @@ mod tests {
             seed,
             work: RequestWork { nonce: [7; 16] },
         });
-        let check =
-            |byte, now_ms| guard.check(room(), link(), requester(byte), source(byte), work, now_ms);
+        let check = |byte, now_ms| {
+            guard.check_test(room(), link(), requester(byte), source(byte), work, now_ms)
+        };
         for _ in 0..VERIFICATIONS_PER_REQUESTER {
             assert!(matches!(check(3, start).unwrap(), WorkCheck::Verify { .. }));
         }
@@ -1010,7 +1106,7 @@ mod tests {
         let clean = RoomId::from_bytes([4; 32]);
         let work = |room_id| {
             let seed = match guard
-                .check(room_id, link(), requester(1), source(1), None, start)
+                .check_test(room_id, link(), requester(1), source(1), None, start)
                 .unwrap()
             {
                 WorkCheck::Ask(ask) => ask.seed,
@@ -1024,7 +1120,7 @@ mod tests {
         let flooded_work = work(flooded);
         let check = |room_id, byte, work| {
             guard
-                .check(room_id, link(), requester(byte), source(byte), work, start)
+                .check_test(room_id, link(), requester(byte), source(byte), work, start)
                 .unwrap()
         };
         // Thirty failing accounts spend their own minutes, leaving room in
@@ -1052,7 +1148,7 @@ mod tests {
         // The next minute the failed requester verifies again.
         assert!(matches!(
             guard
-                .check(
+                .check_test(
                     flooded,
                     link(),
                     requester(1),
@@ -1063,6 +1159,70 @@ mod tests {
                 .unwrap(),
             WorkCheck::Verify { .. }
         ));
+    }
+
+    /// Junk proofs from one network -- fresh accounts and endpoint keys cost nothing -- spend
+    /// only that network's part of the Space's share before Argon2 runs, so an honest joiner
+    /// from elsewhere still verifies in the same minute.
+    #[test]
+    fn one_networks_junk_accounts_never_busy_honest_joiners() {
+        let guard = JoinGuard::default();
+        let start = 10 * SEED_PERIOD_MS;
+        let flooded = room();
+        let seed = match guard
+            .check_test(flooded, link(), requester(1), source(1), None, start)
+            .unwrap()
+        {
+            WorkCheck::Ask(ask) => ask.seed,
+            other => panic!("expected an ask, got {other:?}"),
+        };
+        let junk = Some(RoomJoinLinkWork {
+            seed,
+            work: RequestWork { nonce: [7; 16] },
+        });
+        let host = Some(IpAddr::from([203, 0, 113, 9]));
+        let mut verified = 0;
+        for byte in 10..130_u8 {
+            let address = [203, 0, 113, byte];
+            match guard
+                .check(
+                    flooded,
+                    link(),
+                    requester(byte),
+                    source(byte),
+                    Some(IpAddr::from(address)),
+                    junk,
+                    start,
+                )
+                .unwrap()
+            {
+                WorkCheck::Verify { .. } => {
+                    guard.note_failed(requester(byte), source(byte), start);
+                    verified += 1;
+                }
+                WorkCheck::Busy => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(verified, SourceGroup::of(host).share(space_cap(1)));
+        assert!(verified < space_cap(1));
+        assert!(
+            matches!(
+                guard
+                    .check(
+                        flooded,
+                        link(),
+                        requester(250),
+                        source(250),
+                        Some(IpAddr::from([198, 51, 100, 7])),
+                        junk,
+                        start,
+                    )
+                    .unwrap(),
+                WorkCheck::Verify { .. }
+            ),
+            "an honest joiner from another network was refused"
+        );
     }
 
     /// F2: a Space flooded from fresh requester/source pairs can spend only
@@ -1076,7 +1236,7 @@ mod tests {
         let clean = RoomId::from_bytes([4; 32]);
         let work = |room_id| {
             let seed = match guard
-                .check(room_id, link(), requester(1), source(1), None, start)
+                .check_test(room_id, link(), requester(1), source(1), None, start)
                 .unwrap()
             {
                 WorkCheck::Ask(ask) => ask.seed,
@@ -1093,13 +1253,13 @@ mod tests {
         // and each holds half the window.
         assert!(matches!(
             guard
-                .check(clean, link(), requester(2), source(2), None, start)
+                .check_test(clean, link(), requester(2), source(2), None, start)
                 .unwrap(),
             WorkCheck::Ask(_)
         ));
         let check = |room_id, byte, work| {
             guard
-                .check(room_id, link(), requester(byte), source(byte), work, start)
+                .check_test(room_id, link(), requester(byte), source(byte), work, start)
                 .unwrap()
         };
         let mut verified = 0;
@@ -1131,7 +1291,7 @@ mod tests {
         let flooded = room();
         let later = RoomId::from_bytes([4; 32]);
         let seed = match guard
-            .check(flooded, link(), requester(1), source(1), None, start)
+            .check_test(flooded, link(), requester(1), source(1), None, start)
             .unwrap()
         {
             WorkCheck::Ask(ask) => ask.seed,
@@ -1144,7 +1304,7 @@ mod tests {
         let mut verified = 0;
         for byte in 10..130_u8 {
             match guard
-                .check(
+                .check_test(
                     flooded,
                     link(),
                     requester(byte),
@@ -1165,7 +1325,7 @@ mod tests {
         assert_eq!(verified, space_cap(1));
         // Space B is touched only now, after the flood.
         let seed = match guard
-            .check(later, link(), requester(250), source(250), None, start)
+            .check_test(later, link(), requester(250), source(250), None, start)
             .unwrap()
         {
             WorkCheck::Ask(ask) => ask.seed,
@@ -1174,7 +1334,7 @@ mod tests {
         assert!(
             matches!(
                 guard
-                    .check(
+                    .check_test(
                         later,
                         link(),
                         requester(251),
@@ -1203,7 +1363,7 @@ mod tests {
         let third = RoomId::from_bytes([5; 32]);
         let work = |room_id| {
             let seed = match guard
-                .check(room_id, link(), requester(1), source(1), None, start)
+                .check_test(room_id, link(), requester(1), source(1), None, start)
                 .unwrap()
             {
                 WorkCheck::Ask(ask) => ask.seed,
@@ -1218,7 +1378,7 @@ mod tests {
         let second_work = work(second);
         let check = |room_id, byte, work| {
             guard
-                .check(room_id, link(), requester(byte), source(byte), work, start)
+                .check_test(room_id, link(), requester(byte), source(byte), work, start)
                 .unwrap()
         };
         for (room_id, bytes, promised) in [
@@ -1255,7 +1415,7 @@ mod tests {
         for room_index in 0..3_u8 {
             let room_id = RoomId::from_bytes([room_index + 1; 32]);
             let work = match guard
-                .check(room_id, link(), requester(1), source(1), None, start)
+                .check_test(room_id, link(), requester(1), source(1), None, start)
                 .unwrap()
             {
                 WorkCheck::Ask(ask) => Some(RoomJoinLinkWork {
@@ -1267,7 +1427,7 @@ mod tests {
             for byte in 10..=80 {
                 if matches!(
                     guard
-                        .check(room_id, link(), requester(byte), source(byte), work, start)
+                        .check_test(room_id, link(), requester(byte), source(byte), work, start)
                         .unwrap(),
                     WorkCheck::Verify { .. }
                 ) {
@@ -1297,7 +1457,7 @@ mod tests {
         let WorkCheck::Verify {
             bits, retry_bits, ..
         } = guard
-            .check(
+            .check_test(
                 room(),
                 link(),
                 requester(3),
@@ -1334,7 +1494,7 @@ mod tests {
         // No failure was noted: the requester may ask again at once.
         assert!(matches!(
             guard
-                .check(room(), link(), requester(3), source(3), None, start + 3)
+                .check_test(room(), link(), requester(3), source(3), None, start + 3)
                 .unwrap(),
             WorkCheck::Ask(_)
         ));
@@ -1352,7 +1512,7 @@ mod tests {
             .await
             .unwrap();
         let verifies = |byte| match guard
-            .check(
+            .check_test(
                 room(),
                 link(),
                 requester(byte),
@@ -1417,7 +1577,7 @@ mod tests {
         // One endpoint cycling accounts is one asker.
         for index in 0..WORK_TRIGGER_ASKS as u8 + 2 {
             let check = guard
-                .check(
+                .check_test(
                     room(),
                     link(),
                     requester(240 - index),
@@ -1429,7 +1589,7 @@ mod tests {
             assert!(matches!(check, WorkCheck::Ask(_)));
         }
         let WorkCheck::Ask(cycled) = guard
-            .check(room(), link(), requester(99), source(7), None, start + 401)
+            .check_test(room(), link(), requester(99), source(7), None, start + 401)
             .unwrap()
         else {
             panic!("expected an ask");
