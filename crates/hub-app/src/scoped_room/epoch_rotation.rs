@@ -111,9 +111,22 @@
 //!   grant of it targets: a new sibling reads everything its account reads,
 //!   and nothing more.
 //! - **Other readers** seal the current epoch to each active device of the
-//!   account that lacks it, and a retained epoch only when the account holds
-//!   it on no active device -- after a seed recovery that revoked every old
-//!   device, say, when the account reads the channel's whole history.
+//!   account that lacks it, and each epoch of the account's history there --
+//!   every retained one when it reads the whole history, else the epoch its
+//!   first counted key reached and every later one (audit 2026-12-10 HIGH-2)
+//!   -- to each active device lacking it. Its own devices seal first: the
+//!   other readers' sweep waits a while (`super::sweep`'s "Who seals a changed
+//!   account's devices"), so a device still lacking a key then has no live
+//!   sibling holding it -- a restore from the recovery words, whose lost
+//!   devices stay active (audit 2026-12-10 HIGH-1, scenario C).
+//! - **Any reader**, `manage_channels` or not (audit 2026-12-10 HIGH-1),
+//!   seals those keys: a seal needs read access alone and its recipient opens
+//!   it against the announcement's commitment, so a restored account in a
+//!   Space no other `manage_channels` holder reaches -- its owner gone, or
+//!   the owner itself restoring -- still regains its history. A member's seal
+//!   counts for no other account (review finding 2), so a member takes the
+//!   seals of every reader for held ([`EpochDeviceHolders::claimed`]) and
+//!   ranks behind the `manage_channels` holders (`super::sweep`).
 //! - **Rotation.** A `manage_channels` holder rotates a channel whose
 //!   current epoch reached a device its account's governance shows revoked
 //!   ([`reached_revoked_device`]): nothing written there from then on is
@@ -379,7 +392,11 @@ pub(super) fn reads_whole_history(
 /// ADR 0055 plan slice S37e: every epoch of `channel_id` in `state` the
 /// active devices of `recipient`'s account lack and are owed (see the module
 /// doc's "Devices"), by the grants in `holders`; empty when the account does
-/// not read the channel or lacks nothing. Reads no key.
+/// not read the channel or lacks nothing. Reads no key. For another account
+/// an epoch is owed when some active device lacks it and it is the current
+/// one or of the account's history: every one for a whole-history reader,
+/// else from the first epoch the account holds a counted key of, on any of
+/// its devices, revoked ones included (audit 2026-12-10 HIGH-1 and HIGH-2).
 pub(super) fn account_devices_lacking(
     state: &GovernanceState,
     channel_id: RoomChannelId,
@@ -396,6 +413,7 @@ pub(super) fn account_devices_lacking(
     };
     let devices = AccountDevices::of(recipient);
     let whole_history = reads_whole_history(state, account_id, channel_id);
+    let history_from = holders.first_held(account_id);
     state
         .channel_key_epochs(channel_id)
         .filter(|epoch| {
@@ -403,7 +421,8 @@ pub(super) fn account_devices_lacking(
             !devices.active.iter().all(|key| holding.contains(key))
                 && (own
                     || epoch.epoch_id == current.epoch_id
-                    || (whole_history && devices.active.iter().all(|key| !holding.contains(key))))
+                    || whole_history
+                    || history_from.is_some_and(|first| epoch.epoch >= first))
         })
         .map(|epoch| epoch.epoch_id)
         .collect()
@@ -507,6 +526,10 @@ impl AccountDevices {
 /// once per channel.
 pub(super) struct EpochDeviceHolders {
     holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>>,
+    /// Audit 2026-12-10 HIGH-2: the lowest number among the channel's epochs
+    /// each account holds a counted key of, on any device, revoked ones
+    /// included: where its history there starts.
+    first: BTreeMap<AccountId, u32>,
     none: BTreeSet<(DeviceId, u32)>,
 }
 
@@ -518,22 +541,70 @@ impl EpochDeviceHolders {
         state: &GovernanceState,
         channel_id: RoomChannelId,
     ) -> Result<Self, ScopedRoomError> {
-        let mut holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>> =
-            BTreeMap::new();
+        let mut holders = Self::empty();
         for epoch in state.channel_key_epochs(channel_id) {
             for (account_id, device_id, generation) in
                 index::counted_key_holders(store, state, epoch.epoch_id)?
             {
-                holders
-                    .entry((epoch.epoch_id, account_id))
-                    .or_default()
-                    .insert((device_id, generation));
+                holders.insert(epoch, account_id, (device_id, generation), true);
             }
         }
-        Ok(Self {
-            holders,
+        Ok(holders)
+    }
+
+    /// Audit 2026-12-10 HIGH-1: [`Self::of`] with the keys a member reading
+    /// `channel_id` sealed taken for held too ([`index::claimed_key_holders`]):
+    /// what a sweep without `manage_channels` seals another account's devices
+    /// against, so that once one member's seal reached a device no other
+    /// member seals it again. Only counted keys say where an account's
+    /// history starts ([`Self::first_held`]).
+    pub(super) fn claimed(
+        store: &Store,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+    ) -> Result<Self, ScopedRoomError> {
+        let mut holders = Self::empty();
+        for epoch in state.channel_key_epochs(channel_id) {
+            for (account_id, device_id, generation, counts) in
+                index::claimed_key_holders(store, state, epoch.epoch_id, channel_id)?
+            {
+                holders.insert(epoch, account_id, (device_id, generation), counts);
+            }
+        }
+        Ok(holders)
+    }
+
+    fn empty() -> Self {
+        Self {
+            holders: BTreeMap::new(),
+            first: BTreeMap::new(),
             none: BTreeSet::new(),
-        })
+        }
+    }
+
+    fn insert(
+        &mut self,
+        epoch: &ScopedChannelKeyEpoch,
+        account_id: AccountId,
+        device: (DeviceId, u32),
+        counts: bool,
+    ) {
+        self.holders
+            .entry((epoch.epoch_id, account_id))
+            .or_default()
+            .insert(device);
+        if counts {
+            self.first
+                .entry(account_id)
+                .and_modify(|first| *first = (*first).min(epoch.epoch))
+                .or_insert(epoch.epoch);
+        }
+    }
+
+    /// Audit 2026-12-10 HIGH-2: the lowest number among the channel's epochs
+    /// `account_id` holds a counted key of, on any device; `None` for none.
+    pub(super) fn first_held(&self, account_id: AccountId) -> Option<u32> {
+        self.first.get(&account_id).copied()
     }
 
     /// A reader only needs its own bounded device set; other accounts' holder rows are irrelevant.
@@ -543,7 +614,7 @@ impl EpochDeviceHolders {
         channel: RoomChannelId,
         author: &AcceptedRoomAccountAuthority,
     ) -> Result<Self, ScopedRoomError> {
-        let mut holders = BTreeMap::new();
+        let mut holders = Self::empty();
         let account = author.account_id();
         for epoch in state.channel_key_epochs(channel) {
             for device in served_devices(author) {
@@ -568,18 +639,17 @@ impl EpochDeviceHolders {
                             seal,
                         )?
                     {
-                        holders
-                            .entry((epoch.epoch_id, account))
-                            .or_insert_with(BTreeSet::new)
-                            .insert((device.device_id, device.device_generation));
+                        holders.insert(
+                            epoch,
+                            account,
+                            (device.device_id, device.device_generation),
+                            true,
+                        );
                     }
                 }
             }
         }
-        Ok(Self {
-            holders,
-            none: BTreeSet::new(),
-        })
+        Ok(holders)
     }
 
     /// Every device of `account_id` a sealed key of `epoch_id` targets.
@@ -1805,11 +1875,10 @@ impl ScopedRoomUseCases {
     /// account lack in `channel_id` by `state`, sealed as `author`'s `device`
     /// (see the module doc's "Devices"): for the local account every epoch
     /// this device can open to each active own device no grant of it
-    /// targets; for another account the current epoch to each active device
-    /// lacking it, and -- when the account reads the channel's whole history
-    /// -- each retained epoch it holds on no active device. Nothing for an
-    /// account that does not read the channel. `holders` are the channel's
-    /// grants in `state`.
+    /// targets; for another account the current epoch and each epoch of its
+    /// history there ([`account_devices_lacking`]) to each active device
+    /// lacking it. Nothing for an account that does not read the channel.
+    /// `holders` are the channel's grants in `state`.
     pub(super) fn seal_account_devices(
         &self,
         device: &DeviceKeyBundle,
