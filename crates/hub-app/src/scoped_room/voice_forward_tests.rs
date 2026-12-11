@@ -330,7 +330,7 @@ fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
     tokio::spawn(async move {
         while let Ok(link) = listener.accept().await {
             // As the router admits them: every test peer is a Space member.
-            let Some(link) = capacity.admit_inbound(link, true) else {
+            let Some(link) = capacity.admit_inbound(link, hub_net::PeerStanding::Account) else {
                 continue;
             };
             if inbound.send(link).await.is_err() {

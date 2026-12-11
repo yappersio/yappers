@@ -235,7 +235,7 @@ fn attach_transport(network: &MemoryVoiceNetwork, account: &TestAccount) {
     let (inbound, receiver) = mpsc::channel(MAX_PENDING_VOICE_LINKS);
     tokio::spawn(async move {
         while let Ok(link) = listener.accept().await {
-            let Some(link) = capacity.admit_inbound(link, true) else {
+            let Some(link) = capacity.admit_inbound(link, hub_net::PeerStanding::Account) else {
                 continue;
             };
             if inbound.send(link).await.is_err() {
