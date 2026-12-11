@@ -389,6 +389,7 @@ export function installTauriMock(initial) {
         ? snapshot.account.accountId
         : null;
     for (const [eventId, callbackId] of listeners) {
+      if (listenerEvents.get(eventId) !== "app-state-changed") continue;
       callbacks[callbackId]?.({
         event: "app-state-changed",
         id: eventId,
@@ -1311,6 +1312,7 @@ export function installTauriMock(initial) {
           ? snapshot.account.accountId
           : null;
       for (const [eventId, callbackId] of listeners) {
+        if (listenerEvents.get(eventId) !== "app-state-changed") continue;
         callbacks[callbackId]?.({
           event: "app-state-changed",
           id: eventId,
@@ -1327,6 +1329,7 @@ export function installTauriMock(initial) {
     },
     emitInvalidated(event) {
       for (const [eventId, callbackId] of listeners) {
+        if (listenerEvents.get(eventId) !== "app-state-changed") continue;
         callbacks[callbackId]?.({
           event: "app-state-changed",
           id: eventId,
