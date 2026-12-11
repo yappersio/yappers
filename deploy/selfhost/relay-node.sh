@@ -247,7 +247,8 @@ EOF
 node_nginx_limits() {
     cat <<'EOF'
 # Written by deploy/selfhost/relay-node.sh. pkarr per client IP: writes 1/s with a burst of 60
-# (many devices starting behind one IP), reads 10/s with a burst of 100.
+# (many devices starting behind one IP), reads 10/s with a burst of 100. Clients pace their
+# writes to a share of this (hub-net short_code_registry RELAY_IP_WRITE_*): keep them in step.
 map $request_method $yappers_pkarr_put_key { PUT $binary_remote_addr; default ""; }
 map $request_method $yappers_pkarr_get_key { PUT ""; default $binary_remote_addr; }
 limit_req_zone $yappers_pkarr_put_key zone=yappers_pkarr_put:10m rate=1r/s;

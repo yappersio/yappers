@@ -58,7 +58,7 @@ pub(crate) const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 /// is unchanged, in place of iroh's five minutes: the operator's pkarr relay
 /// keeps a record for days, and every device behind one IP address shares
 /// that relay's limit on writes
-/// ([`crate::short_code_registry::RELAY_WRITE_REFILL`]). A changed record,
+/// ([`crate::short_code_registry::RELAY_IP_WRITE_REFILL`]). A changed record,
 /// a new home relay, still goes out at the relay's next turn.
 pub const ADDRESS_RECORD_REPUBLISH_EVERY: Duration = Duration::from_secs(15 * 60);
 

@@ -1,8 +1,9 @@
 //! The endpoint's address record on our pkarr relay (#44), published in turn with this
 //! process's other writes there.
 //!
-//! iroh-dns-server takes two writes from one IP address at once and then one every four
-//! seconds (`short_code_registry::RELAY_WRITE_REFILL`). iroh's own publisher sends every
+//! Our pkarr relay limits the writes from one IP address (`short_code_registry::RELAY_IP_WRITE_BURST`,
+//! `RELAY_IP_WRITE_REFILL`) and this process paces its own to a share of that
+//! (`short_code_registry::RELAY_WRITE_REFILL`). iroh's own publisher sends every
 //! change of the record at once, and the record changes several times while an endpoint
 //! starts, for each of a device's two endpoints, so the relay answered "too many requests"
 //! for the first seconds of every start. This publisher keeps only the latest record (one

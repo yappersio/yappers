@@ -1879,7 +1879,7 @@ fn install_initial_account(
 /// state.
 #[test]
 fn the_republish_cadences_fit_the_pkarr_relays_write_limit() {
-    use hub_net::{ADDRESS_RECORD_REPUBLISH_EVERY, short_code_registry::RELAY_WRITE_REFILL};
+    use hub_net::{ADDRESS_RECORD_REPUBLISH_EVERY, short_code_registry::RELAY_IP_WRITE_REFILL};
 
     assert_eq!(
         super::SHORT_CODE_REPUBLISH_EVERY,
@@ -1899,7 +1899,7 @@ fn the_republish_cadences_fit_the_pkarr_relays_write_limit() {
     let code_records = 2.0 * SHORT_CODE_MAX_CHUNKS as f64;
     let code_writes = devices * code_records / super::SHORT_CODE_REPUBLISH_EVERY.as_secs_f64();
     let address_writes = devices / ADDRESS_RECORD_REPUBLISH_EVERY.as_secs_f64();
-    let limit = 1.0 / RELAY_WRITE_REFILL.as_secs_f64();
+    let limit = 1.0 / RELAY_IP_WRITE_REFILL.as_secs_f64();
     assert!(
         code_writes + address_writes < limit,
         "{code_writes} + {address_writes} writes/s against {limit}"

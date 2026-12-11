@@ -22,13 +22,15 @@
 //! or silent relay delays a call by that long at most and never stalls the
 //! other.
 //!
-//! A relay may limit how fast one address writes: iroh-dns-server, our own,
-//! takes [`RELAY_WRITE_BURST`] writes at once and then one every
-//! [`RELAY_WRITE_REFILL`], while a short code is several records published
-//! back to back. Each relay's writes from this process are paced to that
-//! limit (`WritePacer`): the first records go at once and the rest one per
-//! refill, in the order they were asked for, rather than all at once to
-//! collect "too many requests". The endpoints' address records take their
+//! A relay may limit how fast one address writes: ours (nginx in front of
+//! iroh-dns-server, `deploy/selfhost/relay-node.sh`) take
+//! [`RELAY_IP_WRITE_BURST`] writes from one IP address at once and then one
+//! every [`RELAY_IP_WRITE_REFILL`], for every device behind that address
+//! together, while a short code is several records published back to back.
+//! Each relay's writes from this process are paced to a share of that limit
+//! (`WritePacer`): [`RELAY_WRITE_BURST`] at once and then one per
+//! [`RELAY_WRITE_REFILL`], in the order they were asked for, rather than all
+//! at once to collect "too many requests". The endpoints' address records take their
 //! turns in the same line (`endpoint::paced_pkarr`). Other writers behind the
 //! same address -- the other devices of a household or an office -- spend the
 //! same budget, so the relay can still answer "too many requests". Such a relay is not counted as failed: the record waits in
@@ -111,17 +113,33 @@ pub const SHORT_CODE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// record, so the newest record wins when they all answer.
 pub const RESOLVE_GRACE: Duration = Duration::from_secs(1);
 
-/// How many writes from one address iroh-dns-server takes at once.
+/// How many writes our pkarr relays take from one IP address at once, for every
+/// device behind it together: nginx's `limit_req ... burst=60` in
+/// `deploy/selfhost/relay-node.sh`. Keep the two in step.
+pub const RELAY_IP_WRITE_BURST: u32 = 60;
+/// How often our pkarr relays give one IP address another write once its burst
+/// is spent: nginx's `rate=1r/s` in `deploy/selfhost/relay-node.sh`.
+pub const RELAY_IP_WRITE_REFILL: Duration = Duration::from_secs(1);
+/// How many writes this process sends one relay at once: a thirtieth of what
+/// one address may, so thirty devices starting together behind one address
+/// (a household, an office, a carrier NAT, a bot swarm on one machine) still
+/// fit the relay's burst.
 pub const RELAY_WRITE_BURST: u32 = 2;
-/// How often iroh-dns-server gives one address another write once the burst
-/// is spent.
+/// How often this process sends one relay another write once its burst is
+/// spent: a quarter of what one address may, so other devices behind the same
+/// address still get their turns.
 pub const RELAY_WRITE_REFILL: Duration = Duration::from_secs(4);
+const _: () = assert!(
+    RELAY_WRITE_BURST * 30 <= RELAY_IP_WRITE_BURST
+        && RELAY_WRITE_REFILL.as_millis() >= 4 * RELAY_IP_WRITE_REFILL.as_millis(),
+    "one process's pacing stays a share of what the relay allows one address"
+);
 /// What a write's turn adds to the refill, so the jitter on the way to the
 /// relay never brings two writes closer together than the relay allows.
 const RELAY_WRITE_MARGIN: Duration = Duration::from_millis(500);
 /// How long a record may wait in a relay's line, from the publish that asked
 /// for it, before that relay is given up on: about thirty writes at one per
-/// refill, for a household or an office behind one address publishing at
+/// turn, for a household or an office behind one address publishing at
 /// once.
 pub const RATE_LIMIT_PATIENCE: Duration = Duration::from_secs(2 * 60);
 
@@ -1069,8 +1087,8 @@ pub mod test_support {
             })
         }
 
-        /// Limits writes as iroh-dns-server does, every one from the same
-        /// address: [`RELAY_WRITE_BURST`] at once, then one per
+        /// Limits writes to this process's share of a relay's limit, every one
+        /// from the same address: [`RELAY_WRITE_BURST`] at once, then one per
         /// [`RELAY_WRITE_REFILL`] exactly.
         pub fn limited() -> Arc<Self> {
             let relay = Self::new(Health::Up);

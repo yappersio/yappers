@@ -179,7 +179,7 @@ pub const MAX_SPACE_CODES: usize = 64;
 /// ([`FRIEND_CODE_RENEW_BEFORE_MS`]), so a pass always comes to make a short
 /// friend code anew before it expires, and seldom enough that many devices
 /// behind one IP address stay under the pkarr relay's limit on writes from
-/// it (`hub_net::short_code_registry::RELAY_WRITE_REFILL`). The relay keeps a
+/// it (`hub_net::short_code_registry::RELAY_IP_WRITE_REFILL`). The relay keeps a
 /// record for days; a changed code is published at once, not at the next
 /// pass.
 pub const SHORT_CODE_REPUBLISH_EVERY: Duration = Duration::from_secs(45 * 60);
