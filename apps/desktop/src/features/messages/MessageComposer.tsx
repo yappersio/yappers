@@ -346,7 +346,7 @@ export function MessageComposer({
             : outcome === "cooldown"
               ? pokeText.wait(pokeCooldownSeconds(poke.cooldownMs))
               : outcome === "no_live_connection"
-                ? pokeText.offline
+                ? pokeText.unreachable
                 : pokeText.unavailable,
         );
       });

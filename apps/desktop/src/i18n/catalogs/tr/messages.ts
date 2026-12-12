@@ -149,6 +149,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
     unmute: "Bu kişiden dürtme al",
     received: (name: string) => `👋 ${name} seni dürttü`,
     peerOff: (name: string) => `${name} dürtme kabul etmiyor`,
+    unreachable: "Dürtme gönderilemedi. Karşı tarafın cihazına ulaşılamadı.",
     offline: "Çevrimiçi değil",
     muted: (name: string) => `${name} kişisinden dürtme almıyorsun`,
     wait: (seconds: number) => `${seconds} sn bekle`,

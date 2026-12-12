@@ -150,6 +150,7 @@ export const messagesMessages = {
     unmute: "Accept pokes from this person",
     received: (name: string) => `👋 ${name} poked you`,
     peerOff: (name: string) => `${name} doesn't accept pokes`,
+    unreachable: "Couldn’t reach their device to send the poke.",
     offline: "Not online",
     muted: (name: string) => `You don't accept pokes from ${name}`,
     wait: (seconds: number) => `Wait ${seconds}s`,

@@ -3753,6 +3753,14 @@ fn own_waker(
     }
 }
 
+impl ScopedContactPresence {
+    /// Shared by contact dots and live-only actions, regardless of transport.
+    #[must_use]
+    pub fn visibly_online(&self, partial: bool, direct_until: Option<u64>) -> bool {
+        !self.hidden && (self.online || (!partial && direct_until.is_some()))
+    }
+}
+
 impl ScopedRoomUseCases {
     /// [`Self::mirrored_peers`] among `accounts` alone, with the same
     /// membership, standing and block filters: what a session reconcile asks

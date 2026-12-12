@@ -29,7 +29,7 @@ export function useDmPoke(accountId: string, peerAccountId: string) {
   });
   const presenceOf = usePersonPresenceLookup(accountId);
   const presence = presenceOf(peerAccountId).presence;
-  const presenceOnline = presence?.state === "online" && !presence.hidden;
+  const online = presence?.state === "online" && !presence.hidden;
   const selfAcceptsPokes = useCanonicalStore((state) => {
     const load = state.loadState;
     if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return false;
@@ -61,12 +61,10 @@ export function useDmPoke(accountId: string, peerAccountId: string) {
       return;
     }
     void refresh();
-  }, [contact?.state, contact?.profile?.acceptsPokes, presenceOnline, refresh]);
+  }, [contact?.state, contact?.profile?.acceptsPokes, refresh]);
 
   // The remote reading seeds the local countdown; the local one ticks it down.
   const cooldownMs = localCooldown;
-  // `online` is the backend's live pooled connection, exactly what a send needs.
-  const online = remote?.online === true;
   const gate: PokeGate = pokeGate({
     contact,
     selfAcceptsPokes,

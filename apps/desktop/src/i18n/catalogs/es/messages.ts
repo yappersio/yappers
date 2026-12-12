@@ -149,6 +149,7 @@ export const messagesMessages = {
     unmute: "Aceptar toques de esta persona",
     received: (name: string) => `👋 ${name} te dio un toque`,
     peerOff: (name: string) => `${name} no acepta toques`,
+    unreachable: "No se pudo contactar con su dispositivo para enviar el toque.",
     offline: "No está en línea",
     muted: (name: string) => `No aceptas toques de ${name}`,
     wait: (seconds: number) => `Espera ${seconds} s`,

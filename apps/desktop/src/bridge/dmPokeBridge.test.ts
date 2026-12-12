@@ -34,7 +34,6 @@ const state = {
   selfAcceptsPokes: true,
   accepted: true,
   peerAcceptsPokes: true,
-  online: true,
   cooldownMs: 0,
   muted: false,
 };
@@ -82,7 +81,7 @@ describe("DM poke bridge", () => {
   it("refuses malformed states and settings", async () => {
     for (const bad of [
       { ...state, extra: 1 },
-      { ...state, online: "yes" },
+      { ...state, online: true },
       { ...state, cooldownMs: -1 },
       { ...state, accountId: "short" },
     ]) {

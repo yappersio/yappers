@@ -149,6 +149,7 @@ export const messagesMessages = {
     unmute: "Accepter les pics de cette personne",
     received: (name: string) => `👋 ${name} t'a envoyé un pic`,
     peerOff: (name: string) => `${name} n'accepte pas les pics`,
+    unreachable: "Impossible de joindre son appareil pour envoyer le poke.",
     offline: "Hors ligne",
     muted: (name: string) => `Tu n'acceptes pas les pics de ${name}`,
     wait: (seconds: number) => `Attends ${seconds} s`,

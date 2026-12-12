@@ -149,6 +149,7 @@ export const messagesMessages = {
     unmute: "Aceitar cutucadas desta pessoa",
     received: (name: string) => `👋 ${name} te cutucou`,
     peerOff: (name: string) => `${name} não aceita cutucadas`,
+    unreachable: "Não foi possível acessar o dispositivo para enviar o toque.",
     offline: "Não está online",
     muted: (name: string) => `Você não aceita cutucadas de ${name}`,
     wait: (seconds: number) => `Aguarde ${seconds} s`,

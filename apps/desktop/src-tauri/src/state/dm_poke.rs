@@ -24,7 +24,6 @@ pub struct DmPokeStateResponse {
     pub self_accepts_pokes: bool,
     pub accepted: bool,
     pub peer_accepts_pokes: bool,
-    pub online: bool,
     pub cooldown_ms: u64,
     pub muted: bool,
 }
@@ -61,15 +60,14 @@ fn state_response(
         self_accepts_pokes: state.self_accepts_pokes,
         accepted: state.accepted,
         peer_accepts_pokes: state.peer_accepts_pokes,
-        online: state.online,
         cooldown_ms: state.cooldown_ms,
         muted,
     }
 }
 
 impl DesktopState {
-    /// The current Poke gate for one friend: accepted, signed opt-in, live
-    /// connection, local cooldown and the local mute. Reads nothing durable
+    /// The current Poke gate for one friend: accepted, signed opt-in,
+    /// local cooldown and the local mute. Reads nothing durable
     /// beyond the contact and cached card.
     pub async fn dm_poke_state(
         &self,
@@ -242,7 +240,6 @@ impl DesktopState {
                 self_accepts_pokes: self.app.stored_accepts_pokes(account),
                 accepted: false,
                 peer_accepts_pokes: false,
-                online: false,
                 cooldown_ms: 0,
                 muted,
             });

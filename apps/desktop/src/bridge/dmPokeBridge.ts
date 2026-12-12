@@ -20,6 +20,7 @@ export const DM_POKE_OUTCOMES = [
   "written",
   "no_live_connection",
   "peer_does_not_accept",
+  "self_off",
   "cooldown",
 ] as const;
 
@@ -31,7 +32,6 @@ export interface DmPokeState {
   selfAcceptsPokes: boolean;
   accepted: boolean;
   peerAcceptsPokes: boolean;
-  online: boolean;
   cooldownMs: number;
   muted: boolean;
 }
@@ -82,7 +82,6 @@ function parseDmPokeState(value: unknown): DmPokeState {
       "selfAcceptsPokes",
       "accepted",
       "peerAcceptsPokes",
-      "online",
       "cooldownMs",
       "muted",
     ],
@@ -93,7 +92,6 @@ function parseDmPokeState(value: unknown): DmPokeState {
   assertBoolean(state.selfAcceptsPokes, `${context} selfAcceptsPokes`);
   assertBoolean(state.accepted, `${context} accepted`);
   assertBoolean(state.peerAcceptsPokes, `${context} peerAcceptsPokes`);
-  assertBoolean(state.online, `${context} online`);
   assertSafeCount(state.cooldownMs, `${context} cooldownMs`);
   assertBoolean(state.muted, `${context} muted`);
   return {
@@ -102,7 +100,6 @@ function parseDmPokeState(value: unknown): DmPokeState {
     selfAcceptsPokes: state.selfAcceptsPokes,
     accepted: state.accepted,
     peerAcceptsPokes: state.peerAcceptsPokes,
-    online: state.online,
     cooldownMs: state.cooldownMs,
     muted: state.muted,
   };
@@ -163,7 +160,7 @@ export function parseDmPokeReceived(value: unknown): DmPokeReceived {
   };
 }
 
-/** The sender gate for one friend: opt-in, online, cooldown and local mute. */
+/** The sender gate for one friend: opt-in, cooldown and local mute. */
 export async function getDmPokeState(peerAccountId: string): Promise<DmPokeState> {
   assertScopedId(peerAccountId, "peerAccountId");
   return invoke<unknown>("dm_poke_state", { peerAccountId }).then(parseDmPokeState);

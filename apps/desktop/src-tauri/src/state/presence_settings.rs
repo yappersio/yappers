@@ -577,7 +577,7 @@ fn contact_presence_row(
     confirmed: Option<u64>,
 ) -> ContactPresenceRow {
     let direct_until = direct.filter(|_| !row.online && !row.hidden && !partial);
-    let online = row.online || direct_until.is_some();
+    let online = row.visibly_online(partial, direct);
     let state = if online {
         "online"
     } else if row.hidden || row.visibility_known {
@@ -1080,6 +1080,19 @@ mod contact_observation_tests {
     }
     /// Test round 0.0.1 #3: a friend chatting over a live direct link with no
     /// fresh Space state of it showed offline. Its direct answer shows it online.
+    #[test]
+    fn a_poke_and_the_dot_agree_without_a_pooled_dm_connection() {
+        for (row, partial, direct) in [
+            (contact(true, false, true), false, None),
+            (contact(false, false, false), false, Some(900)),
+            (contact(false, true, true), false, Some(900)),
+            (contact(false, false, true), true, Some(900)),
+        ] {
+            let shown = contact_presence_row(&row, partial, direct, None);
+            assert_eq!(shown.dto.state == "online", row.visibly_online(partial, direct));
+        }
+    }
+
     #[test]
     fn a_direct_answer_shows_a_dm_only_friend_online_until_its_window_ends() {
         let dm_only = contact_presence_row(&contact(false, false, false), false, Some(900), None);

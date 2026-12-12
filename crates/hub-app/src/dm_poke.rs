@@ -89,8 +89,6 @@ pub struct DmPokeState {
     pub accepted: bool,
     /// The peer's fetched signed card says it accepts pokes.
     pub peer_accepts_pokes: bool,
-    /// A live friend-packet connection to one of its current devices exists.
-    pub online: bool,
     /// The sender's own 30-second cooldown remaining.
     pub cooldown_ms: u64,
 }
@@ -655,7 +653,7 @@ impl DmPokeSender {
     }
 
     /// The sender-side gate for the Poke action: accepted friend, the peer's
-    /// signed opt-in, a live connection, and the local cooldown. It produces no
+    /// signed opt-in and the local cooldown. It produces no
     /// packet and creates no sender cooldown state.
     pub async fn state(&self, peer: AccountId) -> Result<DmPokeState, DmPokeError> {
         let context = self.0.upgrade().ok_or(DmPokeError::Closed)?;
@@ -671,7 +669,6 @@ impl DmPokeSender {
         let binding = crate::dm_typing::LocalTypingBinding::from_device(&device);
         let identity = context.identity;
         let epoch = context.epoch;
-        let local_endpoint = context.endpoint.id();
         tokio::select! {
             biased;
             _=context.cancel.cancelled()=>Err(DmPokeError::Closed),
@@ -692,15 +689,10 @@ impl DmPokeSender {
                         self_accepts_pokes,
                         accepted: false,
                         peer_accepts_pokes: false,
-                        online: false,
                         cooldown_ms: 0,
                     });
                 }
                 let peer_accepts_pokes = app_job.peer_accepts_pokes(identity.account_id(), peer);
-                let online = crate::dm_typing::current_typing_destinations(&app_job, identity, peer)
-                    .is_ok_and(|destinations| {
-                        has_live_connection(&app_job, local_endpoint, &destinations)
-                    });
                 let cooldown_ms = app_job
                     .dm_poke
                     .cooldown(epoch, identity, peer, Instant::now())?;
@@ -708,7 +700,6 @@ impl DmPokeSender {
                     self_accepts_pokes,
                     accepted: true,
                     peer_accepts_pokes,
-                    online,
                     cooldown_ms,
                 })
             }) => result.map_err(|_| DmPokeError::Closed)?,
@@ -1005,21 +996,6 @@ fn validate_poke_local(
     Ok(())
 }
 
-/// Whether the pooled friend channel holds a live connection to one of `destinations`.
-fn has_live_connection(
-    app: &HubApp,
-    local: iroh::EndpointId,
-    destinations: &[iroh::EndpointId],
-) -> bool {
-    destinations.iter().any(|destination| {
-        app.friend_packet_connections.has_live_connection(
-            local,
-            *destination,
-            hub_net::HubProtocol::FriendPacket,
-        )
-    })
-}
-
 pub(crate) async fn send(
     app: &Arc<HubApp>,
     epoch: u64,
@@ -1036,7 +1012,6 @@ pub(crate) async fn send(
         .map_err(|_| DmPokeError::Closed)?;
     let app_job = Arc::clone(app);
     let binding = crate::dm_typing::LocalTypingBinding::from_device(device);
-    let local_endpoint = endpoint.id();
     let prepared = admission
         .run_until(deadline, move || {
             if std::time::Instant::now() >= deadline {
@@ -1058,11 +1033,16 @@ pub(crate) async fn send(
                     retry_after_ms: retry_ms,
                 }));
             }
-            let destinations =
-                crate::dm_typing::current_typing_destinations(&app_job, identity, peer)?;
-            if !has_live_connection(&app_job, local_endpoint, &destinations) {
+            let (rows, partial) = app_job.scoped_rooms().contact_visible_presence(&[peer])
+                .map_err(|_| DmPokeError::Authority)?;
+            let direct = app_job.direct_contact_online_until(
+                identity.account_id(), peer, hub_core::time::unix_now_ms_saturating(),
+            );
+            if !rows.iter().any(|row| row.account_id == peer && row.visibly_online(partial, direct)) {
                 return Ok(Err(DmPokeSendOutcome::NoLiveConnection));
             }
+            let destinations =
+                crate::dm_typing::current_typing_destinations(&app_job, identity, peer)?;
             let at = Instant::now();
             if let Err(retry) = app_job.dm_poke.reserve_send(epoch, identity, peer, at)? {
                 return Ok(Err(DmPokeSendOutcome::Cooldown {
@@ -1102,7 +1082,7 @@ pub(crate) async fn send(
     let mut failure = None;
     for destination in destinations {
         match client
-            .send_poke_on_live_connection(endpoint, destination, device, body.clone())
+            .send_poke(endpoint, destination, device, body.clone())
             .await
         {
             Ok(FriendTypingSendOutcome::Written) => written = true,
@@ -1170,7 +1150,7 @@ async fn send_forced(
     let mut written = false;
     for destination in destinations {
         if let Ok(FriendTypingSendOutcome::Written) = client
-            .send_poke_on_live_connection(endpoint, destination, device, body.clone())
+            .send_poke(endpoint, destination, device, body.clone())
             .await
         {
             written = true;
@@ -1386,7 +1366,7 @@ mod tests {
         );
 
         cache_peer_card(&fixture, true);
-        // Accepting but with no pooled live connection: nothing leaves and the
+        // Accepting but with no visible presence: nothing leaves and the
         // cooldown is released for the next online attempt.
         let offline = send(&fixture.app, 1, &device, identity, &endpoint, friend)
             .await

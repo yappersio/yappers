@@ -322,22 +322,6 @@ impl ConnectionPool {
         })
     }
 
-    /// Whether a live pooled connection to `destination` exists, counting the
-    /// check as one request and returning it to the pool at once.
-    #[must_use]
-    pub fn has_live_connection(
-        &self,
-        local: IrohEndpointId,
-        destination: IrohEndpointId,
-        protocol: HubProtocol,
-    ) -> bool {
-        let Some(request) = self.checkout(local, destination, protocol) else {
-            return false;
-        };
-        request.finish(true);
-        true
-    }
-
     /// Pools a new connection carrying one request, evicting only an idle
     /// connection past the pool's bound and closing it. A connection carrying
     /// a request is never evicted; when every pooled one is busy the new
@@ -625,8 +609,10 @@ mod tests {
         )
         .finish(true);
         assert_eq!(pool.len(), 2);
-        assert!(pool.has_live_connection(client.id(), peers[0].id(), HubProtocol::FriendPacket));
-        assert!(!pool.has_live_connection(client.id(), peers[1].id(), HubProtocol::FriendPacket));
+        pool.checkout(client.id(), peers[0].id(), HubProtocol::FriendPacket)
+            .expect("first is still pooled")
+            .finish(true);
+        assert!(pool.checkout(client.id(), peers[1].id(), HubProtocol::FriendPacket).is_none());
         timeout(Duration::from_secs(1), connections[1].closed())
             .await
             .expect("an evicted idle connection closes");
@@ -641,7 +627,7 @@ mod tests {
             Arc::clone(&connections[3]),
         );
         assert_eq!(pool.len(), 2);
-        assert!(!pool.has_live_connection(client.id(), peers[3].id(), HubProtocol::FriendPacket));
+        assert!(pool.checkout(client.id(), peers[3].id(), HubProtocol::FriendPacket).is_none());
         assert!(!unpooled.connection().is_closed());
 
         drop((first, second, unpooled));

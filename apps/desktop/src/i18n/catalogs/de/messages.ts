@@ -152,6 +152,7 @@ export const messagesMessages = {
     unmute: "Anstupser von dieser Person annehmen",
     received: (name: string) => `👋 ${name} hat dich angestupst`,
     peerOff: (name: string) => `${name} nimmt keine Anstupser an`,
+    unreachable: "Das Gerät war für den Stups nicht erreichbar.",
     offline: "Nicht online",
     muted: (name: string) => `Du nimmst keine Anstupser von ${name} an`,
     wait: (seconds: number) => `Noch ${seconds} s`,

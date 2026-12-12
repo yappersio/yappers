@@ -200,18 +200,18 @@ impl FriendPacketClient {
         result
     }
 
-    /// One ephemeral poke on an already-live pooled connection, sealed like a
-    /// typing notice: no dial, packet, receipt or mailbox fallback.
-    pub async fn send_poke_on_live_connection(
+    /// A user-initiated poke may open the authenticated friend channel over any
+    /// permitted route. It has no durable delivery or mailbox path.
+    pub async fn send_poke(
         &self,
         endpoint: &IrohEndpoint,
         destination: crate::IrohEndpointId,
         device: &hub_crypto::DeviceKeyBundle,
         mut unsigned: hub_core::dm_poke::DmPokeUnsigned,
     ) -> Result<FriendTypingSendOutcome, FriendTypingSendError> {
-        let Some(connection) =
-            self.connections
-                .checkout(endpoint.id(), destination, HubProtocol::FriendPacket)
+        let Ok((connection, mut stream)) = self
+            .open_stream(endpoint, IrohEndpointAddr::new(destination))
+            .await
         else {
             return Ok(FriendTypingSendOutcome::NoLiveConnection);
         };
@@ -223,7 +223,6 @@ impl FriendPacketClient {
             let notice = secret
                 .seal(device, unsigned)
                 .map_err(|_| FriendTypingSendError::Binding)?;
-            let mut stream = connection.open_bi().await?;
             crate::write_wire_body(stream.send_mut(), &notice, Duration::from_secs(2)).await?;
             stream.finish_request()?;
             stream.require_response_end(Duration::from_secs(2)).await?;

@@ -15,6 +15,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useDmPoke } from "./useDmPoke";
 import { pokeCooldownSeconds, pokeReasonMessage } from "./pokeModel";
 
@@ -52,6 +53,14 @@ export function ConversationHeader({
   const pokeText = messages.messages.pokes;
   const cooldownSeconds = pokeCooldownSeconds(poke.cooldownMs);
   const pokeReason = pokeReasonMessage(pokeText, poke.gate, name, poke.cooldownMs);
+  const sendPoke = async () => {
+    const outcome = await poke.send();
+    if (outcome === "written") return;
+    const title = outcome === "no_live_connection" ? pokeText.unreachable
+      : outcome === "peer_does_not_accept" ? pokeText.peerOff(name)
+      : outcome === "self_off" ? pokeText.selfOff : pokeText.unavailable;
+    toast.show({ tone: "danger", title });
+  };
   const pokeItem: HubMenuEntry = {
     id: "poke",
     label:
@@ -59,7 +68,7 @@ export function ConversationHeader({
     icon: <Hand size={16} aria-hidden="true" />,
     description: pokeReason ?? undefined,
     disabled: !poke.gate.allowed,
-    onSelect: () => void poke.send(),
+    onSelect: () => void sendPoke(),
   };
   const muteItem: HubMenuEntry = {
     id: "poke-mute",
@@ -147,7 +156,7 @@ export function ConversationHeader({
             run: () => onToggleShared() },
           ...(!poke.gate.allowed && poke.gate.reason === "self_off" ? [] : [
             { id: "poke", label: pokeItem.label, icon: <Hand size={20} />,
-              disabled: pokeItem.disabled, run: () => void poke.send() },
+              disabled: pokeItem.disabled, run: () => void sendPoke() },
           ]),
           { id: "poke-mute", label: muteItem.label,
             icon: poke.muted ? <Bell size={20} /> : <BellOff size={20} />,
