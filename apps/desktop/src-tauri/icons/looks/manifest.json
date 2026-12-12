@@ -8,77 +8,77 @@
     "app-icon-android-monochrome.svg"
   ],
   "looks": {
-    "sky-light": "33ff3dd0c99d3dd923c50defdd400c48f7148e68b92e391b934468cd66d42bf7",
-    "sky-dark": "7a6a86c8c7c2e36be9c8b0283473a3022ff56c69d9aea24720a22678f128991e",
-    "night-dark": "7947ebf1736ae73a92831ea1807e66b856aae9a60c87ae0be98921478f9edc49",
-    "lens-light": "cccebc32372fc5824ad57aa65d235cb00beb13a6bfab218c666ae3e2d67c9807",
-    "lens-dark": "02f76a87f14bc9603720190c52fc4c2b938b970bc952e56014efc09b335010d7",
-    "horizon-dark": "c2325463b6317eaacf5f3634b5ae4f66b4ad0ecae15e0320d7185e24084d4795",
-    "pixel-light": "66f32eb0a6b78880038addb101893c498d00f036779d39c7260fccdb3fd193d5",
-    "pixel-dark": "ddb79f34e26775bae92f96c72169dfdc3f5e353a7e53ab6b9d0962df008ad122",
-    "relay-dark": "a658b3a1433636dc085b09df0ca8ce2b3df4493953697b228e99832a7134af68",
-    "terminal-dark": "36361e66174d99bfd7807074f6728ac7bdacb151a418d7f6bd7de5cf220a5a47"
+    "sky-light": "b395022306c04a2708a12dcd6384e09534c95cf7837b1aebf61e736269672161",
+    "sky-dark": "01565d55e28272bb91cd25b3adb11b5fe2438e43e406d4ad9aa12e23ceecfa94",
+    "night-dark": "8b20d4a785da46f0bdf80625c2c56d52a729574cceab971e152e5548f06ac565",
+    "lens-light": "591b08929cdb16bacd9a0d24178647853ee2b15eae299c36ecea2e6a2d2bc019",
+    "lens-dark": "e2d005b0596a9e0ccd031b795dec257eae1f4a6969a9a51fbc9a61da5620d477",
+    "horizon-dark": "8b88160aa8992bcef9ad6f502bcc96d89ff3551489656feabe6df8c3d60fc9e5",
+    "pixel-light": "27f27c5889c527f77ce1ea2b3c119757d3bc0a6c739fb658ad6ee8fb4f2435fc",
+    "pixel-dark": "a7d1cb2b55e42d82a3cf3b36e6ccfbc78815a64cc43556e605a0aadb96acecdc",
+    "relay-dark": "436c9caa75d3bb30d1f90044abeb465a8691a2288480f3445a57bb6b87ad6d93",
+    "terminal-dark": "314479596c000b898a9dec40bffacd28a4953fd50d52bf9994b09babd8a42366"
   },
   "runtime": {
     "sky-light": {
-      "icon.png": "a45e46cbd8f5f9c5e623e480d4720480925c971bdf6f1b95e2a74b0e89258baa",
-      "icon-256.png": "b28fa977c3ceb7b97333aba644f6945ee0507eb39e8b3657ee3b24bd8e5aa3a6",
-      "icon.ico": "79f8b30b1dd750e5aa9d644a9ee8269705283dac707fdf9a31826bcfad7a863e",
-      "icon.icns": "95775059f8a118f35cbd16d444b3b691e3ef77a7fde1416475647f2605b13f36"
+      "icon.png": "83f9e6caca84f2664237195ce24ad47c06053106a0ac298e0ad38d63204a253a",
+      "icon-256.png": "bbf6d433a060d37b37a5d0a9ae86d9c848c4d4e4bf9ae3ae20bb4991dfa2e4b9",
+      "icon.ico": "4f54a530a9822f319643aa6e8b4f4d701d4abe5629b4d05c162aaf7744850fd2",
+      "icon.icns": "f1e94f5c3d1948d38ebd8825ece077165a23c7bff6a702fa263d7b33ba3bf218"
     },
     "sky-dark": {
-      "icon.png": "a0bcf569e71f14279f9b213bb1ae46dbac810e3eb8f085d2f6ffb7676cd7d095",
-      "icon-256.png": "190c556cacf9b8fd63be3dca9a6f42d5ed83e3bfd173107b9f582c49998ddf37",
-      "icon.ico": "f203ea52ab2909db7c8aad1f44e31adccb83728d75d054b36ccecd7f1a445934",
-      "icon.icns": "72829d1884d490938686a464a14b6de6ed7e8a66ab57163f4ddd0d6a5df0b6bd"
+      "icon.png": "ad340a7e165d5aad5cb6359452a71c3aa9a2549865bb4005779acef823da043d",
+      "icon-256.png": "2e6d1a379cfc525e1dc5f1894846074ea56c67eceebacdd9c679f39345b11fcd",
+      "icon.ico": "16efc378e373bd2bc1d15166b579993d6b06745f65147edc3960fe81ecfc5a35",
+      "icon.icns": "e9e1659c667b83f7a495681741e4687e3530d41988c6d140a79b18dd0b0325f5"
     },
     "night-dark": {
-      "icon.png": "64cf73e01d3e9792c6a52b1092e23e92d318397b9c11facba1cc33669374e95d",
-      "icon-256.png": "1c44707c4ae7bfaa633e7f5c24e824f84ea0285a0d94f3868fa4b3bb50b3f3e6",
-      "icon.ico": "54e34e02336e65d8847bfea2808ce9d527facf0609e891e3563208e96a95c3e7",
-      "icon.icns": "57ad7fb6937a44f3b5aeff4425e89a38cf98f5115b5b901dded23d7f0b88f9f0"
+      "icon.png": "61e0cfd0918ecd9e58abe4c22542a02f11bda8e0944a0aebfe04e00b98d87aac",
+      "icon-256.png": "447e130b283cc9a641fa2111ffc4a08de7c2f0827faa1d12e206e857028aff64",
+      "icon.ico": "5aed9cc86268eb5751e9a60e518805d0494ca1aaf6afe26bc7913cd744a1d15c",
+      "icon.icns": "ce45c654a389296726881608cbd5c35f2762a2fe4ef0f1286635a7d9a95553ec"
     },
     "lens-light": {
-      "icon.png": "80dd2ccc8950a232bc75fed053f350956ec34cf223cc823cc40eca4dcc4aa21c",
-      "icon-256.png": "8e0504128f8a0de46cb23ccbb2d8b34217ee528ab8f06763c0ea5223e0531c78",
-      "icon.ico": "1b35fd798700c67c9eee249c39b997cffc236aebc029cee1393d454781c6230a",
-      "icon.icns": "a22dc03c2adde9d5b69951e88d2c711f2117794904e4837e0f5acfc5413d8ccf"
+      "icon.png": "440f728c2d264a600850c460dc5983375671622461f9076dd63af4312b15a4cc",
+      "icon-256.png": "11cbb8167ab96ca92efdf55c66db0a84a245624a87d1bb010c9cc7cf84a984d3",
+      "icon.ico": "7eaa9ce160b2e3662e066cf09cbff00bd4f0dc5fb62e530d05b8cb9a9fb0f9a9",
+      "icon.icns": "77130067cfa84bb4f7fd445266cba0804ebd8c78e5794900e86080293a89b551"
     },
     "lens-dark": {
-      "icon.png": "1952773a564cb4ab1d82b79c9dec9c3eafe0d9c65fe8c5bf352d617733b91541",
-      "icon-256.png": "cbc73f06c019c9fc6785616828cd2f413f1e5932b5ac638889d3a9a3b070498f",
-      "icon.ico": "3e4250cdb8aca71a3273110294b4b0bd067935c313eaef9dc1b42f1d26ac067e",
-      "icon.icns": "10c8a9e31ddad31d8f415f8ef760364ba50537f5e8d1cdd58cc441772d3a7c22"
+      "icon.png": "47211860a3bd606548732685ba9fe56e156c40fde34b042770001cb5993421a9",
+      "icon-256.png": "a789258ef35ae2360c193276be22fee2890ce3db6a7db78b14a04dc9d767730d",
+      "icon.ico": "5b4c64bb8ccb5db97a2ef6ebe9e54a6a50d541e342529bfe28f92f2787447c28",
+      "icon.icns": "eb8813b1f68b127321879caa276fedc7a74c5d09917cb78a1a7546a14c5ef075"
     },
     "horizon-dark": {
-      "icon.png": "8742b0ab23106ae77cfb430563baa7e3c7e85e9a009861f412c8949665f0a5b9",
-      "icon-256.png": "7124422eeaa1ecb5abde465b28755423b5506d7b6b0cc820758e2db7a1912daf",
-      "icon.ico": "bbfd3fcc69c627fcd25dcc69362786f660086dd4b2b08a447ffa8891074aa0fb",
-      "icon.icns": "5f4c2cb07294fedd991bec33e6939258db445a31f5bbd16d9490bc7b48d9abe5"
+      "icon.png": "fa3bc65622076e2e3153ebd49a612a1ce27a27a5ea8af06c0ccc57052ad6a1aa",
+      "icon-256.png": "94af3de2654e614c8334991e3975c6d2be6bc8da1d0f4f1ba971b5a73249bec1",
+      "icon.ico": "fa9a009ad5596804a5d1c0d2e9ca2f8d0761e4f0348afc384ba93b151d17be1c",
+      "icon.icns": "d6c80cb361453b7f644121334df0599e85b9785c8ba0ed597d1dc03adc31ce42"
     },
     "pixel-light": {
-      "icon.png": "203e4dd5f9d653887324aca5138097428be9e5eca7c11edbb21dbf4695f8fc1a",
-      "icon-256.png": "1a9140b8686caa5ca342dc4c8080c16f5b8c74969556dc3b57ef5051a28db332",
-      "icon.ico": "70e1fa6dc86aae1aef53e280895f07409cb205669e374f18bf0ecf4816481f5c",
-      "icon.icns": "22d9ea0b87243ffd585323d715e0bcf1f4037cf7f8994b0ceb14b20b797b5df1"
+      "icon.png": "f8ca0a4bc3b312b0c3e81396f57592a346636481a672bbf4ac537bafe1007cbc",
+      "icon-256.png": "3e53681c14a4006063363558602841028f95fdd40065ceaf723c5dbb935218e1",
+      "icon.ico": "5debf660415d910becd663d4b43d3000763acb185f618b511ec9b936cb2122dd",
+      "icon.icns": "75efd6d06a8812a3f3e3bd3bf06b825d9a759faf2431fce8920abfe6c65358bc"
     },
     "pixel-dark": {
-      "icon.png": "d03c94f9c627f4dc38b95c0825a9e484fa4020f7c6fd19c462986e4eda261f6f",
-      "icon-256.png": "fb02b2e6d4e89246640188024577ad0b759426fc4068b69cbd4cbc0252327e6a",
-      "icon.ico": "e60495f7bf10b7432293d2493216ad3aee833dca23c294d795a46b60dc73b580",
-      "icon.icns": "fa08794d5113dd3a5c4501e68149a556d99f34de5543708de886c4dbde7f4cbc"
+      "icon.png": "1a9db3511ed00ccbb45da7641ee0136a96e3f898971e54211e9fdf5e745e6082",
+      "icon-256.png": "01af38c467c71fc2a44edf621480d85476a102524d48146895fe82cc1f1cdadd",
+      "icon.ico": "fc76620171a759366b68074c5bab00db3d89cb89535b7752788ef969bea12719",
+      "icon.icns": "fb26760ae3bc43fdb5544f2d79b40a77642005e114b57420766ef6c296575b67"
     },
     "relay-dark": {
-      "icon.png": "3715b1dbaaa3250dc25b5cbdb2f37263d3cef01a40f147124e08c8a22e432f60",
-      "icon-256.png": "b59cd641bcfb9189ceedf488968a86384eb2fe06b3342c5e3aec30b72727f49b",
-      "icon.ico": "14ddc08e207487c467b6fc1703a286f9ff9d533cde2b03e70277e8110f5c35a6",
-      "icon.icns": "c9793458d91daf6117269a289fbd3d5bc46308248cba2ea535cbfccfd63ddfa0"
+      "icon.png": "3647a319b0ac58e46ed88a8e9a03f0ac6df972de11f49a103b1222ab86707a8d",
+      "icon-256.png": "b88a1ba09dea6f1352e5cde4cdbe36eb0c696b9d341a10f3873f372599f4c34c",
+      "icon.ico": "ecaa0bcb0d6e60bdb1efb611c059135c4378a0f9e39873d8ab2c2b42b6d04b03",
+      "icon.icns": "2d184edf663bce3585f5520a482f9997b6a47e34e707db1741eb6dbda12ffd1a"
     },
     "terminal-dark": {
-      "icon.png": "8913cca041e6988a7aafcec289fb3feaaab40762277816e0c66ed3267f5f7633",
-      "icon-256.png": "efb408b3d08875cad6017769f8c3d7b5f96bfc218b8d7629f5798cc72b1f27de",
-      "icon.ico": "76d6ef936ec89e93256038db9da007a4f84010d41fe95a8d3ef7b09fd2946e35",
-      "icon.icns": "3cffbb480c75df3592a09413392a7eec10d8dceeba06c3624890d216c6ca0ec1"
+      "icon.png": "46f78a066921572e4a19d44fd77645ec1464c7f53da82d419238de4ae1f069bd",
+      "icon-256.png": "39d9f7fa3bb631ca11a0367d5f4d0c7b32661aba5e0557a583ae84a4066d77ba",
+      "icon.ico": "f790ddd4234606840d79d128fd2673c2535b4fba9b258ba38ef71efdcb01ade0",
+      "icon.icns": "c00d261300bde81d9107f0e75dbbcf589fbabbda7a15eb68078795399503b158"
     }
   }
 }

@@ -151,7 +151,7 @@ function vectorMark(colours, kind) {
   const glint = kind === "horizon" ? HORIZON_GLINT.map((path) =>
     `<path fill="none" stroke="${colours.highlight}" stroke-width="2.4" stroke-linecap="round" d="${path}"/>`).join("") : "";
   return `<defs>${mask}${gradientDef(colours, "body")}</defs>` +
-    `<g transform="translate(177.2 144.8) scale(5.4)">` +
+    `<g transform="translate(155.6 134) scale(5.4)">` +
     `<path fill="${colours.gradient === null ? colours.body : "url(#body)"}" mask="url(#eye)" d="${VECTOR_BODY}"/>` +
     `<path fill="${colours.beak}" d="${VECTOR_BEAK_UP}"/>` +
     `<path fill="${colours.beak}" d="${VECTOR_BEAK_LOW}"/>` +
@@ -159,7 +159,7 @@ function vectorMark(colours, kind) {
 }
 
 function pixelMark(colours) {
-  return `<g transform="translate(128 128) scale(48)" shape-rendering="crispEdges">` +
+  return `<g transform="translate(128 80) scale(48)" shape-rendering="crispEdges">` +
     `<path fill="${colours.body}" d="${PIXEL_BODY}"/>` +
     `<path fill="${colours.shade}" d="${PIXEL_SHADE}"/>` +
     `<path fill="${colours.highlight}" d="${PIXEL_HIGHLIGHT}"/>` +
@@ -169,7 +169,7 @@ function pixelMark(colours) {
 }
 
 function terminalMark(colours) {
-  return `<g transform="translate(128 128) scale(24)" shape-rendering="crispEdges">` +
+  return `<g transform="translate(224 200) scale(24)" shape-rendering="crispEdges">` +
     `<path fill="${colours.body}" fill-rule="evenodd" d="${TERMINAL_BODY}"/>` +
     `<path fill="${colours.body}" d="${TERMINAL_TAIL}"/>` +
     "</g>";
@@ -204,13 +204,13 @@ function androidMark(look, colours, monochrome) {
   const beak = monochrome ? "#ffffff" : colours.beak;
   let content;
   if (kind === "pixel") {
-    content = `<g transform="translate(37 37) scale(2.4)" shape-rendering="crispEdges">` +
+    content = `<g transform="translate(34.8 32.4) scale(2.4)" shape-rendering="crispEdges">` +
       `<path fill="${body}" d="${PIXEL_BODY}"/><path fill="${monochrome ? "#ffffff" : colours.shade}" d="${PIXEL_SHADE}"/>` +
       `<path fill="${monochrome ? "#ffffff" : colours.highlight}" d="${PIXEL_HIGHLIGHT}"/>` +
       `<path fill="${beak}" d="${PIXEL_BEAK}"/>` +
       (monochrome ? `<rect fill="#000" x="9" y="5" width="1" height="1"/>` : "") + "</g>";
   } else if (kind === "terminal") {
-    content = `<g transform="translate(21.6 21.6) scale(2.025)" shape-rendering="crispEdges">` +
+    content = `<g transform="translate(29.7 27.675) scale(2.025)" shape-rendering="crispEdges">` +
       `<path fill="${body}" fill-rule="evenodd" d="${TERMINAL_BODY}"/>` +
       `<path fill="${body}" d="${TERMINAL_TAIL}"/></g>`;
   } else {
@@ -224,7 +224,7 @@ function androidMark(look, colours, monochrome) {
       `<path fill="${monochrome ? "#ffffff" : colours.highlight}" d="${path}"/>`).join("") : "";
     const glint = kind === "horizon" ? HORIZON_GLINT.map((path) =>
       `<path fill="none" stroke="${monochrome ? "#ffffff" : colours.highlight}" stroke-width="2.4" stroke-linecap="round" d="${path}"/>`).join("") : "";
-    content = `${mask}<g transform="translate(30.459375 28.18125) scale(0.3796875)">` +
+    content = `${mask}<g transform="translate(28.940625 27.421875) scale(0.3796875)">` +
       `<path fill="${body}"${maskAttr} d="${VECTOR_BODY}"/>` +
       `<path fill="${beak}"${maskAttr} d="${VECTOR_BEAK_UP}"/>` +
       `<path fill="${beak}"${maskAttr} d="${VECTOR_BEAK_LOW}"/>` +
@@ -363,6 +363,29 @@ export function buildSmallIconSvg(look, size, { css = "", rootSvg = "", macos = 
     : smallVectorMark(colours, inset, inset, side);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="yappers · ${look}">` +
     `${tileDef}<rect x="${inset}" y="${inset}" width="${side}" height="${side}" rx="${radius}" fill="${tileFill}"/>${mark}</svg>\n`;
+}
+
+/** Derive the platform tiles from the centered master. Android's monochrome
+ * silhouette joins the beak to the body but uses the same placement. */
+export function platformSources(master, monochrome) {
+  const transform = /translate\(([\d.]+) ([\d.]+)\) scale\(([\d.]+)\)/;
+  const match = master.match(transform);
+  if (!match) throw new Error("missing master icon placement");
+  const [x, y, scale] = match.slice(1).map(Number);
+  const place = (side, factor) => {
+    const pos = (v) => Number((side / 2 + (v - 512) * factor).toFixed(8));
+    return `translate(${pos(x)} ${pos(y)}) scale(${Number((scale * factor).toFixed(8))})`;
+  };
+  const android = place(108, 72 / 1024);
+  return {
+    "app-icon.svg": master,
+    "app-icon-ios.svg": master.replace(' rx="228"', ''),
+    "app-icon-macos.svg": master.replace('width="1024" height="1024" rx="228"',
+      'x="100" y="100" width="824" height="824" rx="185"').replace(transform, place(1024, 824 / 1024)),
+    "app-icon-android-foreground.svg": master.replace('1024 1024', '108 108')
+      .replace(/<defs>.*?<\/defs><rect[^>]*\/>/, '').replace(transform, android),
+    "app-icon-android-monochrome.svg": monochrome.replace(transform, android),
+  };
 }
 
 /** The SHA-256 of a source set, in the fixed SOURCE_FILES order. */

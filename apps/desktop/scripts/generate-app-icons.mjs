@@ -31,7 +31,7 @@ import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 import {
   DEFAULT_LOOK, LOOK_IDS, SMALL_ICON_SIZES, SOURCE_FILES, buildLookIconSources, buildSmallIconSvg,
-  sourceHash,
+  sourceHash, platformSources,
 } from './app-icon-looks.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -317,7 +317,13 @@ function lookCss(look) {
 
 function writeSources() {
   const hashes = {};
-  const defaultFiles = Object.fromEntries(SOURCE_FILES.map((name) => [name, readFileSync(path.join(icons, name), 'utf8')]));
+  const defaultFiles = platformSources(
+    readFileSync(path.join(icons, 'app-icon.svg'), 'utf8'),
+    readFileSync(path.join(icons, 'app-icon-android-monochrome.svg'), 'utf8'),
+  );
+  for (const name of SOURCE_FILES) {
+    if (name !== 'app-icon.svg') writeFileSync(path.join(icons, name), defaultFiles[name]);
+  }
   hashes[DEFAULT_LOOK] = sourceHash(defaultFiles);
   for (const look of LOOK_IDS) {
     if (look === DEFAULT_LOOK) continue;

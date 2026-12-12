@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_LOOK, LOOK_IDS, SMALL_ICON_SIZES, SOURCE_FILES, buildLookIconSources, buildSmallIconSvg,
-  rootIconColours, sourceHash,
+  rootIconColours, sourceHash, platformSources,
 } from './app-icon-looks.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +23,17 @@ function css(look) {
 function rootSources() {
   return Object.fromEntries(SOURCE_FILES.map((name) => [name, readFileSync(path.join(icons, name), 'utf8')]));
 }
+
+test('every platform centers the master bird on the same point', () => {
+  const files = rootSources();
+  assert.deepEqual(platformSources(files['app-icon.svg'], files['app-icon-android-monochrome.svg']), files);
+  for (const [name, svg] of Object.entries(files)) {
+    const center = name.includes('android') ? 54 : 512;
+    const [, x, y, scale] = svg.match(/translate\(([\d.]+) ([\d.]+)\) scale\(([\d.]+)\)/);
+    assert.ok(Math.abs(Number(x) + 66 * scale - center) < 0.01, name);
+    assert.ok(Math.abs(Number(y) + 70 * scale - center) < 0.01, name);
+  }
+});
 
 test('the generated look list is every token file, and the default is sky-light', () => {
   const files = readdirSync(path.join(desktop, 'src/styles/tokens/looks'))
