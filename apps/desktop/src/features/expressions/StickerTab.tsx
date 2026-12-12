@@ -383,9 +383,9 @@ function StickerSections({
     }
     const max = scroller.scrollHeight - scroller.clientHeight;
     if (max > 0 && scroller.scrollTop >= max - 1) next = sections.at(-1)?.id ?? null;
-    if (next !== current) {
+    if (next !== null && next !== current) {
       setActive(next);
-      if (next !== null) revealTab(next);
+      revealTab(next);
     }
   };
 

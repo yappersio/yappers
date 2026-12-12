@@ -108,7 +108,7 @@ describe("the safety words dialog", () => {
     expect(html).toContain("stadium");
     expect(html).toContain("Senin kelimelerin");
     expect(html).toContain("Aiko kişisinin kelimeleri");
-    expect(html).toContain("İki satırı Aiko ile");
+    expect(html).toContain("Aiko ile gerçekten onun cihazı");
     expect(html).toContain("Eşleşmiyor");
   });
 

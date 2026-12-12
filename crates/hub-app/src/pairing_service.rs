@@ -1378,7 +1378,7 @@ where
         answer
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn auto_match_comparisons_for_test(&self) {
         self.auto_match_comparison
             .store(true, std::sync::atomic::Ordering::SeqCst);
