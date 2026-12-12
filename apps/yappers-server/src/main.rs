@@ -866,7 +866,14 @@ static OPEN_SEAM: Mutex<Option<OpenSeam>> = Mutex::new(None);
 
 /// Opens one bot's account and host.
 async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
-    if !create {
+    if create {
+        if !hub_bot_host::protocol::valid_name(name) {
+            return Err("a bot name is 1-32 of [a-z0-9_-]".into());
+        }
+        if paths.bots_dir().join(name).exists() {
+            return Err(format!("a bot {name} exists"));
+        }
+    } else {
         bot_root(paths, name)?;
     }
     let password = password(paths)?;
@@ -1033,12 +1040,25 @@ fn moves_a_mirror(request: &Request) -> bool {
     )
 }
 
+/// The daemon owns this directory lock even while opening accounts, before
+/// control.sock exists. An offline CLI holds a shared lock until it closes.
+#[cfg(target_os = "linux")]
+fn offline_guard(paths: &Paths) -> Result<std::fs::File, String> {
+    let config = std::fs::File::open(&paths.config).map_err(|e| e.to_string())?;
+    config.try_lock_shared().map_err(|e| {
+        format!("the server is busy and its control socket is unavailable ({e}). Retry or restart yappers-server")
+    })?;
+    Ok(config)
+}
+
 /// Hands `request` to a running server, or opens the bot it names for it alone (every bot
 /// when it may move a mirror).
 async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
     if let Some(reply) = control::request(paths, &request).await? {
         return Ok(reply);
     }
+    #[cfg(target_os = "linux")]
+    let _offline = offline_guard(paths)?;
     let bots = Bots::default();
     if moves_a_mirror(&request) {
         for (name, _) in bot::list_roots(&paths.bots_dir()) {
@@ -1154,8 +1174,9 @@ fn pretty(value: &Value) -> String {
 /// Executes one request on the opened bots.
 async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String, String> {
     let loaded = |name: &str| {
-        bots.get(name)
-            .ok_or_else(|| format!("no bot {name} is running"))
+        bots.get(name).ok_or_else(|| {
+            format!("bot {name} is not loaded. Check the server log and restart yappers-server")
+        })
     };
     match request {
         Request::Status => {
@@ -1172,10 +1193,14 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
             Ok(pretty(&json!({"version": update::VERSION, "bots": all})))
         }
         Request::Load { bot } => {
-            if bots.get(&bot).is_none() {
-                bots.insert(&bot, open_bot(paths, &bot, false).await?);
-            }
-            Ok(format!("Loaded {bot}."))
+            // Only bot create sends Load. Keep concurrent creates from
+            // reserving the same name before either root exists.
+            static CREATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _create = CREATE.lock().await;
+            let loaded = open_bot(paths, &bot, true).await?;
+            let account = loaded.account.account_id().unwrap_or_default();
+            bots.insert(&bot, loaded);
+            Ok(format!("Created bot {bot} ({account})."))
         }
         Request::Unload { bot } => {
             if let Some(loaded) = bots.remove(&bot) {
@@ -1678,6 +1703,14 @@ async fn mcp_stdio(paths: &Paths, bot: String) -> Result<String, String> {
 }
 
 async fn daemon(paths: &Paths) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    let _exclusive = {
+        let config = std::fs::File::open(&paths.config).map_err(|e| e.to_string())?;
+        config
+            .try_lock()
+            .map_err(|e| format!("server directory is in use: {e}"))?;
+        config
+    };
     if control::running(paths).await {
         return Err("the server is already running".into());
     }
@@ -1938,15 +1971,30 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             about,
         } => {
             let avatar = read_avatar(avatar.as_deref())?;
-            if control::running(paths).await {
-                // The running server holds the store; the new bot opens there.
-                let loaded = open_bot(paths, &name, true).await?;
-                set_initial_profile(&loaded, &name, about, avatar).await?;
-                let account = loaded.account.account_id().unwrap_or_default();
-                loaded.close().await;
-                control::request(paths, &Request::Load { bot: name.clone() }).await?;
-                return Ok(format!("Created bot {name} ({account})."));
+            let request = Request::Load { bot: name.clone() };
+            if let Some(reply) = control::request(paths, &request).await? {
+                // LoadedBot::open already sets the display name. Optional
+                // profile fields travel on the existing operator command.
+                if about.is_some() || avatar.is_some() {
+                    let profile = control(
+                        name.clone(),
+                        ControlCommand::SetProfile {
+                            name: Some(name),
+                            about,
+                            avatar_png: avatar,
+                        },
+                    );
+                    control::request(paths, &profile)
+                        .await
+                        .map_err(|e| format!("{reply} Profile update failed: {e}"))?
+                        .ok_or_else(|| {
+                            format!("{reply} Restart yappers-server before setting the profile.")
+                        })?;
+                }
+                return Ok(reply);
             }
+            #[cfg(target_os = "linux")]
+            let _offline = offline_guard(paths)?;
             let loaded = open_bot(paths, &name, true).await?;
             let result = set_initial_profile(&loaded, &name, about, avatar).await;
             let account = loaded.account.account_id().unwrap_or_default();
@@ -2401,6 +2449,63 @@ mod tests {
             Command::Bot { command } => command,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn create_and_script_set_use_the_daemon_without_a_cli_key() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("c"),
+            data: root.path().join("d"),
+        };
+        private_directory(&paths.config).unwrap();
+        let lock = std::fs::File::open(&paths.config).unwrap();
+        lock.try_lock().unwrap();
+        let err = bot_command(&paths, bot(&["create", "echo"]))
+            .await
+            .unwrap_err();
+        assert!(err.contains("restart"), "{err}");
+        let server_paths = paths.clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            control::serve(
+                &server_paths,
+                |request| async move {
+                    match request {
+                        Request::Load { bot } if bot == "echo" => Ok("created here".into()),
+                        Request::ScriptFile { bot, path }
+                            if bot == "echo" && path.ends_with("echo.py") =>
+                        {
+                            Ok("set here".into())
+                        }
+                        _ => Err("unexpected request".into()),
+                    }
+                },
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !paths.control_socket().exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            bot_command(&paths, bot(&["create", "echo"])).await.unwrap(),
+            "created here"
+        );
+        let file = root.path().join("echo.py");
+        std::fs::write(&file, "").unwrap();
+        let set = bot(&["script", "set", "echo", file.to_str().unwrap(), "--yes"]);
+        assert_eq!(bot_command(&paths, set).await.unwrap(), "set here");
+        assert!(!paths.bots_dir().exists());
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 
     /// N5: without the daemon, a per-user bot cannot be deleted by the CLI; it says what to do.

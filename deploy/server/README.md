@@ -103,6 +103,25 @@ sudo -u yappers env YAPPERS_SERVER_CONFIG_DIR=/var/lib/yappers-server/config   Y
 sudo systemctl start yappers-server
 ```
 
+Use the same user and directories for bot commands so the CLI reaches the service socket.
+Keep managed scripts somewhere both the service and its bot user can read. The unit has a
+private temporary directory and hides home directories.
+
+```sh
+server() {
+    sudo -u yappers /usr/local/bin/yappers-server --config-dir /var/lib/yappers-server/config \
+        --data-dir /var/lib/yappers-server/data "$@"
+}
+server bot create echo
+server bot script set echo /srv/yappers/echo.py
+server bot status echo
+```
+
+Linux per-user cleanup requires pidfds and a visible procfs in the server's PID namespace.
+On a fresh disposable systemd VM with Python 3, run
+`sudo bash deploy/server/test-systemd.sh "$PWD/target/debug/yappers-server"` to exercise
+a trusted local build. The script installs and leaves the service and test bot on the VM.
+
 The self-host relay and mailbox admin tool is `yappers-relay` (see `deploy/selfhost`); the
 installer refuses to overwrite an old copy of it still named `yappers-server`.
 

@@ -462,19 +462,20 @@ pub fn force_kill(_pid: u32) -> std::io::Result<()> {
 
 /// R7-2: every process of `run_as` is killed, including a script's double-forked children.
 ///
-/// The work runs in a forked child that becomes the user, drops and verifies its capabilities,
-/// and only then sends `SIGKILL` to every process it may signal until none is left. Only
+/// A forked child becomes the user, drops and verifies its capabilities,
+/// and only then sends `SIGKILL`. Only
 /// async-signal-safe calls run after the fork. The blocking `waitpid` runs off the tokio worker.
 #[cfg(unix)]
 pub fn kill_uid_processes(run_as: RunAs) -> Result<(), String> {
-    // SAFETY: `geteuid` has no preconditions.
-    if unsafe { libc::geteuid() } == run_as.uid {
-        return Err("refusing to kill every process of the server's own user".into());
+    // SAFETY: the uid getters have no preconditions.
+    let server = unsafe { [libc::getuid(), libc::geteuid()] };
+    if matches!(run_as.uid, 0 | u32::MAX) || server.contains(&run_as.uid) {
+        return Err("refusing to clean up an invalid uid, root or the server's own user".into());
     }
     run_off_worker(move || kill_uid_processes_blocking(run_as))?
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn kill_uid_processes_blocking(run_as: RunAs) -> Result<(), String> {
     // SAFETY: the child makes only async-signal-safe libc calls and `_exit`s.
     let pid = unsafe { libc::fork() };
@@ -503,6 +504,144 @@ fn kill_uid_processes_blocking(run_as: RunAs) -> Result<(), String> {
         }
     }
     wait_uid_child(pid, "the script user's processes could not all be killed")
+}
+
+// Linux kill_something_info(-1) counts even EPERM targets and leaves the
+// result at zero when all were denied. Its return value cannot tell us
+// whether a bot process exists. Pin candidates before checking their UIDs.
+#[cfg(target_os = "linux")]
+fn live_bot_processes(uid: u32) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
+    use std::io;
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    if std::fs::read_link("/proc/self")? != std::path::Path::new(&std::process::id().to_string()) {
+        return Err(io::Error::other(
+            "/proc belongs to a different PID namespace",
+        ));
+    }
+    // An invisible bot would look like a free uid. Fail closed on restricted procfs.
+    if std::fs::read_to_string("/proc/self/mountinfo")?
+        .lines()
+        .any(|line| {
+            line.split_ascii_whitespace().nth(4) == Some("/proc") && line.contains("hidepid=")
+        })
+    {
+        return Err(io::Error::other("bot cleanup needs /proc without hidepid"));
+    }
+    let mut targets = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if pid <= 1 {
+            continue;
+        }
+        // SAFETY: pidfd_open takes a positive process id and zero flags.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                continue;
+            }
+            return Err(error);
+        }
+        // SAFETY: the syscall returned a fresh descriptor owned by this scope.
+        let handle = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        let status = match std::fs::read(entry.path().join("status")) {
+            Ok(status) => status,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
+            Err(e) => return Err(e),
+        };
+        if !bot_uids_match(&status, uid)? {
+            continue;
+        }
+        // A zombie is already dead, even if its parent never reaps it.
+        let mut poll = libc::pollfd {
+            fd: fd as i32,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll has one valid entry, held open by handle.
+        if unsafe { libc::poll(&mut poll, 1, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if poll.revents & (libc::POLLIN | libc::POLLHUP) == 0 {
+            targets.push(handle);
+            if targets.len() == 64 {
+                break;
+            }
+        }
+    }
+    Ok(targets)
+}
+
+#[cfg(target_os = "linux")]
+fn bot_uids_match(status: &[u8], uid: u32) -> std::io::Result<bool> {
+    // The process name need not be UTF-8. Only parse the kernel's Uid line.
+    let invalid = || std::io::Error::other("cannot determine the process owner");
+    let field = status
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"Uid:"))
+        .ok_or_else(invalid)?;
+    let mut ids = std::str::from_utf8(field)
+        .map_err(|_| invalid())?
+        .split_ascii_whitespace();
+    for _ in 0..4 {
+        let id = ids.next().and_then(|id| id.parse::<u32>().ok());
+        if id.ok_or_else(invalid)? != uid {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn kill_uid_processes_blocking(run_as: RunAs) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let targets = live_bot_processes(run_as.uid)
+            .map_err(|e| format!("cannot inspect the script user's processes: {e}"))?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("the script user still has live processes after 10 seconds".into());
+        }
+        // SAFETY: no allocation or locks in the child. Only the child signals,
+        // with no capabilities and the kernel checking permissions again.
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        if pid == 0 {
+            // SAFETY: the inherited pidfds stay open until _exit.
+            unsafe {
+                libc::alarm(10);
+                if drop_privileges_and_verify(run_as).is_err() {
+                    libc::_exit(10);
+                }
+                for target in &targets {
+                    if libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        target.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0_u32,
+                    ) != 0
+                        && errno() != libc::ESRCH
+                    {
+                        libc::_exit(11);
+                    }
+                }
+                libc::_exit(0);
+            }
+        }
+        wait_uid_child(pid, "the script user's processes could not all be killed")?;
+        // Catch descendants forked during the scan, without spinning on exiting tasks.
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// R7-2/R7-5: removes `/dev/shm`, `/tmp` and `/var/tmp` entries owned by `run_as` on delete,
@@ -695,7 +834,7 @@ const CAP_VERSION_3: u32 = 0x2008_0522;
 #[cfg(target_os = "linux")]
 fn capability_sets_are_empty(data: &[CapData; 2]) -> bool {
     data.iter()
-        .all(|set| set.effective == 0 && set.permitted == 0)
+        .all(|set| set.effective == 0 && set.permitted == 0 && set.inheritable == 0)
 }
 
 /// N1: becomes `run_as`, drops every capability, and refuses to return unless both the
@@ -2004,9 +2143,28 @@ pub(crate) mod tests {
         let mut permitted = empty;
         permitted[1].permitted = 1;
         assert!(!capability_sets_are_empty(&permitted));
+        let mut inheritable = empty;
+        inheritable[0].inheritable = 1;
+        assert!(!capability_sets_are_empty(&inheritable));
     }
 
-    /// N1: a failed capability drop exits non-zero and never reaches `kill(-1)`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cleanup_requires_the_same_bot_for_every_uid() {
+        assert!(bot_uids_match(b"Name:\t\xff\nUid:\t42 42 42 42\n", 42).unwrap());
+        assert!(!bot_uids_match(b"Uid:\t42 7 42 7\n", 42).unwrap());
+        assert!(!bot_uids_match(b"Uid:\t7 7 7 7\n", 42).unwrap());
+        assert!(bot_uids_match(b"Uid:\t42", 42).is_err());
+        assert!(kill_uid_processes(RunAs { uid: 0, gid: 0 }).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_empty_uid_finishes_while_other_users_are_visible() {
+        assert!(live_bot_processes(u32::MAX).unwrap().is_empty());
+    }
+
+    /// N1: a failed capability drop exits non-zero before signalling.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_capability_drop_signals_nothing() {
@@ -2015,7 +2173,7 @@ pub(crate) mod tests {
         let run_as = RunAs { uid, gid: uid };
         let Ok(mut sentinel) = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg("sleep 60")
+            .arg("exec sleep 60")
             .uid(uid)
             .gid(uid)
             .spawn()
@@ -2299,22 +2457,12 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_uid_helper_kills_a_double_forked_sleeper() {
         use std::os::unix::process::CommandExt;
-        fn processes_of_uid(uid: u32) -> Vec<u32> {
-            let Ok(entries) = std::fs::read_dir("/proc") else {
-                return Vec::new();
-            };
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-                    let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
-                    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
-                    (line.split_whitespace().nth(1)?.parse::<u32>().ok()? == uid).then_some(pid)
-                })
-                .collect()
-        }
-        let uid = 60_000 + (std::process::id() % 1_000);
+        let uid = 61_000 + (std::process::id() % 1_000);
         let run_as = RunAs { uid, gid: uid };
+        assert!(
+            live_bot_processes(uid).unwrap().is_empty(),
+            "test uid in use"
+        );
         let spawned = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg("(sleep 300 >/dev/null 2>&1 &)")
@@ -2327,22 +2475,27 @@ pub(crate) mod tests {
         };
         let _ = child.wait();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+        while live_bot_processes(uid).unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if processes_of_uid(uid).is_empty() {
-            eprintln!("skipped: the sleeper did not start as uid {uid}");
-            return;
-        }
+        assert!(!live_bot_processes(uid).unwrap().is_empty());
+        let mut sentinel = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut unreaped = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .uid(uid)
+            .gid(uid)
+            .spawn()
+            .unwrap();
         kill_uid_processes(run_as).expect("kill the script user's processes");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !processes_of_uid(uid).is_empty() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(
-            processes_of_uid(uid).is_empty(),
-            "a process of uid {uid} survived"
-        );
+        kill_uid_processes(run_as).expect("a zombie cannot block uid reuse");
+        assert!(unreaped.try_wait().unwrap().is_some());
+        assert!(sentinel.try_wait().unwrap().is_none());
+        sentinel.kill().unwrap();
+        sentinel.wait().unwrap();
+        assert!(live_bot_processes(uid).unwrap().is_empty());
     }
 
     /// N1: a script's temporary files go to its own folder, not the server's.

@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
-const MAX_REQUEST: u64 = 64 * 1024;
+// A SetProfile request can contain a base64-encoded 512 KiB avatar.
+const MAX_REQUEST: u64 = 768 * 1024;
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
 
 /// What the daemon is asked.
@@ -28,7 +29,7 @@ const MAX_REPLY: u64 = 8 * 1024 * 1024;
 pub enum Request {
     /// Every bot's status.
     Status,
-    /// A bot was created (`bot create`): open and start it.
+    /// Create and load a new bot in the daemon (`bot create`).
     Load { bot: String },
     /// Stop and close a bot before its folder is deleted.
     Unload { bot: String },
@@ -292,10 +293,17 @@ mod line {
 
     /// A connection to a running daemon and its token; `None` when none runs.
     pub async fn connect(paths: &Paths) -> Result<Option<(UnixStream, String)>, String> {
-        Ok(UnixStream::connect(paths.control_socket())
-            .await
-            .ok()
-            .map(|stream| (stream, String::new())))
+        use std::io::ErrorKind;
+        match UnixStream::connect(paths.control_socket()).await {
+            Ok(stream) => Ok(Some((stream, String::new()))),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+                Ok(None)
+            }
+            Err(e) => Err(format!(
+                "cannot reach {}: {e}. Run as the server user or restart yappers-server",
+                paths.control_socket().display()
+            )),
+        }
     }
 
     /// Sends `request` to a running daemon; `None` when none runs.

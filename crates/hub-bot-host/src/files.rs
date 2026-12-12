@@ -108,6 +108,21 @@ pub fn bot_owned_directory(
     path: &Path,
     run_as: Option<crate::supervisor::RunAs>,
 ) -> Result<(), String> {
+    // Linux clears this directory in place as the bot. The non-root
+    // daemon cannot chmod it again after chown (it has no CAP_FOWNER).
+    #[cfg(target_os = "linux")]
+    if let Some(user) = run_as
+        && let Ok(meta) = path.symlink_metadata()
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.is_dir()
+            && meta.uid() == user.uid
+            && meta.gid() == user.gid
+            && meta.mode() & 0o7777 == 0o700
+        {
+            return Ok(());
+        }
+    }
     private_directory(path)?;
     #[cfg(unix)]
     if let Some(run_as) = run_as {
