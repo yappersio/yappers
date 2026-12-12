@@ -25,7 +25,7 @@ const TOKYO = previewIds.space("tokyo");
 const GENERAL = previewIds.channel("tokyo", "general");
 const ROUTE = `/spaces/${TOKYO}/channels/${GENERAL}`;
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
-const TEXT = "İstanbul'da güzel bir gün; Çağrı, Şükrü, Ömer geldi. Şimdi görüşürüz ve yarın yine buluşuruz.";
+const TEXT = "İstanbul'da güzel bir gün; Çağrı, Şükrü, Ömer geldi. Şimdi görüşürüz ve yarın yine buluşuruz. ".repeat(2);
 const MORE = " Bugün hava çok güzel, değil mi?";
 
 await mkdir(outDir, { recursive: true });
@@ -58,6 +58,26 @@ try {
   await page.waitForTimeout(1_000);
   const input = page.locator("textarea:visible").first();
   await input.fill("");
+  const bar = page.locator('[data-scope="composer"][data-part="bar"]:visible').first();
+  const row = await bar.evaluate((element) => {
+    const [add, emoji, send] = element.querySelectorAll("button");
+    const field = element.querySelector("textarea").getBoundingClientRect();
+    return {
+      buttons: element.querySelectorAll("button").length,
+      add: add.getAttribute("aria-haspopup"),
+      emoji: emoji.dataset.action,
+      send: send.dataset.part,
+      sendHeight: send.getBoundingClientRect().height,
+      fieldHeight: field.height,
+      fieldWidth: field.width,
+      barWidth: element.clientWidth,
+      overflow: element.scrollWidth - element.clientWidth,
+    };
+  });
+  if (row.buttons !== 3 || row.add !== "menu" || row.emoji !== "emoji" || row.send !== "send" ||
+      Math.abs(row.sendHeight - row.fieldHeight) > 1 || row.fieldWidth < row.barWidth / 2 || row.overflow > 1) {
+    throw new Error(`Crowded phone composer: ${JSON.stringify(row)}`);
+  }
   await page.evaluate(() => {
     window.__composerLayout.target = document.querySelector("textarea");
     window.__composerLayout.reads = 0;
@@ -122,6 +142,7 @@ try {
   const screenshot = path.join(outDir, "composer-tr-cap.png");
   await page.screenshot({ path: screenshot });
   const result = {
+    row,
     textLength: TEXT.length,
     moreLength: MORE.length,
     initial: {
@@ -141,6 +162,16 @@ try {
   await writeFile(path.join(outDir, "result.json"), JSON.stringify(result, null, 2));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (capped.styleMutations !== 0) throw new Error(`the capped composer rewrote its style ${capped.styleMutations} times`);
+  // Exercise the actual sheet after the typing measurement, with the draft still present.
+  await bar.locator('[data-part="leading"] button').click();
+  for (const id of ["my-yapps", "yapp-catalog", "recent-yapps"]) {
+    const item = page.locator(`[data-mobile-menu-row="${id}"]`);
+    await item.locator("svg").waitFor({ state: "visible" });
+    if (!(await item.innerText()).trim()) throw new Error(`Missing label for ${id}`);
+  }
+  await page.locator('[data-mobile-menu-row="recent-yapps"]').click();
+  await page.locator('[data-scope="webxdc-sessions"]:visible').first().waitFor();
+  if (await input.inputValue() !== TEXT + MORE) throw new Error("Opening recent Yapps changed the draft");
   await context.close();
 } finally {
   await browser.close();

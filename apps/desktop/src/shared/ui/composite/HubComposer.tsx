@@ -1,5 +1,5 @@
 import { isMobileRuntime } from "../../platform/mobileRuntime";
-import { MobileAttachmentButton } from "../../../mobile/MobileAttachmentButton";
+import { CompactComposerMenu } from "./CompactComposerMenu";
 import { mobileHaptic } from "../../../mobile/mobileHaptic";
 import "../../../mobile/MobileComposer.css";
 // Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
@@ -47,7 +47,7 @@ import { FEATURES } from "../../theme/featureSupport";
 import { useOptionalI18n } from "../../../i18n/I18nProvider";
 import { formatNumber } from "../../../i18n/format";
 import { HubIconButton } from "../primitive/HubButton";
-import { HubMenu } from "../primitive/HubMenu";
+import { HubMenu, type HubMenuItem } from "../primitive/HubMenu";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import { dragHasFiles, dragHasText, droppedComposerText } from "./composerDropModel";
@@ -157,6 +157,8 @@ export interface HubComposerProps {
   sendIcon?: ReactNode;
   /** Controls between the input and the send box (the emoji picker). */
   trailing?: ReactNode;
+  /** Secondary actions with a wide toolbar and a compact menu presentation. */
+  tools?: { buttons: ReactNode; items: readonly HubMenuItem[] };
   /**
    * The input's paste. The owner may take it (`preventDefault`) to route a file or a long text
    * elsewhere; a paste it leaves alone the input takes as ever.
@@ -181,6 +183,32 @@ export interface HubComposerProps {
     TextareaHTMLAttributes<HTMLTextAreaElement>,
     "aria-activedescendant" | "aria-autocomplete" | "aria-controls" | "aria-haspopup"
   >;
+}
+
+const NARROW_WINDOW = "(max-width: 640px)";
+// In a split view the five wide controls can take half of a 440 px bar.
+const NARROW_BAR = 440;
+
+function useCompactComposer() {
+  const bar = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(() => isMobileRuntime() ||
+    (typeof window !== "undefined" && window.matchMedia(NARROW_WINDOW).matches));
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (isMobileRuntime() || element === null) return;
+    const query = window.matchMedia(NARROW_WINDOW);
+    // Observe the full bar, whose width does not depend on which buttons are showing.
+    const update = () => setCompact(query.matches || element.offsetWidth <= NARROW_BAR);
+    const observer = new ResizeObserver(update);
+    observer.observe(element, { box: "border-box" });
+    query.addEventListener("change", update);
+    update();
+    return () => {
+      observer.disconnect();
+      query.removeEventListener("change", update);
+    };
+  }, []);
+  return { bar, compact };
 }
 
 export function HubComposer({
@@ -210,12 +238,14 @@ export function HubComposer({
   attachIcon,
   sendIcon,
   trailing,
+  tools,
   onPaste,
   onDropText,
   onInputKeyDown,
   onInputSelect,
   inputAria,
 }: HubComposerProps) {
+  const { bar, compact } = useCompactComposer();
   const feedbackId = useId();
   const counterId = useId();
   const localeTag = useOptionalI18n()?.localeTag ?? "en";
@@ -422,7 +452,7 @@ export function HubComposer({
     element.style.blockSize = "auto";
     element.style.blockSize = `${element.scrollHeight}px`;
   }, [scheduleVerify]);
-  useLayoutEffect(() => resizeInput(latestValue.current), [value, resizeInput]);
+  useLayoutEffect(() => resizeInput(latestValue.current), [value, compact, resizeInput]);
   useLayoutEffect(() => {
     if (!isMobileRuntime()) return;
     // The phone's font scale changes the field's line height, so it counts as a viewport change.
@@ -562,6 +592,7 @@ export function HubComposer({
       noValidate
       data-scope="composer"
       data-part="root"
+      data-compact={compact ? "" : undefined}
       data-phase={phase}
       data-readonly={readOnly ? "" : undefined}
       data-editing={editing ? "" : undefined}
@@ -631,14 +662,15 @@ export function HubComposer({
           {attachments}
         </div>
       )}
-      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined || readOnly ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
+      <div ref={bar} data-scope="composer" data-part="bar" data-trailing={trailing === undefined || readOnly ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
-            {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
-              label={attachBlockedReason ?? labels.attach ?? ""}
+            {compact ? <CompactComposerMenu onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
+              fileLabel={attachBlockedReason ?? labels.attachFiles ?? labels.attach ?? ""}
+              items={tools?.items}
               onCreatePoll={onCreatePoll}
               createPollLabel={createPollLabel}
-              onFiles={onPickedFiles} /> : onCreatePoll === undefined ? <HubIconButton
+              onFiles={isMobileRuntime() ? onPickedFiles : undefined} /> : onCreatePoll === undefined ? <HubIconButton
               label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}
@@ -695,6 +727,7 @@ export function HubComposer({
         </div>
         {trailing !== undefined && !readOnly && (
           <span data-scope="composer" data-part="trailing" className="hub-has-scope hub-scope-composer hub-has-part hub-part-trailing">
+            {!compact && tools?.buttons}
             {trailing}
           </span>
         )}

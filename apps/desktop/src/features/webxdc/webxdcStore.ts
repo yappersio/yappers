@@ -26,6 +26,7 @@ import {
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 import { catalogSourceOf } from "./catalogSources";
+import type { YappPickerSource } from "./useYappPicker";
 import {
   decideWebxdcGate,
   decideWebxdcQuota,
@@ -123,6 +124,7 @@ export interface WebxdcState {
   gate: WebxdcGate | null;
   info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
   addTo: WebxdcChat | null;
+  addSource: YappPickerSource;
   /** S6: how Add app pins when `addTo` is an app room. */
   addPin: WebxdcPinOptions;
   /** An add link (`yappers://yapps/add?src=`) waiting for the person's confirmation. */
@@ -144,6 +146,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   gate: null,
   info: null,
   addTo: null,
+  addSource: "official",
   addPin: { resetState: false },
   linkAdd: null,
   pendingOpen: null,
@@ -595,8 +598,11 @@ export function closeWebxdcInfo(): void {
   webxdcStore.setState({ info: null });
 }
 
-export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false }): void {
-  webxdcStore.setState({ addTo: chat, addPin: pin });
+export function openWebxdcAdd(
+  chat: WebxdcChat,
+  { source = "official", resetState = false }: { source?: YappPickerSource; resetState?: boolean } = {},
+): void {
+  webxdcStore.setState({ addTo: chat, addSource: source, addPin: { resetState } });
 }
 
 export function closeWebxdcAdd(): void {

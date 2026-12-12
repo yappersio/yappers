@@ -13,7 +13,7 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { WebxdcAppIcon } from "./WebxdcCard";
-import { useYappPicker, type YappPick } from "./useYappPicker";
+import { useYappPicker, type YappPick, type YappPickerSource } from "./useYappPicker";
 
 function scope(part: string) {
   return {
@@ -28,6 +28,7 @@ export type YappPickerTab = "official" | "mine" | "add";
 export type YappPickerModel = ReturnType<typeof useYappPicker>;
 
 export interface YappPickerProps {
+  source?: YappPickerSource;
   /** The choice to mark, when the owner keeps one (Create channel does; Add app closes on send). */
   selected: YappPick | null;
   onPick(pick: YappPick): void | Promise<void>;
@@ -37,9 +38,10 @@ export interface YappPickerProps {
   addLabel?: string;
 }
 
-export function YappPicker({ selected, onPick, busy = false, addLabel }: YappPickerProps) {
-  const model = useYappPicker({ onPick });
-  return <YappPickerView model={model} selected={selected} busy={busy} addLabel={addLabel} />;
+export function YappPicker({ source = "official", selected, onPick, busy = false, addLabel }: YappPickerProps) {
+  const model = useYappPicker({ onPick, source });
+  return <YappPickerView model={model} selected={selected} busy={busy} addLabel={addLabel}
+    initialTab={source === "catalog" ? "add" : source} />;
 }
 
 /** The picker as `model` shows it, presentational (the container runs `useYappPicker`). */

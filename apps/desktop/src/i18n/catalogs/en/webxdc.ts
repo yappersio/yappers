@@ -57,6 +57,8 @@ export const webxdcMessages = {
   paneFailedDetail: (detail: string) => `Details: ${detail}`,
   paneRetry: "Try again",
   yappsButton: "Yapps",
+  yappCatalog: "Yapp catalog",
+  recentYapps: "Recent Yapps",
   pickerTabs: "Yapp sources",
   pickerAdd: "Add",
   pickerDrop: "or drop a .xdc file here",

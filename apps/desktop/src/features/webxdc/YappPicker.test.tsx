@@ -6,8 +6,9 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { formatBytes } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole } from "../../test/markup";
 
-import { YappPickerView, type YappPickerModel, type YappPickerTab } from "./YappPicker";
+import { YappPicker, YappPickerView, type YappPickerModel, type YappPickerTab } from "./YappPicker";
 
 const OFFICIAL = { id: "e".repeat(64), name: "Checklist", description: "A shared list", fileName: "checklist.xdc", size: 62_743 };
 const MINE = {
@@ -74,6 +75,20 @@ function render(input: YappPickerModel, {
     </I18nProvider>,
   );
 }
+
+describe("composer Yapp shortcuts", () => {
+  it.each([["official", "Official"], ["mine", "My Yapps"], ["catalog", "Add"]] as const)(
+    "starts %s on the matching tab", (source, label) => {
+      const html = renderToStaticMarkup(
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <YappPicker selected={null} onPick={vi.fn()} source={source} />
+        </I18nProvider>,
+      );
+      expect(byRole(html, "tab", label)?.attrs["aria-selected"]).toBe("true");
+      expect(html.includes('data-part="catalog-pane"')).toBe(source === "catalog");
+    },
+  );
+});
 
 describe("YappPickerView", () => {
   it("shows three tabs and only the Official list at first", () => {

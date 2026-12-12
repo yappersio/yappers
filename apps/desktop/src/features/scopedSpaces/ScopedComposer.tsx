@@ -1,7 +1,6 @@
 import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
-import { useWebxdcStore } from "../webxdc/webxdcStore";
-import { YappsButton } from "../webxdc/YappsButton";
+import { ChatComposer } from "../composer/ChatComposer";
 import {
   drainWebxdcDraft,
   mergeWebxdcDraftText,
@@ -29,12 +28,7 @@ import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import {
-  HubComposer,
-  type ComposerContext,
-  type ComposerFeedback,
-  type ComposerSendState,
-} from "../../shared/ui/composite/HubComposer";
+import type { ComposerContext, ComposerFeedback, ComposerSendState } from "../../shared/ui/composite/HubComposer";
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -327,8 +321,7 @@ export function ScopedComposer({
   const attachAllowed = canAttach && newcomer === null;
   // Webxdc S5: "Add app" sends a file, so it needs what a file needs here (the composer itself is
   // shown only to a writer of the channel), and a platform that runs apps.
-  const appsAvailable = useWebxdcStore((state) => state.available === true);
-  const appsAllowed = appsAvailable && attachAllowed && editing === null && thread === undefined;
+  const appsAllowed = attachAllowed && editing === null && thread === undefined;
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
@@ -960,7 +953,8 @@ export function ScopedComposer({
         <ScopedTypingLine spaceId={spaceId} channelId={channelId} thread={thread} />
       </div>
       {preparation.chip}
-      <HubComposer
+      <ChatComposer
+        yappChat={appsAllowed ? { kind: "channel", roomId: spaceId, channelId, name: channelName } : null}
         value={value}
         onValueChange={(next) => {
           logoComposerInput();
@@ -1033,11 +1027,8 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<>
-          {appsAllowed && <YappsButton chat={{ kind: "channel", roomId: spaceId, channelId, name: channelName }} />}
-          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
-            space={{ spaceId, canManageExpressions, canManageChannels }} />
-        </>}
+        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
+          space={{ spaceId, canManageExpressions, canManageChannels }} />}
         onPaste={onPaste}
         onDropText={dropText}
         onInputKeyDown={(event) => {

@@ -8,7 +8,7 @@ import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
+import type { ComposerFeedback } from "../../shared/ui/composite/HubComposer";
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
@@ -38,8 +38,7 @@ import { holdsSentDraft } from "../composer/sentDraft";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
-import { useWebxdcStore } from "../webxdc/webxdcStore";
-import { YappsButton } from "../webxdc/YappsButton";
+import { ChatComposer } from "../composer/ChatComposer";
 import {
   drainWebxdcDraft,
   mergeWebxdcDraftText,
@@ -113,8 +112,6 @@ export function MessageComposer({
   const { locale, localeTag, messages } = useI18n();
   const text = messages.messages;
   const files = messages.dmFiles;
-  // "Add app" (note 33, S4) where this platform can run mini apps.
-  const appsAvailable = useWebxdcStore((state) => state.available === true);
   const composerText = messages.composer;
   const { effective } = useAppearance();
   const glyphs = COMPOSER_GLYPHS[effective.experience];
@@ -444,7 +441,8 @@ export function MessageComposer({
         <DmTypingLine accountId={accountId} peerAccountId={peerAccountId} peerName={peerName} />
       </div>
       {preparation.chip}
-      <HubComposer
+      <ChatComposer
+        yappChat={{ kind: "dm", peerAccountId, name: peerName }}
         value={draft}
         onValueChange={(next) => {
           logoComposerInput();
@@ -490,10 +488,7 @@ export function MessageComposer({
         placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         inputRef={input}
-        trailing={<>
-          {appsAvailable && <YappsButton chat={{ kind: "dm", peerAccountId, name: peerName }} />}
-          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
-        </>}
+        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />}
         onPaste={onPaste}
         onDropText={dropText}
         onInputKeyDown={mention.onKeyDown}

@@ -4,7 +4,7 @@
 // room stays with the caller. The catalog is never fetched before the person asks for it.
 
 import { refreshSavedYapps } from "./saveToMyYapps";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
@@ -43,6 +43,8 @@ export interface YappPick {
     keyFingerprint: string;
   } | null;
 }
+
+export type YappPickerSource = "official" | "mine" | "catalog";
 
 export type YappPickerStep =
   | { kind: "sources" }
@@ -100,11 +102,14 @@ export async function fileYappPick(file: File): Promise<YappPick> {
 }
 
 /** What the picker shows, and the actions its two columns call. */
-export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promise<void> }) {
+export function useYappPicker({ onPick, source }: {
+  onPick(pick: YappPick): void | Promise<void>;
+  source: YappPickerSource;
+}) {
   const { messages, locale, localeTag } = useI18n();
   const text = messages.webxdc;
   const [yapps, setYapps] = useState<MyYappsList | null>(null);
-  const [step, setStep] = useState<YappPickerStep>({ kind: "sources" });
+  const [step, setStep] = useState<YappPickerStep>({ kind: source === "catalog" ? "loading" : "sources" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The site is not published yet: the catalog is simply not there, which is not an error.
@@ -208,6 +213,14 @@ export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promi
   function openCatalog() {
     void loadCatalog(false);
   }
+
+  // The explicit catalog shortcut takes the same privacy path as Browse in the Add tab.
+  const startInCatalog = useRef(source === "catalog");
+  useEffect(() => {
+    if (!startInCatalog.current) return;
+    startInCatalog.current = false;
+    openCatalog();
+  }, []);
 
   function confirmPrivacy() {
     void loadCatalog(true);

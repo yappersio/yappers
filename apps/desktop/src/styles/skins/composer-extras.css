@@ -102,6 +102,37 @@
   }
 }
 
+/* Keep one square per action and give the field the rest of the grid. A multi-line
+   draft grows upward while the buttons stay aligned with its last line. */
+:root .hub-scope-composer.hub-part-root[data-compact] {
+  --hub-composer-send-size: 40px;
+
+  .hub-scope-composer.hub-part-bar {
+    align-items: end;
+    min-block-size: 0;
+    gap: 2px;
+    padding: 4px;
+  }
+
+  .hub-scope-composer:is(.hub-part-leading, .hub-part-trailing, .hub-part-send-slot) {
+    inline-size: var(--hub-composer-send-size);
+    block-size: var(--hub-composer-send-size);
+    margin-inline-start: 0;
+  }
+
+  .hub-scope-composer.hub-part-send {
+    margin-inline-start: 0;
+  }
+
+  .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
+    --hub-composer-pad-block: max(0px, (var(--hub-composer-send-size) - 1lh) / 2);
+    min-block-size: var(--hub-composer-send-size);
+    margin-inline-start: 0;
+    padding-inline: var(--hub-space-1);
+    padding-block: var(--hub-composer-pad-block);
+  }
+}
+
 /* Relay: black panels with chamfered corners and a lime edge. */
 .hub-exp-relay {
   --hub-long-text-radius: 0;
