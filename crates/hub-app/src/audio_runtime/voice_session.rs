@@ -29,7 +29,7 @@ use std::{
 };
 
 use hub_audio::{
-    FLAG_DISCONTINUOUS, MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
+    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
     VoiceMediaError, VoiceProcessingConfig,
 };
 #[cfg(test)]
@@ -39,7 +39,7 @@ use hub_core::{
     audio_session::AudioReceiverReport,
     ids::DeviceId,
     soundboard::{SoundPackRef, SoundRef, SoundboardPlay, SoundboardRunId, SoundboardScope},
-    voice_bundle::{VoiceBundleEntry, VoiceFrameFlags},
+    voice_bundle::VoiceBundleEntry,
     voice_state::VoiceJoinId,
 };
 use hub_net::live_audio::LiveAudioSession;
@@ -782,7 +782,7 @@ impl VoiceSession {
                     if self.core.engine.last_capture_speech() {
                         self.settings.record_voice_activity();
                     }
-                    if self.core.engine.last_frame_voiced() {
+                    if self.core.engine.last_frame_voiced() && self.core.engine.last_capture_speech() {
                         self.core.activity.voiced_local(Instant::now());
                     }
                     if outgoing.is_empty() && !self.core.sends_signed_frames() {
@@ -987,7 +987,12 @@ impl SessionCore {
     /// clip advances, deafened or not.
     fn playout(&mut self, stream: Option<&[i16]>) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let sounds = self.soundboard.next_frames();
-        self.engine.playout(stream, &sounds)
+        let mixed = self.engine.playout(stream, &sounds)?;
+        let now = Instant::now();
+        for speaker in self.engine.audible_speakers() {
+            self.activity.voiced(speaker, now);
+        }
+        Ok(mixed)
     }
 
     /// Answers one request of the media handle's.
@@ -1273,21 +1278,12 @@ impl SessionCore {
         let outcome = match kind {
             LinkEventKind::Media(envelope) => match entry.open_media(&envelope, now_ms) {
                 Ok(Some(SpaceIncoming::Frame(frame))) => {
-                    // Voiced: it continues the sender's packet before it,
-                    // unlike the first packet after a pause, which may be
-                    // discontinuous transmission refreshing comfort noise.
-                    let voiced = frame.flags & FLAG_DISCONTINUOUS == 0;
-                    let ingested = self.engine.ingest(link, frame, arrival_us);
-                    if ingested.is_ok() && voiced {
-                        self.activity.voiced(entry.peer(), Instant::now());
-                    }
-                    ingested.map_err(Into::into)
+                    self.engine.ingest(link, frame, arrival_us).map_err(Into::into)
                 }
                 Ok(Some(SpaceIncoming::Bundle(bundle))) => match entry.peer_join_id() {
                     Some(peer_join) => ingest_bundle(
                         &mut self.forwarding,
                         &mut self.engine,
-                        &self.activity,
                         &self.settings,
                         Arrival {
                             link,
@@ -1581,7 +1577,6 @@ struct Arrival {
 fn ingest_bundle(
     forwarding: &mut Option<ForwardingState>,
     engine: &mut VoiceEngine,
-    activity: &VoiceActivity,
     settings: &VoiceMediaSettings,
     arrival: Arrival,
     bundle: Vec<VoiceBundleEntry>,
@@ -1606,9 +1601,6 @@ fn ingest_bundle(
                 // A speaker heard through a forwarder plays at the volume its person has here.
                 let account_id = directed.speaker.account_id;
                 engine.set_account_volume(account_id, settings.peer_volume(account_id));
-            }
-            if entry.flags.contains(VoiceFrameFlags::VOICED) {
-                activity.voiced(directed.speaker, Instant::now());
             }
         }
         if entry.join_id == arrival.peer_join && directed.speaks {

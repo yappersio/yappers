@@ -443,6 +443,16 @@ fn session_holds_74_peer_links_and_one_gateway() {
 }
 
 #[test]
+fn only_audible_decoded_voice_lights_the_remote_indicator() {
+    let tone = tone(440);
+    assert!(decoded_speech(&tone, PlayoutSource::Packet));
+    assert!(!decoded_speech(&tone, PlayoutSource::ComfortNoise));
+    assert!(!decoded_speech(&tone, PlayoutSource::Concealed));
+    assert!(!decoded_speech(&[0; FRAME_SAMPLES_PER_CHANNEL], PlayoutSource::Packet));
+    assert!(!decoded_speech(&[40; FRAME_SAMPLES_PER_CHANNEL], PlayoutSource::Packet));
+}
+
+#[test]
 fn actual_capture_speech_is_independent_of_silence_packet_emission() {
     let mut engine = engine();
     let silence = [0; FRAME_SAMPLES_PER_CHANNEL];

@@ -1,13 +1,6 @@
 //! Who speaks in one voice session (plan slice V8): the time of the last
-//! voiced frame this device encoded, and of the last voiced frame each remote
-//! speaker delivered as the engine takes it, over whatever link.
-//! Discontinuous transmission leaves silence unsent, so a frame is voiced
-//! when it is sent and continues the sender's frame before it: the first
-//! packet after a pause does not
-//! count, since discontinuous transmission sends one such packet alone now
-//! and then to refresh comfort noise, and speech starts counting one frame
-//! later. A sender counts as speaking for [`VOICE_SPEAKING_HOLD`] after its
-//! last voiced frame.
+//! gated speech this device encoded and of each speaker's audible decoded
+//! voice before mixing. Hold the indication for [`VOICE_SPEAKING_HOLD`].
 //!
 //! Recording a voiced frame costs a lock and a map write; whoever follows the
 //! activity is woken only when a sender starts speaking or this device stops

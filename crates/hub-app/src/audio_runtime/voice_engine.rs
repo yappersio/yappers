@@ -167,6 +167,7 @@ struct Speaker {
     /// Its jitter buffer and decoder, under the binding of the link it was
     /// first heard on, whatever link a frame arrives on.
     receiver: VoiceReceiver,
+    audible: bool,
     binding: MediaBinding,
     /// The link its receiver reports go back on: the first that named it,
     /// then, once that one leaves, another that still does.
@@ -181,6 +182,15 @@ struct Speaker {
     forwarded: bool,
 }
 
+// About -48 dBFS RMS. Packet continuity alone also counts silence and DTX refreshes.
+fn decoded_speech(pcm: &[i16], source: PlayoutSource) -> bool {
+    if matches!(source, PlayoutSource::ComfortNoise | PlayoutSource::Concealed) {
+        return false;
+    }
+    let energy: i64 = pcm.iter().map(|&s| i64::from(s) * i64::from(s)).sum();
+    energy > 128 * 128 * pcm.len() as i64
+}
+
 impl Speaker {
     fn new(
         link: VoiceLinkId,
@@ -189,6 +199,7 @@ impl Speaker {
     ) -> Result<Self, VoiceMediaError> {
         Ok(Self {
             receiver: VoiceReceiver::new(binding)?,
+            audible: false,
             binding,
             home: link,
             links: BTreeSet::from([link]),
@@ -509,6 +520,10 @@ impl VoiceEngine {
         Ok(created)
     }
 
+    pub(super) fn audible_speakers(&self) -> impl Iterator<Item = VoiceSpeaker> + '_ {
+        self.speakers.iter().filter_map(|(key, speaker)| speaker.audible.then_some(*key))
+    }
+
     /// The accounts of every speaker in the session, a forwarded one included.
     pub(super) fn speaker_accounts(&self) -> std::collections::BTreeSet<AccountId> {
         self.speakers
@@ -565,7 +580,9 @@ impl VoiceEngine {
         let mut frames = Vec::with_capacity(self.speakers.len());
         for (key, speaker) in &mut self.speakers {
             speaker.idle_ticks = speaker.idle_ticks.saturating_add(1);
+            speaker.audible = false;
             if let DecodedPlayout::Frame { pcm, source } = speaker.receiver.playout()? {
+                speaker.audible = decoded_speech(pcm, source);
                 speaker.metrics.observe_playout(source);
                 frames.push((*key, pcm, source != PlayoutSource::ComfortNoise));
             }
