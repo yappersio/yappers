@@ -5,6 +5,8 @@
  * swaps them). The defaults below are the Horizon dark look, for a standalone preview.
  * Everything here is opt-in by class except the page's base colour, font and focus ring. */
 
+/* Even pressed and hover defaults yield to the Yapp's own content colors. */
+@layer yappers-kit {
 :where(:root) {
   --yp-bg: #0f1724;
   --yp-surface: #172233;
@@ -262,4 +264,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .yp-toggle::after { transition: none; }
+}
 }
