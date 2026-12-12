@@ -22,6 +22,7 @@ import {
   type PackDraftRefusal,
   type PackDraftSticker,
 } from "./makePack";
+import { StickerKeywords } from "./AddStickerDialog";
 import { stickerTitle } from "./personalStickerStore";
 import { STICKER_ACCEPT } from "./stickerPicture";
 
@@ -238,14 +239,8 @@ export function MakePackDialog({
                     disabled={busy}
                     onChange={(event) => update(draft.key, { title: stickerTitle(event.target.value) })}
                   />
-                  <HubTextField
-                    size="sm"
-                    aria-label={`${text.emoji} ${index + 1}`}
-                    placeholder={text.emoji}
-                    value={draft.emoji}
-                    disabled={busy}
-                    onChange={(event) => update(draft.key, { emoji: event.target.value })}
-                  />
+                  <StickerKeywords value={draft.emoji} disabled={busy}
+                    onChange={(emoji) => update(draft.key, { emoji })} />
                   <span data-type="caption" className="hub-sticker-maker-kind">{draft.animated ? text.animated : text.still}</span>
                 </div>
                 <div className="hub-sticker-maker-actions">

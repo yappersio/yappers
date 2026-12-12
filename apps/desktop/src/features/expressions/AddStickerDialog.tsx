@@ -31,14 +31,41 @@ import {
   rasterizeSvg,
 } from "./stickerPicture";
 
+import { EmojiPicker } from "../composer/EmojiPicker";
+
 const NEW_PACK = "new";
+
+export function StickerKeywords({ value, disabled, onChange }: {
+  value: string;
+  disabled?: boolean;
+  onChange(value: string): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.expressions.addFlow;
+  const selected = emojiKeywords(value);
+  return (
+    <div role="group" aria-label={text.keywords}>
+      <span data-type="caption">{text.keywords}</span>
+      <EmojiPicker disabled={disabled || selected.length >= 8} onPick={(emoji) => {
+        if (!selected.includes(emoji)) onChange(value + emoji);
+      }} />
+      {selected.map((emoji) => (
+        <HubButton key={emoji} type="button" size="sm" variant="ghost" disabled={disabled}
+          onClick={() => onChange(selected.filter((item) => item !== emoji).join(""))}>
+          {emoji} ×
+        </HubButton>
+      ))}
+      <div data-type="caption">{text.keywordsHint}</div>
+    </div>
+  );
+}
 
 /** The emoji in `text`, as separate keywords (at most eight). */
 export function emojiKeywords(text: string): string[] {
   const segments = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)];
   return segments
     .map((segment) => segment.segment)
-    .filter((segment) => /\p{Extended_Pictographic}/u.test(segment))
+    .filter((segment) => /\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|\u20e3/u.test(segment))
     .slice(0, 8);
 }
 
@@ -233,12 +260,7 @@ export function AddStickerDialog({
           value={title}
           onChange={(event) => setTitle(stickerTitle(event.target.value))}
         />
-        <HubTextField
-          aria-label={text.addFlow.keywords}
-          placeholder={text.addFlow.keywordsPlaceholder}
-          value={keywords}
-          onChange={(event) => setKeywords(event.target.value)}
-        />
+        <StickerKeywords value={keywords} onChange={setKeywords} />
         <HubRadioGroup legend={text.addFlow.pack} options={options} value={pack} onValueChange={setPack} />
         {onBrowsePacks !== undefined && (
           <HubButton type="button" variant="ghost" size="sm" onClick={onBrowsePacks}>

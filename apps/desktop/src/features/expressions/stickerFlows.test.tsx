@@ -173,6 +173,8 @@ describe("a received sticker from a public pack", () => {
 
 describe("Add sticker", () => {
   it("keeps only emoji as keywords", () => {
+    expect(emojiKeywords("🇹🇷1️⃣👨‍👩‍👦")).toEqual(["🇹🇷", "1️⃣", "👨‍👩‍👦"]);
+    expect(emojiKeywords("😀".repeat(9))).toHaveLength(8);
     expect(emojiKeywords("cat 🐱 wave 👋🏽 !")).toEqual(["🐱", "👋🏽"]);
   });
 
