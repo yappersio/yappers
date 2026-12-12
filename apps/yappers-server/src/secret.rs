@@ -123,6 +123,11 @@ pub fn create(source: &Source) -> Result<Zeroizing<String>, String> {
 }
 
 fn read_key_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    let credentials = std::env::var_os("CREDENTIALS_DIRECTORY").map(std::path::PathBuf::from);
+    read_key_from(path, credentials.as_deref())
+}
+
+fn read_key_from(path: &Path, _credentials: Option<&Path>) -> Result<Zeroizing<String>, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|e| {
         format!(
             "cannot read the key file {}: {e} (run `yappers-server init` first)",
@@ -135,14 +140,21 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<String>, String> {
             path.display()
         ));
     }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    if !is_secret_mount(path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
-            .map_err(|e| e.to_string())?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file()
+            || (meta.mode() & 0o077 != 0 && !is_credential(path, _credentials, &meta))
+        {
             return Err(format!(
                 "the key file {} must be private to its owner (chmod 600)",
                 path.display()
@@ -150,9 +162,7 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<String>, String> {
         }
     }
     let mut text = Zeroizing::new(String::new());
-    std::fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(MAX_SECRET)
+    file.take(MAX_SECRET)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
     let trimmed = Zeroizing::new(text.trim().to_owned());
@@ -163,6 +173,25 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<String>, String> {
         ));
     }
     Ok(trimmed)
+}
+
+/// LoadCredential can expose an ACL read grant as the group read bit. Limit that
+/// exception to a direct, read-only credential in the service's protected directory.
+#[cfg(unix)]
+fn is_credential(path: &Path, credentials: Option<&Path>, file: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = credentials else { return false };
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let trusted = |owner| owner == 0 || owner == uid;
+    dir.is_absolute()
+        && path.parent() == Some(dir)
+        && file.mode() & 0o7777 == 0o440
+        && trusted(file.uid())
+        && dir.canonicalize().is_ok_and(|resolved| resolved == dir)
+        && dir.symlink_metadata().is_ok_and(|meta| {
+            meta.is_dir() && trusted(meta.uid()) && meta.mode() & 0o027 == 0
+        })
 }
 
 /// Docker and Kubernetes mount secrets through symlinks under `/run/secrets`.
@@ -237,5 +266,33 @@ mod tests {
         let file = root.path().join("short.key");
         private_write(&file, b"short\n").unwrap();
         assert!(read(&Source::KeyFile(file)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_protected_direct_credential_can_be_group_readable() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let file = dir.join("server-key");
+        let chmod = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        private_write(&file, b"a long enough test value").unwrap();
+        chmod(&dir, 0o700);
+        chmod(&file, 0o440);
+        assert!(read_key_from(&file, Some(&dir)).is_ok());
+        assert!(read_key_from(&file, None).is_err());
+        assert!(read_key_from(&file, dir.parent()).is_err());
+        let link = dir.join("link");
+        symlink(&file, &link).unwrap();
+        assert!(read_key_from(&link, Some(&dir)).is_err());
+        chmod(&dir, 0o777);
+        assert!(read_key_from(&file, Some(&dir)).is_err());
+        chmod(&dir, 0o700);
+        for mode in [0o444, 0o460, 0o640] {
+            chmod(&file, mode);
+            assert!(read_key_from(&file, Some(&dir)).is_err());
+        }
     }
 }
