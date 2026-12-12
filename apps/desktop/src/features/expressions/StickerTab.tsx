@@ -376,7 +376,7 @@ function StickerSections({
   const onListScroll = () => {
     const scroller = list.current;
     if (scroller === null || searching) return;
-    let next = sections[0]?.id ?? null;
+    let next: string | null = sections[0]?.id ?? null;
     for (const section of sections) {
       const element = window.document.getElementById(sectionId(section.id));
       if (element !== null && element.offsetTop <= scroller.scrollTop + 8) next = section.id;

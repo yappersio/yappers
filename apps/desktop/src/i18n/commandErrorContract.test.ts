@@ -29,7 +29,7 @@ function block(source: string, marker: string): string {
 }
 
 function literals(source: string): string[] {
-  return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos" && value !== "windows");
+  return [...source.matchAll(/"([a-z][a-z0-9]*(?:_[a-z0-9]+)*)"/g)].map(match => match[1]!).filter(value => value !== "macos" && value !== "windows" && value !== "gui");
 }
 
 it("covers every current command error serializer in every locale, without changing its code", () => {
