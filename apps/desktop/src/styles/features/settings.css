@@ -124,6 +124,15 @@
    used to open a hole under every title). */
 .settings-group {
   gap: 0;
+  border-radius: var(--hub-radius-panel);
+}
+
+:is(.settings-group, .mobile-settings-group) .hub-scope-callout.hub-part-root {
+  border-radius: var(--hub-radius-control);
+}
+
+:is(.settings-group, .mobile-settings-group) .hub-scope-badge.hub-part-root {
+  border-radius: var(--hub-radius-pill);
 }
 
 /* Every panel's title (a group's own, the Downloads panel's) reads above its rows. */
@@ -174,7 +183,11 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--hub-space-2) var(--hub-gap-actions);
-  padding-block-start: var(--hub-space-3);
+}
+
+.hub-scope-settings-page.hub-part-group-actions > .hub-scope-button {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Mailbox checks: one block per store, its steps as caption lines. */
@@ -201,7 +214,7 @@
    F02): a switch or a short value stays beside it. */
 .hub-scope-settings-page.hub-part-rows {
   display: grid;
-  gap: 0;
+  gap: var(--hub-space-2);
 }
 
 .hub-scope-settings-page.hub-part-row {
@@ -265,26 +278,10 @@
   padding-block-end: 0;
 }
 
-/* A notice among the rows (#134): framed on the card's content edges, a row's padding away from
-   the rows around it, its own padding kept. */
-.hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root:not(:first-child) {
-  margin-block-start: var(--hub-space-3);
-}
-
-.hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root:has(+ :not(.hub-scope-callout)) {
-  margin-block-end: var(--hub-space-3);
-}
-
 /* A row right above a notice keeps its padding but drops its divider: the notice's frame divides. */
 .hub-scope-settings-page.hub-part-rows
   > :is(.hub-part-row, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):has(+ .hub-scope-callout) {
   border-bottom: none;
-}
-
-.hub-scope-settings-page.hub-part-rows
-  > :is(.hub-part-row, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root)
-  + .hub-scope-callout.hub-part-root {
-  margin-block-start: 0;
 }
 
 /* The mailbox signup notice's morph slot takes the callout's place after the rows: the row above

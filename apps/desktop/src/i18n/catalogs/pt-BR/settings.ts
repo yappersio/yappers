@@ -105,7 +105,7 @@ export const settingsMessages = {
     const plural = new Intl.PluralRules("pt-BR");
     return `Você guarda backups de ${friends} ${plural.select(friends) === "one" ? "amigo" : "amigos"} (${size}).`;
   },
-  accountBackupWaitingUnlock: "Backup aguardando desbloqueio.",
+  accountBackupWaitingUnlock: "A chave da sua conta está bloqueada. Selecione “Fazer backup agora” e digite a senha do aplicativo se for solicitada.",
   accountBackupFinishPrompt: "Seu arquivo de backup está pronto para importar.",
   accountBackupNoFriends: "Adicione amigos para escolher amigos de confiança.",
   accountBackupBuddyVerified: (ago: string) => `Sua proteção foi verificada ${ago}`,

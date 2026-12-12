@@ -190,13 +190,13 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {status !== null && <HubCallout tone="info">
         {ownBackup === null ? text.accountBackupNone : lastBackup === null ? text.accountBackupLast(text.accountBackupJustNow) : text.accountBackupLast(lastBackup)}
       </HubCallout>}
-      {status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
+      {friendBackups && status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
       {status?.unverified === true && <SettingsResult tone="warning">{text.accountBackupUnverified}</SettingsResult>}
-      {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
-      <>
+      <div className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-group-actions">
+        {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
         <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
         <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
-      </>
+      </div>
       {status?.importPending === true && <SettingsResult tone="warning">
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>

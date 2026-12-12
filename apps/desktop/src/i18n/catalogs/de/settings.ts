@@ -98,7 +98,7 @@ export const settingsMessages = {
     const plural = new Intl.PluralRules("de-DE").select(friends);
     return `Du bewahrst Backups für ${friends} ${plural === "one" ? "Freund" : "Freunde"} auf (${size}).`;
   },
-  accountBackupWaitingUnlock: "Backup wartet auf Entsperrung.",
+  accountBackupWaitingUnlock: "Dein Kontoschlüssel ist gesperrt. Wähle „Jetzt sichern“ und gib bei Aufforderung dein App-Passwort ein.",
   accountBackupFinishPrompt: "Deine Backup-Datei ist bereit zum Importieren.",
   accountBackupNoFriends: "Füge Freunde hinzu, um vertrauenswürdige Freunde auszuwählen.",
   accountBackupBuddyVerified: (ago: string) => `Du bist geschützt, bestätigt ${ago}`,

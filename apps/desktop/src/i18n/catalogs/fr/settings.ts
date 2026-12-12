@@ -107,7 +107,7 @@ export const settingsMessages = {
       ? `Tu gardes la sauvegarde de ${friends} ami (${size}).`
       : `Tu gardes les sauvegardes de ${friends} amis (${size}).`;
   },
-  accountBackupWaitingUnlock: "Sauvegarde en attente de déverrouillage.",
+  accountBackupWaitingUnlock: "La clé de ton compte est verrouillée. Choisis « Sauvegarder maintenant » et saisis le mot de passe de l’application si nécessaire.",
   accountBackupFinishPrompt: "Ton fichier de sauvegarde est prêt à être importé.",
   accountBackupNoFriends: "Ajoute des amis pour choisir des amis de confiance.",
   accountBackupBuddyVerified: (ago: string) => `Protection vérifiée ${ago}`,
