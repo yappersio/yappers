@@ -211,8 +211,12 @@ fn keep(
 }
 
 #[tauri::command]
-pub(crate) fn my_yapps_list(state: Active) -> MyYappsList {
-    list(&state)
+pub(crate) async fn my_yapps_list(state: Active) -> Result<MyYappsList, CommandError> {
+    // A cold picker validates every bundled archive and may rebuild the index.
+    // Keep that work off the native command thread and report a failed worker.
+    tokio::task::spawn_blocking(move || list(&state))
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))
 }
 
 /// The official Yapps and the ones this account kept ([`my_yapps_list`]).

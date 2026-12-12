@@ -54,19 +54,12 @@ class YappProcessService : Service() {
   private var view: WebView? = null
   private var generation = 0L
   private var profile: String? = null
-  private var callback: IBinder? = null
-
-  override fun onCreate() {
-    super.onCreate()
-    // A process that shows a WebView besides the app's own needs its own data directory, which
-    // also gives it its own renderer process.
-    runCatching { WebView.setDataDirectorySuffix("yapp") }
-  }
+  @Volatile private var callback: IBinder? = null
 
   override fun onBind(intent: Intent): IBinder = control
 
   override fun onDestroy() {
-    onMain { tearDown() }
+    tearDown()
     super.onDestroy()
   }
 
@@ -134,12 +127,16 @@ class YappProcessService : Service() {
     built.fold(
       onSuccess = { surface ->
         reply?.writeInt(1)
-        reply?.writeParcelable(surface, 0)
+        try {
+          reply?.writeParcelable(surface, 0)
+        } finally {
+          surface.release()
+        }
       },
       onFailure = { error ->
         onMain { tearDown() }
         reply?.writeInt(0)
-        reply?.writeString(error.message ?: "the Yapp view could not be built")
+        reply?.writeString(error.javaClass.simpleName)
       },
     )
   }
@@ -153,9 +150,10 @@ class YappProcessService : Service() {
     hostToken: IBinder?, hostCallback: IBinder?,
   ): SurfaceControlViewHost.SurfacePackage {
     check(view == null) { "a Yapp view is already open" }
+    check((application as YappersApplication).yappDirectoryReady)
     val display = getSystemService(DisplayManager::class.java).getDisplay(displayId)
       ?: error("the display is gone")
-    val context = createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION, null)
+    val context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
     generation = wanted
     callback = hostCallback
     // Profiles left by a killed run go first; this run gets a fresh one.
@@ -190,10 +188,11 @@ class YappProcessService : Service() {
     WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
     WebViewCompat.addWebMessageListener(webView, "ipc", setOf(ORIGIN), object : WebViewCompat.WebMessageListener {
       override fun onPostMessage(source: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy) {
-        val body = message.data ?: return
+        val body = try { message.data } catch (_: IllegalStateException) { null } ?: return
+        if (source !== view || body.length > YappIpc.MAX_MESSAGE_BYTES) return
         val bytes = body.toByteArray(Charsets.UTF_8)
         // Rust drops a message over its bound anyway; never send one the binder cannot carry.
-        if (source !== view || bytes.size > YappIpc.MAX_MESSAGE_BYTES) return
+        if (bytes.size > YappIpc.MAX_MESSAGE_BYTES) return
         val origin = sourceOrigin.toString()
         host(YappIpc.MESSAGE, oneway = false) { it.writeLong(wanted); it.writeString(origin); it.writeByteArray(bytes) }
       }
@@ -217,7 +216,7 @@ class YappProcessService : Service() {
       // The renderer this Yapp crashed (or the system took) ends only this process's view; the app
       // closes it and offers Reload.
       override fun onRenderProcessGone(source: WebView, detail: RenderProcessGoneDetail): Boolean {
-        event(wanted, WebxdcNative.EVENT_RENDERER_GONE, source.url ?: "")
+        event(wanted, WebxdcNative.EVENT_RENDERER_GONE, "")
         if (source === view) tearDown() else source.destroy()
         return true
       }
@@ -253,10 +252,10 @@ class YappProcessService : Service() {
     val current = view ?: return false
     view = null
     callback = null
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) host?.release()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) runCatching { host?.release() }
     host = null
-    current.stopLoading()
-    current.destroy()
+    runCatching { current.stopLoading() }
+    runCatching { current.destroy() }
     val name = profile ?: return false
     profile = null
     return runCatching { ProfileStore.getInstance().deleteProfile(name) }.getOrDefault(false)

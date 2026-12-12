@@ -118,10 +118,10 @@ export function useYappPicker({ onPick, source }: {
   const reload = useCallback(async () => {
     try {
       setYapps(await myYappsList());
-    } catch {
-      setYapps({ official: [], yapps: [] });
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
     }
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     void reload();

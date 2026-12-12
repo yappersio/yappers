@@ -145,6 +145,15 @@ impl ReportSender {
         Self(Arc::new(Mutex::new(Some(sender))))
     }
 
+    #[cfg(any(mobile, test))]
+    pub(super) fn cancel(&self) {
+        let _ = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     /// Take the first report from the self-test document; the prelude's own
     /// messages, later reports and messages from any other source are ignored.
     pub(super) fn deliver(&self, request: Request<String>) {

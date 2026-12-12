@@ -38,7 +38,7 @@ internal class WebxdcResponse(
     fun decode(framed: ByteArray): WebxdcResponse? {
       val end = (0 until framed.size - 1).firstOrNull { framed[it] == NL && framed[it + 1] == NL } ?: return null
       val lines = String(framed, 0, end, Charsets.UTF_8).split('\n')
-      val status = lines.first().toIntOrNull()?.takeIf { it in 100..599 } ?: return null
+      val status = lines.first().toIntOrNull()?.takeIf { it in 100..299 || it in 400..599 } ?: return null
       val headers = LinkedHashMap<String, String>()
       for (line in lines.drop(1)) {
         val colon = line.indexOf(": ")

@@ -34,11 +34,24 @@ class WebxdcRunnerTest {
   }
 
   @Test fun aMalformedFrameIsRefused() {
+    assertNull(WebxdcResponse.decode(framed("302", "")))
     assertNull(WebxdcResponse.decode("200\ncontent-type: text/plain".toByteArray()))
     assertNull(WebxdcResponse.decode(framed("abc", "")))
     assertNull(WebxdcResponse.decode(framed("99", "")))
     assertNull(WebxdcResponse.decode(framed("200\nno-separator", "")))
     assertNull(WebxdcResponse.decode(ByteArray(0)))
+  }
+
+  @Test fun crashReportsKeepBoundedCodeLocationsWithoutMessagesOrPaths() {
+    val cause = IllegalStateException("private message")
+    cause.stackTrace = Array(100) { StackTraceElement("Example", "run", "private path", it) }
+    val report = crashRecord("yapp", RuntimeException("secret", cause), 123)
+    assertTrue(report.contains("Android yapp at 123 ms"))
+    assertTrue(report.contains("IllegalStateException"))
+    assertTrue(report.contains("Example.run:15"))
+    assertFalse(report.contains("Example.run:16"))
+    assertFalse(report.contains("private"))
+    assertFalse(report.contains("secret"))
   }
 
   @Test fun theRefusalCarriesNothing() {
@@ -56,6 +69,12 @@ class WebxdcRunnerTest {
     assertArrayEquals(body, YappIpc.readBounded(body.inputStream(), body.size))
     assertNull(YappIpc.readBounded(body.inputStream(), body.size - 1))
     assertArrayEquals(ByteArray(0), YappIpc.readBounded(ByteArray(0).inputStream(), 0))
+  }
+
+  @Test fun scriptsThatWouldFillBinderAreRejectedBeforeParcelAllocation() {
+    assertTrue(YappIpc.scriptFits("ok"))
+    assertFalse(YappIpc.scriptFits("a".repeat(512 * 1024)))
+    assertFalse(YappIpc.scriptFits("🌐".repeat(256 * 1024)))
   }
 
   @Test fun yappsNeedAndroidElevenForTheirOwnProcess() {

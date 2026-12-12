@@ -68,7 +68,11 @@ pub async fn save_logs(diagnostics: String, app: AppHandle) -> Result<StagedLogs
     tokio::task::spawn_blocking(move || {
         let seconds = hub_core::time::unix_now_ms_saturating() / 1_000;
         let path = folder.join(format!("yappers-logs-{seconds}.txt"));
-        let text = logs_file(&diagnostics, &log_capture::recent_logs(), seconds);
+        #[cfg(target_os = "android")]
+        let history = android_history()?;
+        #[cfg(target_os = "ios")]
+        let history = log_capture::recent_logs();
+        let text = logs_file(&diagnostics, &history, seconds);
         write_new_private(&path, &text).map_err(|error| {
             tracing::warn!(%error, "the logs file could not be written");
             refused("save_file_write_failed")
@@ -79,6 +83,19 @@ pub async fn save_logs(diagnostics: String, app: AppHandle) -> Result<StagedLogs
     })
     .await
     .map_err(|_| refused("save_file_write_failed"))?
+}
+
+/// The memory ring starts empty after a crash. Include the same oldest-first
+/// snapshot and process crash records as the ZIP exports.
+#[cfg(target_os = "android")]
+fn android_history() -> Result<String, SaveLogsError> {
+    let logs = log_capture::export_snapshot().map_err(|_| refused("save_file_write_failed"))?;
+    let mut history = String::new();
+    for (name, contents) in logs {
+        history.push_str(&format!("\n{name}\n"));
+        history.push_str(&contents);
+    }
+    Ok(history)
 }
 
 /// The report first, then the recent log, all of it through [`redact_secrets`].

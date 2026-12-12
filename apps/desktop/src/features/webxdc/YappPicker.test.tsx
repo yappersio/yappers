@@ -91,6 +91,14 @@ describe("composer Yapp shortcuts", () => {
 });
 
 describe("YappPickerView", () => {
+  it("shows a failed My Yapps request without a loading or empty list", () => {
+    const html = render(model({ yapps: null, error: "Request failed" }), { tab: "mine" });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Request failed");
+    expect(html).not.toContain('data-state="loading"');
+    expect(html).not.toContain('data-part="group-empty"');
+  });
+
   it("shows three tabs and only the Official list at first", () => {
     const html = render(model());
     expect(html).toContain('role="tablist"');

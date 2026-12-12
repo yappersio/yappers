@@ -83,6 +83,7 @@ export function YappPickerView({
 
   /** Rows in the loaded list's geometry, so the pane holds its height while My Yapps loads. */
   function listSkeleton() {
+    if (model.error !== null) return null;
     return (
       <div {...scope("skeleton")} aria-busy="true" data-state="loading">
         <HubVisuallyHidden>{text.catalogLoading}</HubVisuallyHidden>

@@ -94,7 +94,10 @@ fn record(info: &PanicHookInfo<'_>) {
         truncate_payload(&redact_secrets(panic_message(info.payload()))),
         Backtrace::force_capture()
     );
-    tracing::error!("{}", redact_secrets(&record));
+    let record = redact_secrets(&record);
+    #[cfg(target_os = "android")]
+    crate::log_capture::save_panic(&record);
+    tracing::error!("{}", record);
     IN_HOOK.with(|in_hook| in_hook.set(false));
 }
 

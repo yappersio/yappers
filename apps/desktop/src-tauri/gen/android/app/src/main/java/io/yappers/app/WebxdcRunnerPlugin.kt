@@ -8,7 +8,9 @@ import android.content.ServiceConnection
 import android.graphics.PixelFormat
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.Parcelable
 import android.os.Process
@@ -27,7 +29,6 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 @InvokeArg
 internal class WebxdcOpenArgs {
@@ -90,208 +91,266 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
   private var snapshotWaiting: Invoke? = null
   private val worker = Executors.newSingleThreadExecutor { Thread(it, "yapp-control") }
 
+  private val main = Handler(Looper.getMainLooper())
+  private var opening: Invoke? = null
+  private val timeout = Runnable { failOpen("YappOpenTimeout") }
+
+  // All lifecycle state, including the PID, belongs to the UI thread. A late
+  // binder result may only finish the surface that requested it.
+  private fun failOpen(reason: String) {
+    val pending = opening ?: return
+    destroy()
+    pending.reject(reason)
+  }
+
+  private inline fun openingStep(invoke: Invoke, work: () -> Unit) {
+    if (opening !== invoke) return
+    runCatching(work).onFailure { failOpen(it.javaClass.simpleName) }
+  }
+
   @Command fun open(invoke: Invoke) {
-    val args = invoke.parseArgs(WebxdcOpenArgs::class.java)
     activity.runOnUiThread {
-      if (surface != null) { invoke.reject("a mini app view is already open"); return@runOnUiThread }
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-        invoke.reject("${YappIpc.ANDROID_OUTDATED}: Yapps need Android 11 or newer")
+      if (surface != null || opening != null) {
+        invoke.reject("a mini app view is already open")
         return@runOnUiThread
       }
-      val missing = missingFeatures()
-      if (missing.isNotEmpty()) { invoke.reject("webview-outdated: this WebView lacks ${missing.joinToString()}"); return@runOnUiThread }
-      val view = SurfaceView(activity).apply {
-        setZOrderOnTop(true)
-        holder.setFormat(PixelFormat.TRANSPARENT)
+      opening = invoke
+      openingStep(invoke) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+          failOpen(YappIpc.ANDROID_OUTDATED)
+          return@openingStep
+        }
+        val missing = missingFeatures()
+        if (missing.isNotEmpty()) {
+          failOpen("webview-outdated: ${missing.joinToString()}")
+          return@openingStep
+        }
+        val args = invoke.parseArgs(WebxdcOpenArgs::class.java)
+        if (!YappIpc.scriptFits(args.script)) {
+          failOpen("TransactionTooLargeException")
+          return@openingStep
+        }
+        val view = SurfaceView(activity).apply {
+          setZOrderOnTop(true)
+          holder.setFormat(PixelFormat.TRANSPARENT)
+        }
+        surface = view
+        generation = args.generation
+        val box = layout(args.x, args.y, args.width, args.height)
+        content().addView(view, box)
+        main.postDelayed(timeout, 15_000L)
+        view.post { openingStep(invoke) { connect(invoke, args, view, box.width, box.height) } }
       }
-      surface = view
-      generation = args.generation
-      val box = layout(args.x, args.y, args.width, args.height)
-      content().addView(view, box)
-      // The host token exists once the surface view is attached.
-      view.post { connect(invoke, args, view, box.width, box.height) }
     }
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
   private fun connect(invoke: Invoke, args: WebxdcOpenArgs, view: SurfaceView, width: Int, height: Int) {
-    if (surface !== view) { invoke.reject("the mini app view was closed"); return }
     val connected = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-        if (surface !== view) return
-        control = binder
-        // The Yapp process died (a crash, the system, the watchdog's kill): its renderer is gone.
-        runCatching { binder.linkToDeath({ processGone(args.generation) }, 0) }
-        val displayId = activity.display?.displayId ?: 0
-        val token = view.hostToken
-        worker.execute {
-          val built = openRemote(binder, args, width, height, displayId, token)
-          activity.runOnUiThread {
-            if (surface !== view) { invoke.reject("the mini app view was closed"); return@runOnUiThread }
-            built.fold(
-              onSuccess = { pkg ->
-                view.setChildSurfacePackage(pkg)
-                invoke.resolve(JSObject().put("nativeVisible", view.isShown).put("profile", true))
-              },
-              onFailure = { error ->
-                destroy()
-                invoke.reject("the mini app view could not be built: ${error.message}")
-              },
-            )
+        openingStep(invoke) {
+          if (control != null) return@openingStep
+          control = binder
+          binder.linkToDeath({ main.post { processGone(args.generation) } }, 0)
+          val displayId = checkNotNull(view.display).displayId
+          val token = checkNotNull(view.hostToken)
+          worker.execute {
+            val built = openRemote(invoke, binder, args, width, height, displayId, token)
+            main.post { completeOpen(invoke, view, built) }
           }
         }
       }
 
-      override fun onServiceDisconnected(name: ComponentName) {
-        activity.runOnUiThread { processGone(args.generation) }
-      }
+      override fun onNullBinding(name: ComponentName) = processGone(args.generation)
+      override fun onBindingDied(name: ComponentName) = processGone(args.generation)
+      override fun onServiceDisconnected(name: ComponentName) = processGone(args.generation)
     }
     connection = connected
-    val bound = activity.bindService(Intent(activity, YappProcessService::class.java), connected, Context.BIND_AUTO_CREATE)
-    if (!bound) {
-      destroy()
-      invoke.reject("the mini app view could not be built: the Yapp process did not start")
+    if (!activity.bindService(Intent(activity, YappProcessService::class.java), connected, Context.BIND_AUTO_CREATE)) {
+      failOpen("YappBindFailed")
     }
   }
+
+  // Tauri reflects over plugin methods even on Android 8–10. Keep API 30
+  // classes out of their JVM signatures.
+  @RequiresApi(Build.VERSION_CODES.R)
+  private fun completeOpen(invoke: Invoke, view: SurfaceView, built: Result<SurfaceControlViewHost.SurfacePackage>) {
+    if (opening !== invoke) {
+      runCatching { built.getOrNull()?.release() }
+      return
+    }
+    val pkg = built.getOrElse {
+      failOpen(if (it is RemoteBuildFailure) it.reason else it.javaClass.simpleName)
+      return
+    }
+    runCatching { view.setChildSurfacePackage(pkg) }.onFailure {
+      runCatching { pkg.release() }
+      failOpen(it.javaClass.simpleName)
+      return
+    }
+    openingStep(invoke) {
+      invoke.resolve(JSObject().put("nativeVisible", view.isShown).put("profile", true))
+      main.removeCallbacks(timeout)
+      opening = null
+    }
+  }
+
+  private class RemoteBuildFailure(val reason: String) : Exception()
 
   @RequiresApi(Build.VERSION_CODES.R)
   private fun openRemote(
-    binder: IBinder, args: WebxdcOpenArgs, width: Int, height: Int, displayId: Int, token: IBinder?,
+    invoke: Invoke, binder: IBinder, args: WebxdcOpenArgs, width: Int, height: Int, displayId: Int, token: IBinder,
   ): Result<SurfaceControlViewHost.SurfacePackage> = runCatching {
-    yappPid = call(binder, YappIpc.PID) { }?.readInt() ?: 0
-    val reply = call(binder, YappIpc.OPEN) {
-      it.writeLong(args.generation)
-      it.writeString(args.url)
-      it.writeString(args.script)
-      it.writeInt(width)
-      it.writeInt(height)
-      it.writeInt(displayId)
-      it.writeStrongBinder(token)
-      it.writeStrongBinder(hostBinder)
-    } ?: error("the Yapp process did not answer")
-    if (reply.readInt() != 1) error(reply.readString() ?: "the Yapp view could not be built")
-    @Suppress("DEPRECATION")
-    reply.readParcelable<SurfaceControlViewHost.SurfacePackage>(SurfaceControlViewHost.SurfacePackage::class.java.classLoader)
-      ?: error("the Yapp surface is missing")
+    val pid = call(binder, YappIpc.PID, {}, Parcel::readInt)
+    check(pid > 0 && pid != Process.myPid())
+    main.post { if (opening === invoke) yappPid = pid }
+    call(binder, YappIpc.OPEN, { data ->
+      data.writeLong(args.generation)
+      data.writeString(args.url)
+      data.writeString(args.script)
+      data.writeInt(width)
+      data.writeInt(height)
+      data.writeInt(displayId)
+      data.writeStrongBinder(token)
+      data.writeStrongBinder(hostBinder)
+    }) { reply ->
+      if (reply.readInt() != 1) throw RemoteBuildFailure(reply.readString() ?: "YappBuildFailed")
+      @Suppress("DEPRECATION")
+      checkNotNull(reply.readParcelable<SurfaceControlViewHost.SurfacePackage>(SurfaceControlViewHost.SurfacePackage::class.java.classLoader))
+    }
   }
 
-  /** The required WebView features (and Android version) this device lacks. */
-  @Command fun support(invoke: Invoke) {
+  /** Tauri posts commands to the activity. Exceptions in a later UI callback
+   * escape Tauri's command handler unless caught inside that callback. */
+  private fun command(invoke: Invoke, work: () -> Unit) {
+    activity.runOnUiThread {
+      runCatching(work).onFailure { invoke.reject(it.javaClass.simpleName) }
+    }
+  }
+
+  @Command fun support(invoke: Invoke) = command(invoke) {
     val missing = org.json.JSONArray()
     if (!YappIpc.supported(Build.VERSION.SDK_INT)) missing.put(YappIpc.ANDROID_OUTDATED)
-    missingFeatures().forEach { missing.put(it) }
+    else missingFeatures().forEach { missing.put(it) }
     invoke.resolve(JSObject().put("missing", missing))
   }
 
-  @Command fun close(invoke: Invoke) {
-    val args = invoke.parseArgs(WebxdcViewArgs::class.java)
-    activity.runOnUiThread {
-      if (surface == null || args.generation != generation) {
-        invoke.resolve(JSObject().put("removed", false))
-        return@runOnUiThread
-      }
-      val binder = control
-      surface?.visibility = View.INVISIBLE
-      // The Yapp process answers whether its profile is gone, within a bound; then the surface goes,
-      // the connection is let go and the process is killed, whatever it answered.
-      worker.execute {
-        val removed = binder?.let { closeRemote(it, args.generation) } ?: false
-        activity.runOnUiThread {
-          destroy()
-          killYapp()
-          invoke.resolve(JSObject().put("removed", removed))
-        }
+  @Command fun close(invoke: Invoke) = command(invoke) {
+    val wanted = invoke.parseArgs(WebxdcViewArgs::class.java).generation
+    val binder = control
+    if (surface == null || wanted != generation || binder == null) {
+      invoke.resolve(JSObject().put("removed", false))
+      return@command
+    }
+    runCatching { surface?.visibility = View.INVISIBLE }
+    // A stuck transaction cannot hold the UI or the next generation open.
+    var answered = false
+    fun finish(removed: Boolean) {
+      if (answered) return
+      answered = true
+      if (generation == wanted) destroy()
+      invoke.resolve(JSObject().put("removed", removed))
+    }
+    val deadline = Runnable { finish(false) }
+    main.postDelayed(deadline, YappIpc.CLOSE_WAIT_MS)
+    worker.execute {
+      val removed = runCatching {
+        call(binder, YappIpc.CLOSE, { it.writeLong(wanted) }) { it.readInt() == 1 }
+      }.getOrDefault(false)
+      main.post {
+        main.removeCallbacks(deadline)
+        finish(removed)
       }
     }
   }
 
-  private fun closeRemote(binder: IBinder, wanted: Long): Boolean {
-    val answer = Executors.newSingleThreadExecutor().submit<Boolean> {
-      call(binder, YappIpc.CLOSE) { it.writeLong(wanted) }?.readInt() == 1
-    }
-    return runCatching { answer.get(YappIpc.CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-  }
-
-  @Command fun evaluate(invoke: Invoke) {
+  @Command fun evaluate(invoke: Invoke) = command(invoke) {
     val args = invoke.parseArgs(WebxdcEvaluateArgs::class.java)
-    activity.runOnUiThread {
-      val binder = control.takeIf { surface != null && args.generation == generation }
-        ?: run { invoke.reject("the mini app view is not open"); return@runOnUiThread }
-      // One way: a Yapp process that is stuck never holds the app's thread.
-      worker.execute { send(binder, YappIpc.EVALUATE) { it.writeLong(args.generation); it.writeString(args.script) } }
-      invoke.resolve(JSObject())
-    }
-  }
-
-  @Command fun setVisible(invoke: Invoke) {
-    val args = invoke.parseArgs(WebxdcVisibleArgs::class.java)
-    activity.runOnUiThread {
-      val current = surface.takeIf { args.generation == generation }
-        ?: run { invoke.reject("the mini app view is not open"); return@runOnUiThread }
-      current.visibility = if (args.visible) View.VISIBLE else View.INVISIBLE
-      invoke.resolve(JSObject().put("visible", current.isShown))
-    }
-  }
-
-  @Command fun setBounds(invoke: Invoke) {
-    val args = invoke.parseArgs(WebxdcBoundsArgs::class.java)
-    activity.runOnUiThread {
-      val current = surface.takeIf { args.generation == generation }
-        ?: run { invoke.reject("the mini app view is not open"); return@runOnUiThread }
-      val box = layout(args.x, args.y, args.width, args.height)
-      current.layoutParams = box
-      control?.let { binder ->
-        worker.execute {
-          send(binder, YappIpc.RELAYOUT) { it.writeLong(args.generation); it.writeInt(box.width); it.writeInt(box.height) }
+    val binder = currentControl(args.generation)
+    worker.execute {
+      val sent = YappIpc.scriptFits(args.script) && send(binder, YappIpc.EVALUATE) {
+        it.writeLong(args.generation)
+        it.writeString(args.script)
+      }
+      main.post {
+        if (sent) invoke.resolve(JSObject())
+        else {
+          invoke.reject("YappEvaluateFailed")
+          processGone(args.generation)
         }
       }
-      invoke.resolve(JSObject())
     }
   }
 
-  /** The hostile probe's live state (runtime-e2e harness only; Rust never calls it otherwise). */
-  @Command fun snapshot(invoke: Invoke) {
+  private fun currentControl(wanted: Long): IBinder =
+    control.takeIf { surface != null && wanted == generation } ?: error("the mini app view is not open")
+
+  @Command fun setVisible(invoke: Invoke) = command(invoke) {
+    val args = invoke.parseArgs(WebxdcVisibleArgs::class.java)
+    val current = checkNotNull(surface.takeIf { args.generation == generation })
+    runCatching { current.visibility = if (args.visible) View.VISIBLE else View.INVISIBLE }.onFailure {
+      processGone(args.generation)
+      throw it
+    }
+    invoke.resolve(JSObject().put("visible", current.isShown))
+  }
+
+  @Command fun setBounds(invoke: Invoke) = command(invoke) {
+    val args = invoke.parseArgs(WebxdcBoundsArgs::class.java)
+    val binder = currentControl(args.generation)
+    val box = layout(args.x, args.y, args.width, args.height)
+    surface?.layoutParams = box
+    worker.execute {
+      if (!send(binder, YappIpc.RELAYOUT) { it.writeLong(args.generation); it.writeInt(box.width); it.writeInt(box.height) }) {
+        main.post { processGone(args.generation) }
+      }
+    }
+    invoke.resolve(JSObject())
+  }
+
+  @Command fun snapshot(invoke: Invoke) = command(invoke) {
     val args = invoke.parseArgs(WebxdcViewArgs::class.java)
-    activity.runOnUiThread {
-      val binder = control.takeIf { surface != null && args.generation == generation }
-        ?: run { invoke.reject("the mini app view is not open"); return@runOnUiThread }
-      snapshotWaiting = invoke
-      worker.execute { send(binder, YappIpc.SNAPSHOT) { it.writeLong(args.generation) } }
+    val binder = currentControl(args.generation)
+    snapshotWaiting = invoke
+    worker.execute {
+      if (!send(binder, YappIpc.SNAPSHOT) { it.writeLong(args.generation) }) main.post { processGone(args.generation) }
     }
   }
 
-  /** Backgrounding hides the view at once; the host closes it as well. */
   override fun onPause() {
-    surface?.visibility = View.INVISIBLE
+    runCatching { surface?.visibility = View.INVISIBLE }.onFailure { processGone(generation) }
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
-    destroy()
-    killYapp()
+    if (opening != null) failOpen("YappActivityDestroyed") else destroy()
+    worker.shutdown()
   }
 
-  /** The Yapp process ended under an open view: Rust hears the renderer is gone and closes it. */
   private fun processGone(wanted: Long) {
-    if (wanted == generation && surface != null) {
-      WebxdcNative.nativeEvent(wanted, WebxdcNative.EVENT_RENDERER_GONE, "")
+    if (wanted != generation || surface == null) return
+    if (opening != null) {
+      failOpen("YappServiceDisconnected")
+    } else {
+      destroy()
+      runCatching { WebxdcNative.nativeEvent(wanted, WebxdcNative.EVENT_RENDERER_GONE, "") }
     }
   }
 
-  /** Take the surface down and let go of the Yapp process's connection. */
   private fun destroy() {
+    main.removeCallbacks(timeout)
+    opening = null
     val current = surface
+    val binder = control
+    val pid = yappPid
     surface = null
     control = null
-    (current?.parent as? ViewGroup)?.removeView(current)
+    yappPid = 0
+    runCatching { (current?.parent as? ViewGroup)?.removeView(current) }
     connection?.let { runCatching { activity.unbindService(it) } }
     connection = null
-  }
-
-  /** The Yapp process is this app's own (same uid), so the app may end it. */
-  private fun killYapp() {
-    val pid = yappPid
-    yappPid = 0
-    if (pid > 0 && pid != Process.myPid()) Process.killProcess(pid)
+    runCatching { if (pid > 0 && pid != Process.myPid() && binder?.isBinderAlive == true) Process.killProcess(pid) }
+    snapshotWaiting?.reject("YappServiceDisconnected")
+    snapshotWaiting = null
   }
 
   private fun missingFeatures(): List<String> = REQUIRED_FEATURES.filterNot(WebViewFeature::isFeatureSupported)
@@ -304,6 +363,19 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
       if (code !in YappIpc.SERVE..YappIpc.SNAPSHOT_RESULT) return super.onTransact(code, data, reply, flags)
       data.enforceInterface(YappIpc.HOST)
       val wanted = data.readLong()
+      return try {
+        handle(code, data, reply, wanted)
+        true
+      } catch (_: Exception) {
+        main.post { processGone(wanted) }
+        false
+      } catch (_: LinkageError) {
+        main.post { processGone(wanted) }
+        false
+      }
+    }
+
+    private fun handle(code: Int, data: Parcel, reply: Parcel?, wanted: Long) {
       when (code) {
         YappIpc.SERVE -> {
           val method = data.readString().orEmpty()
@@ -338,41 +410,38 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
         YappIpc.SNAPSHOT_RESULT -> {
           val value = data.readString() ?: "null"
           activity.runOnUiThread {
+            if (generation != wanted) return@runOnUiThread
             snapshotWaiting?.resolve(JSObject().put("value", value))
             snapshotWaiting = null
           }
         }
       }
-      return true
     }
   }
 
-  /** One call to the Yapp process that waits for its answer; null when the call failed. */
-  private fun call(binder: IBinder, code: Int, write: (Parcel) -> Unit): Parcel? {
+  private fun <T> call(binder: IBinder, code: Int, write: (Parcel) -> Unit, read: (Parcel) -> T): T {
     val data = Parcel.obtain()
     val reply = Parcel.obtain()
     return try {
       data.writeInterfaceToken(YappIpc.CONTROL)
       write(data)
-      if (!binder.transact(code, data, reply, 0)) { reply.recycle(); return null }
+      check(binder.transact(code, data, reply, 0))
       reply.readException()
-      reply
-    } catch (_: Exception) {
-      reply.recycle()
-      null
+      read(reply)
     } finally {
+      reply.recycle()
       data.recycle()
     }
   }
 
-  /** One call to the Yapp process that does not wait. */
-  private fun send(binder: IBinder, code: Int, write: (Parcel) -> Unit) {
+  private fun send(binder: IBinder, code: Int, write: (Parcel) -> Unit): Boolean {
     val data = Parcel.obtain()
-    try {
+    return try {
       data.writeInterfaceToken(YappIpc.CONTROL)
       write(data)
       binder.transact(code, data, null, IBinder.FLAG_ONEWAY)
     } catch (_: Exception) {
+      false
     } finally {
       data.recycle()
     }

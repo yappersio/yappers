@@ -652,6 +652,10 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(mobile_store_dir(&app.path().app_data_dir()?));
+            #[cfg(target_os = "android")]
+            if let Some(files) = startup_data_dir.as_deref().and_then(std::path::Path::parent) {
+                let _ = log_capture::ANDROID_FILES.set(files.to_owned());
+            }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             if let Some(profile) = webview_profile::mobile_profile(app) {
                 webview_profile::install(profile);

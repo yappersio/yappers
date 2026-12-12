@@ -149,6 +149,49 @@ fn the_directives_parse_as_a_filter() {
 }
 
 #[test]
+fn android_panic_survives_restart_sealed_and_only_the_latest_is_exported() {
+    let root = tempfile::tempdir().unwrap();
+    let key = test_key();
+    let open = || RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
+    let mut logs = open();
+    logs.append("previous run\n").unwrap();
+    logs.save_panic("first panic").unwrap();
+    logs.save_panic("second panic").unwrap();
+    drop(logs);
+    let path = root.path().join("logs/last-panic.log");
+    assert!(!String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("panic"));
+    let snapshot = open().snapshot().unwrap();
+    assert!(snapshot.iter().any(|(_, text)| text.contains("previous run")));
+    let latest = snapshot
+        .iter()
+        .find(|(name, _)| name == "last-panic.log")
+        .unwrap();
+    assert!(latest.1.contains("second panic"));
+    assert!(!latest.1.contains("first panic"));
+    fs::write(path, u32::MAX.to_le_bytes()).unwrap();
+    assert!(
+        open()
+            .snapshot()
+            .unwrap()
+            .iter()
+            .all(|(name, _)| name != "last-panic.log")
+    );
+}
+
+#[test]
+fn android_export_reads_only_bounded_redacted_crash_files() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["last-main.crash", "last-yapp.crash", "unknown.crash"] {
+        fs::write(root.path().join(name), "password=SuperSecret123").unwrap();
+    }
+    let crashes = android_crashes(root.path());
+    assert_eq!(crashes.len(), 2);
+    assert!(crashes.iter().all(|(_, text)| text == "password=[redacted]"));
+    fs::write(root.path().join("last-main.crash"), vec![0; 32 * 1024 + 1]).unwrap();
+    assert_eq!(android_crashes(root.path())[0].0, "last-yapp.crash");
+}
+
+#[test]
 fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
     let root = tempfile::tempdir().unwrap();
     let key = test_key();

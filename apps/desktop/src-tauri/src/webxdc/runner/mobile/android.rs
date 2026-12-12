@@ -208,11 +208,6 @@ fn string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
     env.get_string(value).ok().map(String::from)
 }
 
-/// A JNI `long` is signed; a generation is never negative.
-fn generation(value: jlong) -> Option<u64> {
-    u64::try_from(value).ok()
-}
-
 /// One request of the view: the framed response, or null to refuse it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_WebxdcNative_nativeServe(
@@ -222,18 +217,16 @@ pub extern "system" fn Java_io_yappers_app_WebxdcNative_nativeServe(
     method: JString<'_>,
     url: JString<'_>,
 ) -> jbyteArray {
-    let (Some(view), Some(method), Some(url)) = (
-        generation(view),
-        string(&mut env, &method),
-        string(&mut env, &url),
-    ) else {
-        return std::ptr::null_mut();
-    };
-    let Some(framed) = native_view::serve(view, &method, &url) else {
-        return std::ptr::null_mut();
-    };
-    env.byte_array_from_slice(&framed)
-        .map_or(std::ptr::null_mut(), |array| array.into_raw())
+    native_view::guarded(view, std::ptr::null_mut(), |view| {
+        let (Some(method), Some(url)) = (string(&mut env, &method), string(&mut env, &url)) else {
+            return std::ptr::null_mut();
+        };
+        let Some(framed) = native_view::serve(view, &method, &url) else {
+            return std::ptr::null_mut();
+        };
+        env.byte_array_from_slice(&framed)
+            .map_or(std::ptr::null_mut(), |array| array.into_raw())
+    })
 }
 
 /// One bridge message from a frame of the app's origin.
@@ -245,13 +238,11 @@ pub extern "system" fn Java_io_yappers_app_WebxdcNative_nativeMessage(
     origin: JString<'_>,
     body: JString<'_>,
 ) {
-    if let (Some(view), Some(origin), Some(body)) = (
-        generation(view),
-        string(&mut env, &origin),
-        string(&mut env, &body),
-    ) {
-        native_view::message(view, &origin, body);
-    }
+    native_view::guarded(view, (), |view| {
+        if let (Some(origin), Some(body)) = (string(&mut env, &origin), string(&mut env, &body)) {
+            native_view::message(view, &origin, body);
+        }
+    });
 }
 
 /// Whether a frame may navigate to `url`.
@@ -262,11 +253,13 @@ pub extern "system" fn Java_io_yappers_app_WebxdcNative_nativeNavigable(
     view: jlong,
     url: JString<'_>,
 ) -> jboolean {
-    let allowed = match (generation(view), string(&mut env, &url)) {
-        (Some(view), Some(url)) => native_view::navigable(view, url),
-        _ => false,
-    };
-    if allowed { JNI_TRUE } else { JNI_FALSE }
+    native_view::guarded(view, JNI_FALSE, |view| {
+        if string(&mut env, &url).is_some_and(|url| native_view::navigable(view, url)) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
 }
 
 /// One refusal or page load the view reported.
@@ -278,11 +271,11 @@ pub extern "system" fn Java_io_yappers_app_WebxdcNative_nativeEvent(
     code: jint,
     url: JString<'_>,
 ) {
-    if let (Some(view), Some(event), Some(url)) = (
-        generation(view),
-        native_view::Event::from_code(code),
-        string(&mut env, &url),
-    ) {
-        native_view::event(view, event, url);
-    }
+    native_view::guarded(view, (), |view| {
+        if let (Some(event), Some(url)) =
+            (native_view::Event::from_code(code), string(&mut env, &url))
+        {
+            native_view::event(view, event, url);
+        }
+    });
 }

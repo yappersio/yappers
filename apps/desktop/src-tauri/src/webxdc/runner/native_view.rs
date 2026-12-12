@@ -131,10 +131,7 @@ pub(super) fn serve(generation: u64, method: &str, url: &str) -> Option<Vec<u8>>
 /// One bridge message from the view's frame at `origin`. The native side
 /// installs the bridge only for the app's origin; the bridge checks it again.
 pub(super) fn message(generation: u64, origin: &str, body: String) {
-    let ipc = current()
-        .as_ref()
-        .filter(|view| view.generation == generation)
-        .map(|view| Arc::clone(&view.ipc));
+    let ipc = ipc_of(generation);
     let Some(ipc) = ipc else {
         return;
     };
@@ -144,6 +141,39 @@ pub(super) fn message(generation: u64, origin: &str, body: String) {
     match ipc.as_ref() {
         ViewIpc::App(scope) => bridge::handle(scope, request),
         ViewIpc::SelfTest(report) => report.deliver(request),
+    }
+}
+
+fn ipc_of(generation: u64) -> Option<Arc<ViewIpc>> {
+    current()
+        .as_ref()
+        .filter(|view| view.generation == generation)
+        .map(|view| Arc::clone(&view.ipc))
+}
+
+/// The view can die before install_meta replaces the previous bridge, or during
+/// the engine check, which has no watchdog. Notify the generation's own receiver.
+fn renderer_gone(generation: u64) {
+    match ipc_of(generation).as_deref() {
+        Some(ViewIpc::App(scope)) => super::lock_bridge(&scope.bridge).renderer_gone = true,
+        Some(ViewIpc::SelfTest(report)) => report.cancel(),
+        None => {}
+    }
+}
+
+/// No Rust unwind may cross a JNI entry point. Refuse the callback and stop
+/// only its view. The panic hook has already recorded the failure.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn guarded<T>(view: i64, refused: T, work: impl FnOnce(u64) -> T) -> T {
+    let Ok(generation) = u64::try_from(view) else {
+        return refused;
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(generation))) {
+        Ok(result) => result,
+        Err(_) => {
+            renderer_gone(generation);
+            refused
+        }
     }
 }
 
@@ -193,7 +223,7 @@ pub(super) fn event(generation: u64, event: Event, url: String) {
         return;
     };
     if event == Event::RendererGone {
-        super::mark_renderer_gone(&host);
+        renderer_gone(generation);
         return;
     }
     record(&host, move |meta| match event {
@@ -347,6 +377,38 @@ mod tests {
 
     fn request_again(host: &Arc<Mutex<HostState>>) -> ViewRequest {
         request(host).0
+    }
+
+    #[tokio::test]
+    async fn renderer_loss_cancels_only_the_matching_engine_check() {
+        let _serial = SERIAL.lock().await;
+        let (request, mut receiver) = request(&Arc::default());
+        let generation = register(request, ViewKind::SelfTest).unwrap().generation;
+        event(generation + 1, Event::RendererGone, String::new());
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        event(generation, Event::RendererGone, String::new());
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        forget(generation);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_native_callback_refuses_and_ends_the_check() {
+        let _serial = SERIAL.lock().await;
+        let (request, mut receiver) = request(&Arc::default());
+        let generation = register(request, ViewKind::SelfTest).unwrap().generation;
+        assert!(!guarded(-1, false, |_| true));
+        assert!(!guarded(generation as i64, false, |_| panic!("probe")));
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        forget(generation);
     }
 
     #[tokio::test]

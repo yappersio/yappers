@@ -239,7 +239,7 @@ fn lock_host(host: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
 
 /// The engine reported the view's renderer gone (crashed, killed or unresponsive): the watchdog
 /// closes the view on its next check.
-#[cfg_attr(not(any(windows, mobile, test)), allow(dead_code))]
+#[cfg(windows)]
 fn mark_renderer_gone(host: &Mutex<HostState>) {
     let host = lock_host(host);
     lock_bridge(&host.bridge).renderer_gone = true;

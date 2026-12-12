@@ -107,7 +107,7 @@ fn open_records_with_len(
     let mut rest = bytes;
     while rest.len() >= 4 {
         let length = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-        let Some(sealed) = rest.get(4..4 + length) else {
+        let Some(sealed) = rest[4..].get(..length) else {
             break;
         };
         let Ok(line) = sealer.open(LOG_PURPOSE, sealed) else {
@@ -180,7 +180,7 @@ impl RotatingLogs {
         result
     }
 
-    fn append_line(&mut self, text: &str) -> io::Result<()> {
+    fn sealed_record(&self, text: &str) -> io::Result<Vec<u8>> {
         let sealed = self
             .sealer
             .seal(LOG_PURPOSE, text.as_bytes(), &mut hub_crypto::OsEntropy)
@@ -188,6 +188,29 @@ impl RotatingLogs {
         let mut record = Vec::with_capacity(4 + sealed.len());
         record.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
         record.extend_from_slice(&sealed);
+        Ok(record)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn save_panic(&self, text: &str) -> io::Result<()> {
+        let record = self.sealed_record(&kept_line(format!(
+            "Rust at {} ms\n{text}\n",
+            hub_core::time::unix_now_ms_saturating()
+        )))?;
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(self.folder.join("last-panic.log"))?;
+        file.write_all(&record)?;
+        file.sync_all()
+    }
+
+    fn append_line(&mut self, text: &str) -> io::Result<()> {
+        let record = self.sealed_record(text)?;
         if record.len() > self.limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -283,8 +306,62 @@ impl RotatingLogs {
                 .read_to_end(&mut bytes)?;
             logs.push((name.to_owned(), open_records(&self.sealer, &bytes)));
         }
+        #[cfg(any(target_os = "android", test))]
+        {
+            let name = "last-panic.log";
+            if let Some(bytes) = crash_bytes(&self.folder.join(name)) {
+                let text = open_records(&self.sealer, &bytes);
+                if !text.is_empty() {
+                    logs.push((name.to_owned(), text));
+                }
+            }
+        }
         Ok(logs)
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn crash_bytes(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const LIMIT: u64 = 32 * 1024;
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= LIMIT as usize).then_some(bytes)
+}
+
+/// Called by the panic hook before tracing. Never wait on a lock the panicking
+/// thread may already hold. The message uses the same sealing and ID policy as app.log.
+#[cfg(target_os = "android")]
+pub(crate) fn save_panic(record: &str) {
+    if let Ok(salt) = ID_SALT.try_lock()
+        && let Some(salt) = salt.as_ref()
+        && let Ok(files) = FILES.try_lock()
+        && let Some(logs) = files.as_ref()
+    {
+        let _ = logs.save_panic(&crate::log_redaction::tag_ids(record, salt));
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) static ANDROID_FILES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(any(target_os = "android", test))]
+fn android_crashes(folder: &Path) -> Vec<(String, String)> {
+    ["last-main.crash", "last-yapp.crash"]
+        .into_iter()
+        .filter_map(|name| {
+            let bytes = crash_bytes(&folder.join(name))?;
+            let text = String::from_utf8(bytes).ok()?;
+            Some((name.to_owned(), crate::log_redaction::redact_secrets(&text)))
+        })
+        .collect()
 }
 
 /// Start persistence once the actual store directory is resolved and its data-at-rest key is
@@ -334,6 +411,15 @@ pub(crate) fn ring_holds_for_test(marker: &str) -> bool {
 
 /// Reading and rotation share a lock, so an export never races a rename.
 pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
+    let snapshot = log_snapshot()?;
+    #[cfg(target_os = "android")]
+    if let Some(folder) = ANDROID_FILES.get() {
+        return Ok(snapshot.into_iter().chain(android_crashes(folder)).collect());
+    }
+    Ok(snapshot)
+}
+
+fn log_snapshot() -> io::Result<Vec<(String, String)>> {
     let mut files = FILES.lock_unpoisoned();
     if let Some(logs) = files.as_mut() {
         return logs.snapshot();

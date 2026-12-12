@@ -15,7 +15,7 @@ import java.io.InputStream
  * every transaction is refused unless it comes from this app's own uid.
  *
  * Bodies that can be large (an app file served to the Yapp) travel through a pipe, never in a
- * parcel, so no transaction can hit the binder buffer limit.
+ * parcel. Control scripts are still parcelled and a failed transaction must stop the view.
  */
 internal object YappIpc {
   /** The control interface the Yapp process serves (app -> Yapp). */
@@ -37,6 +37,11 @@ internal object YappIpc {
 
   /** The largest bridge message carried: Rust drops anything over its 512 KiB bound anyway. */
   const val MAX_MESSAGE_BYTES = 512 * 1024
+
+  // writeString copies UTF-16 into a shared 1 MiB Binder buffer. Reject a
+  // script that cannot possibly fit before allocating that copy. Smaller
+  // transactions can still fail under load and must be checked individually.
+  fun scriptFits(script: String): Boolean = script.length < 512 * 1024
 
   /** The largest served file read back from a pipe: an app bundle is at most 10 MiB unpacked per file here. */
   const val MAX_SERVED_BYTES = 64 * 1024 * 1024
@@ -74,7 +79,7 @@ internal object YappIpc {
   fun pipeOf(bytes: ByteArray): ParcelFileDescriptor {
     val (read, write) = ParcelFileDescriptor.createPipe()
     Thread({
-      ParcelFileDescriptor.AutoCloseOutputStream(write).use { runCatching { it.write(bytes) } }
+      runCatching { ParcelFileDescriptor.AutoCloseOutputStream(write).use { it.write(bytes) } }
     }, "yapp-serve-pipe").start()
     return read
   }
