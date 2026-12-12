@@ -1625,6 +1625,8 @@
 
     /* .composer: a 54 px pill, padding 0 7, gap 4; the send button is a 40 px atmosphere */
     .hub-scope-composer.hub-part-root {
+      /* The outer composer already owns the avatar inset and mobile safe area. */
+      margin-block-end: var(--hub-space-4);
       --hub-composer-send-size: 40px;
       --hub-composer-bg: var(--horizon-composer-bg, var(--hub-surface-raised));
       --hub-composer-edge: var(--horizon-composer-rim, var(--hub-rim));
