@@ -7,6 +7,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
 import { ScopedChannelSidebar, type ScopedChannelListActions } from "./ScopedChannelSidebar";
+import { startRowDrag } from "./ScopedChannelMoveControls";
 import type { ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "space-a";
@@ -78,6 +79,48 @@ function render(
 }
 
 describe("ScopedChannelSidebar: what an account that manages channels sees (T29b, T29c)", () => {
+  it("a menu item click never moves a channel", () => {
+    // A portal press bubbles to the React row even though the item lives outside its DOM.
+    class Target {
+      closest() { return null; }
+    }
+    vi.stubGlobal("Node", Target);
+    vi.stubGlobal("Element", Target);
+    const link = new Target();
+    const menuItem = new Target();
+    const row = { contains: (target: Target) => target === link, style: {} };
+    const list = {
+      parentElement: null,
+      querySelectorAll: () => [{
+        dataset: { categoryId: TRIPS },
+        getBoundingClientRect: () => ({ top: 20, bottom: 80 }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+      }],
+    };
+    const host = Object.assign(new EventTarget(), {
+      requestAnimationFrame: () => 1, cancelAnimationFrame: vi.fn(), setTimeout, clearTimeout,
+    });
+    vi.stubGlobal("window", host);
+    const events = { started: vi.fn(), over: vi.fn(), dropped: vi.fn(), ended: vi.fn() };
+    function press(target: Target) {
+      const down = { pointerId: 1, clientX: 10, clientY: 25, pointerType: "mouse", button: 0 };
+      startRowDrag(
+        { ...down, currentTarget: row, target, nativeEvent: down } as unknown as Parameters<typeof startRowDrag>[0],
+        list as unknown as HTMLElement, "general", events,
+      );
+      // Even a slight wobble over another category clears the drag threshold.
+      for (const type of ["pointermove", "pointerup", "click"]) {
+        host.dispatchEvent(Object.assign(new Event(type), down, { clientY: 30 }));
+      }
+    }
+    press(menuItem);
+    expect(events.started).not.toHaveBeenCalled();
+    expect(events.dropped).not.toHaveBeenCalled();
+    press(link);
+    expect(events.dropped).toHaveBeenCalledWith(expect.objectContaining({ categoryId: TRIPS }));
+  });
+
   it("gives every category header a plus that creates a channel in it", () => {
     const html = render(MANAGER);
     expect(byRole(html, "button", "Create a channel in Trips")).not.toBeNull();

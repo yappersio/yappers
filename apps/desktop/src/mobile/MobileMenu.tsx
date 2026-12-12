@@ -185,7 +185,8 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
       default: return row(entry.id, entry.disabled === true, () => activate(entry.id, entry.onSelect), body(entry), undefined, undefined, entry.tone, entry.keyShortcuts ?? ariaKeyShortcuts(entry.shortcut));
     }
   }
-  const content = <div className="mobile-menu-overlay" data-mobile-layer="sheet">
+  const content = <div className="mobile-menu-overlay" data-mobile-layer="sheet"
+    onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={close} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="mobile-menu-sheet" aria-busy={busy !== null || undefined}>
       <button type="button" className="mobile-menu-handle" aria-label={copy.close} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={event => dragEnd(false, event)} onPointerCancel={event => dragEnd(true, event)} onClick={(event) => { if (event.detail === 0 && performance.now() >= suppressHandleClick.current) close(); }}><span /></button>

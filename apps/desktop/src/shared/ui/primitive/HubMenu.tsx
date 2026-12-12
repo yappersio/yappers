@@ -512,6 +512,9 @@ function MenuLevel({
         }
       },
         ...getFloatingProps?.(),
+        // A portalled menu must not press or activate its owning row.
+        "onPointerDown": (event) => event.stopPropagation(),
+        "onClick": (event) => event.stopPropagation(),
       })} >
       {/* Rows scroll inside the viewport, so the surface (a Relay chamfer) never scrolls away. */}
       <div {...anatomyProps("div", {

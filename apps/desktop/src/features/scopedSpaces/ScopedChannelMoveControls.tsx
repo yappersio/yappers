@@ -224,7 +224,10 @@ export function startRowDrag(
   channelId: string,
   events: RowDragEvents,
 ): () => void {
-  if (event.button !== 0) return () => undefined;
+  // Portal events follow React ancestry. Only a press in the row's DOM may lift it.
+  if (event.button !== 0 || !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) {
+    return () => undefined;
+  }
   if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return () => undefined;
   const row = event.currentTarget;
   const down = event.nativeEvent;
