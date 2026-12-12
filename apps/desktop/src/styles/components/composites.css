@@ -1010,6 +1010,18 @@ button.hub-scope-message-group.hub-part-author:hover {
 /* ------------------------------------------------------------------------------------------ */
 /* Composer (6.50)                                                                             */
 
+.hub-drop-preparation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+  overflow-wrap: anywhere;
+}
+.hub-drop-preparation .hub-progress { grid-column: 1 / -1; }
+
 .hub-scope-composer.hub-part-root {
   --hub-composer-bg: var(--hub-surface-raised);
   --hub-composer-radius: var(--hub-radius-lg);

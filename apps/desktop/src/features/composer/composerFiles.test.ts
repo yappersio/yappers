@@ -178,6 +178,21 @@ describe("pasting files into the tray", () => {
 describe("dropping browser files", () => {
   const GRANT = "ab".repeat(16);
 
+  it("reserves the tray before a grant and cancels without reading bytes", async () => {
+    const { adder, held, works } = tray();
+    const controller = new AbortController();
+    const update = vi.fn();
+    const task = addDroppedBrowserFiles([droppedFile()], adder, { begin: async () => GRANT },
+      { signal: controller.signal, update });
+    expect(works()).toBe(1);
+    expect(update).toHaveBeenCalledWith("film.mp4");
+    controller.abort();
+    await task;
+    expect(held()).toBeNull();
+    expect(stagePastedAttachment).not.toHaveBeenCalled();
+    expect(addDroppedAttachmentsByGrant).not.toHaveBeenCalled();
+  });
+
   it("takes the Windows path grant when the handoff is there, without staging bytes", async () => {
     vi.mocked(addDroppedAttachmentsByGrant).mockResolvedValue(selection(["film.mp4"], 0));
     const { adder } = tray();

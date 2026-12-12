@@ -14,8 +14,6 @@ import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
-  addDroppedBrowserFiles,
-  addDroppedFiles,
   addPastedFiles,
   browserFileSource,
   type AddOutcome,
@@ -32,6 +30,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
+import { useDropImport } from "../composer/useDropImport";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
@@ -245,6 +244,8 @@ export function MessageComposer({
     [peerAccountId, target],
   );
 
+  const preparation = useDropImport(adder, key);
+
   /** Says how adding files went, where the tray has not said it. */
   function report(outcome: AddOutcome): AddOutcome {
     if (outcome.kind === "refused") setNotice(files.errorMessage(outcome.code));
@@ -283,11 +284,11 @@ export function MessageComposer({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
     onDrop: (files) => {
       if (appLockCovers()) return;
-      void addDroppedBrowserFiles(files, adder).then(report);
+      void preparation.start(files).then(report);
     },
     onDropPaths: (paths) => {
       if (appLockCovers()) return;
-      void addDroppedFiles(paths, adder).then(report);
+      void preparation.start(paths).then(report);
     },
   });
 
@@ -324,6 +325,7 @@ export function MessageComposer({
   }
 
   function submit() {
+    if (tray.work?.kind === "adding") return;
     const generation = dmDrafts.get(key)?.generation;
     if (!withFiles && isPokeCommand(draft)) {
       const blocked = pokeReason();
@@ -441,6 +443,7 @@ export function MessageComposer({
       >
         <DmTypingLine accountId={accountId} peerAccountId={peerAccountId} peerName={peerName} />
       </div>
+      {preparation.chip}
       <HubComposer
         value={draft}
         onValueChange={(next) => {
@@ -450,6 +453,7 @@ export function MessageComposer({
           mention.follow(next);
         }}
         onSubmit={submit}
+        sendBlocked={tray.work?.kind === "adding"}
         sendState={tray.work?.kind === "sending" ? "sending" : "idle"}
         readOnly={false}
         feedback={feedback}

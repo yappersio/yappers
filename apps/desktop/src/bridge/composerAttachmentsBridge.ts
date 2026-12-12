@@ -128,26 +128,45 @@ export async function stagePastedAttachment(
   base: AttachmentBase | null,
   fileName: string,
   content: Blob,
+  progress?: { signal: AbortSignal; update(name: string, fraction?: number, committing?: boolean): void },
 ): Promise<SpaceAttachmentSelection> {
   assertTarget(target);
   assertBase(base);
   if (content.size <= 0) throw new BridgeValidationError("A paste needs bytes");
   const android = isAndroidRuntime();
   let upload: string | null = null;
-  for (let offset = 0; offset < content.size; offset += PASTE_PIECE_BYTES) {
-    const end = Math.min(offset + PASTE_PIECE_BYTES, content.size);
-    const piece = new Uint8Array(await content.slice(offset, end).arrayBuffer());
+  let readMs = 0;
+  let hostMs = 0;
+  const send = (piece: Uint8Array) => {
     const header = pasteHeader({ target, base, fileName, size: content.size, upload });
-    const answer = parseProgress(await (android
+    return android
       ? invoke<unknown>("stage_pasted_attachment", { header, piece: encodeBase64(piece) })
-      : invoke<unknown>("stage_pasted_attachment", piece, {
-          headers: { [PASTE_HEADER]: header },
-        })));
-    if ("selection" in answer) return answer.selection;
-    if (end >= content.size) throw new BridgeValidationError("Paste ended before the backend took it whole");
-    upload = answer.upload;
+      : invoke<unknown>("stage_pasted_attachment", piece, { headers: { [PASTE_HEADER]: header } });
+  };
+  try {
+    for (let offset = 0; offset < content.size; offset += PASTE_PIECE_BYTES) {
+      progress?.signal.throwIfAborted();
+      const end = Math.min(offset + PASTE_PIECE_BYTES, content.size);
+      const reading = performance.now();
+      const piece = new Uint8Array(await content.slice(offset, end).arrayBuffer());
+      readMs += performance.now() - reading;
+      progress?.signal.throwIfAborted();
+      if (end === content.size) progress?.update(fileName, offset / content.size, true);
+      const sending = performance.now();
+      const answer = parseProgress(await send(piece));
+      hostMs += performance.now() - sending;
+      if ("selection" in answer) return answer.selection;
+      upload = answer.upload;
+      progress?.update(fileName, end / content.size);
+    }
+    throw new BridgeValidationError("Paste ended before the backend took it whole");
+  } catch (error) {
+    // An empty continuation consumes the one-use token and discards the staged partial file.
+    if (upload !== null) await send(new Uint8Array()).catch(() => undefined);
+    throw error;
+  } finally {
+    if (progress) console.info("Drop staging", { bytes: content.size, readMs, hostMs });
   }
-  throw new BridgeValidationError("Paste ended before the backend took it whole");
 }
 
 /**

@@ -47,8 +47,6 @@ import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
 import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
-  addDroppedBrowserFiles,
-  addDroppedFiles,
   addPastedFiles,
   browserFileSource,
   type Adopt,
@@ -66,6 +64,7 @@ import { insertText } from "../composer/pasteModel";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
+import { useDropImport } from "../composer/useDropImport";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
@@ -569,6 +568,7 @@ export function ScopedComposer({
       const revision = lifetime.capture();
       try {
         const next = await stage(selectionRef.current);
+        if (next === null) return "added";
         // The composer left while the backend worked: the selection is nobody's.
         if (!lifetime.current(revision)) {
           void discardScopedAttachmentSelection(spaceId, channelId, next);
@@ -598,6 +598,8 @@ export function ScopedComposer({
     }),
     [adopt, channelId, spaceId],
   );
+
+  const preparation = useDropImport(adder, replyKey);
 
   /** Says how adding files went, where the tray has not said it. */
   function report(outcome: AddOutcome): AddOutcome {
@@ -630,7 +632,7 @@ export function ScopedComposer({
       setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
       return { kind: "busy" };
     }
-    return report(await addDroppedBrowserFiles(files, adder));
+    return report(await preparation.start(files));
   }
 
   async function dropFilePaths(paths: string[]) {
@@ -643,7 +645,7 @@ export function ScopedComposer({
       setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
       return;
     }
-    report(await addDroppedFiles(paths, adder));
+    report(await preparation.start(paths));
   }
 
   // A text dropped on the composer goes into the draft at its caret (or at the end), never out.
@@ -957,6 +959,7 @@ export function ScopedComposer({
       >
         <ScopedTypingLine spaceId={spaceId} channelId={channelId} thread={thread} />
       </div>
+      {preparation.chip}
       <HubComposer
         value={value}
         onValueChange={(next) => {
@@ -998,7 +1001,7 @@ export function ScopedComposer({
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
-        sendBlocked={newcomerBlocked !== null}
+        sendBlocked={adding || newcomerBlocked !== null}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={COUNTER}
         placeholder={placeholder ?? (isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName))}

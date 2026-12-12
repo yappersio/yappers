@@ -112,17 +112,14 @@ fn read_drop(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<(String,
     let mut paths = Vec::new();
     for index in 0..count {
         let object = unsafe { objects.GetValueAtIndex(index) }.ok()?;
-        let Ok(file) = object.cast::<ICoreWebView2File>() else {
-            continue;
-        };
+        let file = object.cast::<ICoreWebView2File>().ok()?;
         let mut path = PWSTR::null();
-        if unsafe { file.Path(&mut path) }.is_err() {
-            continue;
-        }
+        unsafe { file.Path(&mut path) }.ok()?;
         let path = take_pwstr(path);
-        if !path.is_empty() {
-            paths.push(PathBuf::from(path));
+        if path.is_empty() {
+            return None;
         }
+        paths.push(PathBuf::from(path));
     }
     drop_grant(drop_id, paths)
 }

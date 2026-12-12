@@ -48,6 +48,7 @@ export const composerMessages = {
 
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Réessaie ou abandonne d'abord le message en échec. Tes fichiers et ta légende sont toujours là.",
+  preparingFile: "Préparation du fichier",
   filesBusy: "Une autre action sur un fichier est encore en cours. Réessaie dans un instant.",
   // A file whose author, location or dates could not be removed before sending.
   unstrippedAttachments: {

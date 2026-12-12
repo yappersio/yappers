@@ -93,7 +93,7 @@ export interface DmTrayController {
    */
   adopt(
     target: DmTrayTarget,
-    stage: (held: SpaceAttachmentSelection | null) => Promise<SpaceAttachmentSelection>,
+    stage: (held: SpaceAttachmentSelection | null) => Promise<SpaceAttachmentSelection | null>,
   ): Promise<AdoptOutcome>;
   remove(target: DmTrayTarget, index: number): Promise<void>;
   clear(target: DmTrayTarget): Promise<void>;

@@ -106,6 +106,21 @@ describe("pasted files", () => {
     expect(Object.hasOwn(content, "arrayBuffer")).toBe(false);
   });
 
+  it("cancels after a partial drop and releases exactly the pending token", async () => {
+    const cancel = new AbortController();
+    vi.mocked(invoke).mockResolvedValueOnce({ kind: "partial", upload: UPLOAD })
+      .mockRejectedValueOnce({ code: "space_attachment_paste_invalid" });
+    const update = vi.fn(() => cancel.abort());
+    const blob = blobOf(new Uint8Array(PASTE_PIECE_BYTES * 2));
+    await expect(stagePastedAttachment(DM, BASE, "film.mp4", blob, { signal: cancel.signal, update }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(update).toHaveBeenCalledWith("film.mp4", 0.5);
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(headerOf(calls[1]).upload).toBe(UPLOAD);
+    expect(calls[1]?.[1]).toEqual(new Uint8Array());
+  });
+
   it("sends a piece as one base64 string and its header on Android", async () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14)" });
     vi.mocked(invoke).mockResolvedValue(done(selection));

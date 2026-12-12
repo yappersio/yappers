@@ -42,6 +42,7 @@ export const composerMessages: MessageCatalog["composer"] = {
 
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Önce başarısız mesajı yeniden dene veya sil. Dosyaların ve açıklaman burada duruyor.",
+  preparingFile: "Dosya hazırlanıyor",
   filesBusy: "Başka bir dosya işlemi sürüyor. Birazdan tekrar dene.",
   // A file whose author, location or dates could not be removed before sending.
   unstrippedAttachments: {

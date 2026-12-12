@@ -30,7 +30,7 @@ export type AdoptOutcome = "added" | "busy" | "failed";
  * is the tray's to show. `busy` means another piece of work ran already and nothing was started.
  */
 export type Adopt = (
-  stage: (held: SpaceAttachmentSelection | null) => Promise<SpaceAttachmentSelection>,
+  stage: (held: SpaceAttachmentSelection | null) => Promise<SpaceAttachmentSelection | null>,
 ) => Promise<AdoptOutcome>;
 
 /** A tray as the adder sees it. */
@@ -86,26 +86,51 @@ function refusedFiles(files: readonly PastedFileFacts[], adder: FileAdder): AddO
  * them were checked first, so a paste lands whole or not at all (bar a failure part-way, which
  * keeps the files that landed and refuses with its code). A busy tray takes none.
  */
-async function stageSources(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
+async function stageSources(files: readonly PastedSource[], adder: FileAdder, drop?: {
+  files: readonly File[];
+  transport: FileDropTransport | null;
+  progress?: DropProgress;
+}): Promise<AddOutcome> {
   // One piece of tray work for the whole paste or pick: a tray that just finished one file is still
   // "busy" until it re-renders, so a call per file took only the first of several picked files.
   let stopped: string | null = null;
   const outcome = await adder.adopt(async (held) => {
+    const progress = drop?.progress;
+    if (drop) {
+      progress?.update(drop.files[0]!.name);
+      const start = performance.now();
+      const grant = await drop.transport?.begin(drop.files).catch(() => null);
+      console.info("Drop grant ms", performance.now() - start, grant ? "paths" : "staging");
+      if (progress?.signal.aborted) return held;
+      if (grant) {
+        progress?.update(drop.files[0]!.name, undefined, true);
+        return addDroppedAttachmentsByGrant(adder.target, baseOf(held), grant);
+      }
+    }
     let current = held;
     for (const file of files) {
       try {
-        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), file.content);
+        if (progress?.signal.aborted) break;
+        const name = pastedFileName(file);
+        progress?.update(name, 0);
+        current = await stagePastedAttachment(adder.target, baseOf(current), name, file.content, progress);
       } catch (error) {
+        if (progress?.signal.aborted) break;
         // The first file failing is the tray's to show; after that, the files that landed stay.
         if (current === held) throw error;
         stopped = commandErrorCode(error);
         break;
       }
     }
-    return current as SpaceAttachmentSelection;
+    return current;
   });
   if (outcome !== "added") return { kind: outcome };
   return stopped === null ? { kind: "added" } : { kind: "refused", code: stopped };
+}
+
+export interface DropProgress {
+  signal: AbortSignal;
+  update(name: string, fraction?: number, committing?: boolean): void;
 }
 
 /**
@@ -131,26 +156,11 @@ export async function addDroppedBrowserFiles(
   files: readonly File[],
   adder: FileAdder,
   transport: FileDropTransport | null = windowsFileDropTransport(),
+  progress?: DropProgress,
 ): Promise<AddOutcome> {
   const refused = refusedFiles(files, adder);
   if (refused !== null) return refused;
-  if (transport !== null) {
-    let dropId: string | null = null;
-    try {
-      dropId = await transport.begin(files);
-    } catch {
-      dropId = null;
-    }
-    if (dropId !== null) {
-      const outcome = await adder.adopt((held) => (
-        addDroppedAttachmentsByGrant(adder.target, baseOf(held), dropId)
-      ));
-      if (outcome === "added") return { kind: "added" };
-      if (outcome === "busy") return { kind: "busy" };
-      return { kind: "failed" };
-    }
-  }
-  return stageSources(files.map(browserFileSource), adder);
+  return stageSources(files.map(browserFileSource), adder, { files, transport, progress });
 }
 
 /** Adds the files the operating system dropped, by path, as one piece of tray work. */

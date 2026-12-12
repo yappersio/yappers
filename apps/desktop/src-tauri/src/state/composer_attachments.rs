@@ -934,6 +934,14 @@ mod tests {
         assert!(state.stage_pasted(resized, b"abc").is_err());
         assert_eq!(staged_files(&state).len(), 1);
 
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(piece(space(channel_id()), None, "cancel.png", 4, None), b"ab")
+            .unwrap()
+        else { panic!("partial upload expected"); };
+        let cancel = piece(space(channel_id()), None, "cancel.png", 4, Some(upload));
+        assert!(state.stage_pasted(cancel, &[]).is_err());
+        assert_eq!(staged_files(&state).len(), 1);
+
         // More bytes than the paste said it holds are refused too.
         let PasteProgress::Partial { upload } = state
             .stage_pasted(piece(space(channel_id()), None, "y.png", 3, None), b"ab")
