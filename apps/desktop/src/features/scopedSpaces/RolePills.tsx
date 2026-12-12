@@ -32,6 +32,19 @@ export function memberRolePills(view: MemberView, text: MessageCatalog["scopedSp
 
 const PILL = "hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip";
 
+/** Keep role order. A full line needs no counter, and +9 can be narrower than +10. */
+export function fittingRoles(available: number, widths: readonly number[], counters: readonly number[], gap: number) {
+  let used = 0;
+  let fit = 0;
+  for (const [index, width] of widths.entries()) {
+    used += width + (index === 0 ? 0 : gap);
+    if (used > available) break;
+    const hidden = widths.length - index - 1;
+    if (hidden === 0 || used + gap + counters[hidden - 1] <= available) fit = index + 1;
+  }
+  return fit;
+}
+
 function Pill({ pill }: { pill: RolePill }) {
   const node = <span data-scope="space-members" data-part="role-chip" data-role={pill.kind}
     data-user-text={pill.userText ? "" : undefined} className={PILL}>{pill.label}</span>;
@@ -57,23 +70,18 @@ export function RolePills({ pills, moreLabel, tabIndex }: {
     const measure = probe.current;
     if (element === null || measure === null) return undefined;
     const update = () => {
-      const widths = Array.from(measure.children, (child) => child.getBoundingClientRect().width);
+      // Layout pixels on both sides: the dock can be scaled while it opens.
+      const widths = Array.from(measure.children, (child) => {
+        const margin = Number.parseFloat(getComputedStyle(child).marginInlineStart) || 0;
+        return (child as HTMLElement).offsetWidth + margin;
+      });
       const gap = Number.parseFloat(getComputedStyle(element).columnGap) || 0;
-      const available = element.clientWidth;
-      const sum = (count: number) =>
-        widths.slice(0, count).reduce((total, width) => total + width, 0) + Math.max(0, count - 1) * gap;
-      if (sum(pills.length) <= available) {
-        setFit(pills.length);
-        return;
-      }
-      const reserve = (widths[pills.length] ?? 0) + gap;
-      let count = 0;
-      while (count < pills.length && sum(count + 1) + reserve <= available) count += 1;
-      setFit(count);
+      setFit(fittingRoles(element.clientWidth, widths.slice(0, pills.length), widths.slice(pills.length), gap));
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
+    observer.observe(measure);
     return () => observer.disconnect();
   }, [pills]);
   const shown = pills.slice(0, Math.min(fit, pills.length));
@@ -95,8 +103,11 @@ export function RolePills({ pills, moreLabel, tabIndex }: {
       )}
       <span ref={probe} data-scope="space-members" data-part="role-probe" aria-hidden="true" inert
         className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-probe">
-        {pills.map((pill) => <span key={pill.key} data-role={pill.kind} className={PILL}>{pill.label}</span>)}
-        <span data-role="role" className={PILL}>+{pills.length}</span>
+        {pills.map((pill) => <span key={pill.key} data-role={pill.kind}
+          data-user-text={pill.userText ? "" : undefined} className={PILL}>{pill.label}</span>)}
+        {pills.slice(1).map((_, index) => (
+          <span key={index} data-role="role" className={`${PILL} hub-part-role-more`}>+{index + 1}</span>
+        ))}
       </span>
     </span>
   );

@@ -10,7 +10,7 @@ import { anatomyProps } from "../anatomy";
 // any press and an ancestor scroll close it. Portaled into the tooltip layer.
 // `disabled` keeps the anchor and the tree shape but never opens (a tooltip
 // that applies only in some states must not remount its anchor).
-// `revealOnPress` is for an anchor that is no control: a touch or pen press
+// `revealOnPress` is for an anchor that is no control: a primary press
 // opens it too, and it stays open as the finger lifts, until the next press.
 
 import { FloatingPortal, useMergeRefs, type Placement } from "@floating-ui/react";
@@ -78,7 +78,7 @@ export interface HubTooltipProps {
   defaultOpen?: boolean;
   /** Never opens while set; an open tooltip closes. The anchor is rendered the same. */
   disabled?: boolean;
-  /** An anchor that is no control: a touch or pen press opens it too (it has no hover). */
+  /** A primary press on a non-control anchor opens the tooltip immediately. */
   revealOnPress?: boolean;
   /** Overrides the side, where the default one would cover a neighbour's text. */
   placement?: Placement;
@@ -189,7 +189,7 @@ export function HubTooltip({
     },
     onPointerDown(event: PointerEvent<HTMLElement>) {
       props.onPointerDown?.(event);
-      if (revealOnPress && event.pointerType !== "mouse" && !staticSpecimen) setOpen(true);
+      if (revealOnPress && event.button === 0 && !staticSpecimen) setOpen(true);
     },
     onFocus(event: FocusEvent<HTMLElement>) {
       props.onFocus?.(event);

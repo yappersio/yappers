@@ -309,6 +309,8 @@
 .hub-scope-space-members.hub-part-role-chips {
   position: relative;
   display: flex;
+  /* Size from the row, even when the only visible child is the overflow count. */
+  inline-size: 100%;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -346,6 +348,7 @@
 /* Every pill measured once, out of sight (`RolePills`): the line shows only those that fit. */
 .hub-scope-space-members.hub-part-role-probe {
   position: absolute;
+  inline-size: max-content;
   inset-block-start: 0;
   inset-inline-start: 0;
   display: flex;
