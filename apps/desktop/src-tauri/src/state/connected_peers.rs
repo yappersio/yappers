@@ -411,7 +411,9 @@ fn own_endpoint_labels(
 
 impl DesktopState {
     pub async fn connected_peers(&self) -> Result<ConnectedPeersResponse, DesktopStateError> {
+        let started = std::time::Instant::now();
         let _operation = self.operations.write().await;
+        let locked = std::time::Instant::now();
         if self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
@@ -633,6 +635,11 @@ impl DesktopState {
                 }
             })
             .collect();
+        tracing::info!(
+            lock_ms = locked.duration_since(started).as_millis() as u64,
+            snapshot_ms = locked.elapsed().as_millis() as u64,
+            "device map snapshot"
+        );
         Ok(ConnectedPeersResponse {
             account_id: encode_id(identity.account_id().as_bytes()),
             local_device_id: encode_id(identity.device_id().as_bytes()),

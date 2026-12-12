@@ -366,6 +366,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
   };
 
   const initialize = async () => {
+    const start = performance.now();
     if (navigator.gpu === undefined) throw new Error("WebGPU unavailable");
     const { init } = await import("vgpu");
     if (disposed) return;
@@ -383,8 +384,11 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     setBindings(effects, targets, radiance);
     setLook(effects, look);
     push();
+    const compiling = performance.now();
     await Promise.all([prewarm(effects, targets, canvasSurface), prewarmRadiance(radiance)]);
     if (disposed) return;
+    const compiled = performance.now();
+    let firstFrame = true;
     scene = recordScene(gpu, effects);
     observer = new ResizeObserver(measure);
     observer.observe(canvas);
@@ -401,6 +405,12 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       pointer = [pointer[0] + (pointerTarget[0] - pointer[0]) * 0.06, pointer[1] + (pointerTarget[1] - pointer[1]) * 0.06];
       setPointer(effects, pointer);
       renderChain(frame, effects, targets, canvasSurface, scene, radiance);
+      if (firstFrame) {
+        firstFrame = false;
+        console.info("Device map WebGPU ms", {
+          setup: compiling - start, shaders: compiled - compiling, firstFrame: performance.now() - start,
+        });
+      }
       const placements: OrbitLabelPlacement[] = [];
       for (const light of lights) {
         const [x, y] = screen(head(light.orbit, time), width, height);

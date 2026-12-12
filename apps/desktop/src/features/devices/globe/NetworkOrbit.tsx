@@ -107,7 +107,9 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
       stage.style.setProperty("--orbit-shade", mapHalo);
     }
     const startWebGl = async () => {
+      const start = performance.now();
       const { createOrbitScene } = await import("./orbitScene");
+      console.info("Device map WebGL import ms", performance.now() - start);
       if (cancelled) return;
       const fresh = document.createElement("canvas");
       fresh.className = surface.className;
@@ -120,7 +122,9 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
     };
     const start = async () => {
       if (navigator.gpu === undefined) { await startWebGl(); return; }
+      const start = performance.now();
       const { createGpuOrbit } = await import("./webgpu/renderer");
+      console.info("Device map WebGPU import ms", performance.now() - start);
       if (cancelled) return;
       current = createGpuOrbit(surface, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText,
         onFailure: (error) => { if (import.meta.env.DEV) console.warn("WebGPU orbit unavailable", error); if (!cancelled) void startWebGl(); } });

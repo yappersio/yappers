@@ -44,7 +44,9 @@ export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: C
       publish({ ...state, status, refreshing: manual, errorCode });
     }
     try {
+      const start = performance.now();
       const snapshot = await deps.read(binding);
+      if (state.snapshot === null) console.info("Device map snapshot IPC ms", performance.now() - start);
       if (!current(ticket)) return;
       publish({ status: "ready", snapshot, refreshing: false, errorCode: null });
     } catch (error) {

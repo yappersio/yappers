@@ -424,6 +424,8 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   let frameId = 0, last = 0, stopped = false;
   const scratch = new THREE.Vector3();
   const nearest = new THREE.Vector3();
+  const started = performance.now();
+  let firstFrame = true;
   const frame = (now: number) => {
     if (stopped) return;
     frameId = requestAnimationFrame(frame);
@@ -509,6 +511,10 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     placeOrbitLabels(placements, width, height);
     place(coreLabel, coreBody, 0.45);
     renderer.render(scene, camera);
+    if (firstFrame) {
+      firstFrame = false;
+      console.info("Device map WebGL first frame ms", performance.now() - started);
+    }
   };
 
   applyStyle();
