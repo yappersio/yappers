@@ -131,7 +131,6 @@ export function HubAttachmentCard({
         >
           {action}
         </span>
-        {determinate && <AttachmentProgress value={progress} />}
       </div>
       <span
         data-scope="attachment-card"
@@ -143,6 +142,7 @@ export function HubAttachmentCard({
       >
         {messageContent}{message?.text !== undefined && <HubTooltip kind="truncation" content={message.text}><span data-scope="attachment-card" data-part="message-text" className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message-text">{message.text}</span></HubTooltip>}
       </span>
+      {determinate && <AttachmentProgress value={progress} />}
       {below}
     </div>
   );

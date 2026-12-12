@@ -921,9 +921,8 @@ button.hub-scope-message-group.hub-part-author:hover {
 
 /* A share downloaded: a hairline along the strip's lower edge. */
 .hub-scope-attachment-card.hub-part-progress {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: calc(-1 * var(--hub-space-1));
+  flex: none;
+  margin-block-start: var(--hub-space-1);
   block-size: var(--hub-space-0-5);
   overflow: hidden;
   background: var(--hub-line-subtle);

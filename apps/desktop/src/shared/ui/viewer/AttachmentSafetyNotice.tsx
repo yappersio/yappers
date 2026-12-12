@@ -10,7 +10,7 @@ export function AttachmentSafetyNotice({ fileName, safety, compact = false }: { 
   if (compact) return <span data-scope="attachment-safety" data-part="compact"
     className="hub-has-scope hub-scope-attachment-safety hub-has-part hub-part-compact"
   >
-    {dangerous && <span aria-label={text.dangerous}><HubBadge kind="label" tone="danger" value={text.dangerous} /></span>}
+    {dangerous && <span>{text.dangerous}</span>}
     {safety?.mismatch === true && <span data-part="mismatch" data-tone="warning"
       className="hub-has-part hub-part-mismatch"
     >{text.mismatchLabel}</span>}

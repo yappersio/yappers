@@ -44,7 +44,10 @@
   flex: 1 1 100%;
 }
 
-.hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-safety.hub-part-compact {
+.hub-scope-attachment-card.hub-part-root .hub-scope-attachment-safety.hub-part-compact {
+  color: var(--hub-warning-ink);
+  min-inline-size: 0;
+  max-inline-size: 100%;
   flex-wrap: wrap;
   white-space: normal;
 }
@@ -752,10 +755,6 @@
 .hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band
   .hub-scope-attachment-card.hub-part-root[data-variant="band"]::before {
   box-shadow: none;
-}
-.hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band
-  .hub-scope-attachment-card.hub-part-progress {
-  inset-block-end: calc(-1 * var(--hub-space-1-5));
 }
 /* While it arrives the bar is the one progress mark: no Play floating over an empty well. */
 .hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
