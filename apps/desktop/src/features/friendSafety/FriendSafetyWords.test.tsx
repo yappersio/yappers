@@ -77,7 +77,9 @@ describe("the safety words dialog", () => {
     expect(html).toContain(inHtml(text.yourWords));
     expect(html).toContain(inHtml(text.friendWords("Aiko")));
     for (const word of [...OWN_WORDS, ...PEER_WORDS]) expect(html).toContain(word);
-    expect(html).toContain("Compare both rows with Aiko in person or on a call.");
+    expect(html).toContain(inHtml(text.intro("Aiko")));
+    expect(html).toContain("Never use this chat");
+    expect(html).toContain("if their key changes");
     expect(html).toContain(inHtml(text.match));
     expect(html).toContain(inHtml(text.mismatch));
     expect(html).not.toContain('data-part="warning"');

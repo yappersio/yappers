@@ -7,7 +7,7 @@ export const friendSafetyMessages = {
   yourWords: "Your words",
   friendWords: (name: string) => `${name}'s words`,
   intro: (name: string) =>
-    `Compare both rows with ${name} in person or on a call. If they match, nobody is in the middle.`,
+    `This optional check helps confirm you’re talking to ${name} on their device and nobody is intercepting your messages. Compare both rows once in person or on a voice or video call. Never use this chat. Once you verify a match, we’ll warn you if their key changes.`,
   match: "They match, mark as verified",
   mismatch: "They don't match",
   mismatchTitle: "Don't trust this chat yet",

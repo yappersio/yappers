@@ -26,7 +26,7 @@
 
   .hub-scope-friend-safety.hub-part-words {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
     gap: var(--hub-space-2);
     margin: 0;
     padding: 0;
@@ -35,6 +35,7 @@
 
   .hub-scope-friend-safety.hub-part-word {
     display: flex;
+    container-type: inline-size;
     align-items: baseline;
     justify-content: center;
     gap: var(--hub-space-1);
@@ -53,8 +54,12 @@
   }
 
   .hub-scope-friend-safety.hub-part-word > [data-type="space-title"] {
-    min-inline-size: 0;
-    overflow-wrap: anywhere;
+    font: var(--hub-type-body);
+    font-size: min(1.125rem, 9.5cqi);
+    letter-spacing: normal;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: keep-all;
     text-align: center;
   }
 
@@ -110,10 +115,6 @@
   }
 
   @media (max-width: 480px) {
-    .hub-scope-friend-safety.hub-part-words {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
     .hub-scope-friend-safety.hub-part-actions > .hub-scope-button {
       flex: 1 1 100%;
     }

@@ -7,7 +7,7 @@ export const friendSafetyMessages = {
   yourWords: "Tes mots",
   friendWords: (name: string) => `Mots de ${name}`,
   intro: (name: string) =>
-    `Compare les deux rangées avec ${name} en personne ou en appel. Si elles correspondent, personne ne s'interpose.`,
+    `Cette vérification facultative permet de confirmer que tu parles bien à ${name} sur son appareil et que personne ne lit tes messages en secret. Comparez les deux lignes une fois en personne ou par appel audio ou vidéo. N’utilisez jamais cette conversation. Après confirmation, nous te préviendrons si sa clé change.`,
   match: "Ils correspondent, marquer comme vérifié",
   mismatch: "Ils ne correspondent pas",
   mismatchTitle: "Ne fais pas encore confiance à cette conversation",

@@ -7,7 +7,7 @@ export const friendSafetyMessages = {
   yourWords: "Deine Wörter",
   friendWords: (name: string) => `Wörter von ${name}`,
   intro: (name: string) =>
-    `Vergleiche beide Reihen mit ${name} persönlich oder in einem Anruf. Wenn sie übereinstimmen, sitzt niemand dazwischen.`,
+    `Mit dieser freiwilligen Prüfung kannst du feststellen, ob du wirklich mit ${name} auf dem richtigen Gerät sprichst und niemand heimlich mitliest. Vergleicht beide Zeilen einmal persönlich, am Telefon oder per Videoanruf. Nutzt dafür nie diesen Chat. Nach der Bestätigung warnen wir dich, wenn sich der Schlüssel deines Gegenübers ändert.`,
   match: "Sie stimmen überein: als verifiziert markieren",
   mismatch: "Sie stimmen nicht überein",
   mismatchTitle: "Vertraue diesem Chat noch nicht",
