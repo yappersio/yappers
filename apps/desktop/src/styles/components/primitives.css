@@ -2065,14 +2065,13 @@
 
 .hub-scope-backdrop-picker.hub-part-track {
   position: relative;
-  block-size: calc(72px + 1lh + var(--hub-space-1) * 3);
+  block-size: calc(72px + var(--hub-space-1) * 2);
 }
 
 .hub-scope-backdrop-picker.hub-part-card {
   position: absolute;
   inset: 0 auto auto 0;
   display: grid;
-  gap: var(--hub-space-1);
   inline-size: 128px;
   padding: var(--hub-space-1);
   border: 0;
@@ -2109,20 +2108,6 @@
   color: var(--hub-text-on-accent);
   background: var(--hub-accent);
   box-shadow: var(--hub-shadow-components-primitives-18);
-}
-
-.hub-scope-backdrop-picker.hub-part-name {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.hub-scope-backdrop-picker.hub-part-card[data-state="checked"] .hub-part-name {
-  color: var(--hub-accent-ink);
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
 }
 
 .hub-scope-backdrop-picker.hub-part-page {

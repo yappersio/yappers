@@ -6,7 +6,6 @@ import {
   ARCHETYPE_WEIGHTS,
   LANDMARK_KINDS,
   placeArchetype,
-  placeCoordinates,
   placeKey,
   placeLandmark,
 } from "./placeModel";
@@ -26,12 +25,5 @@ describe("place identity (design-system 11.4)", () => {
       archetypes.add(placeArchetype(place));
     }
     expect(archetypes.size).toBeGreaterThan(Object.keys(ARCHETYPE_WEIGHTS).length / 2);
-  });
-
-  it("knows Istanbul's coordinates in every set and no other place's", () => {
-    for (const id of ["sky-istanbul", "night-istanbul", "pixel-istanbul", "relay-istanbul"] as const) {
-      expect(placeCoordinates({ kind: "catalog", id })).toEqual({ latitude: 41.0086, longitude: 28.9802 });
-    }
-    expect(placeCoordinates({ kind: "catalog", id: "sky-abstract-01" })).toBeNull();
   });
 });

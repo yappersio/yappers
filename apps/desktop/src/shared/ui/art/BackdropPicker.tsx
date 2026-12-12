@@ -245,6 +245,7 @@ function BackdropStrip({ label, choices, value, onPick }: {
                 data-backdrop-index={item.index}
                 type="button"
                 role="radio"
+                aria-label={catalogLabel(choice.image, messages.backdrops, item.index + 1)}
                 aria-checked={checked}
                 aria-posinset={item.index + 1}
                 aria-setsize={choices.length}
@@ -265,11 +266,6 @@ function BackdropStrip({ label, choices, value, onPick }: {
                     <Check size={14} strokeWidth={3} />
                   </span>
                 )}
-                <span data-scope="backdrop-picker" data-part="name" data-type="caption"
-                  className="hub-has-scope hub-scope-backdrop-picker hub-has-part hub-part-name"
-                >
-                  {catalogLabel(choice.image, messages.backdrops)}
-                </span>
               </button>
             );
           })}

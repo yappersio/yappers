@@ -13,9 +13,8 @@ export type BackdropSection = "look" | ExperienceId | "shared";
 export interface BackdropChoice { key: CatalogImageId; place: PlaceRef; image: CatalogImage }
 export interface BackdropGroup { section: BackdropSection; choices: readonly BackdropChoice[] }
 
-export function catalogLabel(image: CatalogImage, copy: BackdropCopy): string {
-  if (image.name !== undefined) return copy.names[image.name] ?? image.id;
-  return image.kind === "abstract" ? copy.abstract(image.ordinal ?? 0) : image.id;
+export function catalogLabel(image: CatalogImage, copy: BackdropCopy, index = 1): string {
+  return (image.name && copy.names[image.name]) || copy.abstract(image.ordinal ?? index);
 }
 
 function choice(image: CatalogImage): BackdropChoice {

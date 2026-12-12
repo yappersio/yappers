@@ -1908,7 +1908,6 @@
     inset-inline: 0;
     inset-block-end: 0;
     grid-template-areas:
-      "avatar place actions"
       "avatar identity actions";
     row-gap: var(--hub-space-1);
     padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-5);
@@ -1944,23 +1943,12 @@
     background: var(--horizon-atmo);
   }
 
-  .hub-scope-home-hero.hub-part-place {
-    grid-area: place;
-    margin: 0;
-    color: var(--hub-text-on-art);
-    opacity: 0.8;
-    font: var(--hub-type-kicker);
-    font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: var(--hub-type-kicker-tracking);
-    text-transform: var(--hub-type-kicker-case);
-  }
 
-  /* The artwork's caption and profile action must leave the greeting room in a narrow stage. */
+  /* The profile action must leave the greeting room in a narrow stage. */
   @container hub-stage (max-width: 560px) {
     .hub-scope-home-hero.hub-part-content {
       grid-template-columns: auto minmax(0, 1fr);
       grid-template-areas:
-        "place place"
         "avatar identity"
         "actions actions";
       row-gap: var(--hub-space-2);
@@ -2133,9 +2121,6 @@
       "avatar actions";
   }
 
-  .hub-exp-horizon .hub-scope-home-hero.hub-part-place {
-    display: none;
-  }
 }
 
 /* A zoomed compact shell has a separate orbit lane below caption controls.

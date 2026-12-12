@@ -44,9 +44,4 @@ export const experienceHorizonMessages = {
     members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
     channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
   },
-  home: {
-    /** The artworks' names, set in caps on the hero with their coordinates. */
-    /** Latitude and longitude with the degree sign: "41.01 N 28.98 E". */
-    coordinates: (latitude: string, longitude: string) => `${latitude}\u00b0 N ${longitude}\u00b0 E`,
-  },
 } as const;

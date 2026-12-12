@@ -115,11 +115,6 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-shade {
     position: absolute; inset: 0; background: var(--hub-home-welcome-scrim);
   }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-place {
-    position: absolute; inset-inline: 16px; inset-block-start: 12px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-    font: var(--hub-type-kicker); font-stretch: var(--hub-type-kicker-stretch); letter-spacing: var(--hub-type-kicker-tracking); text-transform: var(--hub-type-kicker-case);
-    color: rgb(var(--horizon-label-ink) / 0.9); text-shadow: var(--horizon-label-shadow);
-  }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-content { position:relative; z-index:var(--hub-layer-local-raised); padding:40px 16px 20px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-content .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
 

@@ -7,7 +7,7 @@
 // of worship (owner, THEME2).
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
-import { CATALOG_REVISION, catalogImage } from "./catalogModel";
+import { CATALOG_REVISION } from "./catalogModel";
 import { pick, pickWeighted, subRandom } from "./seed";
 
 export type Archetype = "harbor" | "old-city" | "highrise" | "hillside" | "fjord" | "desert" | "lakeside" | "plateau";
@@ -62,9 +62,4 @@ export function placeArchetype(ref: PlaceRef): Archetype {
 /** The landmark a look's decorations draw for the place: one of its archetype's pool. */
 export function placeLandmark(ref: PlaceRef): LandmarkKind {
   return pick(subRandom(placeKey(ref), "landmark"), ARCHETYPE_LANDMARKS[placeArchetype(ref)]);
-}
-
-/** Where the place is on the globe: known for Istanbul (Horizon's globe beacon), else null. */
-export function placeCoordinates(ref: PlaceRef): { latitude: number; longitude: number } | null {
-  return catalogImage(ref.id).name === "istanbul" ? { latitude: 41.0086, longitude: 28.9802 } : null;
 }

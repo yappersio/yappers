@@ -42,7 +42,4 @@ export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
     members: (count: number) => `${count} üye`,
     channels: (count: number) => `${count} kanal`,
   },
-  home: {
-    coordinates: (latitude: string, longitude: string) => `${latitude}° K ${longitude}° D`,
-  },
 };

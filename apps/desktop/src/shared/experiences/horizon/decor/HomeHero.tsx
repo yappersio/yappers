@@ -1,19 +1,11 @@
 // Horizon's Home hero (design-system 4.4.1 "HomeHero"): a 220 px band of
 // your Home place's environment across the stage (radius 26), cropped around
 // its horizon, with the limb line and the glint (ambient `decor`), and the
-// greeting over the readability gradient at its foot: your avatar, your name
-// and, here and only here, an artwork's own name and coordinates in Fira
-// caps ("ISTANBUL" and "41.01 N 28.98 E"), because on Home the place is the
-// artwork itself. The band is drawn from the place's baked world, once per
-// settled size.
+// greeting over the readability gradient at its foot.
 
 import { useEffect, useRef, useState } from "react";
 
-import { useI18n } from "../../../../i18n/I18nProvider";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
-import { catalogImage } from "../../../ui/art/catalogModel";
-import { catalogLabel } from "../../../ui/art/catalogChoices";
-import { placeCoordinates } from "../../../ui/art/placeModel";
 import { textures } from "../../../ui/portal/textureCache";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";
 import { APEX_Y, WORLD_BLEED } from "../geometry";
@@ -25,8 +17,6 @@ const BAND_H = 220;
 const BAND_HORIZON = 132;
 
 export function HomeHero({ place, profile, children }: HomeHeroProps) {
-  const { localeTag, messages } = useI18n();
-  const text = messages.experienceHorizon.home;
   const canvas = useRef<HTMLCanvasElement>(null);
   const world = useHorizonWorld(place);
   const [width, setWidth] = useState(0);
@@ -53,9 +43,6 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
     const sy = (APEX_Y - BAND_HORIZON + WORLD_BLEED.top) * scale;
     ctx.drawImage(bitmap, sx, sy, width * scale, BAND_H * scale, 0, 0, element.width, element.height);
   }, [width, world.dpr, world.key, world.width]);
-  const image=catalogImage(place.id);
-  const coordinates=placeCoordinates(place);
-  const format = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (
     <section data-scope="home-hero" data-part="root"
       className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
@@ -79,14 +66,6 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
       <div data-scope="home-hero" data-part="content"
         className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
       >
-        {image !== null && (
-          <p data-scope="home-hero" data-part="place" data-numeric=""
-            className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-place"
-          >
-            <span>{catalogLabel(image,messages.backdrops)}</span>
-            {coordinates!==null&&<><span aria-hidden="true">{" \u00b7 "}</span><span>{text.coordinates(format.format(coordinates.latitude),format.format(coordinates.longitude))}</span></>}
-          </p>
-        )}
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}
