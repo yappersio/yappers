@@ -2,6 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
 import {portalStore} from "../../shared/ui/portal/portalStore";
+import {contentLayers} from "../../shared/ui/motion/contentLayers";
 import {dockExitStyle, dockFlip, dockMeasureStale, dockPanePublished, endAnchored, ContextDockController, type DockBox} from "./contextDockMotion";
 
 class Effect { constructor(readonly target:Element) {} }
@@ -17,6 +18,8 @@ class Matrix {
   }
 }
 class Node {
+  children:Node[]=[];
+  get childElementCount() {return this.children.length;}
   readonly dataset:Record<string,string>={};
   readonly style={left:"100px",top:"124px",width:"1000px",height:"700px"};
   readonly animations:Handle[]=[];
@@ -103,6 +106,31 @@ afterEach(()=>{
 });
 
 describe("Context dock cohort",()=>{
+  it("moves a panel as one layer across thread and member swaps", () => {
+    const f=fixture();
+    const host=new Node("context-content",f.context.box,f.nodes);
+    host.dataset.morphContent="";
+    f.context.children=[host];
+    for (const panel of ["thread","members","thread"]) {
+      host.children=[new Node(panel+"-header",{...host.box,height:48},f.nodes),
+        new Node(panel+"-body",{...host.box,top:172,height:652},f.nodes)];
+      const layers=contentLayers(f.context as unknown as HTMLElement);
+      expect(layers).toHaveLength(1);
+      expect(layers[0].node === (host as unknown as HTMLElement)).toBe(true);
+    }
+  });
+  it("cannot retire a finished run before releasing its transforms and pinned styles",async()=>{
+    const f=fixture();f.open();tick();tick();
+    const animations=[...f.stage.animations,...f.context.animations];
+    animations.forEach(handle=>handle.finish());
+    await drain();
+    // A panel swap publishes between animation.finished and the release frame.
+    mutations[0].callback([{target:f.context,type:"childList"}]);
+    tick();
+    for (const handle of animations) expect(handle.cancel).toHaveBeenCalledTimes(1);
+    expect(f.stage.style).not.toHaveProperty("overflow","clip");
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+  });
   it("unobserves repeatedly retired dock and stage nodes while preserving root/current targets, then releases all on disposal", () => {
     const f=fixture();f.controller.reduced=true;f.open();
     const observer=observers[0];

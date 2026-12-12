@@ -77,6 +77,7 @@ export function ContextColumn({ mode, title, titleName, host, shown, onShownChan
       ref={mount}
       data-scope="shell"
       data-part="context-content"
+      data-morph-content=""
       className="hub-has-scope hub-scope-shell hub-has-part hub-part-context-content"
     />
   );

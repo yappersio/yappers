@@ -366,12 +366,14 @@ export class ContextDockController {
         const flip = boxFlip(ridden ? {...controlBox,left:controlBox.left-endShift} : controlBox,frameBox,run.zoom);
         const from = morphAt ?? (open ? 0 : 1);
         const values = sampleCurve(easingCurve(run.easing)).map((value) => open ? from+(1-from)*value : from*(1-value));
+        // Take offsets in the final layout, before the paused first frame scales the sheet.
+        const layers = contentLayers(frameNode);
         this.pin(run,frameNode,"overflow","hidden");
         // The content leaves the column's box on its way to the button.
         if (frameNode !== context.node) this.pin(run,context.node,"overflow","visible");
         const frame = this.animate(run,frameNode,curveKeyframes(values,(value) => ({transform:flip.frame(value),opacity:morphOpacity(value)})));
         run.morph = {animation:frame,values};
-        for (const {node:child, box} of contentLayers(frameNode)) {
+        for (const {node:child, box} of layers) {
           const offset = {x:(box.left-frameBox.left)/run.zoom, y:(box.top-frameBox.top)/run.zoom};
           const x = endAnchored(box,frameBox) ? "end" : "start";
           const y = bottomAnchored(box,frameBox) ? "end" : "start";
@@ -472,7 +474,6 @@ export class ContextDockController {
   }
   private finish(run:Run): void {
     if (this.run !== run) return;
-    run.mainFinished = true;
     // A closing panel's last frame is its invisible box inside the button. Keep that fill until
     // the retained sheet unmounts (its ref detaches) so the full column never flashes back for a
     // frame between the exit and the unmount. An opening panel ends at its natural box, so it can
@@ -488,6 +489,9 @@ export class ContextDockController {
       }
       for (const animation of run.animations) animation.cancel();
       for (const undo of run.restore.splice(0)) undo();
+      // A mutation may publish between finish and this frame. Only now is
+      // it safe for published() to retire the run and cancel its frame.
+      run.mainFinished = true;
       this.published();
       // One delivery opportunity; later actual style/hidden publications drive the handshake.
       if (this.run === run) run.frame = requestAnimationFrame(() => {run.frame=0;this.published();});

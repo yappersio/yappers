@@ -33,18 +33,18 @@ function easing(element: Element): string {
 /** The entrance running on each element; a new one replaces it, so two never share a target. */
 const running = new WeakMap<HTMLElement, Animation>();
 
-/** Fades `element` in, rising `distance` px along `axis` (a plain fade for 0 px or reduced motion). */
-function enter(element: HTMLElement, axis: "x" | "y", distance: number, token: string): void {
+/** Slide independently of the sheet morph's size-preserving transform on this host. */
+function enterPanel(element: HTMLElement): void {
   running.get(element)?.cancel();
   running.delete(element);
-  const duration = tokenTime(element, token);
+  const duration = tokenTime(element, "--hub-motion-control");
   if (duration === 0) return;
   const keyframes: Keyframe[] =
-    distance === 0 || reducedMotion()
+    reducedMotion()
       ? [{ opacity: 0 }, { opacity: 1 }]
       : [
-          { opacity: 0, transform: axis === "y" ? `translateY(${distance}px)` : `translateX(${distance}px)` },
-          { opacity: 1, transform: "none" },
+          { opacity: 0, translate: `${SLIDE_PX}px` },
+          { opacity: 1, translate: "none" },
         ];
   const animation = element.animate(keyframes, { duration, easing: easing(element) });
   running.set(element, animation);
@@ -103,6 +103,6 @@ export function useContextSwap(title: string | null, content: RefObject<HTMLElem
     if (!before.shown || !shown || before.title === null || title === null || before.title === title) return;
     // The panel a header button chooses registers a commit after the click that revealed the column.
     if (now - before.shownAt < OPEN_SETTLE_MS || portalRunning()) return;
-    if (content.current !== null) enter(content.current, "x", SLIDE_PX, "--hub-motion-control");
+    if (content.current !== null) enterPanel(content.current);
   }, [content, shown, title]);
 }

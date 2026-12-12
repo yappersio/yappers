@@ -54,6 +54,12 @@ export function contentLayers(region: HTMLElement): ContentLayer[] {
       const rect = child.getBoundingClientRect();
       const box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
       if (box.width === 0 || box.height === 0) continue;
+      // Carry the stable panel host as a unit. Its header and body can both
+      // be replaced while the outer sheet is still growing or shrinking.
+      if (child.dataset.morphContent !== undefined) {
+        layers.push({ node: child, box });
+        continue;
+      }
       const wide = box.width >= parentBox.width * 0.9;
       const wrapper = child.childElementCount > 0 && child.childElementCount <= 5;
       if (wide && depth < SURFACE_DEPTH && (paintsSurface(style) || wrapper || holdsSurfaces(child, box.width))) {
