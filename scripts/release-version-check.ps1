@@ -536,7 +536,12 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
             }
         }
         $android = Get-PropertyValue $manifest "android"
-        if ($null -ne $android) {
+        if ($null -eq $android) {
+            Add-Problem "latest.json requires Android metadata"
+        } else {
+            if ($null -eq (Get-PropertyValue $android "notes")) {
+                Add-Problem "latest.json android entry requires notes"
+            }
             $hasAndroid = $true
             $androidVersion = Get-PropertyValue $android "version"
             $androidUrl = Get-PropertyValue $android "url"

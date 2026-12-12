@@ -9,10 +9,12 @@ on:
         required: true
         type: string
       android_url:
-        description: Optional HTTPS URL of the owner-signed APK asset
+        description: HTTPS URL of the owner-signed APK asset
+        required: true
         type: string
       android_sha256:
-        description: SHA-256 of that APK (required with android_url)
+        description: SHA-256 of that APK
+        required: true
         type: string
 
 permissions:

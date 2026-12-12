@@ -30,10 +30,11 @@ export async function createManifest({ directory, version, notes, repository, an
     platforms[target] = { url: `https://github.com/${repository}/releases/download/v${version}/${encodeURIComponent(path.basename(file))}`, signature };
   }
   const manifest = { version, notes, pub_date: new Date().toISOString(), platforms };
-  if (androidUrl || androidSha256) {
-    if (!androidUrl || !/^[a-fA-F0-9]{64}$/.test(androidSha256 ?? "") || new URL(androidUrl).protocol !== "https:") throw new Error("Android URL and SHA-256 must both be supplied");
-    manifest.android = { version, notes, url: androidUrl, sha256: androidSha256.toLowerCase() };
+  if (!androidUrl || !/^[a-fA-F0-9]{64}$/.test(androidSha256 ?? "") || new URL(androidUrl).protocol !== "https:" ||
+      !new URL(androidUrl).pathname.includes(`/v${version}/`)) {
+    throw new Error("Android HTTPS release URL and SHA-256 must both be supplied for this version");
   }
+  manifest.android = { version, notes, url: androidUrl, sha256: androidSha256.toLowerCase() };
   return manifest;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
