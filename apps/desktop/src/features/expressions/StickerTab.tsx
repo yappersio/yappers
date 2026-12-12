@@ -99,8 +99,8 @@ export function StickerTab({
   // recreates on every render, so the pack is listed once per open or change.
   const spaceId = space?.spaceId;
   useEffect(() => {
+    setPack(null);
     if (spaceId === undefined) {
-      setPack(null);
       return;
     }
     let live = true;
@@ -109,7 +109,7 @@ export function StickerTab({
         if (live) setPack(value);
       })
       .catch(() => {
-        if (live) setPack({ enabled: false, maxItems: 0, items: [] });
+        if (live) setPack(null);
       });
     return () => {
       live = false;
@@ -258,9 +258,6 @@ export function StickerTab({
       {personalCount === 0 && spaceItems.length === 0 && builtinPacks.length === 0 && (
         <p className="hub-expression-sticker-note">{text.sticker.none}</p>
       )}
-      {space !== undefined && pack !== null && !pack.enabled && (
-        <p className="hub-expression-sticker-note">{text.sticker.space.notEnabled}</p>
-      )}
       {choosingPack && (
         <AddPackDialog
           open
@@ -370,7 +367,9 @@ function StickerSections({
     setActive(id);
     const scroller = list.current;
     const target = window.document.getElementById(sectionId(id));
-    if (scroller !== null && target !== null) scroller.scrollTop = target.offsetTop - scroller.offsetTop;
+    if (scroller !== null && target !== null) scroller.scrollTop = Math.min(
+      target.offsetTop, scroller.scrollHeight - scroller.clientHeight,
+    );
     revealTab(id);
   };
 
@@ -380,8 +379,10 @@ function StickerSections({
     let next = sections[0]?.id ?? null;
     for (const section of sections) {
       const element = window.document.getElementById(sectionId(section.id));
-      if (element !== null && element.offsetTop - scroller.offsetTop <= scroller.scrollTop + 8) next = section.id;
+      if (element !== null && element.offsetTop <= scroller.scrollTop + 8) next = section.id;
     }
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    if (max > 0 && scroller.scrollTop >= max - 1) next = sections.at(-1)?.id ?? null;
     if (next !== current) {
       setActive(next);
       if (next !== null) revealTab(next);
@@ -590,12 +591,11 @@ function PackTab({
 }
 
 function PackTabPicture({ source }: { source: TileSource }) {
-  const { picture, sentinel } = useStickerSource(source);
+  const { picture, sentinel } = useStickerSource<HTMLSpanElement>(source);
   return (
-    <>
-      <span ref={sentinel} aria-hidden="true" />
+    <span ref={sentinel} aria-hidden="true">
       {picture === null ? <Shapes aria-hidden="true" size={18} /> : <StickerImage source={picture} alt="" />}
-    </>
+    </span>
   );
 }
 
@@ -615,19 +615,18 @@ function StickerTile({
 }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  const { picture, sentinel } = useStickerSource(source);
+  const { picture, sentinel, failed, retry } = useStickerSource(source);
   return (
-    <div role="listitem" className="hub-expression-sticker-tile">
-      <span ref={sentinel} aria-hidden="true" />
+    <div ref={sentinel} role="listitem" className="hub-expression-sticker-tile">
       <button
         type="button"
-        aria-label={`${title === "" ? text.sticker.replyExcerpt : title}, ${text.sticker.replyExcerpt}`}
+        aria-label={failed ? messages.common.retry : `${title === "" ? text.sticker.replyExcerpt : title}, ${text.sticker.replyExcerpt}`}
         className="hub-expression-sticker-pick"
-        onClick={onPick}
-        disabled={picture === null}
+        onClick={failed ? retry : onPick}
+        disabled={picture === null && !failed}
       >
         {picture === null ? (
-          <span className="hub-expression-sticker-broken">{text.sticker.replyExcerpt}</span>
+          <span className="hub-expression-sticker-broken">{failed ? messages.common.retry : messages.common.loading}</span>
         ) : (
           <StickerImage source={picture} alt="" />
         )}
@@ -647,9 +646,11 @@ function StickerTile({
   );
 }
 
-export function useStickerSource(source: TileSource) {
+export function useStickerSource<T extends HTMLElement = HTMLDivElement>(source: TileSource) {
   const [picture, setPicture] = useState<StickerSource | null>(null);
-  const [sentinel, near] = useNearView<HTMLSpanElement>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [sentinel, near] = useNearView<T>();
   const key =
     source.kind === "personal"
       ? `personal:${source.stickerId}`
@@ -657,6 +658,8 @@ export function useStickerSource(source: TileSource) {
         ? `space:${source.spaceId}:${source.packItem}`
         : builtinStickerKey(source.sticker);
   useEffect(() => {
+    setPicture(null);
+    setFailed(false);
     if (!near) return undefined;
     let live = true;
     let created: string | null = null;
@@ -674,7 +677,7 @@ export function useStickerSource(source: TileSource) {
         setPicture(loaded);
       })
       .catch(() => {
-        if (live) setPicture(null);
+        if (live) setFailed(true);
       });
     return () => {
       live = false;
@@ -682,8 +685,8 @@ export function useStickerSource(source: TileSource) {
     };
     // The key names the exact bytes; the source object itself is recreated per render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, near]);
-  return { picture, sentinel };
+  }, [key, near, attempt]);
+  return { picture, sentinel, failed, retry: () => setAttempt((n) => n + 1) };
 }
 
 /**

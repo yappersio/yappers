@@ -841,19 +841,19 @@ impl StickerPackHandler {
         }
     }
 
-    async fn serve(&self, connection: HubConnection) -> Result<(), StickerPackError> {
+    async fn serve(&self, connection: HubConnection) -> std::io::Result<()> {
         let peer = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
         let mut stream = connection
             .accept_bi()
             .await
-            .map_err(|_| StickerPackError::OwnerOffline)?;
+            .map_err(|_| std::io::Error::other("sticker pack: accept stream"))?;
         let request: StickerPackRequest = read_wire_body(stream.recv_mut(), ITEM_TIMEOUT)
             .await
-            .map_err(|_| StickerPackError::Malformed)?;
+            .map_err(|_| std::io::Error::other("sticker pack: decode request"))?;
         stream
             .require_request_end(ITEM_TIMEOUT)
             .await
-            .map_err(|_| StickerPackError::Malformed)?;
+            .map_err(|_| std::io::Error::other("sticker pack: finish request"))?;
         let now = Instant::now();
         let admitted = self
             .budget
@@ -866,7 +866,7 @@ impl StickerPackHandler {
                 .responder_work
                 .admit(crate::responder_work::ResponderProtocol::StickerPack)
                 .await
-                .ok_or(StickerPackError::OwnerOffline)?;
+                .ok_or_else(|| std::io::Error::other("sticker pack: admit responder"))?;
             let folders = StickerPackFolders::of(&self.app);
             let item = tokio::task::spawn_blocking(move || {
                 folders.public_item(request.kind, &request.hash)
@@ -891,11 +891,11 @@ impl StickerPackHandler {
         };
         write_wire_body(stream.send_mut(), &response, ITEM_TIMEOUT)
             .await
-            .map_err(|_| StickerPackError::OwnerOffline)?;
+            .map_err(|_| std::io::Error::other("sticker pack: write response"))?;
         stream
             .finish_response(ITEM_TIMEOUT)
             .await
-            .map_err(|_| StickerPackError::OwnerOffline)?;
+            .map_err(|_| std::io::Error::other("sticker pack: finish response"))?;
         Ok(())
     }
 }
@@ -1007,17 +1007,26 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
         let order = first
             .into_iter()
             .chain((0..self.peers.len()).filter(|index| Some(*index) != first));
-        for index in order {
-            let asked = tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => return Err(StickerPackError::Cancelled),
-                asked = self.dialer.ask(&self.peers[index], kind, hash, max_bytes) => asked,
-            };
-            if let Some(bytes) = asked {
-                if let Ok(mut last) = self.last.lock() {
-                    *last = Some(index);
+        let rounds = if kind == StickerPackItemKind::STICKER && !self.peers.is_empty() { 2 } else { 1 };
+        for round in 0..rounds {
+            if round > 0 {
+                tokio::select! {
+                    () = self.cancel.cancelled() => return Err(StickerPackError::Cancelled),
+                    () = tokio::time::sleep(Duration::from_millis(400)) => {}
                 }
-                return Ok(bytes);
+            }
+            for index in order.clone() {
+                let asked = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return Err(StickerPackError::Cancelled),
+                    asked = self.dialer.ask(&self.peers[index], kind, hash, max_bytes) => asked,
+                };
+                if let Some(bytes) = asked {
+                    if let Ok(mut last) = self.last.lock() {
+                        *last = Some(index);
+                    }
+                    return Ok(bytes);
+                }
             }
         }
         Err(StickerPackError::OwnerOffline)

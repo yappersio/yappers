@@ -242,8 +242,13 @@
   cursor: pointer;
 }
 
-.hub-expression-sticker-tab > span:first-child {
-  position: absolute;
+.hub-expression-sticker-tab > span {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
 }
 
 .hub-expression-sticker-tab img,

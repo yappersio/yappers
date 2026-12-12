@@ -172,24 +172,26 @@ fn peer(pack: &Published, reachable: bool) -> FakePeer {
 }
 
 #[tokio::test]
-async fn a_pack_copies_from_a_peer_fetching_only_the_stickers_missing_here() {
+async fn a_copy_checks_every_sticker_and_preserves_its_exact_bytes() {
     let pack = published();
     let source = peer(&pack, true);
-    let held = *blake3::hash(&pack.stickers[0]).as_bytes();
     let mut steps = Vec::new();
     let copied = copy_sticker_pack(
         &source,
         &pack.reference,
         key_of(&pack.author),
-        |id| *id == held,
         |done, total| steps.push((done, total)),
         || false,
     )
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(copied.fetched.len(), 2);
-    assert_eq!(source.reads.load(Ordering::Relaxed), 2);
+    assert_eq!(copied.stickers.len(), 3);
+    for (sticker, original) in copied.stickers.iter().zip(&pack.stickers) {
+        assert_eq!(&sticker.bytes, original);
+        assert_eq!(sticker.sticker_id, *blake3::hash(original).as_bytes());
+    }
+    assert_eq!(source.reads.load(Ordering::Relaxed), 3);
     assert_eq!(steps, vec![(1, 3), (2, 3), (3, 3)]);
     assert_eq!(copied.manifest_bytes, pack.bytes);
 }
@@ -205,7 +207,6 @@ async fn a_peer_serving_other_bytes_an_unreachable_owner_or_a_cancel_copies_noth
             &lying,
             &pack.reference,
             key_of(&pack.author),
-            |_| false,
             |_, _| {},
             || false
         )
@@ -219,7 +220,6 @@ async fn a_peer_serving_other_bytes_an_unreachable_owner_or_a_cancel_copies_noth
             &offline,
             &pack.reference,
             key_of(&pack.author),
-            |_| false,
             |_, _| {},
             || false
         )
@@ -233,7 +233,6 @@ async fn a_peer_serving_other_bytes_an_unreachable_owner_or_a_cancel_copies_noth
             &source,
             &pack.reference,
             key_of(&pack.author),
-            |_| false,
             |_, _| {},
             || true
         )

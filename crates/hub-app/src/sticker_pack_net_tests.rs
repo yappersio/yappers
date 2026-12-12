@@ -16,7 +16,7 @@ use super::{
     StickerPackPeerDialer,
 };
 use crate::{
-    PublishedSticker, StickerPackError, copy_sticker_pack, sign_sticker_pack_manifest,
+    PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack, sign_sticker_pack_manifest,
     sticker_pack_ref,
 };
 
@@ -165,11 +165,11 @@ async fn stickers_and_manifests_are_sealed_at_rest_and_still_serve() {
         (account == AUTHOR && device_id == device.device_id() && generation == device.generation())
             .then(|| device.signing_key().public_key())
     };
-    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_| false, |_, _| {}, || false)
+    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_, _| {}, || false)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(copied.fetched.len(), 2);
+    assert_eq!(copied.stickers.len(), 2);
 }
 
 fn id(bytes: &[u8]) -> [u8; 32] {
@@ -527,6 +527,19 @@ impl StickerPackPeerDialer for FakePeers {
     }
 }
 
+#[tokio::test]
+async fn a_missing_sticker_is_retried_once_then_fails() {
+    let peers = NetworkStickerPackPeers::new(
+        FakePeers { holdings: HashMap::new(), asked: AtomicUsize::new(0) },
+        vec![address(12)],
+    );
+    assert_eq!(
+        peers.sticker([4; 32], 100).await.err(),
+        Some(StickerPackError::OwnerOffline)
+    );
+    assert_eq!(peers.dialer.asked.load(Ordering::Relaxed), 2);
+}
+
 fn address(seed: u8) -> IrohEndpointAddr {
     // A valid Ed25519 point: the public key of a generated device.
     let device = DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap();
@@ -561,11 +574,11 @@ async fn an_offline_author_is_skipped_and_the_pack_comes_from_another_holder() {
         (account == AUTHOR && device_id == device.device_id() && generation == device.generation())
             .then(|| device.signing_key().public_key())
     };
-    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_| false, |_, _| {}, || false)
+    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_, _| {}, || false)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(copied.fetched.len(), 2);
+    assert_eq!(copied.stickers.len(), 2);
     // Manifest: author then holder; each sticker: the holder first (it answered last).
     assert_eq!(peers.dialer.asked.load(Ordering::Relaxed), 4);
 
@@ -581,7 +594,6 @@ async fn an_offline_author_is_skipped_and_the_pack_comes_from_another_holder() {
             &nobody,
             &pack.reference,
             |_, _, _| None,
-            |_| false,
             |_, _| {},
             || false
         )
@@ -640,7 +652,6 @@ async fn a_cancel_stops_the_request_in_flight_and_between_stickers() {
             &stalling,
             &pack.reference,
             key,
-            |_| false,
             |_, _| {},
             || cancel.is_cancelled(),
         ),
@@ -669,7 +680,6 @@ async fn a_cancel_stops_the_request_in_flight_and_between_stickers() {
         &peers,
         &pack.reference,
         key,
-        |_| false,
         |done, total| {
             seen.push((done, total));
             stop.store(true, Ordering::Relaxed);

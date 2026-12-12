@@ -29,6 +29,15 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
   stickerPackFileClose: vi.fn(() => Promise.resolve()),
 }));
 
+vi.mock("../../shared/storage/scopedStorage", async (original) => {
+  const actual = await original<typeof import("../../shared/storage/scopedStorage")>();
+  const data = new Map<string, string>();
+  return { ...actual, accountStorage: {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+  } };
+});
+
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { expressionsDelete, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
@@ -131,6 +140,14 @@ describe("a received sticker from a public pack", () => {
     expect(plain).not.toContain("Add pack");
   });
 
+  it("repairs an incomplete copy in place on retry", async () => {
+    const id = usePersonalStickers.getState().createPack("Dots", { copiedFrom: "c".repeat(64) });
+    expect(await addPublicPack({ ...PACK, sender: null, spaceId: null }, "repair")).toBe(id);
+    const { packs } = usePersonalStickers.getState().document;
+    expect(packs).toHaveLength(1);
+    expect(packs[0]?.stickerIds).toEqual(["e".repeat(64)]);
+  });
+
   it("steps through copying and copies the pack into a new pack of the person's own", async () => {
     expect(packCopyStep({ kind: "idle" }, { kind: "start" })).toEqual({ kind: "copying", done: 0, total: 0 });
     const copying = { kind: "copying", done: 0, total: 0 } as const;
@@ -139,7 +156,13 @@ describe("a received sticker from a public pack", () => {
     expect(packCopyStep(copying, { kind: "failed", code: "x_y" })).toEqual({ kind: "failed", code: "x_y" });
     expect(packCopyStep(copying, { kind: "cancel" })).toEqual({ kind: "idle" });
     expect(packCopyStep({ kind: "idle" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "idle" });
+    await addPublicPack({ ...PACK, sender: null, spaceId: null }, "cancel", () => false);
+    expect(usePersonalStickers.getState().document.packs).toHaveLength(0);
+    const changes = vi.fn();
+    const unsubscribe = usePersonalStickers.subscribe(changes);
     const packId = await addPublicPack({ ...PACK, sender: null, spaceId: null }, "copy-1");
+    unsubscribe();
+    expect(changes).toHaveBeenCalledTimes(1);
     const document = usePersonalStickers.getState().document;
     const pack = document.packs.find((entry) => entry.id === packId);
     expect(pack?.title).toBe("Dots");

@@ -224,22 +224,20 @@ pub trait StickerPackPeers {
     ) -> impl std::future::Future<Output = Result<Vec<u8>, StickerPackError>> + Send;
 }
 
-/// A copied pack: its verified manifest and the stickers this device did
-/// not hold, each checked.
+/// A verified manifest and its complete set of checked images, in manifest order.
 pub struct CopiedStickerPack {
     pub manifest: StickerPackManifest,
     pub manifest_bytes: Vec<u8>,
-    pub fetched: Vec<([u8; 32], Vec<u8>)>,
+    pub stickers: Vec<crate::ImportedSticker>,
 }
 
 /// Copies the pack `expected` names: the manifest, verified, then every
-/// sticker `held` says is missing, checked one by one. `progress` hears how
+/// sticker from the local or remote source, checked one by one. `progress` hears how
 /// many stickers are done of how many; `cancelled` stops between stickers.
 pub async fn copy_sticker_pack<P: StickerPackPeers>(
     peers: &P,
     expected: &StickerPackRef,
     signer_key: impl FnOnce(AccountId, DeviceId, u32) -> Option<Ed25519PublicKey>,
-    held: impl Fn(&[u8; 32]) -> bool,
     mut progress: impl FnMut(usize, usize),
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<CopiedStickerPack>, StickerPackError> {
@@ -248,29 +246,33 @@ pub async fn copy_sticker_pack<P: StickerPackPeers>(
         .await?;
     let manifest = verify_sticker_pack_manifest(&manifest_bytes, expected, signer_key)?;
     let entries = manifest.unsigned.stickers.as_slice();
-    let mut fetched = Vec::new();
+    let mut stickers = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         if cancelled() {
             return Ok(None);
         }
-        if !held(&entry.sticker_id) {
-            let bytes = peers
-                .sticker(entry.sticker_id, entry.bytes as usize)
-                .await?;
-            if bytes.len() != entry.bytes as usize
-                || *blake3::hash(&bytes).as_bytes() != entry.sticker_id
-                || validate_sticker_bytes(&bytes).ok() != Some((entry.width, entry.height))
-            {
-                return Err(StickerPackError::StickerMismatch);
-            }
-            fetched.push((entry.sticker_id, bytes));
+        let bytes = peers
+            .sticker(entry.sticker_id, entry.bytes as usize)
+            .await?;
+        if bytes.len() != entry.bytes as usize
+            || *blake3::hash(&bytes).as_bytes() != entry.sticker_id
+            || validate_sticker_bytes(&bytes).ok() != Some((entry.width, entry.height))
+        {
+            return Err(StickerPackError::StickerMismatch);
         }
+        stickers.push(crate::ImportedSticker {
+            bytes,
+            sticker_id: entry.sticker_id,
+            title: entry.title.clone(),
+            width: entry.width,
+            height: entry.height,
+        });
         progress(index + 1, entries.len());
     }
     Ok(Some(CopiedStickerPack {
         manifest,
         manifest_bytes,
-        fetched,
+        stickers,
     }))
 }
 

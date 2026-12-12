@@ -161,14 +161,18 @@ function CatalogPackGroup({ pack, stickers }: { pack: PersonalPack; stickers: Pe
 }
 
 function CatalogPackSticker({ sticker }: { sticker: PersonalSticker }) {
-  const { picture, sentinel } = useStickerSource({ kind: "personal", stickerId: sticker.id });
+  const { messages } = useI18n();
+  const { picture, sentinel, failed, retry } = useStickerSource({ kind: "personal", stickerId: sticker.id });
   return (
     <div className="hub-expression-sticker-entry">
-      <div className="hub-expression-sticker-tile">
-        <span ref={sentinel} aria-hidden="true" />
-        <div className="hub-expression-sticker-pick">
-          {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
-        </div>
+      <div ref={sentinel} className="hub-expression-sticker-tile">
+        {failed ? (
+          <button type="button" className="hub-expression-sticker-pick" onClick={retry}>{messages.common.retry}</button>
+        ) : (
+          <div className="hub-expression-sticker-pick">
+            {picture === null ? messages.common.loading : <StickerImage source={picture} alt={sticker.title} />}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -252,14 +256,17 @@ function PackGroup({
 function PackSticker({ packId, sticker }: { packId: string; sticker: PersonalSticker }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  const { picture, sentinel } = useStickerSource({ kind: "personal", stickerId: sticker.id });
+  const { picture, sentinel, failed, retry } = useStickerSource({ kind: "personal", stickerId: sticker.id });
   return (
     <div className="hub-expression-sticker-entry">
-      <div className="hub-expression-sticker-tile">
-        <span ref={sentinel} aria-hidden="true" />
-        <div className="hub-expression-sticker-pick">
-          {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
-        </div>
+      <div ref={sentinel} className="hub-expression-sticker-tile">
+        {failed ? (
+          <button type="button" className="hub-expression-sticker-pick" onClick={retry}>{messages.common.retry}</button>
+        ) : (
+          <div className="hub-expression-sticker-pick">
+            {picture === null ? messages.common.loading : <StickerImage source={picture} alt={sticker.title} />}
+          </div>
+        )}
         <button
           type="button"
           className="hub-expression-sticker-remove"

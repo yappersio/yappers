@@ -9,6 +9,7 @@
 //! only maps its results and the sticker import errors to stable command
 //! codes.
 
+#[cfg(test)]
 use std::path::PathBuf;
 
 use hub_app::{
@@ -30,6 +31,7 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
+#[cfg(test)]
 use hub_app::STICKER_DIRECTORY;
 
 /// A sticker's public pack, as the webview reads it from a message.
@@ -295,6 +297,7 @@ pub(super) fn parse_sticker_id(value: &str) -> Result<[u8; 32], DesktopStateErro
 }
 
 impl DesktopState {
+    #[cfg(test)]
     fn sticker_root(&self) -> PathBuf {
         self.app.store().data_dir().join(STICKER_DIRECTORY)
     }
@@ -529,7 +532,6 @@ impl DesktopState {
         }
         let _guard = PackCopyJobGuard(copy_id);
         let (reference, room, peers) = self.pack_source(&source, job.cancel.clone()).await?;
-        let root = self.sticker_root();
         let app = std::sync::Arc::clone(&self.app);
         let copied = hub_app::copy_sticker_pack(
             &peers,
@@ -537,7 +539,6 @@ impl DesktopState {
             |account, device, generation| {
                 app.sticker_pack_signer_key(account, device, generation, room)
             },
-            |id| root.join(format!("{}.webp", encode_id(id))).exists(),
             |done, total| {
                 job.total.store(total, Ordering::Relaxed);
                 job.done.store(done, Ordering::Relaxed);
@@ -552,24 +553,10 @@ impl DesktopState {
                 ScopedErrorKind::StickerPackCancelled,
             ));
         }
-        for (_, bytes) in &copied.fetched {
-            let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
-            self.store_sticker(&sticker)?;
+        self.store_catalog_stickers(&copied.stickers)?;
+        if job.cancel.is_cancelled() {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerPackCancelled));
         }
-        // The pack holds every sticker it lists, also those already here only because a
-        // received message showed them (not fetched again): deleting that message must not
-        // take a file the copied pack still shows.
-        let listed: Vec<[u8; 32]> = copied
-            .manifest
-            .unsigned
-            .stickers
-            .as_slice()
-            .iter()
-            .map(|entry| entry.sticker_id)
-            .collect();
-        self.sticker_folders()
-            .hold_stickers(&listed, || Ok(()))
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         peers
             .local
             .keep_copied_manifest(&copied.manifest_bytes)
@@ -706,7 +693,6 @@ impl DesktopState {
             .data_dir()
             .join("expressions")
             .join("catalog-staging");
-        let _ = std::fs::remove_dir_all(&staging_root);
         std::fs::create_dir_all(&folders.stickers)?;
         let staging =
             hub_app::StickerPackFolders::with_key(&staging_root, self.app.store().data_key());
@@ -718,33 +704,42 @@ impl DesktopState {
             .collect::<Vec<_>>();
         // The existence checks, the moves and the pack's hold on every file (none stays the
         // received messages' alone) are one step under the sticker lock.
-        let outcome = folders.hold_stickers(&ids, || {
-            for sticker in stickers {
-                let name = format!("{}.webp", encode_id(&sticker.sticker_id));
-                let destination = folders.stickers.join(&name);
-                if destination.exists() || !queued.insert(sticker.sticker_id) {
-                    continue;
+        folders.hold_stickers(&ids, || {
+            let _ = std::fs::remove_dir_all(&staging_root);
+            let outcome = (|| {
+                for sticker in stickers {
+                    let name = format!("{}.webp", encode_id(&sticker.sticker_id));
+                    let destination = folders.stickers.join(&name);
+                    if !queued.insert(sticker.sticker_id) || folders.sticker(&sticker.sticker_id, STICKER_MAX_BYTES as usize).is_some() {
+                        continue;
+                    }
+                    let staged_id = stage(&staging, sticker)?;
+                    if staged_id != sticker.sticker_id {
+                        return Err(std::io::Error::other("the staged sticker id changed"));
+                    }
+                    pending.push((staging.stickers.join(name), destination));
                 }
-                let staged_id = stage(&staging, sticker)?;
-                if staged_id != sticker.sticker_id {
-                    return Err(std::io::Error::other("the staged sticker id changed"));
+                let mut moved = Vec::new();
+                for (from, to) in &pending {
+                    if let Err(error) = std::fs::rename(from, to) {
+                        for path in moved {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        return Err(error);
+                    }
+                    moved.push(to.clone());
                 }
-                pending.push((staging.stickers.join(name), destination));
-            }
-            let mut moved = Vec::new();
-            for (from, to) in &pending {
-                if let Err(error) = std::fs::rename(from, to) {
+                if ids.iter().any(|id| folders.sticker(id, STICKER_MAX_BYTES as usize).is_none()) {
                     for path in moved {
                         let _ = std::fs::remove_file(path);
                     }
-                    return Err(error);
+                    return Err(std::io::Error::other("installed sticker failed verification"));
                 }
-                moved.push(to.clone());
-            }
-            Ok(())
-        });
-        let _ = std::fs::remove_dir_all(&staging_root);
-        outcome
+                Ok(())
+            })();
+            let _ = std::fs::remove_dir_all(&staging_root);
+            outcome
+        })
     }
 
     /// Reads a personal sticker's canonical WebP for a picker tile.
@@ -1244,6 +1239,19 @@ mod tests {
             .take(count)
             .map(|path| hub_app::import_sticker(&std::fs::read(&path).unwrap(), "test").unwrap())
             .collect()
+    }
+
+    #[test]
+    fn verified_pack_replaces_an_unreadable_sticker_under_the_signed_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let stickers = bundled_stickers(1);
+        state.store_catalog_stickers(&stickers).unwrap();
+        let id = stickers[0].sticker_id;
+        let path = std::fs::read_dir(state.sticker_root()).unwrap().next().unwrap().unwrap().path();
+        std::fs::write(path, b"bad").unwrap();
+        state.store_catalog_stickers(&stickers).unwrap();
+        assert_eq!(state.sticker_folders().sticker(&id, stickers[0].bytes.len()).as_ref(), Some(&stickers[0].bytes));
     }
 
     /// A catalog install is all-or-nothing: a failure on the third file

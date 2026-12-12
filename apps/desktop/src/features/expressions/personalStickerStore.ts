@@ -296,7 +296,8 @@ interface PersonalStickerState {
   rename(id: string, title: string): void;
   setKeywords(id: string, keywords: string[]): void;
   toggleFavourite(key: string): void;
-  /** Makes a pack and answers its id. */
+  /** Restore every signed item, keeping any later additions to the pack. */
+  installCopy(title: string, hash: string, stickers: PersonalSticker[]): string;
   createPack(title: string, options?: { public?: boolean; source?: string; copiedFrom?: string }): string;
   /**
    * Adds or replaces one downloaded catalog pack. An update keeps its place,
@@ -398,6 +399,28 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
         ? document.favourites.filter((entry) => entry !== key)
         : [...document.favourites, key];
       commit({ ...document, favourites });
+    },
+    installCopy(title, hash, stickers) {
+      const document = get().document;
+      const previous = document.packs.find((pack) => pack.copiedFrom === hash);
+      const id = previous?.id ?? newPackId();
+      const held = new Set(document.stickers.map((entry) => entry.id));
+      const next = {
+        ...document,
+        packs: previous ? document.packs.map((pack) => pack.id === id ? {
+          ...pack,
+          stickerIds: [...new Set([...pack.stickerIds, ...stickers.map((entry) => entry.id)])],
+        } : pack) : [...document.packs, {
+          id, title: stickerTitle(title), public: false, copiedFrom: hash,
+          stickerIds: stickers.map((entry) => entry.id),
+        }],
+        stickers: [...document.stickers, ...stickers.filter((entry) => !held.has(entry.id))],
+      };
+      const encoded = JSON.stringify(next);
+      accountStorage.setItem(EXPRESSIONS_STORAGE_KEY, encoded);
+      if (accountStorage.getItem(EXPRESSIONS_STORAGE_KEY) !== encoded) throw new Error("storage_unavailable");
+      set({ document: next });
+      return id;
     },
     createPack(title, options) {
       const document = get().document;

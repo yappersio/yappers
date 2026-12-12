@@ -82,11 +82,12 @@ export type PackPreviewState =
  * the host verifies the signed manifest and every sticker by hash, and keeps
  * serving the copy to later copiers.
  */
-export async function addPublicPack(source: StickerPackSource, copyId: string): Promise<string> {
+export async function addPublicPack(source: StickerPackSource, copyId: string, current = () => true): Promise<string | null> {
   const copied = await stickerPackCopy(source, copyId);
-  const packId = usePersonalStickers.getState().createPack(copied.title, { copiedFrom: copied.manifestHash });
-  for (const { sticker, keywords } of copied.stickers) {
-    usePersonalStickers.getState().add({
+  if (!current()) return null;
+  return usePersonalStickers.getState().installCopy(copied.title, copied.manifestHash,
+    copied.stickers.map(({ sticker, keywords }) => ({
+      createdAtMs: Date.now(),
       id: sticker.stickerId,
       title: stickerTitle(sticker.title),
       width: sticker.width,
@@ -94,9 +95,7 @@ export async function addPublicPack(source: StickerPackSource, copyId: string): 
       encodedBytes: sticker.encodedBytes,
       keywords: [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(keywords)]
         .map((segment) => segment.segment),
-    }, packId);
-  }
-  return packId;
+    })));
 }
 
 /**
@@ -177,7 +176,7 @@ export function StickerInfoDialog({
     const id = crypto.randomUUID();
     copyId.current = id;
     dispatch({ kind: "start" });
-    addPublicPack(reference, id)
+    addPublicPack(reference, id, () => current === attempt.current)
       .then(() => {
         if (current !== attempt.current) return;
         copyId.current = null;
