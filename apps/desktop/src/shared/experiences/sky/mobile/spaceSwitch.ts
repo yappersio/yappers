@@ -1,11 +1,9 @@
 import type { MobileSpaceSwitch, MobileSpaceSwitchContext } from "../../../theme/mobileKit";
-import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Cloud fly-through: two static cloud banks cover the route, then part around its place. */
 export function spaceSwitch({ layer, to, arrived }: MobileSpaceSwitchContext): MobileSpaceSwitch {
   const doc = layer.ownerDocument;
   const cover = doc.createElement("div"); cover.className = "mobile-sky-switch-cover";
-  const art = cachedMobileWorld(doc, to.place); if (art) cover.append(art);
   const title = doc.createElement("div"); title.className = "mobile-sky-switch-title";
   title.textContent = to.label; title.dataset.userText = "";
   const clouds = ["left", "right"].map(side => {

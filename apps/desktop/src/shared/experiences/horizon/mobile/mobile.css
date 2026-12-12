@@ -136,10 +136,6 @@
 
   /* ---- the Space switch: a calm fade, as on the desktop (m39) ---- */
   :root.hub-exp-horizon .mobile-horizon-switch-sky { position: absolute; inset: 0; background: var(--horizon-world); }
-  :root.hub-exp-horizon .mobile-horizon-switch-world { position: absolute; inset-inline-start: 0; }
-  :root.hub-exp-horizon .mobile-horizon-switch-art {
-    position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; opacity: 0;
-  }
   :root.hub-exp-horizon .mobile-horizon-switch-title {
     position: absolute; inset-inline-start: 50%; max-inline-size: 90vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     padding-inline-start: 0.34em; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking);

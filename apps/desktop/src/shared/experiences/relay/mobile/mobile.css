@@ -58,7 +58,6 @@
     .mobile-shell .hub-scope-composer.hub-part-root { border-radius:var(--mobile-radius-control); border:1px solid var(--hub-line-strong); }
   }
   .hub-exp-relay .mobile-relay-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
-  .hub-exp-relay .mobile-relay-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; opacity:.5; }
   .hub-exp-relay .mobile-relay-switch-door { position:absolute; inset-block:0; inline-size:50%; background:var(--hub-surface-nav-solid); border-inline:2px solid var(--hub-accent); }
   .hub-exp-relay .mobile-relay-switch-door::after { content:""; position:absolute; inset-block:0; inset-inline-end:0; inline-size:6px; background:repeating-linear-gradient(125deg,var(--hub-accent) 0 6px,var(--hub-surface-chrome-solid) 6px 12px); }
   .hub-exp-relay .mobile-relay-switch-door.left { inset-inline-start:0; }

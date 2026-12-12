@@ -1,5 +1,4 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 import { irisSvg } from "../portal/iris";
 
 /** The phone's rack focus: the selected iris turns and opens; only transforms and opacity. */
@@ -8,7 +7,6 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   const width = doc.defaultView!.innerWidth, height = doc.defaultView!.innerHeight;
   layer.classList.add("mobile-lens-switch");
   const cover = doc.createElement("div"); cover.className = "mobile-lens-switch-cover";
-  const world = cachedMobileWorld(doc, to.place); if (world) cover.append(world);
   const iris = doc.createElement("div"); iris.className = "mobile-lens-switch-iris";
   iris.innerHTML = irisSvg(); // Trusted, pack-owned shape generator; no user text in SVG.
   const caption = doc.createElement("div"); caption.className = "mobile-lens-switch-caption";

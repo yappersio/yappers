@@ -1,12 +1,10 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** The desktop's split-door poster, fitted to the phone. No animated masks or paint. */
 export function spaceSwitch({ layer, to, arrived }: MobileSpaceSwitchContext): MobileSpaceSwitch {
   const doc=layer.ownerDocument;
   layer.classList.add("mobile-relay-switch");
   const cover=doc.createElement("div");cover.className="mobile-relay-switch-cover";
-  const art=cachedMobileWorld(doc,to.place);if(art)cover.append(art);
   const doors=["left","right"].map(side=>{const door=doc.createElement("div");door.className=`mobile-relay-switch-door ${side}`;layer.append(door);return door;});
   const title=doc.createElement("div");title.className="mobile-relay-switch-title";title.textContent=to.label;title.dataset.userText="";
   layer.append(cover,title);

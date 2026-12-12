@@ -68,7 +68,6 @@
     &[data-hub-material="solid"] { --mobile-sky-paper:var(--hub-surface-reading-solid); }
   }
   .hub-exp-sky .mobile-sky-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
-  .hub-exp-sky .mobile-sky-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; }
   .hub-exp-sky .mobile-sky-switch-cloud { position:absolute; inset-block:-20%; inline-size:75%; background:radial-gradient(ellipse at 50% 50%,var(--hub-surface-chrome-solid) 40%,var(--hub-surface-reading-solid) 65%,transparent 72%); }
   .hub-exp-sky .mobile-sky-switch-left { inset-inline-start:-20%; }
   .hub-exp-sky .mobile-sky-switch-right { inset-inline-end:-20%; }

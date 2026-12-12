@@ -367,7 +367,7 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
         // Space's own route; then the travel sound plays with it.
         const space = cachedSpaces().find((candidate) => candidate.spaceId === target.spaceId);
         const switched = channelId !== null && space !== undefined && spaceIdOfPath(pathname) !== target.spaceId &&
-          playMobileSpaceSwitch({ spaceId: target.spaceId, label: space.name, place: placeOfSpace(target.spaceId) },
+          playMobileSpaceSwitch({ label: space.name },
             target.origin ?? null, route, arrive);
         if (switched) uiSound(spaceTravelSound(cachedSpaces(), spaceIdOfPath(pathname), target.spaceId));
         else arrive();

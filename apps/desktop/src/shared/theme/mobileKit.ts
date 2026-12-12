@@ -66,7 +66,7 @@ export interface MobileMotion {
 export interface MobileSpaceSwitchContext {
   /** A fixed, empty layer over the whole shell; the switch draws into it and leaves it. */
   layer: HTMLElement;
-  to: { spaceId: string; label: string; place: PlaceRef };
+  to: { label: string };
   /** The pressed control (a dock item), if any. */
   origin: DOMRect | null;
   /** Settles once the destination has replaced the stage (after `coverAt`); reveal after it. */

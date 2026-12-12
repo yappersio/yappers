@@ -20,6 +20,31 @@ describe("mobile kits", () => {
   const KIT_IMPORT_TIMEOUT_MS = 30_000;
 
   for (const id of EXPERIENCE_IDS) {
+    it(`${id}: switching Spaces never paints a thumbnail or cached backdrop`, async () => {
+      const play = (await getThemePack(id).mobile?.())?.spaceSwitch;
+      if (id === "terminal") {
+        expect(play).toBeUndefined();
+        return;
+      }
+      const tags: string[] = [];
+      const doc = {
+        defaultView: { innerWidth: 390, innerHeight: 844, devicePixelRatio: 3 },
+        createElement(tag: string) {
+          tags.push(tag);
+          return {
+            style: {}, dataset: {}, append() {},
+            animate: () => ({ finished: Promise.resolve() }),
+          };
+        },
+      };
+      const layer = { ownerDocument: doc, classList: { add() {} }, append() {} } as unknown as HTMLElement;
+      const run = play!({ layer, to: { label: "Test Space" }, origin: null, arrived: Promise.resolve() });
+      await run.done;
+      expect(tags).not.toContain("img");
+      expect(tags).not.toContain("canvas");
+      expect(tags).toContain("div");
+    }, KIT_IMPORT_TIMEOUT_MS);
+
     it(`${id}: its kit's motion stays on the compositor and short, its fonts name a bundled face`, async () => {
       const kit = (await getThemePack(id).mobile?.()) ?? {};
       for (const key of ["push", "pop", "tab", "sheet"] as const) {

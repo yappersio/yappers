@@ -1,3 +1,4 @@
+import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 import { activeMobileKit, type MobileSpaceSwitchContext } from "../shared/theme/mobileKit";
 import { holdAmbient } from "../shared/ui/motion/ambientPolicy";
 import { mobileHaptic } from "./mobileHaptic";
@@ -21,9 +22,14 @@ export function playMobileSpaceSwitch(to: MobileSpaceSwitchContext["to"], origin
   const release = holdAmbient();
   mobileHaptic(kit.haptics?.switch ?? "toggle");
   let finished = false;
+  const look = appliedAppearanceStore.getState().effective.look;
+  const unsubscribe = appliedAppearanceStore.subscribe(({ effective }) => {
+    if (effective.look !== look) finish();
+  });
   const finish = () => {
     if (finished) return;
     finished = true;
+    unsubscribe();
     window.clearTimeout(limit);
     layer.remove();
     release();

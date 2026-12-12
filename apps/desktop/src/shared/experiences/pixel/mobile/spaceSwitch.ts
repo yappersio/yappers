@@ -1,5 +1,4 @@
 import type { MobileSpaceSwitch, MobileSpaceSwitchContext } from "../../../theme/mobileKit";
-import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Four prebuilt city blocks land in steps; the sign drops, then the destination is revealed. */
 export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchContext): MobileSpaceSwitch {
@@ -8,7 +7,6 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
     ?.closest("button")?.querySelector("[data-scope='pixel-sprite']")?.cloneNode(true) : null;
   layer.classList.add("mobile-pixel-switch");
   const cover = doc.createElement("div"); cover.className = "mobile-pixel-switch-cover";
-  const city = cachedMobileWorld(doc, to.place); if (city) cover.append(city);
   const blocks = Array.from({ length: 4 }, (_, index) => {
     const block = doc.createElement("div"); block.className = "mobile-pixel-switch-block";
     block.style.left = `${index * 25}%`; layer.append(block); return block;

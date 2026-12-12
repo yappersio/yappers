@@ -1,12 +1,10 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Night's ring flight: station window to destination, with a platform sign. */
 export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchContext): MobileSpaceSwitch {
   const doc=layer.ownerDocument,w=doc.defaultView!.innerWidth,h=doc.defaultView!.innerHeight;
   layer.classList.add("mobile-night-switch");
   const cover=doc.createElement("div");cover.className="mobile-night-switch-cover";
-  const art=cachedMobileWorld(doc,to.place);if(art)cover.append(art);
   const ring=doc.createElement("div");ring.className="mobile-night-switch-ring";
   const title=doc.createElement("div");title.className="mobile-night-switch-title";title.textContent=to.label;title.dataset.userText="";
   layer.append(cover,ring,title);
