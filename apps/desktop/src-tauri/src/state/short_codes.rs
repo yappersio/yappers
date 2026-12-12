@@ -960,7 +960,7 @@ impl DesktopState {
                 self.friend_code_previews.lock_unpoisoned().remember(
                     &code,
                     account,
-                    (invite, request_work_bits),
+                    (invite, request_work_bits, display_name.clone()),
                     Instant::now(),
                 );
                 ResolvedShortCodeResponse::Friend {
@@ -999,7 +999,7 @@ impl DesktopState {
     ) -> Result<FriendControlResponse, DesktopStateError> {
         let display_name = parse_friend_display_name(display_name)?;
         let expected = parse_scoped_account_id(&expected_account_id)?;
-        let (invite, request_work_bits) = previewed_or_resolved(
+        let (invite, request_work_bits, peer_name) = previewed_or_resolved(
             &self.friend_code_previews,
             &code,
             expected,
@@ -1008,16 +1008,16 @@ impl DesktopState {
                 let ResolvedShortCode::FriendInvite {
                     invite,
                     request_work_bits,
-                    ..
+                    display_name,
                 } = self.resolve_code(&code).await?
                 else {
                     return Err(DesktopStateError::CodeWrongKind);
                 };
-                Ok((friend_invite_account(&invite)?, (invite, request_work_bits)))
+                Ok((friend_invite_account(&invite)?, (invite, request_work_bits, display_name)))
             },
         )
         .await?;
-        self.request_friend_with_invite(invite, display_name, request_work_bits)
+        self.request_friend_with_invite(invite, display_name, request_work_bits, peer_name)
             .await
     }
 
@@ -1044,7 +1044,7 @@ impl DesktopState {
             .member_friend_invite(room_id, account_id, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
-        self.request_friend_with_invite(member.invite, display_name, member.request_work_bits)
+        self.request_friend_with_invite(member.invite, display_name, member.request_work_bits, None)
             .await
     }
 
@@ -1179,6 +1179,16 @@ mod member_and_preview_tests {
     ) -> Result<(AccountId, u8), DesktopStateError> {
         lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok((account, 7))
+    }
+
+    #[tokio::test]
+    async fn a_preview_keeps_the_name_bound_to_the_expected_account() {
+        let previews = Mutex::new(FriendCodePreviews::default());
+        let now = Instant::now();
+        previews.lock().unwrap().remember("4XH2K-9MQ7R", account(1), (3_u8, "Aiko"), now);
+        let result = previewed_or_resolved(&previews, "4XH2K-9MQ7R", account(1), now,
+            async { Err(DesktopStateError::CodeWrongKind) }).await;
+        assert_eq!(result.unwrap(), (3, "Aiko"));
     }
 
     /// Report B: Send after a preview takes the preview's resolution, with

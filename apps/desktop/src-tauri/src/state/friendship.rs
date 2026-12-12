@@ -327,7 +327,7 @@ impl DesktopState {
                 _ => DesktopStateError::InvalidFriendInvite,
             })?;
         // A long invite carries no published difficulty: it asks no work.
-        self.request_friend_with_invite(friend_invite, display_name, 0)
+        self.request_friend_with_invite(friend_invite, display_name, 0, None)
             .await
     }
 
@@ -342,6 +342,7 @@ impl DesktopState {
         friend_invite: FriendInvite,
         display_name: FriendDisplayName,
         work_bits: u8,
+        peer_name: Option<String>,
     ) -> Result<FriendControlResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
@@ -349,9 +350,10 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
+        let peer = friend_invite_account(&friend_invite)?;
         let work = hub_app::solve_friend_request_work(
             context.identity.account_id(),
-            friend_invite_account(&friend_invite)?,
+            peer,
             work_bits,
             now_ms(),
         )
@@ -419,6 +421,13 @@ impl DesktopState {
             failure,
         );
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
+        if let Some(name) = peer_name {
+            if let Err(error) = self.app.store().remember_contact_last_known_name(
+                context.identity.account_id(), peer, &name,
+            ) {
+                tracing::warn!(?error, "could not retain the pending contact name");
+            }
+        }
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,

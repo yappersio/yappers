@@ -443,6 +443,10 @@ impl HubApp {
                             })
                             .or_else(|| last_known.remove(&contact.peer_account)),
                     }
+                } else if state == AccountContactState::Pending
+                    && contact.requested.as_ref().is_some_and(|request| request.event_account == account_id)
+                {
+                    last_known.remove(&contact.peer_account)
                 } else {
                     request_profile(self, account_id, contact)?
                 };

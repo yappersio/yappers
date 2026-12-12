@@ -754,7 +754,7 @@ pub struct DesktopState {
     /// Report B: the latest friend code preview, which a request by that
     /// code reuses (see `state/short_codes.rs`).
     friend_code_previews:
-        Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8)>>,
+        Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8, Option<String>)>>,
     /// "Add a bot": the latest resolved card, which the confirmed add reuses.
     bot_add_preview: Mutex<Option<short_codes::BotAddPreview>>,
     #[cfg(test)]
