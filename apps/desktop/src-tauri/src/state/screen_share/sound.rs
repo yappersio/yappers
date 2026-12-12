@@ -141,7 +141,10 @@ impl SoundCapture {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    feature = "gui",
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
+))]
 mod platform {
     use std::sync::Arc;
 
@@ -187,7 +190,10 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "gui",
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
+)))]
 mod platform {
     use std::sync::Arc;
 

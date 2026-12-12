@@ -80,6 +80,12 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} \
     cargo build --release --locked -p hub-mailbox -p hub-push-gateway -p yappers-server
 release_dir=${CARGO_TARGET_DIR:-$work/target}/release
 
+# Both Linux release runners check the actual binary, including transitive links.
+linked=$(LC_ALL=C ldd "$release_dir/yappers-server") || die "cannot inspect yappers-server"
+if grep -Eq 'not found|lib(asound|pulse|pipewire|jack|gtk|gdk|webkit|X11|wayland)' <<<"$linked"; then
+    die "yappers-server has missing or desktop libraries: $linked"
+fi
+
 install -m 0755 "$release_dir/hub-mailbox" "$OUT/hub-mailbox-linux-$arch"
 install -m 0755 "$work/iroh/bin/iroh-relay" "$OUT/iroh-relay-linux-$arch"
 install -m 0755 "$work/iroh/bin/iroh-dns-server" "$OUT/iroh-dns-server-linux-$arch"

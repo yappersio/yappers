@@ -1,8 +1,7 @@
 //! The audio devices a voice channel captures from and plays to (plan slice
 //! V8), behind one small interface so the voice state never touches a device
-//! itself: [`platform_voice_audio`] is `hub-audio-platform`'s Windows, macOS
-//! and Linux capture and playback (see `audio.rs`) and unsupported on every
-//! other platform, and tests hand the state a backend with no device at all.
+//! itself. Only the GUI builds [`platform_voice_audio`] with native devices.
+//! The server has none and the swarm supplies its own synthetic backend.
 //!
 //! Opened streams feed a voice session's media handle: capture goes into it
 //! while [`VoiceTransmitGate`] lets it through, and its playback mix comes
@@ -21,6 +20,7 @@ use std::sync::{
 };
 
 use hub_app::{LiveAudioMediaHandle, MeterReading, VoiceTuning};
+#[cfg(feature = "gui")]
 use hub_audio_platform::{AudioFailureCause, AudioFailureDetail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -81,6 +81,7 @@ impl VoiceAudioError {
     }
 
     /// The error a classified backend cause reads as.
+    #[cfg(feature = "gui")]
     pub(crate) const fn of_cause(cause: AudioFailureCause) -> Self {
         match cause {
             AudioFailureCause::Busy => Self::DeviceBusy,
@@ -93,11 +94,12 @@ impl VoiceAudioError {
 }
 
 /// Devices that did not open or that stopped: the classified error a UI shows, and, where the
-/// backend said more, what failed in full for the log ([`AudioFailureDetail`]: the device, its
+/// backend said more, what failed in full for the log (`AudioFailureDetail`: the device, its
 /// direction, whether it was chosen, and the backend's own error kind and message).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VoiceAudioFailure {
     pub(crate) error: VoiceAudioError,
+    #[cfg(feature = "gui")]
     pub(crate) detail: Option<AudioFailureDetail>,
 }
 
@@ -106,11 +108,13 @@ impl VoiceAudioFailure {
     pub(crate) const fn plain(error: VoiceAudioError) -> Self {
         Self {
             error,
+            #[cfg(feature = "gui")]
             detail: None,
         }
     }
 
     /// A failure with what the backend told of it; its cause classifies the error.
+    #[cfg(feature = "gui")]
     pub(crate) fn detailed(detail: AudioFailureDetail) -> Self {
         Self {
             error: VoiceAudioError::of_cause(detail.cause),
@@ -128,6 +132,7 @@ impl From<VoiceAudioError> for VoiceAudioFailure {
 impl std::fmt::Display for VoiceAudioFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.error.code())?;
+        #[cfg(feature = "gui")]
         if let Some(detail) = &self.detail {
             write!(formatter, " ({detail})")?;
         }
@@ -297,13 +302,59 @@ pub(crate) trait MicTestStreams: Send {
 }
 
 /// This platform's voice audio.
+#[cfg(feature = "gui")]
 pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
     Arc::new(crate::audio::PlatformVoiceAudio)
+}
+
+/// Shared account state requires a backend even in a process with no devices.
+#[cfg(not(feature = "gui"))]
+pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
+    struct Headless;
+
+    impl VoiceAudioBackend for Headless {
+        fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+            Err(VoiceAudioError::Unsupported)
+        }
+
+        fn open(
+            &self,
+            _: &VoiceDeviceSelection,
+            _: Arc<LiveAudioMediaHandle>,
+            _: Arc<VoiceTransmitGate>,
+            _: VoiceStreamFault,
+        ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioFailure> {
+            Err(VoiceAudioError::Unsupported.into())
+        }
+
+        fn open_mic_test(
+            &self,
+            _: &VoiceDeviceSelection,
+            _: VoiceTuning,
+            _: bool,
+        ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
+            Err(VoiceAudioError::Unsupported)
+        }
+    }
+
+    Arc::new(Headless)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn headless_accounts_have_no_audio_devices() {
+        let backend = platform_voice_audio();
+        assert_eq!(backend.devices(), Err(VoiceAudioError::Unsupported));
+        assert!(backend.watch_devices(Box::new(|| {})).is_none());
+        assert!(matches!(
+            backend.open_sound_preview(&VoiceDeviceSelection::default(), Vec::new()),
+            Err(VoiceAudioError::Unsupported)
+        ));
+    }
 
     #[test]
     fn push_to_talk_transmits_only_while_the_gate_is_held() {

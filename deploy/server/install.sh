@@ -16,6 +16,7 @@ UPDATE_TIMER='yappers-server-update.timer'
 with_systemd=0
 with_timer=0
 skip_verify=0
+install_deps=0
 
 usage() {
     cat <<'EOF'
@@ -28,6 +29,7 @@ Usage:
 Options:
   --systemd     install and enable the systemd service (requires root)
   --timer       install the weekly update-check timer (implies --systemd)
+  --install-deps  install missing Linux runtime packages without prompting
   --no-verify   install without checking the release signature (when OpenSSL 3 is missing;
                 not recommended)
   -h, --help    show this help
@@ -43,6 +45,7 @@ for argument in "$@"; do
     case "$argument" in
         --systemd) with_systemd=1 ;;
         --timer) with_timer=1 ;;
+        --install-deps) install_deps=1 ;;
         --no-verify) skip_verify=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "unknown option: $argument" ;;
@@ -231,7 +234,114 @@ case "$verification_status" in
     *) exit "$verification_status" ;;
 esac
 
-if [ "$(id -u)" -eq 0 ]; then
+uid=$(id -u)
+
+# Map only known runtime dependencies to packages. Never pass loader
+# diagnostics as arguments to a privileged package manager.
+runtime_package() {
+    # Columns: apt-get, dnf, pacman, zypper, apk.
+    case "$2" in
+        ldd)            set -- "$1" libc-bin glibc-common glibc glibc-tools musl-utils ;;
+        libgcc_s.so.1)  set -- "$1" libgcc-s1 libgcc libgcc libgcc_s1 libgcc ;;
+        libstdc++.so.6) set -- "$1" libstdc++6 libstdc++ libstdc++ libstdc++6 libstdc++ ;;
+        libc.so.6|libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|ld-linux-*.so.*)
+                       set -- "$1" libc6 glibc glibc glibc gcompat ;;
+        *) fail "missing $2; no known $1 package for this library" ;;
+    esac
+    case "$1" in
+        apt-get) echo "$2" ;;
+        dnf)     echo "$3" ;;
+        pacman)  echo "$4" ;;
+        zypper)  echo "$5" ;;
+        apk)     echo "$6" ;;
+    esac
+}
+
+install_missing() {
+    manager=''
+    for candidate in apt-get dnf pacman zypper apk; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            manager=$candidate
+            break
+        fi
+    done
+    [ -n "$manager" ] || fail "missing $*; need apt-get, dnf, pacman, zypper or apk"
+    packages=''
+    for library do
+        package=$(runtime_package "$manager" "$library") || exit 1
+        case " $packages " in
+            *" $package "*) ;;
+            *) packages="$packages $package" ;;
+        esac
+    done
+    printf 'Missing system packages:%s\n' "$packages" >&2
+    # Only literal package names from runtime_package are split here.
+    case "$manager" in
+        apt-get) set -- apt-get install -y $packages ;;
+        dnf)     set -- dnf install -y $packages ;;
+        pacman)  set -- pacman -S --needed --noconfirm $packages ;;
+        zypper)  set -- zypper --non-interactive install $packages ;;
+        apk)     set -- apk add $packages ;;
+    esac
+    if [ "$uid" -ne 0 ]; then
+        if [ "$install_deps" -eq 1 ]; then set -- sudo -n "$@"; else set -- sudo "$@"; fi
+    fi
+    if [ "$install_deps" -eq 0 ]; then
+        answer=''
+        printf 'Install the missing packages? [y/N] ' >&2
+        if [ -t 0 ]; then
+            IFS= read -r answer || answer=''
+        elif ( : </dev/tty ) 2>/dev/null; then
+            IFS= read -r answer </dev/tty || answer=''
+        else
+            printf '\nNo terminal available. Use --install-deps for unattended installation.\n' >&2
+        fi
+        case "$answer" in
+            y|Y|yes|Yes|YES) ;;
+            *) fail "stopped. Run: $*" ;;
+        esac
+    fi
+    "$@" </dev/null || fail "package installation failed: $*"
+}
+
+check_linux_runtime() {
+    command -v ldd >/dev/null 2>&1 || install_missing ldd
+    # musl's ldd can resolve libc through musl even if the GNU loader is absent.
+    case "$architecture" in
+        x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
+        aarch64) loader=/lib/ld-linux-aarch64.so.1 ;;
+    esac
+    for pass in first recheck; do
+        status=0
+        linked=$(LC_ALL=C ldd "$downloads/$asset" 2>&1) || status=$?
+        missing=$(printf '%s\n' "$linked" | awk '
+            $2 == "=>" && $3 == "not" && $4 == "found" {print $1}
+            /Error loading shared library / {sub(/^.*Error loading shared library /, ""); sub(/:.*/, ""); print}
+        ')
+        if command -v apk >/dev/null 2>&1 && [ ! -e "$loader" ]; then
+            missing="$missing libc.so.6"
+        fi
+        if [ -z "$missing" ]; then
+            # A version mismatch can be reported even when ldd exits successfully.
+            case "$linked" in
+                *"not found"*|*"Error relocating"*) fail "cannot load $asset: $linked" ;;
+            esac
+            [ "$status" -eq 0 ] && [ -n "$linked" ] || fail "cannot load $asset: $linked"
+            return
+        fi
+        [ "$pass" = first ] || fail "still missing after package installation: $missing"
+        set -f
+        install_missing $missing
+        set +f
+    done
+}
+
+# ldd may execute code. Never invoke it on an unverified download.
+if [ "$operating_system" = Linux ] && [ "$verification_status" -eq 0 ]; then
+    check_linux_runtime
+fi
+
+if [ "$uid" -eq 0 ]; then
     install_dir='/usr/local/bin'
 else
     install_dir="${HOME:?HOME is not set}/.local/bin"

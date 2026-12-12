@@ -13,9 +13,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["gui", "tauri/custom-protocol"]
-# The desktop and mobile app: tauri, its plugins and the webviews. Every build of the app has
-# it; the headless server (`yappers-server`) builds without it, so no GUI library is linked there.
+# Native audio devices belong to the app alongside the webviews. The headless
+# server shares account state without pulling in CPAL or its system libraries.
 gui = [
+    "dep:hub-audio-platform",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-opener",
@@ -154,7 +155,7 @@ gtk = { version = "=0.18.2", optional = true }
 notify-rust = { version = "=4.18.1", optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
-hub-audio-platform.workspace = true
+hub-audio-platform = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Owner-approved Android AAudio context adapter; this exact package is already locked.

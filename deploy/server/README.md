@@ -55,6 +55,28 @@ install are written from `install.sh` itself, never downloaded.
 
 ## Install
 
+The Linux binary runs headless without ALSA, GTK or WebKit. Use a GNU/Linux
+host with a recent glibc. The installer needs curl and OpenSSL 3 for a verified
+download. After signature verification it checks the binary with `ldd` before
+replacing any installed copy. It skips this check if `--no-verify` allows an
+unverified download, since `ldd` can execute code from the file it inspects.
+
+If a runtime package is missing, the installer lists the packages and asks
+`Install the missing packages? [y/N]`. A piped install reads the answer from
+`/dev/tty`. Declining, pressing Enter or having no terminal stops the install
+and prints the command to run. The installer supports apt-get, dnf, pacman,
+zypper and apk. It rechecks the libraries after installation and stops if the
+loader still reports a missing or incompatible library. On Alpine the GNU
+loader package alone may be insufficient for a particular release.
+
+For unattended Linux installs, pass `--install-deps` to approve package
+installation. Run as root or configure non-interactive sudo for the package
+manager. This flag leaves signature verification unchanged.
+
+```sh
+curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --install-deps
+```
+
 As root, into `/usr/local/bin`:
 
 ```sh

@@ -47,6 +47,7 @@ mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 #[cfg(feature = "gui")]
 mod attachment_thumbnail_commands;
+#[cfg(feature = "gui")]
 pub mod audio;
 mod background_notify;
 #[cfg(feature = "gui")]
