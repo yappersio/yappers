@@ -494,6 +494,20 @@
   border-top: 1px solid var(--hub-border-quiet);
 }
 .storage-yapp-text { display: grid; min-width: 0; gap: var(--hub-space-1); }
+.storage-yapp-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1) var(--hub-space-2);
+}
+.storage-yapp-host {
+  padding: var(--hub-space-0-5) var(--hub-space-2);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
 .storage-yapp-text > span[data-type="caption"] { color: var(--hub-text-muted); overflow-wrap: anywhere; }
 .storage-toolbar {
   display: flex;

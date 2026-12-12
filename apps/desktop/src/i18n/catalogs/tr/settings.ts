@@ -460,6 +460,11 @@ export const settingsMessages: MessageCatalog["settings"] = {
   storageYappParts: (state: string, storage: string, app: string): string =>
     `ortak durum ${state}, yerel depolama ${storage}, uygulama ${app}`,
   storageYappHosted: "Sunucusu sensin",
+  storageYappKept: {
+    dm: "Ortak durum mesaj geçmişinin bir parçası. Yapp’i ve verilerini bu cihazdan kaldırmak için Uygulama bilgisi bölümünde “Bu sohbetten kaldır”ı seç.",
+    channel: "Bu Yapp’i sen barındırıyorsun. Barındırmayı durdurmak ve ortak durumu kaldırmak için kanaldaki Yapp mesajını sil.",
+    room: "Oda bu ortak durumu kullanıyor. Herkes için sıfırdan başlamak istiyorsan oda yöneticisinden uygulamayı değiştirmesini iste.",
+  },
   storageYappDelete: "Verileri sil",
   storageYappDeleteLabel: (name: string): string => `Verileri sil: ${name}`,
   storageYappDeleteTitle: (name: string): string => `Veriler silinsin mi? (${name})`,
@@ -470,7 +475,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   storageYappDeleteAll: "Tüm Yapp verilerini sil",
   storageYappDeleteAllTitle: "Bu cihazdaki tüm Yapp verileri silinsin mi?",
   storageYappDeleteAllConfirm: (count: number, size: string): string =>
-    `${count} Yapp, yaklaşık ${size}. Mesajlar sohbetlerinde kalır, diğer üyeler de kopyalarını tutar. Hâlâ bir sohbette olan Yapp'i yeniden açtığında ortak durumu onlardan geri gelir; yalnızca bu cihazın tuttuğu yerel depolama ise geri gelmez.`,
+    `${count} Yapp, yaklaşık ${size}. Mesajlar ve korunan ortak durum kalır. Bu cihazdaki yerel veriler kalıcı olarak silinir.`,
   storageYappDeleted: (size: string): string => `Yapp verileri silindi, ${size} boşaldı.`,
   storageYappDeleteResult: (cleared: number, failed: number): string =>
     `${cleared} silindi; ${failed} kaldı.`,

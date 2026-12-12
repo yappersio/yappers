@@ -473,6 +473,11 @@ export const settingsMessages = {
   storageYappParts: (state: string, storage: string, app: string): string =>
     `gemeinsamer Zustand ${state}, lokaler Speicher ${storage}, App ${app}`,
   storageYappHosted: "Du hostest es",
+  storageYappKept: {
+    dm: "Der gemeinsame Zustand gehört zum Nachrichtenverlauf. Um das Yapp samt Daten von diesem Gerät zu entfernen, öffne die App-Info und wähle „Aus diesem Chat entfernen“.",
+    channel: "Du hostest dieses Yapp. Lösche die Yapp-Nachricht im Kanal, um das Hosting zu beenden und den gemeinsamen Zustand zu entfernen.",
+    room: "Der Raum braucht diesen gemeinsamen Zustand. Für einen Neustart für alle bitte die Raumverwaltung, die App zu ersetzen.",
+  },
   storageYappDelete: "Daten löschen",
   storageYappDeleteLabel: (name: string): string => `Daten von ${name} löschen`,
   storageYappDeleteTitle: (name: string): string => `Daten von ${name} löschen?`,
@@ -483,7 +488,7 @@ export const settingsMessages = {
   storageYappDeleteAll: "Alle Yapp-Daten löschen",
   storageYappDeleteAllTitle: "Alle Yapp-Daten auf diesem Gerät löschen?",
   storageYappDeleteAllConfirm: (count: number, size: string): string =>
-    `${count} Yapps, etwa ${size}. Nachrichten bleiben in ihren Chats, und andere Mitglieder behalten ihre Kopien. Ein Yapp, das noch in einem Chat ist, bekommt seinen gemeinsamen Zustand beim nächsten Öffnen von ihnen zurück; lokaler Speicher, den nur dieses Gerät hatte, ist endgültig weg.`,
+    `${count === 1 ? "1 Yapp" : `${count} Yapps`}, etwa ${size}. Nachrichten und geschützte gemeinsame Daten bleiben erhalten. Lokal gespeicherte Daten auf diesem Gerät werden endgültig gelöscht.`,
   storageYappDeleted: (size: string): string => `Yapp-Daten gelöscht, ${size} frei.`,
   storageYappDeleteResult: (cleared: number, failed: number): string =>
     `${cleared} gelöscht; ${failed} geblieben.`,

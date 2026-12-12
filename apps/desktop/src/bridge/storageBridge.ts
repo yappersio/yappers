@@ -52,7 +52,7 @@ export interface StorageFile {
 }
 export const STORAGE_YAPP_CONTEXTS = ["dm", "channel", "room"] as const;
 export type StorageYappContext = (typeof STORAGE_YAPP_CONTEXTS)[number];
-/** One Yapp's data on this device. `bytes` (state plus webview storage) is what "Delete data" frees. */
+/** Local usage includes shared state, even when the host must keep it. */
 export interface StorageYapp {
   instance: string;
   name: string;
@@ -221,14 +221,11 @@ export async function storagePrune(binding: NativeSessionBinding, input: Storage
 
 export interface StorageYappDeleteResult { cleared: number; failed: number; freedBytes: number }
 
-/**
- * Clears the local data of the listed Yapps on this device, or of every Yapp with `all`. The
- * messages stay; reopening a Yapp starts from its shared state again.
- */
+/** Only clear the instances in the confirmation, including for bulk deletion. */
 export async function storageYappDelete(
-  target: { instances: readonly string[] } | { all: true },
+  target: { instances: readonly string[] },
 ): Promise<StorageYappDeleteResult> {
-  const input = "all" in target ? { instances: [], all: true } : { instances: [...target.instances], all: false };
+  const input = { instances: [...target.instances], all: false };
   const value = record(await invoke<unknown>("storage_yapp_delete", { input }), "Storage Yapp delete");
   exactKeys(value, ["cleared", "failed", "freedBytes"], "Storage Yapp delete");
   assertSafeCount(value.cleared, "Storage Yapp cleared count");

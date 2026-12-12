@@ -3,9 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StorageYapp, YappCleanupSummary } from "../../bridge/storageBridge";
+import { webxdcIcon } from "../../bridge/webxdcBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { loadCatalog } from "../../i18n/catalogs/loadCatalog";
+import { supportedLocales, type Locale } from "../../i18n/locale";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { byRole, parseMarkup, textContent } from "../../test/markup";
+import { loadYappIcon, resetYappIcons } from "../webxdc/yappIcon";
 
 import { StorageYappsGroup, sortStorageYapps, yappRowBytes } from "./StorageYappsGroup";
 
@@ -14,8 +18,11 @@ const seen = vi.hoisted(() => ({
   requests: [] as ConfirmRequest[],
   clicks: new Map<string, () => void>(),
   deletes: [] as unknown[],
+  result: { cleared: 1, failed: 0, freedBytes: 2_048 },
   toasts: [] as string[],
 }));
+
+vi.mock("../../bridge/webxdcBridge", () => ({ webxdcIcon: vi.fn() }));
 
 vi.mock("../../shared/ui/overlay/useConfirm", () => ({
   useConfirm: () => (request: ConfirmRequest) => {
@@ -32,7 +39,7 @@ vi.mock("../../bridge/storageBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/storageBridge")>()),
   storageYappDelete: (target: unknown) => {
     seen.deletes.push(target);
-    return Promise.resolve({ cleared: 1, failed: 0, freedBytes: 2_048 });
+    return Promise.resolve(seen.result);
   },
 }));
 
@@ -88,12 +95,13 @@ let changed = 0;
 function draw(
   rows: StorageYapp[] = ROWS,
   cleanup: YappCleanupSummary = CLEANUP,
-  locale: "en" | "tr" = "en",
+  locale: Locale = "en",
+  onChanged = async () => { changed += 1; },
 ): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <StorageYappsGroup yapps={rows} cleanup={cleanup} epoch={1} isCurrent={() => true}
-        onChanged={() => { changed += 1; return Promise.resolve(); }} />
+        onChanged={onChanged} />
     </I18nProvider>,
   );
 }
@@ -103,10 +111,13 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(() => {
+  resetYappIcons();
+  vi.mocked(webxdcIcon).mockReset();
   seen.answer = "confirmed";
   seen.requests = [];
   seen.clicks.clear();
   seen.deletes = [];
+  seen.result = { cleared: 1, failed: 0, freedBytes: 2_048 };
   seen.toasts = [];
   changed = 0;
 });
@@ -163,26 +174,92 @@ describe("the Yapps storage group", () => {
     seen.clicks.get("Delete data of Poll")!();
     await settle();
     expect(seen.requests[0]!.description).toContain("You host this Yapp, so its shared state stays here");
+    expect(seen.requests[0]!.description).toContain("97.7 KB");
     expect(seen.requests[1]!.description).toContain("In this chat its shared state stays here");
     expect(seen.deletes).toEqual([]);
     expect(changed).toBe(0);
   });
 
-  it("deletes every Yapp's data only after one confirmation that counts them", async () => {
+  it("confirms the total removable bytes and sends only the listed instances", async () => {
     draw();
     seen.clicks.get("Delete all Yapp data")!();
     await settle();
     expect(seen.requests).toHaveLength(1);
     expect(seen.requests[0]!.description).toContain("3 Yapps");
-    expect(seen.requests[0]!.description).toContain("local storage only this device kept is gone for good");
-    expect(seen.deletes).toEqual([{ all: true }]);
+    expect(seen.requests[0]!.description).toContain("99.2 KB");
+    expect(seen.deletes).toEqual([{ instances: [ROWS[2]!.instance, ROWS[0]!.instance, ROWS[1]!.instance] }]);
   });
 
-  it("never offers to delete a row with nothing to free", () => {
-    const html = draw([yapp({ bytes: 0, stateBytes: 0, webStorageBytes: 0 })]);
-    const button = byRole(html, "button", "Delete data of Checklist");
-    expect(button).not.toBeNull();
-    expect(button!.attrs["aria-disabled"]).toBe("true");
+  it("drops cleared data on refresh even if the message and its bundle remain", async () => {
+    let html = draw([yapp({})], CLEANUP, "en", async () => {
+      expect(seen.deletes).toEqual([{ instances: ["1".repeat(32)] }]);
+      html = draw([yapp({ bytes: 0, stateBytes: 0, webStorageBytes: 0 })]);
+    });
+    seen.clicks.get("Delete data of Checklist")!();
+    await settle();
+    expect(textContent(parseMarkup(html))).toContain("No Yapp keeps data on this device.");
+    expect(html).not.toContain("Checklist");
+    expect(byRole(html, "button", "Delete all Yapp data")).toBeNull();
+  });
+
+  it("refreshes a stale selection without reporting a successful 0 B deletion", async () => {
+    seen.result = { cleared: 0, failed: 0, freedBytes: 0 };
+    draw();
+    seen.clicks.get("Delete data of Checklist")!();
+    await settle();
+    expect(changed).toBe(1);
+    expect(seen.toasts).toEqual(["The storage list changed. Review it and try again."]);
+  });
+
+  it("keeps distinct Checklists and counts only the unique removable instances", async () => {
+    const first = yapp({});
+    const other = yapp({ instance: "4".repeat(32), hosted: true, webStorageBytes: 0, stateBytes: 1024 });
+    const html = draw([first, other, first]);
+    expect(html.match(/data-instance=/gu)).toHaveLength(2);
+    seen.clicks.get("Delete all Yapp data")!();
+    await settle();
+    expect(seen.deletes).toEqual([{ instances: [first.instance] }]);
+    expect(seen.requests[0]!.description).toContain("1 Yapp,");
+  });
+
+  it("explains protected state in place of both trash controls", () => {
+    const kept = { webStorageBytes: 0, stateBytes: 1024 };
+    const html = draw([
+      yapp({ ...kept, hosted: true }),
+      yapp({ ...kept, instance: "2".repeat(32), context: "dm" }),
+      yapp({ ...kept, instance: "3".repeat(32), context: "room", hosted: true }),
+    ]);
+    const text = textContent(parseMarkup(html));
+    expect(text).toContain("delete the Yapp message");
+    expect(text).toContain("message history");
+    expect(text).toContain("replace the app");
+    expect(html).toContain('class="storage-yapp-host"');
+    expect(seen.clicks.size).toBe(0);
+  });
+
+  it("shows the action for each kind of protected state in all six languages", async () => {
+    const contexts = ["dm", "channel", "room"] as const;
+    const rows = contexts.map((context, index) => yapp({
+      context, instance: String(index + 1).repeat(32), hosted: context === "channel",
+      webStorageBytes: 0, stateBytes: 1024,
+    }));
+    for (const locale of supportedLocales) {
+      const { settings, webxdc } = await loadCatalog(locale);
+      const text = textContent(parseMarkup(draw(rows, CLEANUP, locale)));
+      expect(text).toContain(webxdc.infoTitle);
+      expect(text).toContain(webxdc.infoRemove);
+      for (const context of contexts) {
+        expect(text).toContain(settings.storageYappKept[context]);
+      }
+      expect(text).not.toContain(settings.storageYappDeleteAll);
+    }
+  });
+
+  it("renders the instance's own icon in the storage row", async () => {
+    const row = yapp({ iconHash: "a".repeat(64) });
+    vi.mocked(webxdcIcon).mockResolvedValue({ mime: "image/png", base64: "AAAA" });
+    await loadYappIcon({ kind: "instance", instance: row.instance, iconHash: row.iconHash });
+    expect(draw([row])).toContain('src="data:image/png;base64,AAAA"');
   });
 });
 

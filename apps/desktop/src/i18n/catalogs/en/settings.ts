@@ -461,6 +461,11 @@ export const settingsMessages = {
   storageYappParts: (state: string, storage: string, app: string): string =>
     `shared state ${state}, local storage ${storage}, app ${app}`,
   storageYappHosted: "You host it",
+  storageYappKept: {
+    dm: "Shared state is part of your message history. To remove this Yapp and its data from this device, open App info and choose “Remove from this chat”.",
+    channel: "You host this Yapp. To stop hosting and remove its shared state, delete the Yapp message in the channel.",
+    room: "The room needs this shared state. To start over for everyone, ask a room admin to replace the app.",
+  },
   storageYappDelete: "Delete data",
   storageYappDeleteLabel: (name: string): string => `Delete data of ${name}`,
   storageYappDeleteTitle: (name: string): string => `Delete data of ${name}?`,
@@ -471,7 +476,7 @@ export const settingsMessages = {
   storageYappDeleteAll: "Delete all Yapp data",
   storageYappDeleteAllTitle: "Delete all Yapp data on this device?",
   storageYappDeleteAllConfirm: (count: number, size: string): string =>
-    `${count} Yapps, about ${size}. Messages stay in their chats and other members keep their copies. A Yapp still in a chat gets its shared state back from them when you open it again; local storage only this device kept is gone for good.`,
+    `${count === 1 ? "1 Yapp" : `${count} Yapps`}, about ${size}. Messages and protected shared state stay. Local storage on this device is permanently deleted.`,
   storageYappDeleted: (size: string): string => `Yapp data deleted, ${size} freed.`,
   storageYappDeleteResult: (cleared: number, failed: number): string =>
     `Deleted ${cleared}; ${failed} stayed.`,

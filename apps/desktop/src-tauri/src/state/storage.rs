@@ -84,7 +84,7 @@ struct StorageYappSnapshot {
     context: &'static str,
     scope_key: String,
     chat: String,
-    /// What "Delete data" can free: `state_bytes` plus `web_storage_bytes`.
+    /// Local usage, including shared state that "Delete data" must keep.
     bytes: u64,
     state_bytes: u64,
     web_storage_bytes: u64,
@@ -263,6 +263,7 @@ impl DesktopState {
         };
         for record in records {
             match webxdc.clear_local_data(account, &record.instance) {
+                Ok(cleared) if cleared.freed_bytes == 0 => {}
                 Ok(cleared) => {
                     response.cleared += 1;
                     response.freed_bytes = response.freed_bytes.saturating_add(cleared.freed_bytes);

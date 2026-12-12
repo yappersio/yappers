@@ -486,6 +486,11 @@ export const settingsMessages = {
   storageYappParts: (state: string, storage: string, app: string): string =>
     `état partagé ${state}, stockage local ${storage}, app ${app}`,
   storageYappHosted: "Vous l'hébergez",
+  storageYappKept: {
+    dm: "L’état partagé fait partie de votre historique. Pour supprimer le Yapp et ses données de cet appareil, ouvrez « Infos de l'appli » et choisissez « Retirer de cette conversation ».",
+    channel: "Vous hébergez ce Yapp. Pour arrêter de l’héberger et retirer son état partagé, supprimez le message du Yapp dans le salon.",
+    room: "La salle a besoin de cet état partagé. Pour que tout le monde reparte de zéro, demandez à la personne qui gère la salle de remplacer l’application.",
+  },
   storageYappDelete: "Supprimer les données",
   storageYappDeleteLabel: (name: string): string => `Supprimer les données de ${name}`,
   storageYappDeleteTitle: (name: string): string => `Supprimer les données de ${name} ?`,
@@ -496,7 +501,7 @@ export const settingsMessages = {
   storageYappDeleteAll: "Supprimer toutes les données Yapp",
   storageYappDeleteAllTitle: "Supprimer toutes les données Yapp de cet appareil ?",
   storageYappDeleteAllConfirm: (count: number, size: string): string =>
-    `${count} Yapps, environ ${size}. Les messages restent dans leurs conversations et les autres membres gardent leurs copies. Un Yapp encore dans une conversation récupère son état partagé auprès d'eux quand vous le rouvrez ; le stockage local que seul cet appareil gardait est perdu pour de bon.`,
+    `${count === 1 ? "1 Yapp" : `${count} Yapps`}, environ ${size}. Les messages et l’état partagé protégé sont conservés. Les données locales de cet appareil sont définitivement supprimées.`,
   storageYappDeleted: (size: string): string => `Données Yapp supprimées, ${size} libérés.`,
   storageYappDeleteResult: (cleared: number, failed: number): string =>
     `${cleared} supprimés ; ${failed} restés.`,

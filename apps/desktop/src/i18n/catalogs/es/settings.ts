@@ -469,6 +469,11 @@ export const settingsMessages = {
   storageYappParts: (state: string, storage: string, app: string): string =>
     `estado compartido ${state}, almacenamiento local ${storage}, app ${app}`,
   storageYappHosted: "Lo alojas tú",
+  storageYappKept: {
+    dm: "El estado compartido forma parte de tu historial. Para quitar el Yapp y sus datos de este dispositivo, abre Información de la app y elige «Quitar de este chat».",
+    channel: "Tú alojas este Yapp. Para dejar de alojarlo y eliminar su estado compartido, borra el mensaje del Yapp en el canal.",
+    room: "La sala necesita este estado compartido. Para que todos empiecen de cero, pide a quien administra la sala que reemplace la aplicación.",
+  },
   storageYappDelete: "Borrar datos",
   storageYappDeleteLabel: (name: string): string => `Borrar los datos de ${name}`,
   storageYappDeleteTitle: (name: string): string => `¿Borrar los datos de ${name}?`,
@@ -479,7 +484,7 @@ export const settingsMessages = {
   storageYappDeleteAll: "Borrar todos los datos de Yapp",
   storageYappDeleteAllTitle: "¿Borrar todos los datos de Yapp de este dispositivo?",
   storageYappDeleteAllConfirm: (count: number, size: string): string =>
-    `${count} Yapps, unos ${size}. Los mensajes se quedan en sus chats y los demás miembros conservan sus copias. Un Yapp que sigue en un chat recupera de ellos su estado compartido al volver a abrirlo; el almacenamiento local que solo guardaba este dispositivo se pierde para siempre.`,
+    `${count === 1 ? "1 Yapp" : `${count} Yapps`}, unos ${size}. Los mensajes y el estado compartido protegido se conservan. Los datos locales de este dispositivo se borran para siempre.`,
   storageYappDeleted: (size: string): string => `Datos de Yapp borrados, ${size} liberados.`,
   storageYappDeleteResult: (cleared: number, failed: number): string =>
     `Borrados ${cleared}; ${failed} se quedaron.`,

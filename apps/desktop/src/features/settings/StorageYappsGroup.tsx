@@ -15,21 +15,29 @@ import {
 import { commandErrorCode } from "../../bridge/backend";
 import { formatBytes, formatDate, formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { WebxdcAppIcon } from "../webxdc/WebxdcCard";
 import { SettingsGroup } from "./SettingsPage";
 
-/** About how much a row takes on this device: what a delete frees plus its share of the app. */
+/** Local usage, including protected state and this instance's share of the app. */
 export function yappRowBytes(yapp: StorageYapp): number {
   return yapp.bytes + yapp.bundleBytes;
 }
 
-/** Largest first, then by name, so the rows worth deleting lead. */
+/** Only a channel that we don't host can rebuild its shared state after a clear. */
+function removableBytes(yapp: StorageYapp): number {
+  return yapp.hosted || yapp.context !== "channel" ? yapp.webStorageBytes : yapp.bytes;
+}
+
+/** One row per instance with data, largest first. Several chats can run the same Yapp. */
 export function sortStorageYapps(yapps: readonly StorageYapp[], localeTag: string): StorageYapp[] {
-  return [...yapps].sort((left, right) =>
+  const instances = new Map<string, StorageYapp>();
+  for (const yapp of yapps) {
+    if (yapp.bytes > 0 && !instances.has(yapp.instance)) instances.set(yapp.instance, yapp);
+  }
+  return [...instances.values()].sort((left, right) =>
     yappRowBytes(right) - yappRowBytes(left) || left.name.localeCompare(right.name, localeTag));
 }
 
@@ -47,8 +55,8 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
   const [busy, setBusy] = useState(false);
   const size = (bytes: number) => formatBytes(bytes, localeTag, messages.common.units);
   const rows = sortStorageYapps(yapps, localeTag);
-  const deletable = rows.filter((yapp) => yapp.bytes > 0);
-  const deletableBytes = deletable.reduce((sum, yapp) => sum + yapp.bytes, 0);
+  const deletable = rows.filter((yapp) => removableBytes(yapp) > 0);
+  const deletableBytes = deletable.reduce((sum, yapp) => sum + removableBytes(yapp), 0);
 
   async function remove(target: StorageYapp | "all") {
     if (busy || !isCurrent()) return;
@@ -65,7 +73,7 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
         : {
           title: text.storageYappDeleteTitle(target.name),
           description: target.hosted || target.context !== "channel"
-            ? text.storageYappDeleteKeptConfirm(size(target.bytes), target.hosted)
+            ? text.storageYappDeleteKeptConfirm(size(target.webStorageBytes), target.hosted)
             : text.storageYappDeleteConfirm(size(target.bytes)),
           confirmLabel: text.storageYappDelete,
           tone: "danger",
@@ -73,15 +81,21 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
             invalidatedMessage: text.storageChanged },
         });
       if (answer.status !== "confirmed" || !isCurrent()) return;
-      const result = await storageYappDelete(target === "all" ? { all: true } : { instances: [target.instance] });
+      const instances = target === "all" ? deletable.map((row) => row.instance) : [target.instance];
+      const result = await storageYappDelete({ instances });
       if (!isCurrent()) return;
+      await onChanged();
+      if (!isCurrent()) return;
+      if (result.cleared === 0 && result.failed === 0) {
+        toast.show({ tone: "warning", title: text.storageChanged });
+        return;
+      }
       toast.show({
         tone: result.failed > 0 ? "warning" : "positive",
         title: result.failed > 0
           ? text.storageYappDeleteResult(result.cleared, result.failed)
           : text.storageYappDeleted(size(result.freedBytes)),
       });
-      await onChanged();
     } catch (error) {
       if (isCurrent()) toast.show({ tone: "danger", title: text.error(commandErrorCode(error)) });
     } finally {
@@ -95,19 +109,26 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
         {rows.length === 0
           ? <p className="storage-empty" data-type="caption">{text.storageYappsEmpty}</p>
           : <>
-            <div className="storage-prune-actions">
-              <HubButton size="sm" variant="secondary" icon={<Trash2 />}
-                disabled={busy || deletable.length === 0} onClick={() => void remove("all")}>
-                {text.storageYappDeleteAll}
-              </HubButton>
-            </div>
+            {deletable.length > 0 && (
+              <div className="storage-prune-actions">
+                <HubButton size="sm" variant="secondary" icon={<Trash2 />}
+                  disabled={busy} onClick={() => void remove("all")}>
+                  {text.storageYappDeleteAll}
+                </HubButton>
+              </div>
+            )}
             <ul className="storage-yapps" aria-label={text.storageYappsTitle}>
               {rows.map((yapp) => (
                 <li className="storage-yapp" key={yapp.instance} data-instance={yapp.instance}>
                   <WebxdcAppIcon size="sm"
                     icon={{ kind: "instance", instance: yapp.instance, iconHash: yapp.iconHash }} />
                   <div className="storage-yapp-text">
-                    <bdi data-type="row-title">{yapp.name}</bdi>
+                    <div className="storage-yapp-title">
+                      <bdi data-type="row-title">{yapp.name}</bdi>
+                      {yapp.hosted && (
+                        <span className="storage-yapp-host" data-type="caption">{text.storageYappHosted}</span>
+                      )}
+                    </div>
                     <span data-type="caption">
                       {text.storageYappWhere[yapp.context](yapp.chat)}
                       {" · "}
@@ -120,16 +141,15 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
                       {" · "}
                       {text.storageYappParts(size(yapp.stateBytes), size(yapp.webStorageBytes), size(yapp.bundleBytes))}
                     </span>
-                    {yapp.hosted && (
-                      <span className="storage-badges">
-                        <HubBadge kind="label" tone="neutral" size="xs" value={text.storageYappHosted} />
-                      </span>
+                    {removableBytes(yapp) === 0 && (
+                      <span data-type="caption">{text.storageYappKept[yapp.context]}</span>
                     )}
                   </div>
-                  <HubIconButton size="sm" icon={<Trash2 aria-hidden="true" />}
-                    label={text.storageYappDeleteLabel(yapp.name)}
-                    disabled={busy || yapp.bytes === 0}
-                    onClick={() => void remove(yapp)} />
+                  {removableBytes(yapp) > 0 && (
+                    <HubIconButton size="sm" icon={<Trash2 aria-hidden="true" />}
+                      label={text.storageYappDeleteLabel(yapp.name)}
+                      disabled={busy} onClick={() => void remove(yapp)} />
+                  )}
                 </li>
               ))}
             </ul>

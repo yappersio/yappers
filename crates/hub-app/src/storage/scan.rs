@@ -307,11 +307,15 @@ pub fn storage_snapshot(
     let mut place_names = std::collections::BTreeMap::new();
     let mut yapps = Vec::new();
     for instance in instances {
+        // Empty message records must not use up the snapshot's row budget.
+        let local = webxdc.local_bytes(account, &instance)?;
+        if local.total() == 0 {
+            continue;
+        }
         if yapps.len() >= MAX_STORAGE_YAPPS {
             partial = true;
             break;
         }
-        let local = webxdc.local_bytes(account, &instance)?;
         let bundle_bytes = held_bundles
             .get(&instance.bundle.content_id)
             .map_or(0, |bytes| {

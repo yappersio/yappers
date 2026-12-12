@@ -726,11 +726,7 @@ pub(crate) async fn webxdc_icon(
             let Some(claimed) = record.icon_hash else {
                 return Ok(None);
             };
-            // Only the bundle already on this device: a card never fetches, syncs or opens.
-            let bundle = state
-                .webxdc_instance_bundle(&instance)
-                .await
-                .map_err(|_| CommandError::from_code("webxdc_bundle_missing"))?;
+            let bundle = instance_icon_bundle(&state, &instance, &record.bundle_hash).await?;
             (bundle, Some(claimed))
         }
     };
@@ -739,6 +735,24 @@ pub(crate) async fn webxdc_icon(
     Ok(icon
         .filter(|icon| claimed.is_none_or(|claimed| claimed == icon.hash))
         .map(WebxdcIconDto::of))
+}
+
+/// An installed Yapp has its own local bundle even when the chat's attachment is absent.
+/// Select it by the exact bundle hash, never the display name. Chat-only apps use their
+/// local attachment. Neither source opens the app or downloads anything.
+async fn instance_icon_bundle(
+    state: &crate::state::DesktopState,
+    instance: &str,
+    bundle_hash: &[u8; 32],
+) -> Result<Vec<u8>, CommandError> {
+    let id = data_encoding::HEXLOWER.encode(bundle_hash);
+    match crate::my_yapps::held_bundle(state, &id) {
+        Some(bundle) => Ok(bundle),
+        None => state
+            .webxdc_instance_bundle(instance)
+            .await
+            .map_err(|_| CommandError::from_code("webxdc_bundle_missing")),
+    }
 }
 
 /// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
@@ -2200,6 +2214,25 @@ pub(crate) fn spawn_update_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn storage_yapp_icons_use_the_exact_installed_bundle_without_a_chat_attachment() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let bundles: [&[u8]; 2] = [
+            include_bytes!("../../yapps/checklist.xdc"),
+            include_bytes!("../../yapps/watch-together.xdc"),
+        ];
+        for bytes in bundles {
+            let summary = archive::XdcArchive::summary(bytes).unwrap();
+            let bundle = instance_icon_bundle(&state, &"1".repeat(32), &summary.bundle_hash)
+                .await
+                .expect("the installed copy is available without an attachment");
+            let icon = archive::XdcArchive::icon(&bundle).unwrap().unwrap();
+            assert_eq!(Some(icon.hash), summary.icon_hash);
+            assert_eq!(icon.mime, "image/png");
+        }
+    }
 
     #[test]
     fn a_manifest_name_never_carries_bidi_or_control_characters() {

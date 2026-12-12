@@ -105,8 +105,7 @@ pub struct StorageYapp {
     pub context: StorageYappContext,
     pub scope: StorageScope,
     pub chat_name: String,
-    /// What deleting its data can free: `state_bytes` plus `web_storage_bytes`. The totals
-    /// count this; the bundle is counted with the files.
+    /// Local usage including protected shared state. The bundle is counted with the files.
     pub bytes: u64,
     pub state_bytes: u64,
     pub web_storage_bytes: u64,
@@ -148,7 +147,11 @@ pub struct StorageSnapshot {
 
 impl StorageSnapshot {
     #[must_use]
-    pub fn from_parts(files: Vec<StorageFile>, yapps: Vec<StorageYapp>, partial: bool) -> Self {
+    pub fn from_parts(files: Vec<StorageFile>, mut yapps: Vec<StorageYapp>, partial: bool) -> Self {
+        // A message can still name an app after its last local byte is cleared.
+        // Only an instance with data contributes a row and a count to either breakdown.
+        let mut seen = std::collections::BTreeSet::new();
+        yapps.retain(|yapp| yapp.bytes > 0 && seen.insert(yapp.instance));
         let mut by_scope = Vec::new();
         let mut by_kind = Vec::new();
         let mut total_bytes = 0_u64;
@@ -375,14 +378,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn usage_groups_by_scope_and_kind_once() {
-        let files = vec![
-            space_file(room(1), "one.bin", 100, 10),
-            space_file(room(1), "two.bin", 50, 11),
-            dm_file(account(2), "three.bin", 25, false),
-        ];
-        let yapp = StorageYapp {
+    fn checklist() -> StorageYapp {
+        StorageYapp {
             instance: [9; 16],
             name: "Checklist".into(),
             scope: StorageScope::DirectMessage {
@@ -398,8 +395,39 @@ mod tests {
             created_at_ms: 12,
             last_opened_at_ms: None,
             hosted: false,
+        }
+    }
+
+    #[test]
+    fn storage_counts_each_nonempty_yapp_instance_once_even_with_the_same_name() {
+        let first = checklist();
+        let second = StorageYapp {
+            instance: [8; 16],
+            ..checklist()
         };
-        let snapshot = StorageSnapshot::from_parts(files, vec![yapp], false);
+        let empty = StorageYapp {
+            bytes: 0,
+            state_bytes: 0,
+            web_storage_bytes: 0,
+            ..checklist()
+        };
+        let rows = vec![empty, first.clone(), second.clone(), first.clone()];
+        let snapshot = StorageSnapshot::from_parts(vec![], rows, false);
+        assert_eq!(snapshot.yapps, vec![first, second]);
+        assert_eq!(snapshot.total_bytes, 20);
+        assert_eq!(snapshot.by_scope[0].files, 2);
+        assert_eq!(snapshot.by_kind[0].files, 2);
+        assert_eq!(snapshot.by_kind[0].bytes, 20);
+    }
+
+    #[test]
+    fn usage_groups_by_scope_and_kind_once() {
+        let files = vec![
+            space_file(room(1), "one.bin", 100, 10),
+            space_file(room(1), "two.bin", 50, 11),
+            dm_file(account(2), "three.bin", 25, false),
+        ];
+        let snapshot = StorageSnapshot::from_parts(files, vec![checklist()], false);
         assert_eq!(snapshot.total_bytes, 185);
         assert_eq!(snapshot.by_scope.len(), 2);
         assert_eq!(snapshot.by_scope[0].bytes, 150);

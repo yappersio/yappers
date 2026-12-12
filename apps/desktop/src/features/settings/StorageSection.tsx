@@ -90,7 +90,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
   const alive = useRef(true);
   const current = () => alive.current && session.current();
 
-  async function load(showLoading: boolean) {
+  async function load(showLoading: boolean, { invalidateOnError = false } = {}) {
     const generation = version.current + 1;
     version.current = generation;
     if (showLoading) setLoading(true);
@@ -104,7 +104,11 @@ function BoundStorage({ session }: { session: CurrentSession }) {
       setDraft(toDraft(settings));
       setSelected(new Set());
     } catch (error) {
-      if (current() && version.current === generation) setErrorCode(commandErrorCode(error));
+      if (current() && version.current === generation) {
+        // After a Yapp clear, show Retry instead of offering stale rows for deletion again.
+        if (invalidateOnError) setSnapshot(null);
+        setErrorCode(commandErrorCode(error));
+      }
     } finally {
       if (current() && version.current === generation) setLoading(false);
     }
@@ -413,7 +417,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
         </> },
         { id: "yapps", label: text.storageYappsTitle, content: (
           <StorageYappsGroup yapps={snapshot.yapps} cleanup={snapshot.yappCleanup}
-            epoch={session.epoch} isCurrent={current} onChanged={() => load(false)} />
+            epoch={session.epoch} isCurrent={current} onChanged={() => load(false, { invalidateOnError: true })} />
         ) },
         { id: "limits", label: messages.settings.tabLimits, content: <>
           <form className="storage-limit" aria-busy={saving || undefined}

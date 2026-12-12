@@ -58,16 +58,17 @@ describe("storage bridge", () => {
       .toThrow();
   });
 
-  it("clears listed Yapps or every Yapp", async () => {
+  it("keeps single and bulk clears scoped to the confirmed instances", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ cleared: 1, failed: 0, freedBytes: 512 });
     await expect(storageYappDelete({ instances: ["0".repeat(32)] }))
       .resolves.toEqual({ cleared: 1, failed: 0, freedBytes: 512 });
     expect(invoke).toHaveBeenLastCalledWith("storage_yapp_delete", {
       input: { instances: ["0".repeat(32)], all: false },
     });
-    vi.mocked(invoke).mockResolvedValueOnce({ cleared: 3, failed: 0, freedBytes: 9 });
-    await storageYappDelete({ all: true });
-    expect(invoke).toHaveBeenLastCalledWith("storage_yapp_delete", { input: { instances: [], all: true } });
+    const instances = ["0".repeat(32), "1".repeat(32)];
+    vi.mocked(invoke).mockResolvedValueOnce({ cleared: 2, failed: 0, freedBytes: 9 });
+    await storageYappDelete({ instances });
+    expect(invoke).toHaveBeenLastCalledWith("storage_yapp_delete", { input: { instances, all: false } });
   });
 
   it("deletes and prunes with the host binding", async () => {
