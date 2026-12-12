@@ -45,10 +45,10 @@ import {
   SettingsLoading,
   SettingsPage,
   SettingsSaveBar, SettingsTabs } from "./SettingsPage";
+import { CacheLimit } from "./CacheLimit";
 import { StorageYappsGroup } from "./StorageYappsGroup";
 import {
   UNLIMITED_CACHE_BYTES,
-  cacheSizeChoices,
   contentDraftDirty,
   toDraft,
   toInput,
@@ -309,10 +309,10 @@ function BoundStorage({ session }: { session: CurrentSession }) {
               <div className="storage-total">
                 <strong data-type="space-title" data-numeric="">{size(snapshot.totalBytes)}</strong>
                 <span data-type="caption">
-                  {shareableLimit ? text.storageNoLimit : text.storageOfLimit(size(limit))}
+                  {limit === 0 ? text.cacheSizeNone : shareableLimit ? text.storageNoLimit : text.storageOfLimit(size(limit))}
                 </span>
                 {!shareableLimit && (
-                  <HubProgress value={limit === 0 ? 0 : snapshot.totalBytes / limit}
+                  <HubProgress value={(content?.ciphertextBytes ?? 0) / limit}
                     valueText={text.storageOfLimit(size(limit))} label={text.storageUsageTitle} />
                 )}
               </div>
@@ -419,15 +419,10 @@ function BoundStorage({ session }: { session: CurrentSession }) {
           <form className="storage-limit" aria-busy={saving || undefined}
             onSubmit={(event) => { event.preventDefault(); void saveLimit(); }}>
             <SettingsGroup title={text.storageLimitTitle} description={text.storageLimitDescription}>
-              <HubSelect label={text.storageLimit} labelVisibility="hidden" width="match"
-                value={String(draft?.maxDiskBytes ?? limit)}
-                onValueChange={(value) => draft !== null && setDraft({ ...draft, maxDiskBytes: Number(value) })}
-                options={cacheSizeChoices(draft?.maxDiskBytes ?? limit).map((bytes) => ({
-                  value: String(bytes),
-                  label: bytes === 0 ? text.cacheSizeNone
-                    : bytes === UNLIMITED_CACHE_BYTES ? text.cacheSizeUnlimited
-                      : size(bytes),
-                }))} placeholder={text.storageLimit} disabled={saving || draft === null} />
+              {content && draft && (
+                <CacheLimit label={text.storageLimit} settings={content} value={draft.maxDiskBytes} disabled={saving}
+                  onChange={(maxDiskBytes) => setDraft({ ...draft, maxDiskBytes })} />
+              )}
               <SettingsSaveBar
                 dirty={content !== null && draft !== null && contentDraftDirty(content, draft)}
                 busy={saving}

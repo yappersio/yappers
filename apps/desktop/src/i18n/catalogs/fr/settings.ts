@@ -344,6 +344,8 @@ export const settingsMessages = {
   pause: "Pause",
   pauseDetail: "Cesse de servir les copies jusqu'à ta reprise, y compris les transferts en cours.",
   resources: "Ressources",
+  cacheCustom: "Taille personnalisée",
+  cacheUnit: "Unité de taille",
   cacheSize: "Taille du cache",
   /** `used` is the formatted size the copies take now. */
   cacheSizeDetail: (used: string): string =>

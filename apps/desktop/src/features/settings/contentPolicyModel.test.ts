@@ -5,6 +5,7 @@ import {
   CACHE_SIZE_CHOICES,
   UNLIMITED_CACHE_BYTES,
   cacheSizeChoices,
+  customCacheMaximum,
   contentDraftDirty,
   toDraft,
   toInput,
@@ -40,6 +41,11 @@ describe("content policy model", () => {
     );
   });
 
+  it("counts existing copies toward disk capacity and reserves Unlimited", () => {
+    expect(customCacheMaximum(1048576, 1048576)).toBe(2097152);
+    expect(customCacheMaximum(Number.MAX_SAFE_INTEGER, 800)).toBe(UNLIMITED_CACHE_BYTES - 1);
+  });
+
   it("offers the standard cache sizes, and a saved custom size in size order", () => {
     expect(cacheSizeChoices(2_147_483_648)).toEqual(CACHE_SIZE_CHOICES);
     expect(cacheSizeChoices(UNLIMITED_CACHE_BYTES)).toEqual(CACHE_SIZE_CHOICES);
@@ -72,6 +78,7 @@ function fixture(): ContentResourceSettings {
     batteryCondition: "require_allowed",
     networkSignal: "allowed",
     batterySignal: "unknown",
+    freeDiskBytes: 4_294_967_296,
     ciphertextBytes: 512,
     contentCount: 2,
     ownCiphertextBytes: 256,

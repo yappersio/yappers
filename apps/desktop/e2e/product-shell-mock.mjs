@@ -1691,6 +1691,7 @@ export function mockState() {
       batterySignal: "unknown",
       ciphertextBytes: 262_144,
       contentCount: 2,
+      freeDiskBytes: 16_106_127_360,
       ownCiphertextBytes: 131_072,
       ownContentCount: 1,
       receivedCiphertextBytes: 0,

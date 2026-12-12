@@ -328,6 +328,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   pause: "Duraklat",
   pauseDetail: "Sen devam ettirene kadar kopyaları paylaşma; süren aktarımlar da durur",
   resources: "Kaynaklar",
+  cacheCustom: "Özel boyut",
+  cacheUnit: "Boyut birimi",
   cacheSize: "Önbellek boyutu",
   cacheSizeDetail: (used: string): string =>
     `Space'lerde açtığın başkalarına ait dosyalar; az kullanılan önce gider. Sohbet dosyaları ayrı tutulur. ${used} dolu.`,

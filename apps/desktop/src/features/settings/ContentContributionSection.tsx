@@ -18,6 +18,7 @@ import { formatBytes, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
+import { CacheLimit } from "./CacheLimit";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
@@ -29,8 +30,6 @@ import { matchesSessionIdentity, nativeSessionKey } from "../../bridge/sessionBi
 import { previewContentResourceSettings } from "../../bridge/contentResourceBridge";
 import { saveContentPolicyDraft } from "./contentPolicySave";
 import {
-  UNLIMITED_CACHE_BYTES,
-  cacheSizeChoices,
   contentDraftDirty,
   toDraft,
   toInput,
@@ -219,21 +218,8 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 formatBytes(settings.ciphertextBytes, localeTag, messages.common.units),
               )}
             >
-              <HubSelect
-                label={text.cacheSize}
-                labelVisibility="hidden"
-                value={String(draft.maxDiskBytes)}
-                onValueChange={(next) => setDraft({ ...draft, maxDiskBytes: Number(next) })}
-                options={cacheSizeChoices(draft.maxDiskBytes).map((bytes) => ({
-                  value: String(bytes),
-                  label: bytes === 0 ? text.cacheSizeNone
-                    : bytes === UNLIMITED_CACHE_BYTES ? text.cacheSizeUnlimited
-                      : formatBytes(bytes, localeTag, messages.common.units),
-                }))}
-                placeholder={text.cacheSize}
-                disabled={saving}
-                width="match"
-              />
+              <CacheLimit label={text.cacheSize} settings={settings} value={draft.maxDiskBytes} disabled={saving}
+                onChange={(maxDiskBytes) => setDraft({ ...draft, maxDiskBytes })} />
             </SettingsRow>
             <SettingsRow wide label={text.contentLimit} description={text.contentLimitDetail}>
               <HubNumberField

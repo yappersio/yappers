@@ -441,6 +441,7 @@ export interface ContentResourceSettings {
   ciphertextBytes: number;
   contentCount: number;
   /** The user's own uploads, always kept and served. */
+  freeDiskBytes: number;
   ownCiphertextBytes: number;
   ownContentCount: number;
   receivedCiphertextBytes: number;

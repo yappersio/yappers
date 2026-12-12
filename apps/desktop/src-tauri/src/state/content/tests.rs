@@ -4,6 +4,7 @@ use std::{future::Future, task::Poll, time::Duration};
 
 async fn draft(state: &DesktopState) -> ContentResourcePolicyInput {
     let current = state.content_resource_settings().await.unwrap();
+    assert!(current.free_disk_bytes > 0 && current.free_disk_bytes < (1_u64 << 53));
     ContentResourcePolicyInput {
         binding: current.binding,
         expected_revision: current.policy_revision,

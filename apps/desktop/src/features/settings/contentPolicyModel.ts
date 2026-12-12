@@ -40,6 +40,10 @@ export function cacheSizeChoices(current: number): number[] {
   return [...CACHE_SIZE_CHOICES, current].sort((left, right) => left - right);
 }
 
+export function customCacheMaximum(free: number, held: number): number {
+  return Math.min(UNLIMITED_CACHE_BYTES - 1, free + held);
+}
+
 export function toDraft(settings: ContentResourceSettings): ContentSettingsDraft {
   return {
     enabled: settings.enabled,

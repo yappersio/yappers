@@ -53,6 +53,7 @@ pub struct ContentResourceSettingsResponse {
     /// The copies of other people's files this device keeps, which the disk
     /// and content limits govern (test round 1, T38).
     ciphertext_bytes: u64,
+    free_disk_bytes: u64,
     content_count: u32,
     /// Own uploads, protected from automatic cache eviction.
     own_ciphertext_bytes: u64,
@@ -453,6 +454,8 @@ impl DesktopState {
             network_signal: signals.network.into(),
             battery_signal: signals.battery.into(),
             ciphertext_bytes: evaluation.usage.ciphertext_bytes,
+            free_disk_bytes: hub_store::salvage::free_space(self.app.store().data_dir())
+                .unwrap_or(0).min((1_u64 << 53) - 1),
             content_count: evaluation.usage.content_count,
             own_ciphertext_bytes: evaluation.usage.own_ciphertext_bytes,
             own_content_count: evaluation.usage.own_content_count,

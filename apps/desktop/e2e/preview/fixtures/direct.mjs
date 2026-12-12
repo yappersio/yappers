@@ -242,6 +242,7 @@ export function previewContentSettings() {
     batterySignal: "unknown",
     ciphertextBytes: 48_234_496,
     contentCount: 37,
+    freeDiskBytes: 16_106_127_360,
     ownCiphertextBytes: 9_437_184,
     ownContentCount: 6,
     receivedCiphertextBytes: 0,
