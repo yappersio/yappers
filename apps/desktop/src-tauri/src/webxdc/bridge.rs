@@ -67,7 +67,7 @@ const MAX_DESKTOP_IMPORT_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 /// One streamed piece: the view turns each into a `Blob` part at once, so neither side holds
 /// the whole file.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-const IMPORT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const IMPORT_CHUNK_BYTES: usize = 512 * 1024;
 const MAX_IMPORT_FILTERS: usize = 32;
 const CHAT_DRAFT_EVENT: &str = "webxdc-draft";
 /// Mobile `importFiles`: the main window shows the request, the person picks there.
@@ -191,6 +191,7 @@ enum BridgeMessage {
     NotifyList {
         id: String,
     },
+    ImportAck { id: String, index: usize, received: u64 },
     /// Standard webxdc `importFiles`: the system picker, filtered as asked.
     ImportFiles {
         id: String,
@@ -381,6 +382,7 @@ pub(crate) struct BridgeState {
     drafting: bool,
     /// The one open `importFiles` request (its id), if any.
     importing: Option<String>,
+    import_ack: Option<(usize, u64, tokio::sync::oneshot::Sender<()>)>,
     /// `webxdc.host.call` requests waiting for the bot's answer.
     host_calls: usize,
     notify_limiter: RateLimiter,
@@ -414,12 +416,14 @@ impl BridgeState {
         self.chat_drafts.clear();
         self.drafting = false;
         self.importing = None;
+        self.import_ack = None;
     }
 
     /// The open import request `id`, taken once: a second answer finds nothing.
     pub(crate) fn take_import(&mut self, id: &str) -> bool {
         if self.importing.as_deref() == Some(id) {
             self.importing = None;
+            self.import_ack = None;
             return true;
         }
         false
@@ -615,6 +619,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "replay"
             | "send-to-chat"
             | "import-files"
+            | "import-ack"
             | "host-call"
             | "export-state"
             | "notify-schedule"
@@ -655,6 +660,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "realtime-send" => &["type", "data"],
         "replay" => &["type", "after"],
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
+        "import-ack" => &["type", "id", "index", "received"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         "host-call" => &["type", "id", "method", "params"],
         "export-state" => &["type", "seq", "last", "data", "missing"],
@@ -1058,6 +1064,16 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 serde_json::to_value(listed).unwrap_or(Value::Null)
             });
             answer_notify(scope, &id, answer);
+            Applied::Nothing
+        }
+        BridgeMessage::ImportAck { id, index, received } => {
+            if bridge.importing.as_deref() == Some(id.as_str())
+                && bridge.import_ack.as_ref().is_some_and(|(file, end, _)| (*file, *end) == (index, received))
+            {
+                if let Some((_, _, ack)) = bridge.import_ack.take() {
+                    let _ = ack.send(());
+                }
+            }
             Applied::Nothing
         }
         BridgeMessage::ImportFiles {
@@ -1696,15 +1712,16 @@ fn start_import(
         .await
         .unwrap_or(Err("webxdc_import_failed"));
         // A view that was closed or replaced meanwhile no longer waits for this answer.
-        if !lock_bridge(&bridge).take_import(&id) {
+        if lock_bridge(&bridge).importing.as_deref() != Some(id.as_str()) {
             return;
         }
         match picked {
-            Ok(files) if !files.is_empty() => stream_import(&app, &instance, &id, &files).await,
+            Ok(files) if !files.is_empty() => stream_import(&app, &instance, &id, &files, &bridge).await,
             // A cancelled pick is an empty list; a refusal rejects the app's promise.
             Ok(_) => answer_now(&app, instance, import_answer_script(&id, Ok(&[]))).await,
             Err(code) => answer_now(&app, instance, import_answer_script(&id, Err(code))).await,
         }
+        lock_bridge(&bridge).take_import(&id);
     });
 }
 
@@ -1760,12 +1777,13 @@ pub(crate) fn import_end_script(id: &str, error: Option<&str>) -> String {
 /// checked, or a read that fails, ends the answer with a refusal; a view that went away ends it
 /// quietly.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-async fn stream_import(app: &AppHandle, instance: &str, id: &str, files: &[PickedFile]) {
+async fn stream_import(app: &AppHandle, instance: &str, id: &str, files: &[PickedFile], bridge: &Mutex<BridgeState>) {
     use tokio::io::AsyncReadExt;
 
     let evaluate =
         |script: String| crate::webxdc::runner::evaluate_in_view(app, instance.to_owned(), script);
     if evaluate(import_begin_script(id, files)).await.is_err() {
+        let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
         return;
     }
     let mut buffer = vec![0_u8; IMPORT_CHUNK_BYTES];
@@ -1789,10 +1807,20 @@ async fn stream_import(app: &AppHandle, instance: &str, id: &str, files: &[Picke
                 let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
                 return;
             }
-            if evaluate(import_chunk_script(id, index, &buffer[..read]))
-                .await
-                .is_err()
+            let (ack, consumed) = tokio::sync::oneshot::channel();
             {
+                let mut state = lock_bridge(bridge);
+                if state.importing.as_deref() != Some(id) {
+                    return;
+                }
+                state.import_ack = Some((index, sent, ack));
+            }
+            let delivered = tokio::time::timeout(Duration::from_secs(30), async {
+                evaluate(import_chunk_script(id, index, &buffer[..read])).await.ok()?;
+                consumed.await.ok()
+            }).await;
+            if !matches!(delivered, Ok(Some(()))) {
+                let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
                 return;
             }
         }
@@ -2975,6 +3003,21 @@ mod tests {
 
     /// Yapps round C: a desktop pick reaches the view in pieces, each a script of its own, so
     /// neither side ever holds the whole file.
+    #[test]
+    fn only_the_current_file_and_offset_release_the_import() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let id = "c".repeat(32);
+        let (send, mut recv) = tokio::sync::oneshot::channel();
+        lock_bridge(&bridge).importing = Some(id.clone());
+        lock_bridge(&bridge).import_ack = Some((0, 4, send));
+        for received in [3, 4] {
+            apply_at(&scope, BridgeMessage::ImportAck { id: id.clone(), index: 0, received }, Instant::now());
+            assert_eq!(recv.try_recv().is_ok(), received == 4);
+        }
+        assert!(lock_bridge(&bridge).take_import(&id));
+    }
+
     #[test]
     fn a_streamed_import_is_a_begin_bounded_chunks_and_an_end() {
         let file = PickedFile {

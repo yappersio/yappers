@@ -287,7 +287,9 @@ describe("the host watchdog's heartbeat", () => {
     };
     hooks.__webxdcImportBegin(request.id, [{ name: "film.mp4", size: 6 }]);
     hooks.__webxdcImportChunk(request.id, 0, btoa("abc"));
+    expect(posted.at(-1)).toEqual({ type: "import-ack", id: request.id, index: 0, received: 3 });
     hooks.__webxdcImportChunk(request.id, 0, btoa("def"));
+    expect(posted.at(-1)).toEqual({ type: "import-ack", id: request.id, index: 0, received: 6 });
     hooks.__webxdcImportEnd(request.id, null);
     const files = (await picked) as File[];
     expect(files).toHaveLength(1);

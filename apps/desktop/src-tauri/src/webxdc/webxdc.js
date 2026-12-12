@@ -432,6 +432,7 @@
     var entry = pendingChat[id];
     if (!entry) return null;
     delete pendingChat[id];
+    if (entry.timeout) clearTimeout(entry.timeout);
     return entry;
   }
 
@@ -589,6 +590,7 @@
     return new Promise(function (resolve, reject) {
       pendingChat[id] = { resolve: resolve, reject: reject, files: true };
       try {
+        armImportTimeout(id, 10 * 60 * 1000);
         post({
           type: "import-files",
           id: id,
@@ -597,7 +599,7 @@
           multiple: multiple
         });
       } catch (error) {
-        delete pendingChat[id];
+        chatRequest(id);
         reject(error);
       }
     });
@@ -605,8 +607,15 @@
 
   // A desktop streams what the person picked: the names and sizes first, then the bytes in
   // pieces, each kept as a Blob part at once (the browser may hold those on disk), then the end.
-  // A film of several gigabytes never sits in this page's memory whole.
   var streamedImports = Object.create(null);
+
+  function armImportTimeout(id, ms) {
+    var entry = pendingChat[id];
+    if (entry.timeout) clearTimeout(entry.timeout);
+    entry.timeout = setTimeout(function () {
+      endImport(id, "webxdc_import_failed");
+    }, ms);
+  }
 
   function beginImport(id, files) {
     if (!pendingChat[id] || !Array.isArray(files) || files.length > MAX_IMPORT_FILES) return;
@@ -620,6 +629,7 @@
       held.push({ name: file.name, size: file.size, got: 0, parts: [] });
     }
     streamedImports[id] = held;
+    armImportTimeout(id, 45000);
   }
 
   function importChunk(id, index, data) {
@@ -636,6 +646,8 @@
         return;
       }
       file.parts.push(new Blob([bytes]));
+      armImportTimeout(id, 45000);
+      post({ type: "import-ack", id: id, index: index, received: file.got });
     } catch (_) {
       delete streamedImports[id];
       settleImportFiles(id, [], "webxdc_import_failed");
