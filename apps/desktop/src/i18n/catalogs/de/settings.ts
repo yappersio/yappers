@@ -500,19 +500,24 @@ export const settingsMessages = {
   storagePruneTitle: "Platz freigeben",
   storagePruneDescription: "Ältere lokale Kopien entfernen, die ältesten zuerst. Letzte Kopien bleiben.",
   storagePrune: "Ältere Kopien entfernen",
-  storagePruneConfirm: (age: string): string =>
-    `Lokale Kopien älter als ${age} im gewählten Chat und in der gewählten Art entfernen? Nachrichten und Dateien in den Chats bleiben.`,
-  storagePruneAge: (age: string): string => `Älter als ${age}`,
   storagePruneAges: {
-    2592000000: "30 Tage",
-    7776000000: "90 Tage",
-    31536000000: "ein Jahr",
-  } as Record<number, string>,
+    2592000000: {
+      label: "Älter als 30 Tage",
+      confirm: "Lokale Kopien älter als 30 Tage im gewählten Chat und in der gewählten Art entfernen? Nachrichten und Dateien in den Chats bleiben.",
+    },
+    7776000000: {
+      label: "Älter als 90 Tage",
+      confirm: "Lokale Kopien älter als 90 Tage im gewählten Chat und in der gewählten Art entfernen? Nachrichten und Dateien in den Chats bleiben.",
+    },
+    31536000000: {
+      label: "Älter als ein Jahr",
+      confirm: "Lokale Kopien älter als ein Jahr im gewählten Chat und in der gewählten Art entfernen? Nachrichten und Dateien in den Chats bleiben.",
+    },
+  },
   storagePruned: (removed: number, size: string, failed: number): string =>
     `${removed} Dateien (${size}) entfernt${failed > 0 ? `; ${failed} blieben` : ""}.`,
-  storagePruneTarget: "Höchstens behalten",
-  storagePruneTargetNothing: "Nichts",
-  storagePruneToSize: "Auf diese Größe verkleinern",
+  storagePruneTarget: "Verkleinern auf",
+  storagePruneToSize: "Verkleinern",
   storagePruneTargetDescription: (size: string): string =>
     `Kopien, die du im gewählten Chat und in der gewählten Art entfernen kannst: ${size}. Beim Verkleinern gehen die ältesten zuerst, bis es passt.`,
   storagePruneTargetConfirm: (size: string): string =>

@@ -82,7 +82,7 @@ export const spaceAdminMessages = {
     },
     timedOutUntil: (until: string) => `Silêncio até ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
-      joins === 0 ? "Limite de entradas desativado" : `No máximo ${joins} entradas a cada ${minutes} minutos`,
+      joins === 0 ? "Limite de entradas desativado" : `No máximo ${joins} ${joins === 1 ? "entrada" : "entradas"} a cada ${minutes} ${minutes === 1 ? "minuto" : "minutos"}`,
     count: (count: number) => {
       const plural = new Intl.PluralRules("pt-BR");
       return `${count} ${plural.select(count) === "one" ? "registro" : "registros"} nesta página`;

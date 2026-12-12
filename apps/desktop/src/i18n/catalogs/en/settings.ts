@@ -488,19 +488,24 @@ export const settingsMessages = {
   storagePruneTitle: "Free up space",
   storagePruneDescription: "Remove older local copies, oldest first. Last copies stay.",
   storagePrune: "Remove older copies",
-  storagePruneConfirm: (age: string): string =>
-    `Remove local copies older than ${age} in the chosen chat and kind? Messages and files in chats stay.`,
-  storagePruneAge: (age: string): string => `Older than ${age}`,
   storagePruneAges: {
-    2592000000: "30 days",
-    7776000000: "90 days",
-    31536000000: "a year",
-  } as Record<number, string>,
+    2592000000: {
+      label: "Older than 30 days",
+      confirm: "Remove local copies older than 30 days in the chosen chat and kind? Messages and files in chats stay.",
+    },
+    7776000000: {
+      label: "Older than 90 days",
+      confirm: "Remove local copies older than 90 days in the chosen chat and kind? Messages and files in chats stay.",
+    },
+    31536000000: {
+      label: "Older than a year",
+      confirm: "Remove local copies older than a year in the chosen chat and kind? Messages and files in chats stay.",
+    },
+  },
   storagePruned: (removed: number, size: string, failed: number): string =>
     `Removed ${removed} files (${size})${failed > 0 ? `; ${failed} stayed` : ""}.`,
-  storagePruneTarget: "Keep at most",
-  storagePruneTargetNothing: "Nothing",
-  storagePruneToSize: "Shrink to this size",
+  storagePruneTarget: "Shrink to",
+  storagePruneToSize: "Shrink",
   storagePruneTargetDescription: (size: string): string =>
     `Copies you can remove in the chosen chat and kind: ${size}. Shrinking removes the oldest first until they fit.`,
   storagePruneTargetConfirm: (size: string): string =>

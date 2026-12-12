@@ -487,19 +487,24 @@ export const settingsMessages: MessageCatalog["settings"] = {
   storagePruneTitle: "Yer aç",
   storagePruneDescription: "Daha eski yerel kopyaları en eskiden başlayarak kaldır. Son kopyalar kalır.",
   storagePrune: "Eski kopyaları kaldır",
-  storagePruneConfirm: (age: string): string =>
-    `Seçilen sohbet ve türde ${age} tan daha eski yerel kopyalar kaldırılsın mı? Sohbetlerdeki mesajlar ve dosyalar kalır.`,
-  storagePruneAge: (age: string): string => `${age} tan eski`,
   storagePruneAges: {
-    2592000000: "30 gün",
-    7776000000: "90 gün",
-    31536000000: "bir yıl",
-  } as Record<number, string>,
+    2592000000: {
+      label: "30 günden eski",
+      confirm: "Seçilen sohbet ve türde 30 günden daha eski yerel kopyalar kaldırılsın mı? Sohbetlerdeki mesajlar ve dosyalar kalır.",
+    },
+    7776000000: {
+      label: "90 günden eski",
+      confirm: "Seçilen sohbet ve türde 90 günden daha eski yerel kopyalar kaldırılsın mı? Sohbetlerdeki mesajlar ve dosyalar kalır.",
+    },
+    31536000000: {
+      label: "Bir yıldan eski",
+      confirm: "Seçilen sohbet ve türde bir yıldan daha eski yerel kopyalar kaldırılsın mı? Sohbetlerdeki mesajlar ve dosyalar kalır.",
+    },
+  },
   storagePruned: (removed: number, size: string, failed: number): string =>
     `${removed} dosya (${size}) kaldırıldı${failed > 0 ? `; ${failed} kaldı` : ""}.`,
-  storagePruneTarget: "En fazla bu kadar kalsın",
-  storagePruneTargetNothing: "Hiçbir şey",
-  storagePruneToSize: "Bu boyuta küçült",
+  storagePruneTarget: "Hedef boyut",
+  storagePruneToSize: "Küçült",
   storagePruneTargetDescription: (size: string): string =>
     `Seçilen sohbet ve türde kaldırabileceğin kopyalar: ${size}. Küçültme, sığana kadar en eskiden başlayarak kaldırır.`,
   storagePruneTargetConfirm: (size: string): string =>

@@ -513,19 +513,24 @@ export const settingsMessages = {
   storagePruneTitle: "Libérer de l'espace",
   storagePruneDescription: "Retirer les copies locales anciennes, les plus anciennes d'abord. Les dernières copies restent.",
   storagePrune: "Retirer les copies anciennes",
-  storagePruneConfirm: (age: string): string =>
-    `Retirer les copies locales de plus de ${age} dans la conversation et le type choisis ? Les messages et fichiers des conversations restent.`,
-  storagePruneAge: (age: string): string => `Plus de ${age}`,
   storagePruneAges: {
-    2592000000: "30 jours",
-    7776000000: "90 jours",
-    31536000000: "un an",
-  } as Record<number, string>,
+    2592000000: {
+      label: "Plus de 30 jours",
+      confirm: "Retirer les copies locales de plus de 30 jours dans la conversation et le type choisis ? Les messages et fichiers des conversations restent.",
+    },
+    7776000000: {
+      label: "Plus de 90 jours",
+      confirm: "Retirer les copies locales de plus de 90 jours dans la conversation et le type choisis ? Les messages et fichiers des conversations restent.",
+    },
+    31536000000: {
+      label: "Plus de un an",
+      confirm: "Retirer les copies locales de plus de un an dans la conversation et le type choisis ? Les messages et fichiers des conversations restent.",
+    },
+  },
   storagePruned: (removed: number, size: string, failed: number): string =>
     `${removed} fichiers (${size}) retirés${failed > 0 ? ` ; ${failed} conservés` : ""}.`,
-  storagePruneTarget: "Garder au plus",
-  storagePruneTargetNothing: "Rien",
-  storagePruneToSize: "Réduire à cette taille",
+  storagePruneTarget: "Réduire à",
+  storagePruneToSize: "Réduire",
   storagePruneTargetDescription: (size: string): string =>
     `Copies que tu peux retirer dans la conversation et le type choisis : ${size}. La réduction retire les plus anciennes d'abord jusqu'à ce que tout tienne.`,
   storagePruneTargetConfirm: (size: string): string =>

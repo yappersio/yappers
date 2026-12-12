@@ -243,8 +243,6 @@ function BoundStorage({ session }: { session: CurrentSession }) {
     }
   }
 
-  const targetLabel = (bytes: number) => bytes === 0 ? text.storagePruneTargetNothing : size(bytes);
-
   async function saveLimit() {
     if (content === null || draft === null || saving || !current()) return;
     setSaving(true);
@@ -451,19 +449,19 @@ function BoundStorage({ session }: { session: CurrentSession }) {
 
           <SettingsGroup title={text.storagePruneTitle} description={text.storagePruneDescription}>
             <div className="storage-prune-actions">
-              {[30 * 86_400_000, 90 * 86_400_000, 365 * 86_400_000].map((age) => (
+              {([2592000000, 7776000000, 31536000000] as const).map((age) => (
                 <HubButton key={age} size="sm" variant="secondary" icon={<Trash2 />}
                   disabled={busy} onClick={() => void prune({ olderThanAgeMs: age, targetBytes: null },
-                    text.storagePruneConfirm(text.storagePruneAges[age] ?? ""))}>
-                  {text.storagePruneAge(text.storagePruneAges[age] ?? "")}
+                    text.storagePruneAges[age].confirm)}>
+                  {text.storagePruneAges[age].label}
                 </HubButton>
               ))}
             </div>
             <div className="storage-prune-actions">
-              <HubSelect label={text.storagePruneTarget} labelVisibility="hidden" width="match"
+              <HubSelect label={text.storagePruneTarget} width="match"
                 value={chosenTarget === null ? "" : String(chosenTarget)}
                 onValueChange={(value) => setTarget(Number(value))}
-                options={targetChoices.map((bytes) => ({ value: String(bytes), label: targetLabel(bytes) }))}
+                options={targetChoices.map((bytes) => ({ value: String(bytes), label: size(bytes) }))}
                 placeholder={text.storagePruneTarget} disabled={busy || chosenTarget === null} />
               <HubButton size="sm" variant="secondary" icon={<Trash2 />}
                 disabled={busy || chosenTarget === null}

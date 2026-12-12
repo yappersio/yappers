@@ -311,7 +311,7 @@ export const messagesMessages = {
     range30: "Last 30 days",
     range90: "Last 90 days",
     rangeAll: "Everything",
-    rangeDays: (days: number) => `Last ${days} days`,
+    rangeDays: (days: number) => days === 1 ? "Last day" : `Last ${days} days`,
     chooseLine: (name: string) => `${name} approves once on their side.`,
     ask: (name: string) => `Ask ${name}`,
     waiting: (name: string) => `Waiting for ${name}`,

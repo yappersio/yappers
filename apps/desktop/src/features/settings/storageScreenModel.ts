@@ -31,7 +31,7 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
 /** The sizes the "shrink to" prune offers, largest (least removed) first. */
-export const STORAGE_TARGET_SIZES = [20 * GIB, 5 * GIB, GIB, 256 * MIB, 0] as const;
+export const STORAGE_TARGET_SIZES = [20 * GIB, 5 * GIB, GIB, 256 * MIB, 100 * MIB, 50 * MIB, 10 * MIB] as const;
 
 /** The size targets that would remove something: those under what a prune may remove now. */
 export function storageTargetChoices(prunableBytes: number): number[] {

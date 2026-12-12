@@ -36,9 +36,9 @@ describe("storage screen model", () => {
 
   it("offers only size targets that would remove something, largest first", () => {
     const gib = 1024 * 1024 * 1024;
-    expect(storageTargetChoices(6 * gib)).toEqual([5 * gib, gib, 256 * 1024 * 1024, 0]);
-    expect(storageTargetChoices(gib)).toEqual([256 * 1024 * 1024, 0]);
-    expect(storageTargetChoices(1)).toEqual([0]);
+    expect(storageTargetChoices(6 * gib)).toEqual([5 * gib, gib, 256 * 1024 * 1024, 100 * 1024 * 1024, 50 * 1024 * 1024, 10 * 1024 * 1024]);
+    expect(storageTargetChoices(gib)).toEqual([256 * 1024 * 1024, 100 * 1024 * 1024, 50 * 1024 * 1024, 10 * 1024 * 1024]);
+    expect(storageTargetChoices(1)).toEqual([]);
     expect(storageTargetChoices(0)).toEqual([]);
   });
 });

@@ -82,7 +82,7 @@ export const spaceAdminMessages = {
     },
     timedOutUntil: (until: string) => `Aislamiento hasta ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
-      joins === 0 ? "Límite de entradas desactivado" : `Máximo ${joins} entradas cada ${minutes} minutos`,
+      joins === 0 ? "Límite de entradas desactivado" : `Máximo ${joins} ${joins === 1 ? "entrada" : "entradas"} cada ${minutes} ${minutes === 1 ? "minuto" : "minutos"}`,
     count: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");
       return rules.select(count) === "one" ? `${count} registro en esta página` : `${count} registros en esta página`;

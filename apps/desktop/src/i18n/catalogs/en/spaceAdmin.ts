@@ -82,7 +82,7 @@ export const spaceAdminMessages = {
     },
     timedOutUntil: (until: string) => `Timeout until ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
-      joins === 0 ? "Join limit off" : `At most ${joins} joins per ${minutes} minutes`,
+      joins === 0 ? "Join limit off" : `At most ${joins} ${joins === 1 ? "join" : "joins"} per ${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
     count: (count: number) => `${count} records on this page`,
   },
   // Members panel: titles and counts, in each concept's words.
