@@ -29,6 +29,7 @@ import {
   type WebxdcStorageState,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
+import { WebxdcVideo } from "./WebxdcVideo";
 import { useI18n } from "../../i18n/I18nProvider";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -638,6 +639,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             }}
           />
         </div>
+      )}
+      {phase === "open" && (
+        <WebxdcVideo key={instance.instance} instance={instance.instance} hash={instance.bundleHash} />
       )}
       <div ref={view} data-scope="webxdc-pane" data-part="view" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-view">
         {/* Under the native view; seen only while a host layer hides the app. */}

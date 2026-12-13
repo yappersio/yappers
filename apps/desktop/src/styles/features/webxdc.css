@@ -337,6 +337,21 @@
   color: var(--hub-text-secondary);
 }
 
+.hub-scope-webxdc-pane.hub-part-video {
+  flex: 0 1 42%;
+  min-block-size: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-scope-webxdc-pane.hub-part-video > iframe {
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+}
+
 .hub-scope-webxdc-pane.hub-part-view {
   position: relative;
   display: grid;

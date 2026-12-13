@@ -9,6 +9,7 @@ const KEY = "hub.webxdc.trust.v1";
 export interface WebxdcTrustedApp {
   /** The name the card showed when the app was trusted, to spot a changed version by name. */
   name: string;
+  videoNotice?: true;
 }
 
 export interface WebxdcTrustDocument {
@@ -28,7 +29,8 @@ const EMPTY: WebxdcTrustDocument = { version: 1, intro: false, apps: {}, quotas:
 function isTrustedApp(value: unknown): value is WebxdcTrustedApp {
   if (typeof value !== "object" || value === null) return false;
   const app = value as Record<string, unknown>;
-  return typeof app.name === "string" && Object.keys(app).length === 1;
+  return typeof app.name === "string" && (Object.keys(app).length === 1 ||
+    (Object.keys(app).length === 2 && app.videoNotice === true));
 }
 
 /** The stored trust document, or none when the text is not this version's shape. */
@@ -91,10 +93,13 @@ export function createWebxdcTrust(storage: () => WebxdcTrustStorage | null = () 
     isTrusted(hash: string): boolean {
       return Object.hasOwn(read().apps, hash);
     },
+    hasVideoNotice(hash: string): boolean {
+      return read().apps[hash]?.videoNotice === true;
+    },
     /** Remember this bundle's hash as trusted, under the name the card showed. */
     trust(hash: string, name: string): void {
       const document = read();
-      write({ ...document, apps: { ...document.apps, [hash]: { name } } });
+      write({ ...document, apps: { ...document.apps, [hash]: { name, videoNotice: true } } });
     },
     /** Whether a trusted app of the same name was trusted under a different hash before. */
     changed(hash: string, name: string): boolean {

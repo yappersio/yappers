@@ -242,6 +242,8 @@ export function WebxdcGateHost() {
           <Fact label={text.trustFromLabel}>{`${request.senderName} · ${place}`}</Fact>
           <Fact label={text.trustSizeLabel}>{size}</Fact>
           <Fact label={text.trustCanLabel}>{text.trustCan}</Fact>
+          {/* The file may still be on another device. Show the notice before accepting an unread bundle too. */}
+          {manifest?.linkVideo !== false && <Fact label={text.trustAsksLabel}>{text.videoNotice}</Fact>}
           {manifest !== null && manifest.permissions.includes("notifications") && (
             <Fact label={text.trustAsksLabel}>
               {permissions?.notifications === "off"
