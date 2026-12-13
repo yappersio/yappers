@@ -522,7 +522,7 @@ export function MessageTimeline({
         hasOlder={nextBeforeSeq !== null}
         olderStatus={olderStatus}
         onLoadOlder={onLoadOlder}
-        hasNewer={onJumpToNewest !== undefined}
+        hasNewer={onLoadNewer !== undefined}
         newerStatus={newerStatus}
         onLoadNewer={onLoadNewer}
         newerCopy={{

@@ -166,6 +166,7 @@ export function shouldLoadNewer(input: {
 }): boolean {
   return (
     input.hasNewer &&
+    input.clientHeight > 0 &&
     input.status === "idle" &&
     input.distanceFromBottom <= input.clientHeight &&
     input.sinceIntentMs <= READER_INTENT_MS

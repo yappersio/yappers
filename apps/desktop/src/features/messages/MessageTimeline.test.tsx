@@ -64,7 +64,7 @@ function verified(deliveryId: string): PacketDeliveryResponse {
 function render(
   newestFirst: readonly ConversationMessageSnapshot[],
   sendResponses: Record<string, PacketDeliveryResponse> = {},
-  onJumpToNewest?: () => void,
+  onLoadNewer?: () => void,
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -81,7 +81,8 @@ function render(
           readThroughSeq={null}
           olderStatus="idle"
           olderErrorCode={null}
-          onJumpToNewest={onJumpToNewest}
+          onLoadNewer={onLoadNewer}
+          onJumpToNewest={() => {}}
           onLoadOlder={() => {}}
           onVisibleIncoming={() => {}}
           sendResponses={sendResponses}

@@ -135,7 +135,7 @@ export interface HubTimelineProps<G> {
   onLoadNewer?(): void;
   /** The newer band's copy. */
   newerCopy?: { loading: string; failed: string; retry: string };
-  /** The jump pill while `hasNewer`: the owner shows the newest again; the timeline follows it. */
+  /** Cancel outstanding history jumps and reload the newest page when detached. */
   onJumpToNewest?(): void;
   /** The reader's top row (a message key) after they scrolled, or null while following the newest. */
   onReaderRow?(key: string | null): void;
@@ -427,17 +427,21 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     else window.clearTimeout(scrollingTimer.current);
     scrollingTimer.current = window.setTimeout(endScrolling, SCROLL_REST_MS);
   }, [endScrolling]);
+  // Only downward motion requests history below us. A click or an older
+  // prepend near the bottom must not start paging in the opposite direction.
+  const downAt = useRef(Number.NEGATIVE_INFINITY);
   const newerRequested = useRef(false);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
     // The newest messages are on their way back: no page in between.
-    if (newerRequested.current || loadNewer.current === undefined || position.awaitingNewest) return;
+    if (newerRequested.current || loadNewer.current === undefined || position.awaitingNewest ||
+        older.current.olderStatus === "loading") return;
     const input = {
       hasNewer: more,
       status,
       distanceFromBottom: distanceFromBottom(metrics),
       clientHeight: metrics.clientHeight,
-      sinceIntentMs: performance.now() - intentAt.current,
+      sinceIntentMs: performance.now() - downAt.current,
     };
     if (!shouldLoadNewer(input)) return;
     newerRequested.current = true;
@@ -459,7 +463,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const olderRequested = useRef(false);
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
     const { hasOlder: more, olderStatus: status } = older.current;
-    if (position.awaitingNewest || olderRequested.current || !metrics.clientHeight) return;
+    if (position.awaitingNewest || olderRequested.current || !metrics.clientHeight ||
+        newer.current.newerStatus === "loading") return;
+    if (newer.current.hasNewer && performance.now() - downAt.current <= READER_INTENT_MS &&
+        distanceFromBottom(metrics) <= metrics.clientHeight) return;
     if (position.restoring && position.stick.lastTop > 0 && metrics.scrollHeight > metrics.clientHeight) return;
     const { scrollTop, clientHeight } = metrics;
     const input = { hasOlder: more, status, scrollTop, clientHeight };
@@ -494,6 +501,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (!viewport || !list) return;
     const now = performance.now();
     const wasPinned = position.atNewest;
+    const previous = position.stick.lastTop;
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
     const offset = (element: HTMLElement) =>
@@ -506,6 +514,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       },
     );
     if (result === "hidden") return;
+    if (result === "moved" && !cancelJump.current) {
+      downAt.current = position.stick.lastTop > previous ? now : Number.NEGATIVE_INFINITY;
+    }
     syncEngine(position.stick.lastTop);
     if (position.stick.pinned) clearAnchor();
     else {
@@ -563,16 +574,26 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     observer.observe(content);
+    let touchY: number | undefined;
     const intent = (event: Event) => {
       intentAt.current = performance.now();
       gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : intentAt.current;
       stopJump();
       held.current = null;
-      // A wheel at a short page's end may never produce a scroll event.
-      if ((event instanceof WheelEvent && event.deltaY > 0) ||
-          (event instanceof KeyboardEvent && ["End", "PageDown", "ArrowDown", " "].includes(event.key))) {
-        requestNewer(metricsOf(viewport));
+      // At an edge the gesture itself may be the only event.
+      let down = false;
+      if (event.type === "wheel") down = (event as WheelEvent).deltaY > 0;
+      if (event.type === "keydown") {
+        const key = event as KeyboardEvent;
+        down = ["End", "PageDown", "ArrowDown"].includes(key.key) || (key.key === " " && !key.shiftKey);
       }
+      if (event.type === "touchstart" || event.type === "touchmove") {
+        const y = (event as TouchEvent).touches[0]?.clientY;
+        down = event.type === "touchmove" && y !== undefined && touchY !== undefined && y < touchY;
+        touchY = y;
+      }
+      downAt.current = down ? intentAt.current : Number.NEGATIVE_INFINITY;
+      if (down) requestNewer(metricsOf(viewport));
     };
     const navigation = (event: KeyboardEvent) => {
       if (isNavigationKey(event) && viewport.contains(document.activeElement)) intent(event);
@@ -580,7 +601,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const inputs = ["wheel", "pointerdown", "touchstart", "touchmove"];
     for (const kind of inputs) viewport.addEventListener(kind, intent, { capture: true, passive: true });
     window.addEventListener("keydown", navigation, true);
-    intentAt.current = Number.NEGATIVE_INFINITY;
+    intentAt.current = downAt.current = Number.NEGATIVE_INFINITY;
     measure();
     if (position.atNewest && !position.restoring) reachNewest.current?.();
     return () => {
@@ -659,7 +680,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     newerRequested.current = false;
     const viewport = viewportRef.current;
     if (viewport !== null && viewport.clientHeight > 0) requestNewer(metricsOf(viewport));
-  }, [groups, hasNewer, newerStatus, requestNewer]);
+  }, [groups, hasNewer, olderStatus, newerStatus, requestNewer]);
 
   // -------------------------------------------------------------------------
   // Jump to a message and its highlight. A key that is not loaded yet clears the
@@ -686,7 +707,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // An explicit destination supersedes a saved position and all pending scroll corrections.
   const beginJump = useCallback(() => {
     stopJump();
-    intentAt.current = Number.NEGATIVE_INFINITY;
+    intentAt.current = downAt.current = Number.NEGATIVE_INFINITY;
     clearAnchor();
   }, [stopJump, clearAnchor]);
   const jumpedTo = useRef<string | null>(null);
@@ -789,11 +810,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   function jumpToNewest() {
     pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
     beginNewest();
-    if (hasNewer) {
-      onJumpToNewest?.();
-      return;
-    }
-    reachNewest.current?.();
+    onJumpToNewest?.();
+    if (!hasNewer) reachNewest.current?.();
   }
   useLayoutEffect(() => {
     // While the newest messages are on their way, the last group is not the newest yet.

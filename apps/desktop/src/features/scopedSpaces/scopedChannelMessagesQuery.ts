@@ -76,6 +76,8 @@ export const SCOPED_TARGET_READ_LIMIT = 40;
 // trim must keep (the message being edited, a highlighted jump target), per store and channel.
 
 interface ScopedReaderNote {
+  /** A new request to follow the tail supersedes an outstanding quote lookup. */
+  newestRequest?: number;
   row: string | null;
   keep: ReadonlySet<string>;
 }
@@ -559,7 +561,9 @@ export async function showScopedChannelOperation(
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const account = store.getState().accountId;
   const readAt = nextRequestGeneration();
-  const stale = () => !isCurrent() || account !== store.getState().accountId;
+  const newestRequest = readerNote(store, key).newestRequest;
+  const stale = () => !isCurrent() || account !== store.getState().accountId ||
+    readerNote(store, key).newestRequest !== newestRequest;
   let response;
   try {
     response = await scopedChannelMessagesAround(spaceId, channelId, operation, SCOPED_MESSAGE_PAGE_LIMIT);
@@ -585,7 +589,7 @@ export async function showScopedChannelOperation(
 /**
  * Shows the newest messages again in a window that stops short of them (the jump to the
  * newest, a send while older messages were shown): the window becomes the newest page. A
- * no-op for a window that already holds the newest message.
+ * window already at the newest also cancels any older quote lookup without reloading.
  */
 export async function attachScopedChannelNewest(
   store: ScopedSpaceQueryStore,
@@ -599,8 +603,9 @@ export async function attachScopedChannelNewest(
     await loadScopedChannelMessages(store, spaceId, channelId, limit);
     return;
   }
-  if (current.hasNewer !== true) return;
   const generation = nextRequestGeneration();
+  setReaderNote(store, key, { ...readerNote(store, key), newestRequest: generation });
+  if (current.hasNewer !== true) return;
   store.getState().replace(key, {
     ...current,
     status: "refreshing",

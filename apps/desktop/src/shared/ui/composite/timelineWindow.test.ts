@@ -17,6 +17,7 @@ import {
   pruneSettled,
   resolveAnchorIndex,
   shouldLoadOlder,
+  shouldLoadNewer,
   shouldWindow,
   windowSlices,
   type ItemBox,
@@ -119,6 +120,19 @@ describe("measuredHeight", () => {
     expect(measuredHeight(0, 600)).toBeNull();
     expect(measuredHeight(undefined, 600)).toBeNull();
     expect(measuredHeight(Number.NaN, 600)).toBeNull();
+  });
+});
+
+describe("newer paging", () => {
+  const end = { hasNewer: true, status: "idle" as const, distanceFromBottom: 0, clientHeight: 600, sinceIntentMs: 0 };
+  it("loads on a downward gesture at the loaded edge even if no scroll event can fire", () => {
+    expect(shouldLoadNewer(end)).toBe(true);
+    expect(shouldLoadNewer({ ...end, distanceFromBottom: 601 })).toBe(false);
+    expect(shouldLoadNewer({ ...end, status: "loading" })).toBe(false);
+    expect(shouldLoadNewer({ ...end, status: "error" })).toBe(false);
+    expect(shouldLoadNewer({ ...end, hasNewer: false })).toBe(false);
+    expect(shouldLoadNewer({ ...end, sinceIntentMs: Infinity })).toBe(false);
+    expect(shouldLoadNewer({ ...end, clientHeight: 0 })).toBe(false);
   });
 });
 

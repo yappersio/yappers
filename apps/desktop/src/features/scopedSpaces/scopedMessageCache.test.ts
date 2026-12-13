@@ -370,6 +370,19 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
     expect(entryOf(store).messages[0]?.messageId).toBe(id(2_000));
   });
 
+  it("a send at the live tail cancels a pending quote jump before it can replace the window", async () => {
+    const store = createScopedSpaceQueryStore();
+    fakeChannel(1_000);
+    await loadPages(store, 1);
+    const jump = jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+      isCurrent: () => true,
+    });
+    await messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    expect(await jump).toBe("stale");
+    expect(entryOf(store).messages[0]?.messageId).toBe(id(1_000));
+  });
+
   it("includes a send confirmed while returning from a detached page", async () => {
     const store = createScopedSpaceQueryStore();
     const channel = fakeChannel(1_000);

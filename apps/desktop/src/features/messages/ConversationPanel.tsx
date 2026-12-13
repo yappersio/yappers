@@ -471,7 +471,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           placeholders={query.length > 0 ? [] : placeholders}
           onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
           newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
-          onJumpToNewest={entry.window.mode === "archive" ? jumpToNewest : undefined}
+          onJumpToNewest={jumpToNewest}
           followToken={followToken}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}

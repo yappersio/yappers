@@ -112,6 +112,16 @@ describe("showDmMessage (test round 1, T23: Show in chat)", () => {
     expect(entry()?.nextBeforeSeq).toBe("21");
   });
 
+  it("cancels a pending quote jump when the writer asks to follow the live tail", async () => {
+    const { adapter, around: aroundPage, dependencies, entry } = await setup();
+    aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));
+    const jump = showDmMessage(ACCOUNT, PEER, "delivery-11", dependencies);
+    await adapter.returnToNewest(ACCOUNT, PEER);
+    expect(await jump).toBe("stale");
+    expect(entry()?.window.mode).toBe("tail");
+    expect(entry()?.messages[0]?.archiveSeq).toBe("30");
+  });
+
   it("an own send supersedes a newer page still in flight", async () => {
     const { adapter, bridge, around: aroundPage, dependencies, entry } = await setup();
     aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));

@@ -424,11 +424,10 @@ export class ConversationQueryAdapter {
     if (this.store.getState().accountId !== accountId) return false;
     const key = conversationKey(accountId, peerAccountId);
     const current = this.store.getState().entries[key];
-    if (
-      current === undefined ||
-      current.clear.status === "pending" ||
-      current.window.mode !== "archive"
-    ) {
+    if (current === undefined || current.clear.status === "pending") return false;
+    if (current.window.mode !== "archive") {
+      // A quote read can still be pending while the live page is on screen.
+      if (current.newestStrategy === "around") this.store.getState().cancelNewest(key);
       return false;
     }
     const generation = this.store.getState().beginNewest(key, "replace");
