@@ -55,6 +55,15 @@ const FULL_RETRIES: u8 = 4;
 const FULL_RETRY_FIRST: Duration = Duration::from_secs(2);
 /// How often a watch is sent before it is given up.
 const WATCH_ATTEMPTS: u8 = 3;
+
+// A busy publisher can spend ten seconds placing a viewer. If even a
+// round trip exceeds the ordinary retry interval, pace retries to the
+// measured path, bounded by one admission window per attempt.
+fn watch_retry_interval(rtt: Option<Duration>) -> Duration {
+    rtt.unwrap_or_default()
+        .clamp(WATCH_RETRY, super::sharer::ADMISSION_WAIT)
+}
+
 /// Frames from one link whose signature fails before the viewer asks for
 /// another parent.
 const FORGED_LIMIT: u8 = 3;
@@ -1533,11 +1542,7 @@ impl ShareHub {
         let parent_rtt = self
             .focus
             .as_ref()
-            .and_then(|viewer| {
-                viewer
-                    .parent
-                    .and_then(|parent| self.link_of(parent.unwrap_or(viewer.sharer)))
-            })
+            .and_then(|viewer| self.link_of(viewer.fed_by().unwrap_or(viewer.sharer)))
             .and_then(|link| link.carrier.stats().rtt);
         if let Some(viewer) = self.focus.as_mut() {
             viewer.reorder.set_round_trip(parent_rtt);
@@ -1570,7 +1575,7 @@ impl ShareHub {
             return;
         }
         let Some(generation) = viewer.generation() else {
-            if now.duration_since(viewer.watch_sent) < WATCH_RETRY {
+            if now.duration_since(viewer.watch_sent) < watch_retry_interval(parent_rtt) {
                 return;
             }
             if viewer.watch_attempts >= WATCH_ATTEMPTS {
@@ -1713,6 +1718,22 @@ mod tests {
     use std::time::Duration;
 
     use super::{carries_codec, full_retry_wait};
+
+    #[test]
+    fn admission_allows_the_queue_and_a_long_round_trip_without_unbounded_waits() {
+        for ms in [20, 6_400, 12_744] {
+            let rtt = Duration::from_millis(ms);
+            let wait = super::watch_retry_interval(Some(rtt));
+            let total = wait * u32::from(super::WATCH_ATTEMPTS);
+            assert!(total >= super::super::sharer::ADMISSION_WAIT + rtt);
+            assert!(total <= Duration::from_secs(30));
+        }
+        assert_eq!(super::watch_retry_interval(None), super::WATCH_RETRY);
+        assert_eq!(
+            super::watch_retry_interval(Some(Duration::MAX)),
+            Duration::from_secs(10)
+        );
+    }
 
     #[test]
     fn a_placed_watch_refused_full_tries_again_four_times_later_each_time() {

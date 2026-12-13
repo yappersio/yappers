@@ -47,7 +47,7 @@ const MIN_QUEUE_BYTES: usize = 256 * 1024;
 const ADMISSION_QUEUE: usize = 16;
 /// How long a viewer waits for a place before it is refused as full: less
 /// than the viewer's own wait for an answer to its watch.
-const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+pub(super) const ADMISSION_WAIT: Duration = Duration::from_secs(10);
 /// How long a viewer that lost its place in a repair waits for another while
 /// the tree still has room it may not take (a block or a refusal stands in
 /// the way). With no room at all it is refused after [`ADMISSION_WAIT`].
