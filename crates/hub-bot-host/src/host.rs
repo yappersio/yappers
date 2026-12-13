@@ -1706,7 +1706,7 @@ impl BotHost {
     }
 
     /// Attaches a stand-in script whose events a test reads.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "mcp"))]
     pub(crate) fn attach_test_script(&self) -> tokio::sync::mpsc::Receiver<Value> {
         let (handle, events) = supervisor::detached_handle();
         *lock(&self.running) = Some(Running {

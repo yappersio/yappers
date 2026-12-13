@@ -235,7 +235,7 @@ impl Drop for Handle {
 }
 
 /// A handle with no process behind it, and the events queued to it (tests stand in a script).
-#[cfg(test)]
+#[cfg(all(test, feature = "mcp"))]
 pub(crate) fn detached_handle() -> (Handle, mpsc::Receiver<Value>) {
     let (events, queue) = mpsc::channel(64);
     let (stop, _stopped) = watch::channel(false);
