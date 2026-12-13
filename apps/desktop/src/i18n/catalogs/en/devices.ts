@@ -24,6 +24,7 @@ export const deviceMessages = {
   connectedUpdating: "Updating connections…",
   connectedUnavailable: "Live connection details aren't available yet.",
   connectedUnavailableHint: "Try again when the network is ready.",
+  orbitFailed: "Couldn’t display the device map.",
   connectedReadFailed: "Connection refresh failed",
   connectedRetryHint: "Try again to read the current connections.",
   connectedEmpty: "Not connected to anyone right now.",

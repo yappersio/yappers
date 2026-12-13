@@ -3,7 +3,9 @@
 // takes over with the same model. Both load only when the Devices screen opens, so no other
 // screen pays for them. The page sends packets through `controller`.
 
-import { useEffect, useMemo, useRef } from "react";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -61,6 +63,17 @@ export interface OrbitController {
   packet(endpointId: string, direction: "in" | "out"): void;
 }
 
+/** Import errors, synchronous setup errors and later GPU failures converge here. */
+export async function launchOrbit(
+  startGpu: (lost: () => Promise<void>) => Promise<void>,
+  startGl: () => Promise<void>,
+  failed: () => void,
+) {
+  let gl: Promise<void> | undefined;
+  const useGl = () => gl ??= startGl().catch(failed);
+  try { await startGpu(useGl); } catch { await useGl(); }
+}
+
 export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, controller }: {
   controller?: { current: OrbitController | null };
   snapshot: ConnectedPeersSnapshot;
@@ -71,7 +84,8 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const host = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const scene = useRef<OrbitScene | null>(null);
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const theme = useStore(themeStateStore, (state) => currentTheme(state));
@@ -89,8 +103,12 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
 
   // Start once per style family: WebGPU first, the three.js view if it cannot start.
   useEffect(() => {
-    const element = host.current, surface = canvas.current;
-    if (element === null || surface === null) return;
+    const element = host.current;
+    if (element === null) return;
+    const surface = document.createElement("canvas");
+    surface.className = "network-orbit-canvas";
+    element.replaceChildren(surface);
+    setFailed(false);
     let cancelled = false;
     let current: OrbitScene | null = null;
     const palette = readPalette(element, style);
@@ -114,25 +132,31 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
       const fresh = document.createElement("canvas");
       fresh.className = surface.className;
       surface.replaceWith(fresh);
-      canvas.current = fresh;
+      scene.current = null;
       current = createOrbitScene(fresh, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText });
       current.setModel(modelRef.current);
       element.dataset.orbitRenderer = "webgl";
       scene.current = current;
     };
-    const start = async () => {
-      if (navigator.gpu === undefined) { await startWebGl(); return; }
+    const start = async (lost: () => Promise<void>) => {
+      if (navigator.gpu === undefined) return lost();
       const start = performance.now();
       const { createGpuOrbit } = await import("./webgpu/renderer");
       console.info("Device map WebGPU import ms", performance.now() - start);
       if (cancelled) return;
       current = createGpuOrbit(surface, element, { style, palette, reducedMotion: reducedMotion(), text: orbitText,
-        onFailure: (error) => { if (import.meta.env.DEV) console.warn("WebGPU orbit unavailable", error); if (!cancelled) void startWebGl(); } });
+        onFailure: (error) => { if (import.meta.env.DEV) console.warn("WebGPU orbit unavailable", error); if (!cancelled) { current = null; scene.current = null; void lost(); } } });
       current.setModel(modelRef.current);
       element.dataset.orbitRenderer = "webgpu";
       scene.current = current;
     };
-    void start();
+    void launchOrbit(start, startWebGl, () => {
+      if (cancelled) return;
+      setFailed(true);
+      scene.current = null;
+      current?.destroy();
+      current = null;
+    });
     return () => {
       cancelled = true;
       scene.current = null;
@@ -140,7 +164,7 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
       current = null;
     };
     // The scene reads the model through modelRef; a new model is pushed by the effect below.
-  }, [style, orbitText, theme]);
+  }, [style, orbitText, theme, attempt]);
 
   useEffect(() => {
     scene.current?.setModel(model);
@@ -152,7 +176,11 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
     return () => { controller.current = null; };
   }, [controller]);
 
-  return <div ref={host} className="network-orbit" data-orbit-style={style} role="img" aria-label={text.orbitLabel}>
-    <canvas ref={canvas} className="network-orbit-canvas" />
-  </div>;
+  return <>
+    <div ref={host} className="network-orbit" data-orbit-style={style} role="img" hidden={failed} aria-label={text.orbitLabel} />
+    {failed && <HubCallout tone="warning" title={text.orbitFailed}
+      actions={<HubButton size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>
+        {messages.common.retry}
+      </HubButton>} />}
+  </>;
 }

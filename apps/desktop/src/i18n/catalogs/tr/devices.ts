@@ -25,6 +25,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedUpdating: "Bağlantılar yenileniyor…",
   connectedUnavailable: "Bağlantı bilgisi henüz yok.",
   connectedUnavailableHint: "Ağ hazır olunca tekrar dene.",
+  orbitFailed: "Cihaz haritası gösterilemedi.",
   connectedReadFailed: "Bağlantılar yenilenemedi",
   connectedRetryHint: "Güncel bağlantıları görmek için tekrar dene.",
   connectedEmpty: "Bu cihaz şu an kimseye bağlı değil.",
