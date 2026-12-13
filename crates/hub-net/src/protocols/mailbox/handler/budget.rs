@@ -450,8 +450,9 @@ impl ConnectionBudget {
                 _ => None,
             },
         };
-        if !counts.fits(&charge) && !(counts.revoke_stalled(Instant::now()) && counts.fits(&charge))
-        {
+        let fits =
+            counts.fits(&charge) || (counts.revoke_stalled(Instant::now()) && counts.fits(&charge));
+        if !fits {
             return Err(ClientError::Capacity);
         }
         counts.apply(&charge);
@@ -940,9 +941,10 @@ mod tests {
             }
             per_host.push(taken);
         }
-        assert_eq!(per_host[0], SOURCE_RESPONSE_BYTES);
+        assert_eq!(per_host.first(), Some(&SOURCE_RESPONSE_BYTES));
         assert_eq!(
-            per_host[1], SOURCE_RESPONSE_BYTES,
+            per_host.get(1),
+            Some(&SOURCE_RESPONSE_BYTES),
             "a neighbour behind the same /24 has its own share"
         );
         assert_eq!(*per_host.last().unwrap(), 0, "the /24 ceiling holds");

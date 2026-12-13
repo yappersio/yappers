@@ -521,7 +521,7 @@ mod block_tests {
             per_host.push(taken);
         }
         assert!(
-            per_host[1] > 0,
+            per_host.get(1).is_some_and(|&bytes| bytes > 0),
             "a neighbour behind the same /24 is still read"
         );
         let block: usize = per_host.iter().sum();

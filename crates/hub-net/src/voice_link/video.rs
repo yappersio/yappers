@@ -90,7 +90,7 @@ impl VideoSend for HubSendStream {
     }
 
     fn set_priority(&mut self, priority: i32) {
-        let _ = self.send_mut().set_priority(priority);
+        self.send_mut().set_priority(priority);
     }
 }
 
