@@ -349,15 +349,15 @@ export class ContextDockController {
     if (context !== undefined) {
       const prior = first.get("context");
       const control = this.control(open);
-      if (control !== null) {
+      // Horizon paints the glass independently. Its transparent, scrolling body
+      // must never acquire a reciprocal scale: a page swap can cancel the body's
+      // animation while the retained panel still carries the inverse transform.
+      // Slide the sheet at its layout size and let the glass follow separately.
+      if (control !== null && paintsSurface(getComputedStyle(context.node))) {
         // Out of the button, or back into it: a frame grows from (shrinks into) the button's box
-        // and the content keeps its size inside it, clipped by it. A column that paints its own
-        // surface grows whole; one whose surface a look paints under it (Horizon's glass pane,
-        // Aperture's sheet) keeps that surface in place, where it fades, and grows its content.
-        const painted = paintsSurface(getComputedStyle(context.node));
-        const body = context.node.querySelector<HTMLElement>(':scope > [data-scope="sheet"][data-part="body"]');
-        const frameNode = painted || body === null ? context.node : body;
-        const frameBox = frameNode === context.node ? context.box : rect(frameNode);
+        // and the content keeps its size inside it, clipped by the painted frame.
+        const frameNode = context.node;
+        const frameBox = context.box;
         // The button's box is read with the stage's first transforms on: where it is as the run
         // starts. Closing into a button that rides the stage's end edge, the column shrinks into
         // where that edge brings it at the end instead.
@@ -369,8 +369,6 @@ export class ContextDockController {
         // Take offsets in the final layout, before the paused first frame scales the sheet.
         const layers = contentLayers(frameNode);
         this.pin(run,frameNode,"overflow","hidden");
-        // The content leaves the column's box on its way to the button.
-        if (frameNode !== context.node) this.pin(run,context.node,"overflow","visible");
         const frame = this.animate(run,frameNode,curveKeyframes(values,(value) => ({transform:flip.frame(value),opacity:morphOpacity(value)})));
         run.morph = {animation:frame,values};
         for (const {node:child, box} of layers) {
@@ -379,8 +377,8 @@ export class ContextDockController {
           const y = bottomAnchored(box,frameBox) ? "end" : "start";
           this.animate(run,child,curveKeyframes(values,(value) => ({transform:flip.edge(value,offset,frameBox.width/run.zoom,frameBox.height/run.zoom,x,y)})));
         }
-        run.contextTarget = open || !painted ? context.box : rect(control as HTMLElement);
-        if (open && painted) this.back(context.node,run);
+        run.contextTarget = open ? context.box : rect(control as HTMLElement);
+        if (open) this.back(context.node,run);
       } else {
         const firstStage = first.get("stage")?.box;
         const lastStage = last.get("stage")?.box;
@@ -389,7 +387,7 @@ export class ContextDockController {
         const priorGap = prior === undefined || firstStage === undefined ? gap : prior.box.left-(firstStage.left+firstStage.width);
         const exitX = lastStage === undefined ? revealShift : (lastStage.left+lastStage.width+priorGap-context.box.left)/run.zoom;
         run.contextTarget = open ? context.box : {...context.box,left:context.box.left+exitX*run.zoom};
-        const from = prior === undefined ? `translateX(${enterX}px)` : dockFlip(prior.box,context.box,run.zoom);
+        const from = `translateX(${prior === undefined ? enterX : (prior.box.left-context.box.left)/run.zoom}px)`;
         this.animate(run,context.node,open ? [{transform:from,opacity:run.contextOpacity},{transform:"none",opacity:1}]
           : [{transform:from,opacity:run.contextOpacity},{transform:`translateX(${exitX}px)`,opacity:0}],run.easing);
       }

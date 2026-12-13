@@ -1,3 +1,4 @@
+import {trackMorphPresses} from "../../shared/ui/motion/morphOrigin";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {appliedAppearanceStore} from "../../shared/theme/applyAppearance";
 import {switchStatusStore} from "../../shared/theme/experienceSwitch";
@@ -106,6 +107,38 @@ afterEach(()=>{
 });
 
 describe("Context dock cohort",()=>{
+  it("keeps Horizon panels at natural size through repeated page switches during a reveal", () => {
+    const f = fixture();
+    const body = new Node("body", f.context.box, f.nodes);
+    const host = new Node("context-content", f.context.box, f.nodes);
+    host.dataset.morphContent = "";
+    body.children = [host];
+    f.context.children = [body];
+    f.nodes.set(':scope > [data-scope="sheet"][data-part="body"]', body);
+    const button = new Node("button", { left: 740, top: 130, width: 32, height: 32 }, f.nodes);
+    const doc = new Node("document", button.box, f.nodes);
+    const stop = trackMorphPresses(doc as unknown as Document);
+    vi.spyOn(button, "closest").mockImplementation((selector?: string) =>
+      selector?.includes("button") ? button : null);
+    const style = getComputedStyle;
+    vi.stubGlobal("getComputedStyle", (node: HTMLElement) => ({ ...style(node),
+      backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", boxShadow: "none",
+      borderTopStyle: "none", borderBottomStyle: "none" }));
+    try {
+      for (let i = 0; i < 12; i++) {
+        host.children = [new Node(i % 2 ? "members" : "thread", f.context.box, f.nodes)];
+        doc.listeners.get("pointerdown")!({ target: button } as unknown as Event);
+        f.open();
+        const reveal = body.animations.at(-1) ?? f.context.animations.at(-1);
+        expect(reveal).toBeDefined();
+        // A route change can retire the body while the stable host is reused.
+        reveal!.cancel();
+        expect(new Matrix(host.transform).d).toBe(1);
+        expect(new Matrix(host.transform).a).toBe(1);
+        f.controller.onDockLayout(f.context as unknown as HTMLElement, false);
+      }
+    } finally { stop(); }
+  });
   it("moves a panel as one layer across thread and member swaps", () => {
     const f=fixture();
     const host=new Node("context-content",f.context.box,f.nodes);
