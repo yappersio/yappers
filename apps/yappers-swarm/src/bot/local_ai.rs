@@ -89,11 +89,11 @@ fn listener(status: &ListenerStatus) -> Value {
     }
 }
 
-fn status(local: &Local, name: &str, engine: &McpEngine) -> Value {
+fn status(local: &Local, name: &str, engine: &McpEngine, open: Option<&str>) -> Value {
     let access = engine.access().status();
     json!({
         "enabled": access.enabled,
-        "settings": access.settings,
+        "settings": local_mcp::owner_view(&access.settings, open),
         "badge": engine.host().ai_badge(),
         "url": local.mcp.url(name),
         "listener": listener(&local.mcp.status()),
@@ -215,27 +215,24 @@ async fn run(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
             local_mcp::mark(&local.dir, &name, false);
             local.mcp.follow(&local.dir).await;
             result.map_err(failed("local_ai_disable"))?;
-            Ok(status(local, &name, &engine))
+            Ok(status(local, &name, &engine, open(bot).as_deref()))
         }
         "local_ai_status" => {
             let (_, engine) = engine(local, &name)?;
-            Ok(status(local, &name, &engine))
+            Ok(status(local, &name, &engine, open(bot).as_deref()))
         }
         "local_ai_set" => {
             let (_, engine) = engine(local, &name)?;
             let switches: McpSwitches = serde_json::from_value(args["switches"].clone())
                 .map_err(|error| CmdError::bad_args(error.to_string()))?;
-            let owner = bot
-                .state
-                .event_account_id()
-                .map(|account| hex(account.as_bytes()));
+            let owner = open(bot);
             let settings = local_mcp::apply_switches(&engine.access().settings(), switches, owner)
                 .map_err(|(code, message)| CmdError::new(code, message.to_owned()))?;
             engine
                 .access()
                 .set_settings(settings)
                 .map_err(|error| CmdError::new("local_ai_set", error.to_string()))?;
-            Ok(status(local, &name, &engine))
+            Ok(status(local, &name, &engine, open(bot).as_deref()))
         }
         "local_ai_folder" => {
             let (_, engine) = engine(local, &name)?;
@@ -252,7 +249,7 @@ async fn run(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
                 .access()
                 .set_settings(settings)
                 .map_err(|error| CmdError::new("local_ai_folder", error.to_string()))?;
-            Ok(status(local, &name, &engine))
+            Ok(status(local, &name, &engine, open(bot).as_deref()))
         }
         "local_ai_decide" => {
             let (_, engine) = engine(local, &name)?;
@@ -271,6 +268,13 @@ async fn run(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
         }
         other => Err(CmdError::bad_args(format!("unknown command {other}"))),
     }
+}
+
+/// This process's own account: the owner of its local bots.
+fn open(bot: &Bot) -> Option<String> {
+    bot.state
+        .event_account_id()
+        .map(|account| hex(account.as_bytes()))
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -367,7 +367,8 @@ impl Page {
     fn switches(&self) -> Value {
         json!({"grants": self.grants, "wakeMentionsOnly": self.mentions_only, "historyDays": 7,
             "allChannels": false, "approvalDestructive": true, "fileFolders": self.folders,
-            "ownerReplyAskFirst": self.reply_ask_first, "createYappAskFirst": self.yapp_ask_first})
+            "ownerReplyAskFirst": self.reply_ask_first, "createYappAskFirst": self.yapp_ask_first,
+            "ownerAccount": ""})
     }
 }
 
