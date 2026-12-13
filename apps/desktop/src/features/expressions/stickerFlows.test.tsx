@@ -44,7 +44,7 @@ vi.mock("../../state/session/currentSession", async (original) => ({
 }));
 import { currentSessions } from "../../state/session/currentSession";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { expressionsDelete, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
+import { expressionsDelete, stickerPackPublish, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
 import {
   addLinkedPack,
@@ -82,6 +82,20 @@ function render(node: React.ReactNode, locale: "en" | "tr" = "en"): string {
 
 beforeEach(() => {
   usePersonalStickers.setState({ document: { version: 1, packs: [], stickers: [], favourites: [] } });
+});
+
+it("keeps a pending publication through same-account picker and settings reloads", async () => {
+  vi.useFakeTimers();
+  try {
+    const store = usePersonalStickers.getState();
+    const id = store.createPack("Birds");
+    store.add({ id: "b".repeat(64), width: 32, height: 32, encodedBytes: 100, title: "Jay" }, id);
+    store.setPackPublic(id, true);
+    store.reload();
+    store.reload();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(stickerPackPublish).toHaveBeenCalledWith(id, "Birds", expect.any(Array));
+  } finally { vi.useRealTimers(); }
 });
 
 describe("a received sticker's info sheet", () => {

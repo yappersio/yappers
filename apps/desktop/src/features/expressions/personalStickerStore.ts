@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import type { Locale } from "../../i18n/locale";
-import { accountStorage } from "../../shared/storage/scopedStorage";
+import { accountStorage, currentSlot } from "../../shared/storage/scopedStorage";
 import {
   expressionsDelete,
   stickerPackForget,
@@ -240,9 +240,11 @@ function unpublish(id: string): void {
 /** Signs public pack `packId` again once its edits settle, from the document as it is then. */
 function schedulePublish(packId: string): void {
   clearTimeout(publishTimers.get(packId));
+  const slot = currentSlot();
   publishTimers.set(packId, setTimeout(() => {
     publishTimers.delete(packId);
     publishInOrder(packId, async () => {
+      if (currentSlot() !== slot) return;
       const document = usePersonalStickers.getState().document;
       const pack = document.packs.find((entry) => entry.id === packId);
       if (!pack?.public || !pack.stickerIds.length || publishTimers.has(packId)) return;
@@ -512,10 +514,8 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
       commit(prune({ ...document, packs: document.packs.filter((pack) => pack.id !== id) }));
     },
     reload() {
-      // Timers belong to the account that scheduled them; another account's
-      // document is never theirs to publish.
-      for (const timer of publishTimers.values()) clearTimeout(timer);
-      publishTimers.clear();
+      // Picker and settings read the same account. A timer checks its
+      // originating slot and the latest document before it can publish.
       set({ document: readPersonalStickers() });
     },
   };
