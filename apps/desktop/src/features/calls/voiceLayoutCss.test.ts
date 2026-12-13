@@ -26,6 +26,13 @@ function rule(css: string, selector: string): string {
 }
 
 describe("a crowded call's small grid tile", () => {
+  it("keeps the own share name above Stop and reserves its glow for hover or keyboard focus", () => {
+    expect(rule(media, ".call-tile-body > .share-source-card")).toContain("padding-block-end");
+    const resting = rule(media,
+      '.hub-look-horizon-dark .call-tile-watch [data-call-part="stop-screen"]:not(:hover):not(:focus-visible)');
+    expect(resting).toMatch(/--hub-danger-fill-edge:\s*none/);
+  });
+
   it("reserves the name's band under the avatar so the circle is never half hidden", () => {
     const body = rule(skin, ".call-grid > .call-tile .call-tile-avatar");
     expect(body).toMatch(/padding-block-end:\s*var\(--hub-space-8\)/);

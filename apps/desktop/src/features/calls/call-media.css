@@ -742,6 +742,9 @@
   .call-tile-body video[data-mirrored] {
     transform:scaleX(-1);
   }
+  .call-tile-body > .share-source-card {
+    padding-block-end:calc(var(--hub-control-sm) + 4 * var(--hub-space-2));
+  }
   .call-tile[data-kind="screen"] .call-tile-body > :is(canvas, video),
   .call-tile[data-kind="screen"] .call-tile-canvas > canvas {
     object-fit:contain;
@@ -866,7 +869,13 @@
   .call-tile-watch[data-own-screen] {
     inset-inline-start:var(--hub-space-2);
     justify-content:space-between;
-    flex-wrap:wrap;
+  }
+  .call-tile-watch[data-own-screen] > [data-truncate] {
+    min-inline-size:0;
+  }
+  /* Horizon uses an outer glow for danger edges. Other looks use borders. */
+  .hub-look-horizon-dark .call-tile-watch [data-call-part="stop-screen"]:not(:hover):not(:focus-visible) {
+    --hub-danger-fill-edge:none;
   }
   /* A live screen card's Watch or Switch sits at the top edge, clear of the name at the bottom. */
   .call-tile-watch[data-card] {
@@ -979,6 +988,12 @@
   @container (max-inline-size:240px) {
     .call-tile-watch[data-own-screen] {
       justify-content:center;
+    }
+    .call-tile-body > .share-source-card {
+      padding-block-end:calc(var(--hub-control-sm) + 2 * var(--hub-space-2));
+    }
+    .call-tile-body > .share-source-card > svg {
+      display:none;
     }
     .call-tile-watch[data-own-screen] > [data-truncate],
     .call-tile-card-live {
