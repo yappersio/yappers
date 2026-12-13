@@ -125,7 +125,30 @@ describe("copied public packs", () => {
 });
 
 describe("public packs", () => {
-  it("signs a public pack once its edits settle and unpublishes it when made private", () => {
+  it("orders a privacy change after an in-flight publish", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: () => void;
+      let visible = false;
+      vi.mocked(stickerPackPublish).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { finish = resolve; });
+        visible = true;
+        return "e".repeat(64);
+      });
+      vi.mocked(stickerPackUnpublish).mockImplementationOnce(async () => { visible = false; });
+      const store = usePersonalStickers.getState();
+      const pack = store.createPack("Delayed");
+      store.add(sticker(ID), pack);
+      store.setPackPublic(pack, true);
+      await vi.advanceTimersByTimeAsync(PUBLISH_DELAY_MS);
+      store.setPackPublic(pack, false);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(visible).toBe(false);
+      expect(stickerPackUnpublish).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+  it("signs a public pack once its edits settle and unpublishes it when made private", async () => {
     vi.useFakeTimers();
     try {
       const pack = usePersonalStickers.getState().createPack("Cats");
@@ -138,6 +161,7 @@ describe("public packs", () => {
       expect(stickerPackPublish).toHaveBeenCalledTimes(1);
       expect(stickerPackPublish).toHaveBeenCalledWith(pack, "Cats", [{ stickerId: ID, title: "Paw", keywords: "🐱" }]);
       usePersonalStickers.getState().setPackPublic(pack, false);
+      await vi.advanceTimersByTimeAsync(0);
       expect(stickerPackUnpublish).toHaveBeenCalledWith(pack);
     } finally {
       vi.useRealTimers();

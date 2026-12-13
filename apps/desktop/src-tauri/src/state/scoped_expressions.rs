@@ -124,6 +124,25 @@ pub(super) fn sticker_pack_error(error: hub_app::StickerPackError) -> DesktopSta
     })
 }
 
+// Each operation takes a fresh generation before unlocking. Commit and removal
+// are serialized under the same per-account, per-pack lock. Only live calls
+// retain a generation, so deleting a pack needs no persistent tombstone.
+type Publication = std::sync::Arc<std::sync::Mutex<u64>>;
+fn publication(key: std::path::PathBuf) -> (Publication, u64) {
+    use std::sync::{Arc, LazyLock, Mutex, Weak};
+    type Generations = std::collections::HashMap<std::path::PathBuf, Weak<Mutex<u64>>>;
+    static PACKS: LazyLock<Mutex<Generations>> = LazyLock::new(Default::default);
+    let mut packs = PACKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    packs.retain(|_, value| value.strong_count() > 0);
+    let slot = packs.entry(key).or_default();
+    let current = slot.upgrade().unwrap_or_default();
+    *slot = Arc::downgrade(&current);
+    drop(packs);
+    let mut generation = current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *generation += 1;
+    (Arc::clone(&current), *generation)
+}
+
 /// One running pack copy: how far it is and the token that stops it.
 struct PackCopyJob {
     done: std::sync::atomic::AtomicUsize,
@@ -346,6 +365,7 @@ impl DesktopState {
         stickers: Vec<PublishStickerInput>,
     ) -> Result<StickerPackPublishedDto, DesktopStateError> {
         let pack = parse_pack_id(&pack_id)?;
+        let (pending, generation) = publication(self.app.store().data_dir().join(&pack_id));
         let mut held = Vec::with_capacity(stickers.len());
         for sticker in &stickers {
             held.push((
@@ -362,8 +382,8 @@ impl DesktopState {
             })
             .collect();
         let now = now_ms();
-        let (device, _binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
         let account = device.identity().account_id();
         let signed = hub_app::sign_sticker_pack_manifest(
@@ -374,8 +394,11 @@ impl DesktopState {
             &title,
             &listed,
         );
-        device.lock();
         let (_, bytes, hash) = signed.map_err(sticker_pack_error)?;
+        let current = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if generation != *current {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::ActionChanged));
+        }
         self.sticker_folders()
             .write_published_manifest(&pack.0, &bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
@@ -388,6 +411,11 @@ impl DesktopState {
     /// deleted, so no later send carries a reference to it.
     pub fn sticker_pack_unpublish(&self, pack_id: &str) -> Result<(), DesktopStateError> {
         let pack = parse_pack_id(pack_id)?;
+        let (pending, generation) = publication(self.app.store().data_dir().join(pack_id));
+        let current = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if generation != *current {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::ActionChanged));
+        }
         self.sticker_folders()
             .remove_published_manifest(&pack.0)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
@@ -1213,6 +1241,16 @@ fn scoped_stale_binding() -> DesktopStateError {
 #[cfg(test)]
 mod tests {
     use super::StickerSendInput;
+
+    #[test]
+    fn privacy_invalidates_only_the_inflight_pack_generation() {
+        let (first, old) = super::publication("account/one".into());
+        let (other, live) = super::publication("account/two".into());
+        let (_private, latest) = super::publication("account/one".into());
+        assert_ne!(old, *first.lock().unwrap());
+        assert_eq!(latest, *first.lock().unwrap());
+        assert_eq!(live, *other.lock().unwrap());
+    }
 
     /// A 1 x 1 RGBA PNG.
     const PNG: [u8; 70] = [

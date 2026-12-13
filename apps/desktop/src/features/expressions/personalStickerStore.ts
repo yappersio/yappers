@@ -219,25 +219,38 @@ function publishedShape(document: PersonalStickerDocument, pack: PersonalPack): 
 export const PUBLISH_DELAY_MS = 1_500;
 const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+// Serialize commands for one pack only. A superseded queued publish must
+// recheck privacy even if it was public when the debounce expired.
+const publishing = new Map<string, Promise<void>>();
+function publishInOrder(id: string, write: () => Promise<unknown>): void {
+  const previous = publishing.get(id);
+  const pending = (previous ? previous.then(write) : write()).then(() => undefined, () => undefined);
+  publishing.set(id, pending);
+  void pending.then(() => {
+    if (publishing.get(id) === pending) publishing.delete(id);
+  });
+}
+
+function unpublish(id: string): void {
+  clearTimeout(publishTimers.get(id));
+  publishTimers.delete(id);
+  publishInOrder(id, () => stickerPackUnpublish(id));
+}
+
 /** Signs public pack `packId` again once its edits settle, from the document as it is then. */
 function schedulePublish(packId: string): void {
   clearTimeout(publishTimers.get(packId));
   publishTimers.set(packId, setTimeout(() => {
     publishTimers.delete(packId);
-    const document = usePersonalStickers.getState().document;
-    const pack = document.packs.find((entry) => entry.id === packId);
-    if (pack === undefined || !pack.public || pack.stickerIds.length === 0) return;
-    void stickerPackPublish(
-      pack.id,
-      pack.title,
-      packStickers(document, pack).map((sticker) => ({
+    publishInOrder(packId, async () => {
+      const document = usePersonalStickers.getState().document;
+      const pack = document.packs.find((entry) => entry.id === packId);
+      if (!pack?.public || !pack.stickerIds.length || publishTimers.has(packId)) return;
+      await stickerPackPublish(pack.id, pack.title, packStickers(document, pack).map((sticker) => ({
         stickerId: sticker.id,
         title: sticker.title,
         keywords: sticker.keywords.join(""),
-      })),
-    ).catch(() => {
-      // The pack stays marked public; its sends carry no reference until a
-      // later change publishes it.
+      })));
     });
   }, PUBLISH_DELAY_MS));
 }
@@ -256,23 +269,13 @@ export function syncPublishedPacks(previous: PersonalStickerDocument, next: Pers
       if (old?.public === true && publishedShape(previous, old) === publishedShape(next, pack)) continue;
       schedulePublish(pack.id);
     } else if (old?.public === true) {
-      const timer = publishTimers.get(pack.id);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        publishTimers.delete(pack.id);
-      }
-      void stickerPackUnpublish(pack.id).catch(() => undefined);
+      unpublish(pack.id);
     }
   }
   const kept = new Set(next.packs.map((pack) => pack.id));
   for (const pack of previous.packs) {
     if (!kept.has(pack.id)) {
-      const timer = publishTimers.get(pack.id);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        publishTimers.delete(pack.id);
-      }
-      if (pack.public) void stickerPackUnpublish(pack.id).catch(() => undefined);
+      if (pack.public) unpublish(pack.id);
     }
   }
 }
