@@ -19,6 +19,7 @@ mod expressions;
 mod faults;
 mod hosted;
 mod intensive;
+mod local_ai;
 mod mac_keychain;
 mod mem_map;
 #[cfg(feature = "mem-profile")]
