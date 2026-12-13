@@ -26,6 +26,18 @@ beforeEach(() => {
   vi.mocked(stickerPackUnpublish).mockClear();
 });
 
+it("puts a received sticker in a private personal pack even when installs come first", () => {
+  const store = usePersonalStickers.getState();
+  store.upsertCatalogPack({ id: "cat", title: { en: "Catalog" }, version: "1", author: "A", license: "CC0", stickers: [] });
+  store.createPack("Copy", { copiedFrom: OTHER });
+  store.createPack("Shared", { public: true });
+  store.add(sticker(ID));
+  store.add(sticker(OTHER));
+  const packs = usePersonalStickers.getState().document.packs;
+  expect(packs.map(pack => pack.stickerIds)).toEqual([[], [], [], [ID, OTHER]]);
+  expect(packs.at(-1)?.public).toBe(false);
+});
+
 describe("personal sticker document", () => {
   it("starts empty for a missing, unreadable, other-version or pack-less document", () => {
     expect(parsePersonalStickerDocument(null)).toEqual(EMPTY);

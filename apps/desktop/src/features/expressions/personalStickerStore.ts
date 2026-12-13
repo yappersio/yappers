@@ -285,8 +285,8 @@ export function syncPublishedPacks(previous: PersonalStickerDocument, next: Pers
 interface PersonalStickerState {
   document: PersonalStickerDocument;
   /**
-   * Adds a sticker to pack `packId`, or to the default pack (the first one,
-   * made when there is none). A sticker already held keeps its data and only
+   * Adds a sticker to pack `packId`, or to the first private personal
+   * pack, creating one when needed. A sticker already held keeps its data and only
    * joins the pack.
    */
   add(sticker: Omit<PersonalSticker, "createdAtMs" | "keywords"> & { keywords?: string[] }, packId?: string): void;
@@ -348,10 +348,10 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
       let packs = document.packs;
       let target = packs.find((pack) => pack.id === packId);
       if (target === undefined) {
-        target = packs[0];
+        target = packs.find((pack) => !pack.public && !installedPack(pack));
         if (target === undefined) {
           target = { id: newPackId(), title: "", public: false, stickerIds: [] };
-          packs = [target];
+          packs = [...packs, target];
         }
       }
       const targetId = target.id;
