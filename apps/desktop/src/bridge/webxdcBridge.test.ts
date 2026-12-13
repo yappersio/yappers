@@ -17,6 +17,9 @@ import {
   webxdcChannelInstance,
   webxdcIcon,
   webxdcOpen,
+  webxdcSetVisible,
+  webxdcSetBounds,
+  webxdcClose,
   webxdcSendChannelInstance,
   webxdcSetChannelApp,
 } from "./webxdcBridge";
@@ -270,6 +273,20 @@ describe("mini app bridge in app rooms (S6)", () => {
 });
 
 describe("mini app open", () => {
+  it("targets the requested mobile instance for visibility, movement and close", async () => {
+    const instance = "a".repeat(32);
+    const rect = { x: 12, y: 60, width: 350, height: 640 };
+    const status = { available: true, reasonCode: null, open: true, visible: false,
+      instance, manifestName: "Chess", storageBytes: 1, storageError: false };
+    vi.mocked(invoke).mockResolvedValueOnce(status).mockResolvedValueOnce(status).mockResolvedValueOnce(status);
+    await webxdcSetVisible(false, instance);
+    await webxdcSetBounds(rect, instance);
+    await webxdcClose(instance);
+    expect(invoke).toHaveBeenCalledWith("webxdc_set_visible", { visible: false, instance });
+    expect(invoke).toHaveBeenCalledWith("webxdc_set_bounds", { request: rect, instance });
+    expect(invoke).toHaveBeenCalledWith("webxdc_close", { instance });
+  });
+
   it("sends the hash the gate trusted and refuses a malformed one", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({
       available: true, reasonCode: null, open: true, visible: true, instance: "a".repeat(32),

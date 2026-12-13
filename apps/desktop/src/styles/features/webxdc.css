@@ -210,6 +210,50 @@
   padding-block-end: var(--hub-mobile-safe-bottom);
 }
 
+/* Phone drawers reserve a slim gesture area alongside the native surface.
+   The native view sits above the DOM and cannot forward its own touches. */
+.hub-scope-webxdc-pane.hub-part-root[data-phone] {
+  animation: none;
+  touch-action: pan-y;
+  height: var(--hub-mobile-viewport-height, 100dvh);
+  box-sizing: border-box;
+}
+.hub-scope-webxdc-pane.hub-part-root[data-minimized] { display: none; }
+.hub-scope-webxdc-pane[data-phone] .hub-part-view {
+  margin-left: max(14px, env(safe-area-inset-left, 0px));
+  margin-right: env(safe-area-inset-right, 0px);
+}
+
+.yapp-reopen-edge, .yapp-bubble-area {
+  position: fixed;
+  z-index: var(--hub-layer-inspector);
+  top: calc(var(--hub-mobile-safe-top, 0px) + 8px);
+  bottom: calc(var(--hub-mobile-safe-bottom, 0px) + 8px);
+}
+.yapp-reopen-edge { right: 0; width: 16px; touch-action: pan-y; }
+.yapp-bubble-area {
+  left: calc(env(safe-area-inset-left, 0px) + 8px);
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  pointer-events: none;
+}
+.yapp-bubble {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-shadow-raised);
+  border: 1px solid var(--hub-border-subtle);
+  touch-action: none;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.yapp-bubble > * { pointer-events: none; }
+
 /* Opacity only: the native view is placed on the box as measured, so the box never slides. */
 @keyframes hub-webxdc-pane-in {
   from { opacity: 0; }

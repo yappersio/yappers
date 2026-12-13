@@ -6,7 +6,7 @@ import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
 import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { openRunner } from "./webxdcRunner";
-import { retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
+import { activateWebxdcAccount, dismissBubble, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
 vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
@@ -57,10 +57,11 @@ beforeEach(() => {
 afterEach(() => {
   controller.abort();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   dmTransfers.store.setState({ transfers: new Map() });
   vi.restoreAllMocks();
   vi.resetAllMocks();
-  webxdcStore.setState({ accountId: null, runner: null });
+  webxdcStore.setState({ accountId: null, runner: null, minimized: [] });
 });
 
 it("waits for the sending device and opens the same instance once the queued download completes", async () => {
@@ -160,4 +161,38 @@ it("keeps an already local Yapp usable without a network request", async () => {
   expect(downloadScopedAttachment).not.toHaveBeenCalled();
   expect(attachmentDownloadProgress).not.toHaveBeenCalled();
   expect(webxdcOpen).toHaveBeenCalledOnce();
+});
+
+it.each(["Android", "iPhone"])("keeps each %s session alive until its own bubble closes", async (userAgent) => {
+  vi.stubGlobal("navigator", { userAgent });
+  const first = { ...runner, phase: "open" as const };
+  const second = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "2".repeat(32) } };
+  webxdcStore.setState({ runner: first });
+  minimizeYapp();
+  minimizeYapp();
+  expect(webxdcStore.getState().minimized).toEqual([first]);
+  await start({ ...second, bundle: { ...second.bundle, state: "available" } } as WebxdcRunner);
+  expect(webxdcClose).not.toHaveBeenCalled();
+  webxdcStore.setState({ runner: second });
+  minimizeYapp();
+  requestWebxdcOpen(first);
+  expect(webxdcStore.getState().runner).toBe(first);
+  expect(webxdcOpen).toHaveBeenCalledOnce();
+  resumeYapp(second.instance.instance);
+  expect(webxdcStore.getState().runner).toBe(second);
+  expect(webxdcStore.getState().minimized).toEqual([first]);
+  dismissBubble(first.instance.instance);
+  expect(webxdcStore.getState().runner).toBe(second);
+  expect(webxdcStore.getState().minimized).toEqual([]);
+  minimizeYapp();
+  activateWebxdcAccount(null);
+  expect(webxdcStore.getState().minimized).toEqual([]);
+});
+
+it("keeps the one-view replacement policy on desktop", async () => {
+  webxdcStore.setState({ runner: { ...runner, phase: "open" } });
+  minimizeYapp();
+  expect(webxdcStore.getState().runner).not.toBeNull();
+  await start();
+  expect(webxdcClose).toHaveBeenCalledOnce();
 });

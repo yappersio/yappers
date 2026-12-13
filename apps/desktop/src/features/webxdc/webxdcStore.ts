@@ -1,5 +1,5 @@
 // Mini apps as the UI holds them (note 33, S4): the platform's answer, each open conversation's
-// instances (read from the host, never from a message body), the one runner a window may have,
+// instances (read from the host, never from a message body), the foreground runner and minimized phone sessions,
 // and which App info or Add app dialog is open. The host owns the instance rows, the bundle and
 // the native view; this store only says what the chrome shows.
 
@@ -9,6 +9,7 @@ import { createStore } from "zustand/vanilla";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import type { ChatKey } from "../groups/chatModel";
 import {
   answerWebxdcPermission,
@@ -120,6 +121,7 @@ export interface WebxdcState {
   /** S6: app rooms by `appRoomKey`, as the host last answered. */
   appRooms: ReadonlyMap<string, WebxdcAppRoom>;
   runner: WebxdcRunner | null;
+  minimized: readonly WebxdcRunner[];
   /** The safety question an open is waiting on, if any (nothing loads meanwhile). */
   gate: WebxdcGate | null;
   info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
@@ -143,6 +145,7 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   channelApps: new Map(),
   appRooms: new Map(),
   runner: null,
+  minimized: [],
   gate: null,
   info: null,
   addTo: null,
@@ -166,6 +169,7 @@ export function useWebxdcStore<Selected>(selector: (state: WebxdcState) => Selec
 /** A new account starts with nothing of the last one's (the host closed its view already). */
 export function activateWebxdcAccount(accountId: string | null): void {
   if (webxdcStore.getState().accountId === accountId) return;
+  permissionCheck++;
   webxdcStore.setState({ accountId, ...EMPTY, instances: new Map(), channelApps: new Map(), appRooms: new Map() });
   if (accountId === null) return;
   void webxdcPlatformStatus().then(
@@ -189,10 +193,12 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
     if (webxdcStore.getState().accountId !== accountId) return;
     const instances = new Map(webxdcStore.getState().instances);
     instances.set(peerAccountId, list);
-    const runner = webxdcStore.getState().runner;
-    const fresh = runner === null ? undefined : list.find((item) => item.instance === runner.instance.instance);
     webxdcStore.setState({ instances });
-    if (fresh !== undefined) replaceRunnerInstance(fresh);
+    const { runner, minimized } = webxdcStore.getState();
+    for (const app of runner ? [...minimized, runner] : minimized) {
+      const fresh = list.find((item) => item.instance === app.instance.instance);
+      if (fresh) replaceRunnerInstance(fresh);
+    }
   } catch {
     // A locked chat or a busy store answers later; the cards keep their last state.
   }
@@ -288,7 +294,13 @@ export async function refreshAppRoom(roomId: string, channelId: string): Promise
     const appRooms = new Map(webxdcStore.getState().appRooms);
     appRooms.set(appRoomKey(roomId, channelId), room);
     webxdcStore.setState({ appRooms });
-    const runner = webxdcStore.getState().runner;
+    const { runner, minimized } = webxdcStore.getState();
+    for (const app of minimized) {
+      if (app.chat.kind !== "room" || app.chat.roomId !== roomId || app.chat.channelId !== channelId) continue;
+      const fresh = appRoomInstance(roomId, channelId, room);
+      if (fresh?.instance === app.instance.instance) replaceRunnerInstance(fresh);
+      else dismissBubble(app.instance.instance);
+    }
     if (runner !== null && runner.chat.kind === "room"
       && runner.chat.roomId === roomId && runner.chat.channelId === channelId) {
       const fresh = appRoomInstance(roomId, channelId, room);
@@ -352,9 +364,37 @@ export function instanceForMessage(
   return state.instances.get(peerAccountId)?.find((instance) => instance.deliveryId === deliveryId);
 }
 
+/** Keep the keyed pane mounted. Its native view and update subscriptions stay alive. */
+export function minimizeYapp(): void {
+  const { runner, minimized } = webxdcStore.getState();
+  if (runner?.phase !== "open" || !isMobileRuntime()) return;
+  webxdcStore.setState({ runner: null, minimized: [...minimized, runner] });
+}
+
+export function dismissBubble(instance: string): void {
+  const { minimized } = webxdcStore.getState();
+  if (minimized.some((item) => item.instance.instance === instance)) {
+    webxdcStore.setState({ minimized: minimized.filter((item) => item.instance.instance !== instance) });
+  }
+}
+
+export function resumeYapp(instance: string): void {
+  const { runner, minimized } = webxdcStore.getState();
+  const target = minimized.find((item) => item.instance.instance === instance);
+  if (!target) return;
+  const rest = minimized.filter((item) => item !== target);
+  if (runner?.phase === "open") rest.push(runner);
+  webxdcStore.setState({ runner: target, minimized: rest });
+}
+
 /** Load the app's pane; only the gate's answered opens reach here. */
 function startWebxdcRunner(request: WebxdcOpenRequest): void {
-  webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 } });
+  const { runner, minimized } = webxdcStore.getState();
+  const id = request.instance.instance;
+  if (runner?.instance.instance === id && runner.phase === "open") return;
+  const rest = minimized.filter((item) => item.instance.instance !== id);
+  if (isMobileRuntime() && runner?.phase === "open") rest.push(runner);
+  webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 }, minimized: rest });
 }
 
 /** Every open that reached the permission check; a newer one makes an older answer stale. */
@@ -431,6 +471,13 @@ export function takePendingOpen(instance: string, now = Date.now()): boolean {
  * a changed hash closes the old pane and runs the gate again from the new bytes.
  */
 function replaceRunnerInstance(fresh: WebxdcAnyInstance): void {
+  const { minimized } = webxdcStore.getState();
+  const bubble = minimized.find((item) => item.instance.instance === fresh.instance);
+  if (bubble) {
+    if (bubble.instance.bundleHash !== fresh.bundleHash) dismissBubble(fresh.instance);
+    else webxdcStore.setState({ minimized: minimized.map((item) => item === bubble ? { ...item, instance: fresh } : item) });
+    return;
+  }
   const runner = webxdcStore.getState().runner;
   if (runner === null || runner.instance.instance !== fresh.instance) return;
   if (runner.instance.bundleHash === fresh.bundleHash) {
@@ -455,6 +502,14 @@ function bundleForFreshInstance(runner: WebxdcRunner, fresh: WebxdcAnyInstance) 
  * and load the app only once both are answered. Cancel leaves the app unopened.
  */
 export function requestWebxdcOpen(request: WebxdcOpenRequest): void {
+  const id = request.instance.instance;
+  const parked = webxdcStore.getState().minimized.find((item) => item.instance.instance === id);
+  if (parked?.instance.bundleHash === request.instance.bundleHash) {
+    permissionCheck++;
+    resumeYapp(id);
+    return;
+  }
+  if (parked) dismissBubble(id);
   const name = gateAppName(request);
   const decision = decideWebxdcGate({
     introAccepted: webxdcTrust.introAccepted(),
@@ -545,7 +600,10 @@ export function cancelWebxdcGate(): void {
 
 export function setWebxdcRunnerPhase(instance: string, phase: WebxdcRunnerPhase, errorCode: string | null = null): void {
   const runner = webxdcStore.getState().runner;
-  if (runner === null || runner.instance.instance !== instance) return;
+  if (runner === null || runner.instance.instance !== instance) {
+    if (phase === "stopped") dismissBubble(instance);
+    return;
+  }
   webxdcStore.setState({ runner: { ...runner, phase, errorCode } });
 }
 

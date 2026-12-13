@@ -19,6 +19,8 @@ export const webxdcMessages = {
   paneChat: (chat: string) => `Zu ${chat} wechseln`,
   paneFrom: (name: string) => `Gesendet von ${name}`,
   paneInfo: "App-Info",
+  minimize: "Yapp minimieren",
+  bubble: (name: string) => `${name} öffnen. Gedrückt halten, um die Sitzung zu beenden.`,
   paneClose: "App schließen",
   paneLive: "Live",
   paneLiveFull: "Live-Sitzung voll",

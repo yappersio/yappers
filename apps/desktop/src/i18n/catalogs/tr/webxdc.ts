@@ -18,6 +18,8 @@ export const webxdcMessages = {
   paneChat: (chat: string) => `${chat} sohbetine git`,
   paneFrom: (name: string) => `Gönderen: ${name}`,
   paneInfo: "Uygulama bilgisi",
+  minimize: "Yapp’ı küçült",
+  bubble: (name: string) => `${name} uygulamasını aç. Oturumu kapatmak için basılı tut.`,
   paneClose: "Uygulamayı kapat",
   paneLive: "Canlı",
   paneLiveFull: "Canlı oturum dolu",

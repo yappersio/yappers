@@ -563,17 +563,17 @@ export async function webxdcOpen(
   }));
 }
 
-export async function webxdcClose(): Promise<WebxdcStatus> {
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_close"));
+export async function webxdcClose(instance?: string): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_close", instance ? { instance } : undefined));
 }
 
-export async function webxdcSetVisible(visible: boolean): Promise<WebxdcStatus> {
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_visible", { visible }));
+export async function webxdcSetVisible(visible: boolean, instance?: string): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_visible", { visible, instance }));
 }
 
 /** Move the native view to follow the pane's content box. */
-export async function webxdcSetBounds(rect: WebxdcRect): Promise<WebxdcStatus> {
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_bounds", { request: rect }));
+export async function webxdcSetBounds(rect: WebxdcRect, instance?: string): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_bounds", { request: rect, instance }));
 }
 
 /** Note 33, S7: the host's event when the open app's realtime channel starts or ends. */

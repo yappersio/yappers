@@ -17,22 +17,27 @@ import { WebxdcAddDialog } from "./WebxdcAddDialog";
 import { WebxdcLinkAddDialog } from "./WebxdcLinkAddDialog";
 import { WebxdcGateHost } from "./WebxdcGateHost";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
+import { MobileYappBubbles } from "./MobileYappBubbles";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { clearWebxdcDrafts, receiveWebxdcDraft } from "./webxdcDraft";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
 import { startYappThemeSync } from "./webxdcTheme";
 
-/** Whether the running app's own chat is locked away now. */
-function runnerChatLocked(): boolean {
-  const runner = webxdcStore.getState().runner;
-  return runner !== null && chatLockHiddenFor(chatLockStore.getState(), webxdcChatLockKey(runner.chat));
+function closeCoveredSessions(all: boolean) {
+  const { runner, minimized } = webxdcStore.getState();
+  const hidden = (chat: Parameters<typeof webxdcChatLockKey>[0]) =>
+    all || chatLockHiddenFor(chatLockStore.getState(), webxdcChatLockKey(chat));
+  const kept = minimized.filter((app) => !hidden(app.chat));
+  if (kept.length !== minimized.length) webxdcStore.setState({ minimized: kept });
+  if (runner && hidden(runner.chat)) void closeWebxdcRunner();
 }
 
 export function WebxdcHost({ accountId, profileName }: { accountId: string; profileName: string | null }) {
   const { messages } = useI18n();
   const selfName = profileName !== null && profileName.trim().length > 0 ? profileName : messages.messages.authorYou;
   const runner = useWebxdcStore((state) => state.runner);
+  const minimized = useWebxdcStore((state) => state.minimized);
 
   // The look themed Yapps use (`webxdcTheme.ts`), kept current while the account's shell runs.
   useEffect(() => startYappThemeSync(), []);
@@ -62,13 +67,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
 
   useEffect(() => {
     const closeIfLocked = () => {
-      if (
-        appLockCovers(appLockStore.getState()) ||
-        runnerChatLocked() ||
-        panicStore.getState().open
-      ) {
-        void closeWebxdcRunner();
-      }
+      closeCoveredSessions(appLockCovers(appLockStore.getState()) || panicStore.getState().open);
     };
     const stopApp = appLockStore.subscribe(closeIfLocked);
     const stopChat = chatLockStore.subscribe(closeIfLocked);
@@ -85,18 +84,21 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
   useEffect(() => {
     if (!isMobileRuntime()) return undefined;
     const closeIfHidden = () => {
-      if (document.visibilityState === "hidden") void closeWebxdcRunner();
+      if (document.visibilityState === "hidden") closeCoveredSessions(true);
     };
     document.addEventListener("visibilitychange", closeIfHidden);
     return () => document.removeEventListener("visibilitychange", closeIfHidden);
   }, []);
 
-  const senderName = runner === null ? "" : runner.instance.createdBy === accountId ? selfName : runner.senderName;
+  // Stable sibling keys keep the native view, playback and bridge listeners alive on minimize.
+  const sessions = runner ? [...minimized, runner] : minimized;
   return (
     <>
-      {runner !== null && (
-        <WebxdcRunnerPane key={runner.instance.instance} runner={runner} accountId={accountId} senderName={senderName} />
-      )}
+      {sessions.map((app) => (
+        <WebxdcRunnerPane key={app.instance.instance} runner={app} accountId={accountId}
+          minimized={app !== runner} senderName={app.instance.createdBy === accountId ? selfName : app.senderName} />
+      ))}
+      {isMobileRuntime() && <MobileYappBubbles runners={minimized} covered={runner !== null} />}
       <WebxdcGateHost />
       <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
       <WebxdcAddDialog />

@@ -10,6 +10,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { drawerSwipe } from "./mobileYappGestures";
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { useCollapseNavColumn } from "../../app/shell/RegionSlots";
 import { encodeBase64 } from "../../bridge/base64";
@@ -58,6 +60,7 @@ import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect, type BundlePro
 import {
   handleWebxdcBundleChanged,
   markWebxdcWebviewOutdated,
+  minimizeYapp,
   openWebxdcInfo,
   retryWebxdcOpen,
   setWebxdcRunnerPhase,
@@ -101,6 +104,7 @@ function usePaneLayout(
   dockedWidth: number | null,
 ): { layout: PaneLayout; stage: HTMLElement | null } {
   const read = useCallback((): { layout: PaneLayout; stage: HTMLElement | null } => {
+    if (isMobileRuntime()) return { layout: { mode: "sheet" }, stage: null };
     const stage = document.querySelector<HTMLElement>(STAGE);
     const width = stage === null ? null : stage.getBoundingClientRect().width;
     const chat = chatShown && width !== null ? chatStripWidth(width) : 0;
@@ -228,7 +232,8 @@ function PaneResizeHandle({ stage, width, label, onWidth }: {
   );
 }
 
-export function WebxdcRunnerPane({ runner, accountId, senderName }: {
+export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = false }: {
+  minimized?: boolean;
   runner: WebxdcRunner;
   accountId: string;
   senderName: string;
@@ -246,6 +251,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   // The docked width the person dragged the pane to (`null`: its default share of the stage).
   const [dockedWidth, setDockedWidth] = useState(() => readDockedWidth(accountStorage));
   const { layout, stage } = usePaneLayout(yappLayout, chatShown && hasChat, dockedWidth);
+  const phone = isMobileRuntime();
+  const panel = useRef<HTMLElement>(null);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const wide = layout.mode !== "sheet";
   // The layout full screen was entered from: leaving it goes back there, exactly.
   const [beforeFull, setBeforeFull] = useState(() => layoutBeforeFull(runner.instance.instance));
@@ -282,9 +290,29 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const latest = useRef(runner);
   latest.current = runner;
 
-  // The content box, read every frame: a docked column opening beside the stage moves the pane
-  // without resizing it, and the view must follow (review H5). Only a moved box re-renders.
-  useLayoutEffect(() => trackViewBox(() => boxOf(view.current), setBox), []);
+  // Native children cannot follow CSS transforms. Reveal them only at the
+  // final drawer bounds. A parked pane needs no animation frame loop.
+  useLayoutEffect(() => {
+    if (!phone) return trackViewBox(() => boxOf(view.current), setBox);
+    setBox(null);
+    if (minimized || !panel.current || !view.current) return;
+    const node = view.current;
+    const measure = () => setBox(boxOf(node));
+    const observer = new ResizeObserver(measure);
+    const show = () => { measure(); observer.observe(node); };
+    const reduced = document.documentElement.dataset.hubMotion === "reduced" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const animation = reduced ? null : panel.current.animate(
+      [{ transform: "translateX(100%)" }, { transform: "translateX(0)" }],
+      { duration: 180, easing: "ease-out" },
+    );
+    if (animation) animation.onfinish = show;
+    else show();
+    return () => {
+      if (animation) { animation.onfinish = null; animation.cancel(); }
+      observer.disconnect();
+    };
+  }, [minimized, phone]);
 
   // What the engine answered when the view could not start, shown under the error (owner bug
   // 2026-12-04: a failed start said only "not available on this platform").
@@ -354,10 +382,10 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
 
   // The native view follows the box.
   useEffect(() => {
-    if (phase !== "open" || box === null) return;
+    if (phase !== "open" || box === null || minimized) return;
     const rect = viewRect({ left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top });
-    if (rect !== null) void webxdcSetBounds(rect).catch(() => undefined);
-  }, [phase, box]);
+    if (rect !== null) void webxdcSetBounds(rect, instance.instance).catch(() => undefined);
+  }, [phase, box, minimized, instance.instance]);
 
   // Hidden under every host layer, and under a tooltip, docked column or toast only where it
   // overlaps. Checked every frame while open: a floating layer is placed a frame or two after it
@@ -365,6 +393,10 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const covering = layout.mode === "full" || layout.mode === "sheet";
   useEffect(() => {
     if (phase !== "open") return undefined;
+    if (minimized || !measured) {
+      void webxdcSetVisible(false, instance.instance).catch(() => undefined);
+      return;
+    }
     let shown: boolean | null = null;
     let frame = 0;
     const sync = () => {
@@ -377,13 +409,13 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       });
       if (next !== shown) {
         shown = next;
-        void webxdcSetVisible(next).catch(() => undefined);
+        void webxdcSetVisible(next, instance.instance).catch(() => undefined);
       }
       frame = requestAnimationFrame(sync);
     };
     sync();
     return () => cancelAnimationFrame(frame);
-  }, [phase, covering]);
+  }, [phase, covering, minimized, measured, instance.instance]);
 
   // Note 33, S7: "Live" while the app's realtime channel is joined; a new app starts without it.
   // S7r2: an app room's live session can refuse the join: this device is in a call, or it is full.
@@ -508,7 +540,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const actions = layoutActions(yappLayout, beforeFull);
   // Beside the chat, the chat button opens the conversation; focused, full screen or on a phone,
   // it shows or hides the chat beside the Yapp. Full screen, showing it returns to focus.
-  const chatToggle = layout.mode !== "docked" && hasChat;
+  const chatToggle = !phone && layout.mode !== "docked" && hasChat;
   const toggleChat = () => {
     if (layout.mode === "full") {
       showChat(true);
@@ -518,7 +550,19 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     showChat(!chatShown);
   };
   const pane = (
-    <section data-scope="webxdc-pane" data-part="root" data-mode={layout.mode} data-phase={phase}
+    <section ref={panel} data-minimized={minimized || undefined} data-phone={phone || undefined}
+      onPointerDown={(event) => {
+        if (!phone || phase !== "open" || !event.isPrimary || (event.target as Element).closest("button,input,a")) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        swipe.current = { x: event.clientX, y: event.clientY };
+      }}
+      onPointerCancel={() => { swipe.current = null; }}
+      onPointerUp={(event) => {
+        const start = swipe.current;
+        swipe.current = null;
+        if (start && drawerSwipe(start, event.clientX, event.clientY) === "close") minimizeYapp();
+      }}
+      data-scope="webxdc-pane" data-part="root" data-mode={layout.mode} data-phase={phase}
       data-chat={chatToggle && chatShown && layout.mode === "sheet" ? "shown" : undefined}
       aria-label={text.paneLabel(name)}
       className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-root"
@@ -527,7 +571,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
         <PaneResizeHandle stage={stage} width={layout.width} label={text.paneResize} onWidth={setDockedWidth} />
       )}
       <header data-scope="webxdc-pane" data-part="chrome" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-chrome">
-        <WebxdcAppIcon />
+        <WebxdcAppIcon icon={phone ? { kind: "instance", instance: instance.instance, iconHash: instance.iconHash } : null} />
         <div data-scope="webxdc-pane" data-part="titles" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-titles">
           <div data-scope="webxdc-pane" data-part="name-row"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name-row"
@@ -564,6 +608,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           >
             <HubBadge kind="label" tone="neutral" size="xs" value={text.paneMark} />
           </span>
+        )}
+        {phone && phase === "open" && (
+          <HubIconButton label={text.minimize} icon={<Minimize2 aria-hidden="true" />} size="sm" onClick={minimizeYapp} />
         )}
         {chatToggle ? (
           <HubIconButton

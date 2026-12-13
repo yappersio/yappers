@@ -6,7 +6,8 @@
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
-import { webxdcClose, webxdcOpen, webxdcPlatformStatus, type WebxdcChannelInstance, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
+import { webxdcClose, webxdcOpen, type WebxdcChannelInstance, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { attachmentMetadataSnapshot } from "../../shared/files/attachmentSafety";
 import { dmTransferKey, dmTransfers, type DmTransfer } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
@@ -187,7 +188,7 @@ export async function openRunner(
   const fetchFirst = runner.bundle.state !== "available" || runner.attempt > 0;
   if (fetchFirst) await ensureWebxdcBundle(runner, { signal, report });
   checkAttempt(accountId, signal);
-  await webxdcClose();
+  if (!isMobileRuntime()) await webxdcClose();
   const open = () => {
     checkAttempt(accountId, signal);
     return webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash, runner.senderName);
@@ -204,10 +205,11 @@ export async function openRunner(
 
 /** Close the native view and the pane. A host that already closed it answers the same. */
 export async function closeWebxdcRunner(): Promise<void> {
-  if (webxdcStore.getState().runner === null) return;
+  const instance = webxdcStore.getState().runner?.instance.instance;
+  if (!instance) return;
   clearWebxdcRunner();
   try {
-    await webxdcClose();
+    await webxdcClose(instance);
   } catch {
     // Nothing was open on the host side; the pane is gone either way.
   }
@@ -219,7 +221,7 @@ export async function closeWebxdcRunner(): Promise<void> {
  */
 export async function closeIfShowing(instance: string): Promise<void> {
   try {
-    if ((await webxdcPlatformStatus()).instance === instance) await webxdcClose();
+    await webxdcClose(instance);
   } catch {
     // Nothing is open on the host side.
   }
