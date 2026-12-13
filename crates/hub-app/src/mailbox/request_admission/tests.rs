@@ -219,14 +219,15 @@ fn assert_block_stands_then_unblock(blocker: &Account, peer: hub_core::ids::Acco
         .app
         .friend_private_decisions()
         .unblock(&blocker.device, peer, now + 2)
-        .expect("only an explicit unblock lifts the block");
+        .unwrap();
     assert!(
         blocker
             .app
             .store()
             .account_block(blocker.id, peer)
             .unwrap()
-            .is_none()
+            .is_none(),
+        "only an explicit unblock lifts the block"
     );
 }
 
