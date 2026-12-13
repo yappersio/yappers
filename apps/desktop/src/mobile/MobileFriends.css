@@ -12,7 +12,8 @@
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections button[aria-selected="true"] {
     border-color: var(--mobile-tab-selected-border); border-block-end-color: var(--hub-accent); color: var(--hub-accent-ink); background: var(--mobile-tab-fill);
   }
-  .mobile-friends-collections small { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
+  .mobile-friends-collections button > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-friends-collections small { flex: none; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   /* Keep the stage-content scroll owner used by ContactSection's virtualizer. */
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body { flex: 1 0 auto; min-block-size: 0; width: 100%; box-sizing: border-box; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body:has(> .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty) { flex: 1 1 0; min-block-size: 0; }

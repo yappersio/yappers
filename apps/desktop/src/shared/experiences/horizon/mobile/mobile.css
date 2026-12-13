@@ -39,6 +39,19 @@
   .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
 
+  /* Keep the collection strip clear of the limb, even without a call strip. */
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-friends-toolbar {
+    padding-block: var(--mobile-header-after-space) var(--hub-space-2);
+    padding-inline: var(--hub-space-3);
+    border-block-end: 0;
+  }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-friends-collections {
+    --mobile-tab-radius: var(--mobile-radius-control);
+    --mobile-tab-indicator-width: 0px;
+    background: var(--m-card-surface);
+    border-radius: var(--mobile-radius-control);
+  }
+
   /* ---- the tab bar: the globe rising, the current tab's beacon on it ---- */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { inset: 0 0 auto; block-size: 10px; overflow: hidden; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-bed { position: absolute; inset: 0; display: flex; flex-direction: column; }

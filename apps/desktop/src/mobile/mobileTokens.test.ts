@@ -112,3 +112,24 @@ describe("mobile stylesheets", () => {
     expect(strays).toEqual([]);
   });
 });
+
+describe("People collection tabs", () => {
+  it("keeps three equal touch targets and reserves space for long labels and the pending count", () => {
+    const sheet = read(new URL("MobileFriends.css", mobileUrl));
+    expect(sheet).toContain("repeat(3, minmax(0, 1fr))");
+    expect(sheet).toContain("min-block-size: var(--hub-hit-min)");
+    expect(sheet).toMatch(/\.mobile-friends-collections button > span\s*\{[^}]*text-overflow: ellipsis/);
+    expect(sheet).toMatch(/\.mobile-friends-collections small\s*\{[^}]*flex: none/);
+  });
+
+  it("clears the Horizon header arc without a second rule or a square-bottom active tab", () => {
+    const horizon = read(new URL("horizon/mobile/mobile.css", experiencesUrl));
+    expect(horizon).toMatch(/\.mobile-friends-toolbar\s*\{[^}]*padding-block: var\(--mobile-header-after-space\)[^}]*padding-inline:[^}]*border-block-end: 0/);
+    expect(horizon).toContain("--mobile-tab-indicator-width: 0px");
+    expect(horizon).toContain("--mobile-tab-radius: var(--mobile-radius-control);");
+    expect(horizon).toMatch(/\.mobile-friends-collections\s*\{[^}]*background:/);
+    for (const url of kitSheets) {
+      if (!url.pathname.includes("/horizon/")) expect(read(url)).not.toContain("--mobile-tab-indicator-width: 0px");
+    }
+  });
+});

@@ -24,7 +24,7 @@
   }
   :root.hub-exp-night[data-mobile-runtime] { --mobile-tab-fill: transparent; --mobile-radius-control: 4px; --mobile-radius-panel: 8px; --mobile-paper-opacity: 94%; }
   :root.hub-exp-lens[data-mobile-runtime] { --mobile-radius-control: 6px; --mobile-radius-panel: 12px; --mobile-paper-opacity: 92%; }
-  :root.hub-exp-horizon[data-mobile-runtime] { --mobile-tab-indicator-width: 1px; --mobile-paper-opacity: 88%; }
+  :root.hub-exp-horizon[data-mobile-runtime] { --mobile-paper-opacity: 88%; }
   :root.hub-exp-pixel[data-mobile-runtime] { --mobile-tab-border-width: 2px; --mobile-tab-selected-border: var(--hub-accent); --mobile-tab-indicator-style: dashed; --mobile-radius-control: 0px; --mobile-radius-panel: 0px; --mobile-border-width: 2px; --mobile-paper-opacity: 96%; }
   :root.hub-exp-relay[data-mobile-runtime] { --mobile-tab-border-width: 2px; --mobile-tab-selected-border: var(--hub-accent); --mobile-tab-fill: transparent; --mobile-radius-control: 2px; --mobile-radius-panel: 4px; --mobile-border-width: 2px; --mobile-paper-opacity: 96%; }
 
